@@ -1,6 +1,6 @@
 # Folio: Own Software on a Kindle 8th Gen — Design Doc
 
-**Status:** Draft v4
+**Status:** Draft v5
 **Date:** 2026-10-11
 
 **Revision history:**
@@ -11,6 +11,7 @@
 | v2 | KOReader plan corrected for the 8th gen. Archived at `docs/archive/DESIGN-v2-koreader.md`. |
 | v3 | Replaces Amazon's software with an owner-built Rust stack. Amazon's kernel and drivers stay. |
 | v4 | Owner answered §11 questions; MIT licensing constraints added; Dropbox moved to v1.1. |
+| v5 | Languages set (English, Hindi, Marathi); Devanagari text pipeline; .txt support added. |
 
 "Folio" is a working name.
 
@@ -24,7 +25,7 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 
 **v1 must:**
 
-- Read EPUB and Markdown (`.md`) files.
+- Read EPUB, Markdown (`.md`) and plain text (`.txt`) files in English, Hindi and Marathi.
 - Receive files over Wi-Fi from an iPhone.
 - Sleep and wake without the power button, which is broken.
 
@@ -39,6 +40,7 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 - Dropbox (v1.1).
 - Highlights and notes (v1.1 candidate).
 - Cover grid.
+- Translated UI (UI text is English in v1).
 
 ### 1.1 Success criteria for v1
 
@@ -70,6 +72,11 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 | Renderer | Own pure-Rust EPUB and Markdown engine. Supports a common CSS subset only. | Layout and e-ink output stay under Folio's control. |
 | Wi-Fi setup | Config file edited over USB from the Mac. | No on-screen keyboard is needed in v1. |
 | Owner profile | Comfortable with Rust. Has a Mac and a micro-USB cable. | These are the tools the plan assumes. |
+| Languages | English, Hindi, Marathi (Devanagari) | Owner choice. |
+| Text shaping | Folio's own shaping layer on rustybuzz (MIT, HarfBuzz port with the Indic shaper). Not cosmic-text. | cosmic-text's Attrs has no language field, so Marathi-specific glyph forms (locl: ल, श, eyelash ra) can't be selected; rustybuzz exposes UnicodeBuffer::set_language. |
+| Fonts | Noto Serif + Noto Serif Devanagari (body), Noto Sans + Noto Sans Devanagari (UI), Noto Sans Mono (code). All OFL-1.1. Static Regular/Bold/Italic instances, not variable fonts. Literata dropped. | One design family across scripts gives even text colour; static instances keep the rasterizer simple. |
+| Hyphenation | English only (en-us). None for Hindi/Marathi. | Hindi/Marathi are usually set without hyphenation (verify); hi/mr pattern licences unverified. |
+| .txt | Supported in v1 | Owner choice; cheap. |
 
 ---
 
@@ -230,12 +237,13 @@ The main loop:
 |-------|-----|------------------------------------|
 | `folio-hal` | Hardware traits. Two implementations: `kindle` and `desktop`. The `kindle` backend is Folio's own clean-room mxcfb module: ioctl numbers and struct layouts taken as interface facts from the device's kernel headers, no header text copied. | `libc`, `nix` (verify) |
 | `folio-doc` | Document model. Blocks: heading, paragraph, list, quote, code, simple table, image, rule. Inline: styled text runs, links. | None required |
-| `folio-epub` | EPUB reading: zip, `container.xml`, OPF manifest and spine, XHTML parsing, CSS subset, TOC (`nav.xhtml` or NCX). | `zip`, `html5ever` or `quick-xml` (verify) |
-| `folio-md` | Markdown reading: GFM tables, footnotes, task lists. Relative image paths resolved inside the uploaded folder. YAML front matter shown as metadata. Obsidian `![[x.png]]` and `[[link]]` translated by a small preprocessor. | `pulldown-cmark` (verify) |
-| `folio-layout` | Text shaping, rasterization, line breaking, pagination into fixed 600x800 pages. Images decoded, scaled and dithered to 16 gray levels. | `rustybuzz`, `fontdue` or `swash`, or `cosmic-text` (evaluate); `unicode-linebreak`; `hyphenation` (optional; only pattern files with permissive licences — see §13); `image` (verify) |
+| `folio-epub` | EPUB reading: zip, `container.xml`, OPF manifest and spine, XHTML parsing, CSS subset, TOC (`nav.xhtml` or NCX). Reads lang / xml:lang on elements and passes them to layout. | `zip`, `html5ever` or `quick-xml` (verify) |
+| `folio-md` | Markdown reading: GFM tables, footnotes, task lists. Relative image paths resolved inside the uploaded folder. YAML front matter shown as metadata. Obsidian `![[x.png]]` and `[[link]]` translated by a small preprocessor. Markdown has no language tags: Devanagari runs use the book's language setting (default from config). | `pulldown-cmark` (verify) |
+| `folio-txt` | Plain text: UTF-8 (UTF-16 with BOM accepted; other encodings rejected with a message). Blank line = paragraph break. Feeds folio-doc. | None required |
+| `folio-layout` | Script itemization (split runs by script: Latin vs Devanagari) → language per run (from EPUB lang/xml:lang, else per-book setting, else config default) → font fallback chain → shaping with rustybuzz (set_script, set_language) → rasterization with swash (verify hinting at 167 ppi). Line breaking with unicode-linebreak (UAX #14; danda । ॥ are break-after) and unicode-segmentation for grapheme clusters; never break or stretch inside a conjunct cluster; justify only at spaces. Hyphenation (English only). Pagination into fixed 600x800 pages. Images decoded, scaled and dithered to 16 gray levels. | `rustybuzz`, `swash`, `unicode-linebreak`, `unicode-segmentation`, `unicode-script` (verify), `hyphenation`, `image` (verify) |
 | `folio-ui` | Screens: Library (a text list in v1), Reader, Menu, Status. | Own code |
 | `folio-net` | Wi-Fi control, upload server, Dropbox client (v1.1), SNTP time sync, mDNS. | `tiny_http` or `axum`; `ureq` with `rustls`; `mdns-sd` (verify) |
-| `folio-store` | Library and reading state on disk. | `serde`, `serde_json` (verify) |
+| `folio-store` | Library and reading state on disk. Text search normalizes query and text to NFC (unicode-normalization); nukta letters U+0958–095F decompose under NFC, so both sides must be normalized. | `serde`, `serde_json` (verify), `unicode-normalization` |
 | `folio-power` | Sleep and wake policy. | Own code, using powerd via lipc until S5 |
 | `folio-app` | Main binary. Wires everything together. Reads config. | Workspace crates |
 
@@ -275,6 +283,8 @@ The `kindle` implementation maps `/dev/fb0` and issues mxcfb ioctls: `MXCFB_SEND
       +--------+
 ```
 
+`folio-txt` sits beside `folio-epub` and `folio-md` (not drawn).
+
 Rule: `folio-doc` depends on nothing in the workspace. Parsers produce `folio-doc` values. Layout consumes them. Only `folio-app` and the hardware-facing code know about the device.
 
 ### 7.4 Config file
@@ -292,9 +302,10 @@ refresh_token = ""          # set once via OAuth PKCE on the Mac or iPhone
 folder = "Kindle Inbox"
 
 [reader]
-font = "Literata"
+body_font = "Noto Serif"
 size = 18
 margins = 40                # pixels
+devanagari_lang = "mr"      # "mr" or "hi"; used when a file has no lang tag
 
 [power]
 idle_minutes = 10
@@ -335,10 +346,15 @@ idle_minutes = 10
 
 ### 7.7 Fonts
 
-- Body text: an open-licensed serif. Candidates: Literata or Noto Serif.
-- UI: an open-licensed sans-serif.
-- Code: JetBrains Mono or Noto Sans Mono.
-- All fonts must be checked for licence compatibility. The candidates above are expected to be SIL Open Font License (OFL) (verify).
+| Role | Latin | Devanagari | Licence |
+|------|-------|------------|---------|
+| Body | Noto Serif | Noto Serif Devanagari | OFL-1.1 (verified) |
+| UI | Noto Sans | Noto Sans Devanagari | OFL-1.1 |
+| Code | Noto Sans Mono | falls back to Noto Sans Devanagari | OFL-1.1 |
+
+- Ship static instances: Regular, Bold and Italic for Latin; Regular and Bold for Devanagari.
+- Check that Noto Serif Devanagari's GSUB has a Marathi (MAR) `locl` feature with fontTools before committing. If not, use Tiro Devanagari Marathi (OFL, verify) for Marathi text.
+- Ship OFL.txt with the binary.
 
 ---
 
@@ -365,6 +381,8 @@ idle_minutes = 10
 | Upload from iPhone | Local HTTP test | iPhone Safari on home Wi-Fi |
 | Sleep and wake | Not testable on Mac | Five cycles, recorded (Section 10) |
 | Crash guard and safe mode | Simulated crash | Forced crashes on device (S4) |
+| Devanagari shaping (conjuncts, reph, matras) | Golden images vs HarfBuzz reference renders (hb-view) | Visual check |
+| Marathi vs Hindi forms (ल, श, eyelash ra) | Golden images with lang=mr and lang=hi | Visual check |
 
 ---
 
@@ -374,7 +392,7 @@ idle_minutes = 10
 |-----------|------|
 | M1. Hello e-ink | Rust binary draws text and refreshes the screen on the device. |
 | M2. Touch and page turn | Touch input turns pages of hardcoded text. Calibrate touch early. |
-| M3. Markdown reader | pulldown-cmark feeds layout. Includes images. |
+| M3. Markdown and .txt reader | pulldown-cmark feeds layout. Includes images. English and Devanagari sample text renders correctly. |
 | M4. EPUB reader | Spine order, CSS subset, TOC. |
 | M5. Library and upload | Library screen. Upload page works from iPhone Safari. |
 | M6. Sleep and wake | Sleep gesture and wake test pass. Folio runs as boot app (S4). |
@@ -408,6 +426,8 @@ idle_minutes = 10
 | Closed third-party binaries in the recovery bundle | Security or trust risk. Flagged by Windows Defender. | Prefer open `uuu` and `fastboot` on the Mac (verify). |
 | Open upload page (no PIN) | Anyone on the same Wi-Fi can upload files | Server runs only while the Upload screen is open; accepts only .epub, .md, .zip; size limit (e.g. 50 MB); no delete or download endpoints; Wi-Fi off otherwise. |
 | Licence contamination | A GPL/AGPL dependency would force Folio off MIT | cargo-deny in CI; no FBInk, crengine, MuPDF; KOReader and Plato used as reading references only, never copied. |
+| Devanagari shaping bugs or missing Marathi forms | Wrong conjuncts or Hindi glyph shapes in Marathi text | Golden tests against HarfBuzz; per-run language; fallback font Tiro Devanagari Marathi. |
+| Font size on 512 MB RAM | Multiple fonts loaded | Load fonts lazily, memory-map font files. |
 
 ---
 
@@ -421,11 +441,10 @@ idle_minutes = 10
 | 4 | Project name | "Folio". |
 | 5 | Source licence for Folio | MIT. |
 | 6 | Dropbox pull in v1 or v1.1? | v1.1, after v1 is stable. |
+| 7 | Which languages do you read? (Decides hyphenation pattern files and fonts.) | English, Hindi, Marathi. |
+| 8 | Do you also want plain .txt support in v1? | Yes. |
 
-**Still open:**
-
-1. Which languages do you read? (Decides hyphenation pattern files and fonts.)
-2. Do you also want plain .txt support in v1? (cheap to add)
+**Still open:** None right now. New questions will come from on-device checks (§3.1).
 
 ---
 
@@ -446,6 +465,11 @@ idle_minutes = 10
 - https://github.com/fread-ink/inkwave
 - https://kindlemodding.org/jailbreaking/WinterBreak/
 - https://github.com/notmarek/LanguageBreak
+- https://github.com/harfbuzz/rustybuzz
+- https://docs.rs/rustybuzz/latest/rustybuzz/struct.UnicodeBuffer.html
+- https://github.com/notofonts/devanagari
+- https://www.unicode.org/Public/UCD/latest/ucd/LineBreak.txt
+- https://github.com/unicode-rs/unicode-normalization
 
 ---
 
@@ -453,14 +477,15 @@ idle_minutes = 10
 
 - **Folio's own code:** MIT.
 - **Allowed dependency licences:** MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0 (webpki-roots).
-- **Fonts:** OFL-1.1. Embed as data, ship the OFL text, and do not modify fonts that have a Reserved Font Name.
+- **Fonts:** Noto fonts (Noto Serif, Noto Serif Devanagari, Noto Sans, Noto Sans Devanagari, Noto Sans Mono), all OFL-1.1, and Tiro Devanagari Marathi if used. Embed as data, ship the OFL text, and do not modify fonts that have a Reserved Font Name.
 - **Forbidden:** GPL, AGPL, LGPL (static linking), LPPL. Specifically excluded:
   - FBInk (GPL-3.0-or-later).
   - crengine (GPL, verify).
   - MuPDF (AGPL or commercial).
   - Plato and KOReader code (AGPL, verify). Reading for understanding is fine; copying is not.
 - **mxcfb:** write ioctl numbers and struct layouts in Rust from the device's headers as interface facts. Do not paste header text. The header is NXP/Freescale kernel code (likely GPL-2.0 WITH Linux-syscall-note, verify). Get a short legal read before any public binary release.
-- **Hyphenation patterns (hyph-utf8):** licences vary per language, and some are LPPL. Include only permissively licensed languages.
+- **Hyphenation patterns (hyph-utf8):** Only en-us patterns are bundled (verify its licence).
+- **New crates:** unicode-normalization (MIT/Apache-2.0), unicode-segmentation (MIT/Apache-2.0, verify), unicode-script (verify).
 - **Musl libc:** MIT (verify). Fine for static linking.
 
 **Enforcement:** cargo-deny in CI, using this configuration:
