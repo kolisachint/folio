@@ -1,255 +1,442 @@
-# Kindle Freedom: Design Doc
+# Folio: Own Software on a Kindle 8th Gen — Design Doc
 
-**Status:** Draft v2, decisions locked (see §2)
+**Status:** Draft v3
 **Date:** 2026-10-11
 
-**Revision history:** v1 assumed a 7th gen Kindle. v2 corrected this from the on-device Device Info screen, 2026-10-11.
+**Revision history:**
+
+| Version | Summary |
+|---------|---------|
+| v1 | KOReader plan written for the wrong model (7th gen). |
+| v2 | KOReader plan corrected for the 8th gen. Archived at `docs/archive/DESIGN-v2-koreader.md`. |
+| v3 | Replaces Amazon's software with an owner-built Rust stack. Amazon's kernel and drivers stay. |
+
+"Folio" is a working name.
 
 ---
 
 ## 1. Goal
 
-Make the owner's Kindle an open e-reader for EPUB and Markdown (`.md`). Files are delivered wirelessly from an iPhone. Amazon books are kept.
+Build an owner-controlled e-reader. Amazon's Linux kernel and drivers stay. Everything the user sees is replaced by the owner's own Rust software, and over time all Amazon userspace is removed.
 
-**Non-goals:**
+The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon store.
 
-- New reader software.
+**v1 must:**
+
+- Read EPUB and Markdown (`.md`) files.
+- Receive files over Wi-Fi from an iPhone.
+- Sleep and wake without the power button, which is broken.
+
+**Non-goals for v1:**
+
+- PDF.
 - Audio.
-- DRM stripping.
+- Bluetooth.
+- DRM-protected books.
+- Writing a new kernel or bootloader.
+- On-screen Wi-Fi setup.
+
+### 1.1 Success criteria for v1
+
+| Criterion | How it is checked |
+|-----------|-------------------|
+| EPUB opens and reads with page turns | Open a sample EPUB on the device; turn pages to the end |
+| Markdown with images opens | Upload a `.md` folder with an `images/` subfolder; images show in the reader |
+| Files arrive from iPhone | Upload from iPhone Safari to the on-device page; file appears in the library |
+| Sleep gesture works | Gesture puts the device to sleep |
+| Wake without the button | Plugging in the charger wakes the device (verify; see Section 10) |
+| Device runs without Amazon UI | Folio starts from KUAL (S3) and at boot (S4) |
 
 ---
 
 ## 2. Decisions
 
-The owner answered these questions. Decisions are locked for this draft.
-
-| Question | Decision |
-|----------|----------|
-| Block updates | Airplane mode ON now, until the jailbreak is done |
-| Setup computer | Mac + micro-USB data cable |
-| Transfer | Dropbox folder "Kindle Inbox" via iPhone share sheet; KOReader cloud storage sync on the Kindle |
-| Markdown sources | Obsidian vault and GitHub docs; they contain images and plain text |
-| Markdown images | Send the folder as-is (`.md` file plus images folder) to Dropbox |
-| Jailbreak order | WinterBreak first (keeps files); LanguageBreak as fallback (wipes) |
-| Amazon books | Keep both. Stock reader stays; KOReader is launched from KUAL |
-| Power button | Software workaround: sleep by gesture, wake by plugging in the cable |
-
----
-
-## 3. Device facts
-
-Values come from the owner's Device Info screen unless marked (verify).
-
-| Fact | Value | Impact |
-|------|-------|--------|
-| Model | Kindle (8th Generation) | Sets the jailbreak path (Section 6) |
-| Codename / serial prefix | KT3 (2016); serial prefix G000K9 | Use KT3 when looking up guides and packages |
-| SoC | NXP i.MX6 class (verify) | Limits what software can run |
-| RAM | 512 MB | Keep the reader lightweight |
-| Storage | 4 GB; 2.51 GB free | Enough for a large text library; check free space before jailbreak |
-| Display | 6", 600x800, 167 ppi, touch, no frontlight | Reading only; no light in the dark |
-| Network | Wi-Fi, 802.11n (bands verify) | All wireless transfer uses Wi-Fi |
-| Bluetooth | 4.2 hardware exists, but only for VoiceView audio | No file transfer over Bluetooth, stock or jailbroken. Transfer is Wi-Fi or USB |
-| Firmware | 5.16.2.1.1 | Last jailbreakable firmware for KT3 per the kindlemodding table. No evidence Amazon pushed 5.18.x to KT3 (verify) |
-| Battery | 23% | Charge fully before any work (Section 5) |
-| Power button | Broken | Sleep and wake need a software workaround |
-| Boot behavior | Boots when charger is connected | Charging is the current way to power on |
+| Topic | Decision | Why |
+|-------|----------|-----|
+| Depth of change | Own Rust app running on Amazon's Linux kernel. Not mainline Linux, not bare metal. | No upstream Linux driver exists for the i.MX6SL e-ink controller (EPDC). The only work is an unmerged 2022 RFC by Andreas Kemnade. Wi-Fi, PMIC and touch are also unknown on mainline. |
+| Bootstrap | One-time jailbreak. WinterBreak first; LanguageBreak as fallback. | WinterBreak keeps files. LanguageBreak wipes the device. |
+| Firmware | 5.16.2.1.1 | This is the firmware the bootstrap targets. |
+| Amazon removal | Staged strip: disable, then replace, then delete. | Limits the blast radius of each change. Each stage has a rollback. |
+| Safety | Full eMMC backup and a tested USB recovery path before anything is deleted. | A bad change must be reversible. |
+| File receive | On-device upload web page in v1. Dropbox pull later, in v1 or v1.1. | Upload from an iPhone browser needs no third-party account. Dropbox adds a second path once the first works. |
+| Renderer | Own pure-Rust EPUB and Markdown engine. Supports a common CSS subset only. | Layout and e-ink output stay under Folio's control. |
+| Wi-Fi setup | Config file edited over USB from the Mac. | No on-screen keyboard is needed in v1. |
+| Owner profile | Comfortable with Rust. Has a Mac and a micro-USB cable. | These are the tools the plan assumes. |
 
 ---
 
-## 4. Architecture
+## 3. Hardware and platform facts
 
-### 4.1 Data flow
+| Fact | Value | Source / verify |
+|------|-------|-----------------|
+| Model | Kindle 8th gen, basic | Owner's device |
+| Model number | SY69JL (KT3) | Owner's device; recovery repo (verify) |
+| Serial prefix | G000K9 | Owner's device |
+| SoC | NXP i.MX6SoloLite. SDP shows "MX6SL". Boots at 792 MHz. | fgarancini recovery repo (verify) |
+| RAM | 512 MB | Owner's device |
+| Storage | 4 GB eMMC | Owner's device |
+| Display | 6", 600x800, 167 ppi, e-ink | Owner's device |
+| Framebuffer | `/dev/fb0` via the mxcfb driver | Bit depth (verify) |
+| Touch | Infrared. Possibly zforce. | (verify) |
+| Input device | `/dev/input/eventN` | Check `/proc/bus/input/devices` on device |
+| Wi-Fi | 802.11n. Chip unknown. Interface `wlan0`. | Chip (verify) |
+| Bluetooth | 4.2, audio only. Not used. | Owner's device |
+| Firmware | 5.16.2.1.1 | Owner's device |
+| Userland ABI | Soft-float. Expected class: kindlepw2. | Check with `readelf -A` on a device binary (verify) |
+| Init system | upstart (`/etc/upstart`) | (verify) |
+| Power button | Broken. Device boots when the charger is connected. | Owner's device |
+| Serial console | UART pads present: TX, RX, GND. Logic level 1.8 V. | (verify) |
+
+### 3.1 Facts to confirm on the device
+
+These are unknowns. Each one has a check and a milestone where it is needed.
+
+| Unknown | How to check | Needed by |
+|---------|--------------|-----------|
+| Framebuffer bit depth | Read the framebuffer info on the device (verify tool) | M1 |
+| Waveform IDs | Read the mxcfb and EPDC headers on the device; never copy from one source alone | M1 |
+| Touch device node | `cat /proc/bus/input/devices`; find the `eventN` for touch | M2 |
+| Wi-Fi chip | Kernel log and loaded modules (verify) | S5 |
+| Binary ABI | `readelf -A` on a device binary; expect soft-float | M1 |
+| Serial UART levels and pads | Multimeter and UART adapter; 1.8 V logic (verify) | Before S2 |
+| Wake sources | Test charger plug, RTC alarm and the USB cable (verify) | S3 |
+| `echo mem > /sys/power/state` | Test with `powerd` still running (verify) | S5 |
+
+---
+
+## 4. Amazon software map
+
+What stays, what goes. Columns map to the stages in Section 5.
+
+| Component | Role | Disable (S3–S4) | Replace (S5) | Delete (S6) |
+|-----------|------|---------|---------|---------|
+| Linux kernel and modules (EPDC, Wi-Fi, touch, PMIC) | Hardware support | Keep | Keep | Keep |
+| Bootloader (u-boot), diagnostics partition and kernel | Boot and recovery | Keep | Keep | Keep |
+| upstart, busybox, udev, libc | Base system | Keep | Keep | Keep |
+| `lab126_gui`, framework, cvm, awesome (X), appmgrd | Amazon UI stack | Stopped; not started at boot | Stopped | Deleted |
+| Store, webreader, kfxreader, todo, tmd, rcm, archive, scanner | Amazon apps | Disabled | Disabled | Deleted |
+| ads (adManager) | Advertising | Disabled | Disabled | Deleted |
+| OTA (otav3, otaupd) | Firmware updates | Disabled | Disabled | Deleted |
+| `wifid` and `cmd` (Wi-Fi via lipc) | Wi-Fi control | Used by Folio through lipc | Replaced by wpa_supplicant and udhcpc (unverified). `wifid` must be stopped because it owns the driver. | Deleted only after the replacement is proven |
+| `powerd` (suspend, screensaver) | Power management | Used by Folio through lipc properties (`rtcWakeup`, `deferSuspend`, `wakeUp`, and others) | Replaced by Folio's own suspend code. `echo mem > /sys/power/state` (verify). `powerd` also drives EPDC and PMIC steps. | Deleted only if proven unnecessary |
+| `volumd` (exports `/mnt/us` as a USB drive to the Mac) | USB mass storage | Keep | Keep, or replace with an own USB gadget (`g_mass_storage`) | Keep until replacement is proven |
+| lipc daemon and tools | IPC used by `wifid` and `powerd` | Keep | Keep until both are replaced | Deleted with them |
+| Hotfix `kmc.conf` job and `/mnt/us/emergency.sh` hook | Escape hatch | Keep | Keep | Keep |
+| USBNetwork (SSH over USB and Wi-Fi) | Development access | Keep | Keep | Keep during development |
+
+**Important:** Wi-Fi config over USB depends on USB mass storage. Do not remove `volumd` until an own USB gadget is in place and tested.
+
+---
+
+## 5. Staged plan
+
+| Stage | What | Exit criteria | Rollback |
+|-------|------|---------------|----------|
+| S0. Prep | Charge to 100%. Keep airplane mode on. Back up `/documents` to the Mac (optional, since no Amazon books are kept). Deregister the Amazon account later, after the jailbreak. | Device at 100%. Airplane mode on. | Not applicable |
+| S1. Jailbreak | WinterBreak first. LanguageBreak as fallback (wipes). Install hotfix, KUAL, MRPI and USBNetwork. Block OTA (`renameotabin`, plus airplane mode). | Device runs custom code from KUAL. OTA blocked. | Fallback to LanguageBreak (wipes device) |
+| S2. Safety net | Over SSH, `dd` every eMMC partition (whole `mmcblk0` and each `pN`) to the Mac. Checksum each image. Test the USB recovery path: `uuu` SDP (VID 15a2, PID 0063) loads a patched u-boot (MollySophia `imx6_android_u-boot_kindle`, `mx6sl_heisenberg`). Then `fastboot` (VID 1949, PID d0d0). Test reaching fastboot only. Do not flash. | All images checksummed. Recovery reaches fastboot. | Not applicable |
+| S3. Folio from KUAL | Folio runs from KUAL. Its launcher script stops Amazon UI (`stop lab126_gui`) and restores it on exit, as KOReader does. | Folio starts and exits cleanly from KUAL. Amazon UI restored on exit. | Reboot restores stock UI |
+| S4. Folio at boot | Custom upstart job starts Folio in place of `lab126_gui`. Safe-mode rule applies (Section 6). Deregister the Amazon account. Disable Amazon services. | Device boots into Folio. Safe mode tested. | Remove the job, or create the safe-mode file |
+| S5. Own Wi-Fi and power | Replace `wifid` and `powerd` with Folio-owned code. | One week of daily use with no failures. | Re-enable `wifid` and `powerd` |
+| S6. Strip | Remount root read-write. Delete Amazon UI, store and services per Section 4. Keep a list of deleted paths. Compare free space. | Device boots and runs Folio after the strip. | Restore system partition image from S2 |
+
+### 5.1 Stage order
 
 ```
- +----------------------------+
- | Mac (Obsidian vault,       |
- | GitHub docs) or iPhone     |
- | Files                      |
- +-------------+--------------+
-               |
-               v
- +----------------------------+
- | Share sheet / Dropbox app  |
- +-------------+--------------+
-               |
-               v
- +----------------------------+
- | Dropbox "/Apps/.../Kindle  |
- | Inbox" (exact path: verify)|
- +-------------+--------------+
-               |
-               v
- +----------------------------+
- | Kindle KOReader cloud      |
- | storage sync (Dropbox)     |
- +-------------+--------------+
-               |
-               v
- +----------------------------+
- | /mnt/us/documents/inbox    |
- | (verify)                   |
- +-------------+--------------+
-               |
-               v
- +----------------------------+
- | KOReader opens EPUB / MD   |
- +----------------------------+
+ S0 --> S1 --> S2 --> S3 --> S4 --> S5 --> S6
+ prep   jail-  safety  Folio   Folio   own     strip
+        break  net     from    at      Wi-Fi   Amazon
+                       KUAL    boot    and     software
+                                       power
 ```
 
-Short form: Mac or iPhone Files -> share sheet / Dropbox app -> Dropbox "/Apps/.../Kindle Inbox" (exact path: verify) -> KOReader cloud storage sync -> `/mnt/us/documents/inbox` (verify) -> KOReader opens EPUB / MD.
+Each stage must meet its exit criteria before the next one starts. S2 is a hard gate: nothing is deleted before the image backups are checksummed and recovery is tested.
 
-### 4.2 Inbox layout
+---
 
-- EPUB files sit at the top level of the inbox.
-- Each Markdown note gets its own subfolder, containing the `.md` file and an images folder:
+## 6. Boot and safety design
+
+### 6.1 Boot chain
 
 ```
-Kindle Inbox/
-├── novel-chapter.epub
-└── my-note/
-    ├── my-note.md
-    └── images/
-        └── diagram.png
+ power on (charger connected)
+     |
+     v
+ u-boot  (keep)
+     |
+     v
+ Amazon kernel  (keep)
+     |
+     v
+ upstart  (keep)
+     |
+     +--> hotfix kmc job  -----> emergency.sh hook (escape hatch)
+     |
+     v
+ folio.conf job
+     |
+     v
+ Folio (or safe mode: USBNetwork and SSH)
 ```
 
-- Whether KOReader's Dropbox sync handles subfolders: verify in the Phase 4 test.
+### 6.2 Safe mode and crash guard
 
-### 4.3 Markdown rendering
+| Rule | Behavior |
+|------|----------|
+| Safe-mode file | If `/mnt/us/folio/SAFE` exists, Folio does not start. Upstart starts USBNetwork and SSH instead. |
+| Crash-loop guard | Folio's job counts its starts in a file. After 3 crashes within 2 minutes, the device enters safe mode. |
+| Kernel and bootloader | Never edit the kernel, u-boot or diagnostics partition. |
+| Escape hatch | Always keep the `emergency.sh` path working. |
+| Backups | Keep the S2 images on the Mac. |
 
-- KOReader opens `.md` natively through crengine. Documented from release 2025.04 (verify exact version).
-- Known limits:
+### 6.3 Recovery path
 
-| Input | Behavior |
-|-------|----------|
-| YAML front matter | Not handled; shows as text |
-| Obsidian embeds `![[image.png]]` | Not standard Markdown; will not render |
-| Obsidian wikilinks `[[note]]` | Not standard Markdown; will not render |
-| Standard image `![alt](images/x.png)` | Use this form. Whether relative image paths render in KOReader: verify in Phase 4 |
-
-- Obsidian setting: turn off "Use [[Wikilinks]]" so links are written in standard form (verify setting name).
-- Fallback if images do not show: convert on the Mac with Pandoc to EPUB, which bundles images. This stays an optional fallback, not the default.
-
-### 4.4 Fallback transfer paths
-
-| Path | Needs | Notes |
-|------|-------|-------|
-| iPhone WebDAV app | Same Wi-Fi network as the Kindle | App stays in the foreground during transfer |
-| USB cable from Mac | Mac + micro-USB data cable | Works without Wi-Fi |
-| KOReader SSH | Port 2222; set a password first | Enable only when needed; turn off when done |
+- The recovery path is tested in S2, but no flash is done during the test.
+- Test sequence: `uuu` SDP loads the patched u-boot, then `fastboot` is reached.
+- Flashing a backup is not part of this design. It is a last resort and needs its own procedure before it is used.
+- Recovery needs the Mac, the micro-USB cable and the S2 images.
 
 ---
 
-## 5. Power and sleep (broken button)
+## 7. Folio architecture
 
-Sleep and wake are the key design problem, because the button cannot be used.
+### 7.1 Process model
 
-**Before anything else (Phase 0):** charge to 100% (battery is at 23%). A deeply drained battery can mimic a button fault, so the button may work once charged.
+- One static binary, `folio`.
+- Language: Rust.
+- Target: `armv7-unknown-linux-musleabi` (soft-float, static). Not `musleabihf`.
+- Build tool: `cargo-zigbuild`.
 
-**Sleep:**
+The main loop:
 
-- KOReader dispatcher actions include Sleep (suspend), Exit sleep screen, Reboot, and Power off.
-- Bind Sleep to a gesture, for example a two-finger swipe or a corner tap.
+```
+ input events --+
+ timers --------+--> state update --> render --> e-ink refresh
+ network -------+
+ power ---------+
+```
 
-**Wake:**
+### 7.2 Cargo workspace
 
-- Touch is likely off during suspend, so a tap is not expected to wake the device (verify).
-- Plan: wake by plugging in the USB cable.
-- One MobileRead report says a KT3 may need a long charge before it wakes (verify).
+| Crate | Job | Key dependencies (verify versions) |
+|-------|-----|------------------------------------|
+| `folio-hal` | Hardware traits. Two implementations: `kindle` and `desktop`. | `libc`, `nix` (verify) |
+| `folio-doc` | Document model. Blocks: heading, paragraph, list, quote, code, simple table, image, rule. Inline: styled text runs, links. | None required |
+| `folio-epub` | EPUB reading: zip, `container.xml`, OPF manifest and spine, XHTML parsing, CSS subset, TOC (`nav.xhtml` or NCX). | `zip`, `html5ever` or `quick-xml` (verify) |
+| `folio-md` | Markdown reading: GFM tables, footnotes, task lists. Relative image paths resolved inside the uploaded folder. YAML front matter shown as metadata. Obsidian `![[x.png]]` and `[[link]]` translated by a small preprocessor. | `pulldown-cmark` (verify) |
+| `folio-layout` | Text shaping, rasterization, line breaking, pagination into fixed 600x800 pages. Images decoded, scaled and dithered to 16 gray levels. | `rustybuzz`, `fontdue` or `swash`, or `cosmic-text` (evaluate); `unicode-linebreak`; `hyphenation` (optional); `image` (verify) |
+| `folio-ui` | Screens: Library, Reader, Menu, Status. | Own code |
+| `folio-net` | Wi-Fi control, upload server, Dropbox client (v1 or v1.1), SNTP time sync, mDNS. | `tiny_http` or `axum`; `ureq` with `rustls`; `mdns-sd` (verify) |
+| `folio-store` | Library and reading state on disk. | `serde`, `serde_json` (verify) |
+| `folio-power` | Sleep and wake policy. | Own code, using powerd via lipc until S5 |
+| `folio-app` | Main binary. Wires everything together. Reads config. | Workspace crates |
 
-**Stock reader:**
+**Hardware trait sketch** (illustrative only; supporting types omitted):
 
-- An old tip says searching for `~ds` keeps the screen from sleeping until reboot. Verify on firmware 5.16.2.1.1 before relying on it.
+```rust
+pub trait Display {
+    fn size(&self) -> (u32, u32);
+    fn update(&mut self, region: Rect, mode: RefreshMode) -> Result<(), HalError>;
+    fn wait_idle(&mut self) -> Result<(), HalError>;
+}
 
-**Test plan:**
+pub trait Input {
+    fn next_event(&mut self) -> Result<InputEvent, HalError>;
+}
+```
 
-| Step | Action | Expected result |
-|------|--------|-----------------|
-| 1 | Bind the Sleep action to a gesture | Gesture suspends the device |
-| 2 | Tap the screen while suspended | Device stays asleep (verify) |
-| 3 | Plug in the USB cable | Device wakes and shows the reader (verify) |
-| 4 | Repeat steps 1 to 3, five times | Wake works every time; record any failures |
+The `kindle` implementation maps `/dev/fb0` and issues mxcfb ioctls: `MXCFB_SEND_UPDATE` and `MXCFB_WAIT_FOR_UPDATE_COMPLETE`. The `desktop` implementation draws to a window on the Mac, using `minifb` or `winit` with `softbuffer` (verify).
 
-**Fallbacks and habits:**
+**Waveform IDs must be read from the device's kernel headers.** Sources disagree. An update marker of 0 reportedly panics the kernel.
 
-- If cable wake fails: disable auto-sleep in KOReader and keep the device near the charger.
-- Turn Wi-Fi off when not syncing.
+**Optional stepping stone:** FBInk through the `fbink-rs` or `fbink-sys` bindings. This adds a C dependency.
+
+**Time before HTTPS:** TLS needs a correct clock. Set the time with SNTP before any HTTPS call.
+
+### 7.3 Crate dependencies
+
+```
+                    folio-app
+           /       /     |      \       \
+   folio-ui   folio-net  folio-store  folio-power  folio-hal
+      |   \                                           ^
+      |    folio-layout ------------------------------|
+      |        |                                  (Display trait)
+      |    folio-doc <---- folio-epub
+      |        ^      \---- folio-md
+      +--------+
+```
+
+Rule: `folio-doc` depends on nothing in the workspace. Parsers produce `folio-doc` values. Layout consumes them. Only `folio-app` and the hardware-facing code know about the device.
+
+### 7.4 Config file
+
+Path: `/mnt/us/folio/config.toml`. Values below are placeholders.
+
+```toml
+[wifi]
+ssid = "HomeNetwork"
+psk  = "changeme"
+
+[dropbox]
+refresh_token = ""          # set once via OAuth PKCE on the Mac or iPhone
+folder = "Kindle Inbox"
+
+[reader]
+font = "Literata"
+size = 18
+margins = 40                # pixels
+
+[power]
+idle_minutes = 10
+```
+
+### 7.5 Display refresh strategy
+
+| Context | Mode | Notes |
+|---------|------|-------|
+| Page turn | GC16 full refresh every N pages | N defaults to 6 and is configurable. |
+| Page turn between full refreshes | Faster partial update (GL16 or DU) | Exact waveform IDs (verify) |
+| Menus and highlights | DU or A2 | Fast, low quality (verify) |
+| All updates | Wait for completion using non-zero update markers | See Section 7.2 for the marker warning |
+
+### 7.6 Rendering pipeline
+
+```
+ file (.epub / .md folder)
+     |
+     v
+ parser (folio-epub | folio-md)
+     |
+     v
+ document model (folio-doc)
+     |
+     v
+ layout: shape text, break lines, paginate (folio-layout)
+     |
+     v
+ page bitmap (8-bit gray)
+     |   images: decode, scale, Floyd-Steinberg dither to 16 levels
+     v
+ framebuffer region (/dev/fb0)
+     |
+     v
+ mxcfb update (folio-hal kindle)
+```
+
+### 7.7 Fonts
+
+- Body text: an open-licensed serif. Candidates: Literata or Noto Serif.
+- UI: an open-licensed sans-serif.
+- Code: JetBrains Mono or Noto Sans Mono.
+- All fonts must be checked for licence compatibility. The candidates above are expected to be SIL Open Font License (OFL) (verify).
 
 ---
 
-## 6. Jailbreak plan (high level, not step-by-step)
+## 8. Development workflow
 
-### 6.1 Before
+| Step | Where | How |
+|------|-------|-----|
+| Build and run UI | Mac | `cargo run` with the `desktop` simulator |
+| Layout tests | Mac | Golden-image tests. Render known EPUB and Markdown pages to PNG and compare |
+| Cross-compile | Mac | `cargo zigbuild --target armv7-unknown-linux-musleabi --release` |
+| ABI check | Device | `readelf -A` on device binaries before first run (verify) |
+| Deploy | Mac to device | `scp` over USBNetwork SSH |
+| Run | Device | From KUAL during S3 |
+| Logs | Device | `/mnt/us/folio/log.txt` |
 
-- Turn on airplane mode and keep it on until the OTA block is in place.
-- Back up the `/documents` folder from the Mac.
-  - Expect the Kindle to mount as a USB drive on macOS. Android File Transfer and OpenMTP are for MTP devices; the KT3 is expected to be USB mass storage (verify).
-- Filling free space with filler files is a documented OTA-block trick (kindlemodding WinterBreak page).
+### 8.1 Test matrix
 
-### 6.2 Methods
-
-| Method | Firmware range | Notes |
-|--------|----------------|-------|
-| A. WinterBreak (try first) | Firmware below 5.18.1 | KT3 support is not explicitly listed (verify with the kindlemodding Jailbreak Wizard). Copy files over USB; run from the Kindle Store page. Keeps content |
-| B. LanguageBreak (fallback) | Covers 8th gen and newer on 5.16.2.1.1 or lower | Factory resets the device. Needs the Mac over USB. Wipes content |
-
-### 6.3 After
-
-- Install the hotfix (keeps the jailbreak across reboots).
-- Install KUAL (launcher) and MRPI (package installer).
-- Install KOReader using the `kindlepw2` package. The KOReader wiki lists KT3 under PW2 for firmware 5.16.2 or lower. `kindlehf` is only for 5.16.3 and later.
-- Block OTA updates (`renameotabin`, plus airplane mode).
-- Do not register new content or go online in stock mode until the OTA block is in place.
-
----
-
-## 7. Phased plan
-
-| Phase | Outcome | Done when |
-|-------|---------|-----------|
-| P0. Charge and check button | Battery and button state known | Device charged to 100%; button tested |
-| P1. Prepare | OTA blocked; backup taken | Airplane mode on; `/documents` backed up to the Mac |
-| P2. Jailbreak | Device jailbroken and protected | WinterBreak (or LanguageBreak) done; hotfix installed; OTA block in place |
-| P3. Reader | KOReader installed and launchable | KUAL, MRPI and KOReader (`kindlepw2`) running; sleep gesture bound; wake test passed |
-| P4. Transfer | Files reach the device from the iPhone | Dropbox cloud storage set up in KOReader; one EPUB, one plain `.md`, and one Obsidian note with images sent from iPhone and opened |
-| P5. Fix-ups | Rendering problems resolved | Obsidian link settings fixed; Pandoc fallback used only if needed |
-| P6. Optional extras | Extra features | KOSync or news downloader, if wanted; steps used are recorded in this repo |
+| Test | Mac simulator | Device |
+|------|---------------|--------|
+| Layout of known EPUB and Markdown pages | Golden-image compare | Spot check on screen |
+| Page turn by tap zones | Mouse or keyboard input (verify) | Touch (M2) |
+| Image dithering | Golden-image compare | Visual check on e-ink |
+| Refresh modes and ghosting | Not testable on Mac | Visual check over many page turns |
+| Upload from iPhone | Local HTTP test | iPhone Safari on home Wi-Fi |
+| Sleep and wake | Not testable on Mac | Five cycles, recorded (Section 10) |
+| Crash guard and safe mode | Simulated crash | Forced crashes on device (S4) |
 
 ---
 
-## 8. Risks and mitigations
+## 9. Milestones
 
-| Risk | Mitigation |
-|------|------------|
-| OTA update before jailbreak | Airplane mode now, until the jailbreak is done |
-| WinterBreak fails on KT3 | Fall back to LanguageBreak, after the Mac backup |
-| Brick | Follow the wizard exactly; back up first. Recovery over serial needs the case opened |
-| Dropbox plugin or API breaks | Use WebDAV or USB fallback (Section 4.4) |
-| Images in `.md` do not render | Pandoc to EPUB fallback (Section 4.3) |
-| Cable does not wake the device | Disable auto-sleep; keep on the charger |
-| SSH left open | Set a password; turn SSH off when unused |
-
----
-
-## 9. Remaining open questions
-
-1. Is the Kindle ad-supported (Special Offers)? This only matters if it ever updates to 5.18.x (AdBreak).
-2. What exact Dropbox folder name and path do you prefer?
-3. Do you want reading progress synced anywhere (KOSync)?
+| Milestone | Demo |
+|-----------|------|
+| M1. Hello e-ink | Rust binary draws text and refreshes the screen on the device. |
+| M2. Touch and page turn | Touch input turns pages of hardcoded text. Calibrate touch early. |
+| M3. Markdown reader | pulldown-cmark feeds layout. Includes images. |
+| M4. EPUB reader | Spine order, CSS subset, TOC. |
+| M5. Library and upload | Library screen. Upload page works from iPhone Safari. |
+| M6. Sleep and wake | Sleep gesture and wake test pass. Folio runs as boot app (S4). |
+| M7. Dropbox pull | Files pulled from the "Kindle Inbox" folder. |
+| M8. Own Wi-Fi and power | Stage 2 replacements in place (S5). |
+| M9. Strip | Amazon software removed (S6). |
 
 ---
 
-## 10. References
+## 10. Risks
 
-- https://kindlemodding.org/jailbreaking/
-- https://kindlemodding.org/firmware-and-flashing/downloading-updates.html
+| Risk | Impact | Mitigation |
+|------|--------|------------|
+| EPUB CSS breadth | Some books look wrong | Support a CSS subset. Use fallback styles. |
+| IR touch quirks | Taps land in the wrong place | Calibrate. Test on the device early, in M2. |
+| Wrong waveform IDs | Kernel panic or ghosting | Read IDs from kernel headers. Never use update marker 0. |
+| Suspend without `powerd` fails | Device cannot sleep | Keep `powerd` until the replacement is proven. |
+| Wake by USB is unverified | Device cannot wake without the button | Test in S3 using `powerd` first. Fallback: never suspend. Use low-power idle with Wi-Fi off. |
+| Deleting `volumd` removes USB drive mode | No Wi-Fi config over USB | Replace it first with an own USB gadget. |
+| Boot loop | Device will not start Folio | Safe mode, crash guard, SSH access. |
+| Brick | Device unusable | S2 images on the Mac. Tested USB recovery path. |
+| TLS clock wrong | HTTPS fails | Set time with SNTP before HTTPS. |
+| Soft-float mismatch | Binary will not run | Static musl soft-float build. Check with `readelf`. |
+| Closed third-party binaries in the recovery bundle | Security or trust risk. Flagged by Windows Defender. | Prefer open `uuu` and `fastboot` on the Mac (verify). |
+
+---
+
+## 11. Open questions
+
+1. Upload page access: open on the home Wi-Fi, or protected by a PIN shown on screen?
+2. Library layout: cover grid or text list?
+3. Highlights and notes in v1? Currently no.
+4. Project name: keep "Folio"?
+5. Source licence for Folio: MIT or Apache-2.0, or GPL?
+6. Should Dropbox pull be in v1 or v1.1?
+
+---
+
+## 12. References
+
+- https://github.com/fgarancini/kindle-kt3-sy69jl-recovery
+- https://lkml.kernel.org/lkml/20220206080016.796556-7-andreas@kemnade.info/T/
+- https://github.com/akemnade/linux/wiki/Kobo---Tolino-E-Bookreader-branches-and-status
+- https://github.com/koreader/koreader/blob/master/platform/kindle/libkohelper.sh
+- https://github.com/koreader/koreader/blob/master/frontend/device/kindle/device.lua
+- https://kindlemodding.org/kindle-hacking/hotfix.html
+- https://kindlemodding.org/kindle-apps-and-services/com.lab126.powerd.html
+- https://github.com/NiLuJe/FBInk
+- https://github.com/sublipri/fbink-rs
+- https://github.com/NiLuJe/koxtoolchain
+- https://sverre.me/blog/rust-on-kindle
+- https://github.com/baskerville/plato
+- https://github.com/fread-ink/inkwave
 - https://kindlemodding.org/jailbreaking/WinterBreak/
-- https://github.com/KindleModding/WinterBreak
 - https://github.com/notmarek/LanguageBreak
-- https://liliputing.com/languagebreak-jailbreak-released-for-recent-kindle-devices-running-software-versions-5-16-2-1-1-or-lower/
-- https://github.com/koreader/koreader/wiki/Installation-on-Kindle-devices
-- https://github.com/koreader/koreader
-- https://koreader.rocks/user_guide/
-- https://github.com/koreader/koreader/issues/12683
-- https://github.com/koreader/koreader/wiki/SSH
-- https://www.mobileread.com/forums/showthread.php?p=3829827
+
+---
+
+## Appendix A. Glossary
+
+| Term | Meaning |
+|------|---------|
+| EPDC | E-paper display controller. The hardware that drives the e-ink panel. |
+| mxcfb | Kernel framebuffer interface for the i.MX e-ink display. |
+| lipc | Amazon's IPC tool and daemon for properties and events. |
+| KUAL | Kindle Unified Application Launcher. Runs custom apps from the home screen. |
+| MRPI | Package installer for Kindle custom packages. |
+| SDP | Serial Download Protocol. The i.MX USB recovery mode used with `uuu`. |
+| uuu | Universal Update Utility. Loads images over SDP. |
+| upstart | Init system that starts services and jobs on Amazon Kindles. |
+| GC16, GL16, DU, A2 | E-ink waveform modes. Trade quality for speed (verify exact IDs on device). |
+| OPF, NCX, nav.xhtml | EPUB package and table-of-contents files. |
+| SNTP | Simple Network Time Protocol. Used to set the clock before HTTPS. |
+| PKCE | OAuth extension used for the one-time Dropbox sign-in. |
