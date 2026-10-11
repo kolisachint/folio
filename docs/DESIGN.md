@@ -1,6 +1,6 @@
 # Folio: Own Software on a Kindle 8th Gen — Design Doc
 
-**Status:** Draft v3
+**Status:** Draft v4
 **Date:** 2026-10-11
 
 **Revision history:**
@@ -10,6 +10,7 @@
 | v1 | KOReader plan written for the wrong model (7th gen). |
 | v2 | KOReader plan corrected for the 8th gen. Archived at `docs/archive/DESIGN-v2-koreader.md`. |
 | v3 | Replaces Amazon's software with an owner-built Rust stack. Amazon's kernel and drivers stay. |
+| v4 | Owner answered §11 questions; MIT licensing constraints added; Dropbox moved to v1.1. |
 
 "Folio" is a working name.
 
@@ -35,6 +36,9 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 - DRM-protected books.
 - Writing a new kernel or bootloader.
 - On-screen Wi-Fi setup.
+- Dropbox (v1.1).
+- Highlights and notes (v1.1 candidate).
+- Cover grid.
 
 ### 1.1 Success criteria for v1
 
@@ -58,7 +62,11 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 | Firmware | 5.16.2.1.1 | This is the firmware the bootstrap targets. |
 | Amazon removal | Staged strip: disable, then replace, then delete. | Limits the blast radius of each change. Each stage has a rollback. |
 | Safety | Full eMMC backup and a tested USB recovery path before anything is deleted. | A bad change must be reversible. |
-| File receive | On-device upload web page in v1. Dropbox pull later, in v1 or v1.1. | Upload from an iPhone browser needs no third-party account. Dropbox adds a second path once the first works. |
+| File receive | On-device upload page in v1, no PIN (open on the home Wi-Fi). Dropbox pull moves to v1.1, built only after v1 is stable on the device. | Owner choice; simplest path first. |
+| Library UI | Text list in v1 (title, author, progress %, sorted by last opened). Cover grid later. | Owner choice; less e-ink refresh and no cover extraction needed. |
+| Highlights and notes | Not in v1. v1.1 candidate. | The v1 goal is reading. The position model (spine index + block + char offset) is already a stable anchor, so highlights can be added later without a format change. |
+| Name | "Folio" (confirmed). | Owner confirmed. |
+| License | MIT for Folio's own code (owner choice). See §13. | Owner choice. |
 | Renderer | Own pure-Rust EPUB and Markdown engine. Supports a common CSS subset only. | Layout and e-ink output stay under Folio's control. |
 | Wi-Fi setup | Config file edited over USB from the Mac. | No on-screen keyboard is needed in v1. |
 | Owner profile | Comfortable with Rust. Has a Mac and a micro-USB cable. | These are the tools the plan assumes. |
@@ -220,13 +228,13 @@ The main loop:
 
 | Crate | Job | Key dependencies (verify versions) |
 |-------|-----|------------------------------------|
-| `folio-hal` | Hardware traits. Two implementations: `kindle` and `desktop`. | `libc`, `nix` (verify) |
+| `folio-hal` | Hardware traits. Two implementations: `kindle` and `desktop`. The `kindle` backend is Folio's own clean-room mxcfb module: ioctl numbers and struct layouts taken as interface facts from the device's kernel headers, no header text copied. | `libc`, `nix` (verify) |
 | `folio-doc` | Document model. Blocks: heading, paragraph, list, quote, code, simple table, image, rule. Inline: styled text runs, links. | None required |
 | `folio-epub` | EPUB reading: zip, `container.xml`, OPF manifest and spine, XHTML parsing, CSS subset, TOC (`nav.xhtml` or NCX). | `zip`, `html5ever` or `quick-xml` (verify) |
 | `folio-md` | Markdown reading: GFM tables, footnotes, task lists. Relative image paths resolved inside the uploaded folder. YAML front matter shown as metadata. Obsidian `![[x.png]]` and `[[link]]` translated by a small preprocessor. | `pulldown-cmark` (verify) |
-| `folio-layout` | Text shaping, rasterization, line breaking, pagination into fixed 600x800 pages. Images decoded, scaled and dithered to 16 gray levels. | `rustybuzz`, `fontdue` or `swash`, or `cosmic-text` (evaluate); `unicode-linebreak`; `hyphenation` (optional); `image` (verify) |
-| `folio-ui` | Screens: Library, Reader, Menu, Status. | Own code |
-| `folio-net` | Wi-Fi control, upload server, Dropbox client (v1 or v1.1), SNTP time sync, mDNS. | `tiny_http` or `axum`; `ureq` with `rustls`; `mdns-sd` (verify) |
+| `folio-layout` | Text shaping, rasterization, line breaking, pagination into fixed 600x800 pages. Images decoded, scaled and dithered to 16 gray levels. | `rustybuzz`, `fontdue` or `swash`, or `cosmic-text` (evaluate); `unicode-linebreak`; `hyphenation` (optional; only pattern files with permissive licences — see §13); `image` (verify) |
+| `folio-ui` | Screens: Library (a text list in v1), Reader, Menu, Status. | Own code |
+| `folio-net` | Wi-Fi control, upload server, Dropbox client (v1.1), SNTP time sync, mDNS. | `tiny_http` or `axum`; `ureq` with `rustls`; `mdns-sd` (verify) |
 | `folio-store` | Library and reading state on disk. | `serde`, `serde_json` (verify) |
 | `folio-power` | Sleep and wake policy. | Own code, using powerd via lipc until S5 |
 | `folio-app` | Main binary. Wires everything together. Reads config. | Workspace crates |
@@ -249,7 +257,7 @@ The `kindle` implementation maps `/dev/fb0` and issues mxcfb ioctls: `MXCFB_SEND
 
 **Waveform IDs must be read from the device's kernel headers.** Sources disagree. An update marker of 0 reportedly panics the kernel.
 
-**Optional stepping stone:** FBInk through the `fbink-rs` or `fbink-sys` bindings. This adds a C dependency.
+**No FBInk.** FBInk is GPL-3.0-or-later; linking it would force the whole binary to GPL. Folio talks to mxcfb directly.
 
 **Time before HTTPS:** TLS needs a correct clock. Set the time with SNTP before any HTTPS call.
 
@@ -278,6 +286,7 @@ Path: `/mnt/us/folio/config.toml`. Values below are placeholders.
 ssid = "HomeNetwork"
 psk  = "changeme"
 
+# v1.1
 [dropbox]
 refresh_token = ""          # set once via OAuth PKCE on the Mac or iPhone
 folder = "Kindle Inbox"
@@ -369,9 +378,16 @@ idle_minutes = 10
 | M4. EPUB reader | Spine order, CSS subset, TOC. |
 | M5. Library and upload | Library screen. Upload page works from iPhone Safari. |
 | M6. Sleep and wake | Sleep gesture and wake test pass. Folio runs as boot app (S4). |
-| M7. Dropbox pull | Files pulled from the "Kindle Inbox" folder. |
-| M8. Own Wi-Fi and power | Stage 2 replacements in place (S5). |
-| M9. Strip | Amazon software removed (S6). |
+| M7. Own Wi-Fi and power | Stage 2 replacements in place (S5). |
+| M8. Strip | Amazon software removed (S6). |
+
+**v1.1** (after v1 is stable):
+
+| Item | Notes |
+|------|-------|
+| Dropbox pull | Files pulled from the Kindle Inbox folder; starts only after v1 runs a week without problems. |
+| Highlights and notes (candidate) | Candidate; not scheduled. |
+| Cover grid library (candidate) | Candidate; not scheduled. |
 
 ---
 
@@ -390,17 +406,26 @@ idle_minutes = 10
 | TLS clock wrong | HTTPS fails | Set time with SNTP before HTTPS. |
 | Soft-float mismatch | Binary will not run | Static musl soft-float build. Check with `readelf`. |
 | Closed third-party binaries in the recovery bundle | Security or trust risk. Flagged by Windows Defender. | Prefer open `uuu` and `fastboot` on the Mac (verify). |
+| Open upload page (no PIN) | Anyone on the same Wi-Fi can upload files | Server runs only while the Upload screen is open; accepts only .epub, .md, .zip; size limit (e.g. 50 MB); no delete or download endpoints; Wi-Fi off otherwise. |
+| Licence contamination | A GPL/AGPL dependency would force Folio off MIT | cargo-deny in CI; no FBInk, crengine, MuPDF; KOReader and Plato used as reading references only, never copied. |
 
 ---
 
-## 11. Open questions
+## 11. Resolved and open questions
 
-1. Upload page access: open on the home Wi-Fi, or protected by a PIN shown on screen?
-2. Library layout: cover grid or text list?
-3. Highlights and notes in v1? Currently no.
-4. Project name: keep "Folio"?
-5. Source licence for Folio: MIT or Apache-2.0, or GPL?
-6. Should Dropbox pull be in v1 or v1.1?
+| # | Question | Resolved answer |
+|---|----------|-----------------|
+| 1 | Upload page access | No PIN. Open on the home Wi-Fi. |
+| 2 | Library layout | Text list in v1. Cover grid later. |
+| 3 | Highlights and notes in v1? | Not in v1. v1.1 candidate. |
+| 4 | Project name | "Folio". |
+| 5 | Source licence for Folio | MIT. |
+| 6 | Dropbox pull in v1 or v1.1? | v1.1, after v1 is stable. |
+
+**Still open:**
+
+1. Which languages do you read? (Decides hyphenation pattern files and fonts.)
+2. Do you also want plain .txt support in v1? (cheap to add)
 
 ---
 
@@ -421,6 +446,35 @@ idle_minutes = 10
 - https://github.com/fread-ink/inkwave
 - https://kindlemodding.org/jailbreaking/WinterBreak/
 - https://github.com/notmarek/LanguageBreak
+
+---
+
+## 13. Licensing
+
+- **Folio's own code:** MIT.
+- **Allowed dependency licences:** MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0 (webpki-roots).
+- **Fonts:** OFL-1.1. Embed as data, ship the OFL text, and do not modify fonts that have a Reserved Font Name.
+- **Forbidden:** GPL, AGPL, LGPL (static linking), LPPL. Specifically excluded:
+  - FBInk (GPL-3.0-or-later).
+  - crengine (GPL, verify).
+  - MuPDF (AGPL or commercial).
+  - Plato and KOReader code (AGPL, verify). Reading for understanding is fine; copying is not.
+- **mxcfb:** write ioctl numbers and struct layouts in Rust from the device's headers as interface facts. Do not paste header text. The header is NXP/Freescale kernel code (likely GPL-2.0 WITH Linux-syscall-note, verify). Get a short legal read before any public binary release.
+- **Hyphenation patterns (hyph-utf8):** licences vary per language, and some are LPPL. Include only permissively licensed languages.
+- **Musl libc:** MIT (verify). Fine for static linking.
+
+**Enforcement:** cargo-deny in CI, using this configuration:
+
+```toml
+[licenses]
+confidence-threshold = 0.93
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib",
+         "Unicode-3.0", "CDLA-Permissive-2.0", "OFL-1.1"]
+```
+
+cargo-deny does not inspect C sources inside -sys crates. Avoid -sys crates or audit them by hand.
+
+Binary releases must ship a THIRD_PARTY_LICENSES file (e.g. generated with cargo-about, verify).
 
 ---
 
