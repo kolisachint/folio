@@ -1,0 +1,8 @@
+{
+  "items": [
+    {
+      "name": "Folio",
+      "action": "./run.sh"
+    }
+  ]
+}

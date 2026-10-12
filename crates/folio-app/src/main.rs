@@ -1,0 +1,307 @@
+//! The `folio` binary: the device run loop, M1 check and the `render` dev tool.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process;
+
+use folio_app::book::Book;
+use folio_layout::{draw_footer, paginate_from, render, Canvas, Fonts, Page, Pos, Settings};
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = match args.first().map(String::as_str) {
+        None | Some("help") | Some("--help") | Some("-h") => {
+            print_usage();
+            0
+        }
+        Some("m1") => m1(),
+        Some("run") => run_cmd(&args[1..]),
+        Some("render") => render_cmd(&args[1..]),
+        Some(other) => {
+            eprintln!("folio: unknown command `{other}`");
+            print_usage();
+            2
+        }
+    };
+    process::exit(code);
+}
+
+fn print_usage() {
+    println!("usage:");
+    println!("  folio m1                                 draw a test frame on the Kindle");
+    println!("  folio run [--root DIR]                   run the app (default root /mnt/us/folio)");
+    println!("  folio render <file> [--out DIR] [--pages N] [--size PT]");
+    println!("                                           render pages to DIR as .pgm files");
+}
+
+/// M1 check (RUNBOOK §5): draw a test frame and show it on the panel.
+#[cfg(target_os = "linux")]
+fn m1() -> i32 {
+    use folio_hal::fb::KindleFb;
+    use folio_hal::{Display as _, RefreshMode};
+    use folio_layout::Face;
+
+    let mut canvas = Canvas::new(600, 800);
+    let mut fonts = Fonts::new();
+    fonts.draw_text(&mut canvas, Face::Serif, 48.0, 40.0, 200.0, "Hello e-ink");
+    fonts.draw_text(&mut canvas, Face::Sans, 24.0, 40.0, 260.0, "Folio M1");
+
+    match KindleFb::open() {
+        Ok(mut fb) => match fb.present(&canvas.pixels, RefreshMode::Gc16Full) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("folio m1: {e}");
+                2
+            }
+        },
+        Err(e) => {
+            eprintln!("folio m1: {e}");
+            2
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn m1() -> i32 {
+    eprintln!("m1 runs only on the device");
+    2
+}
+
+/// Default root on the Kindle (DESIGN §7.1).
+const DEVICE_ROOT: &str = "/mnt/us/folio";
+
+/// `folio run [--root DIR]`: the app's main loop (DESIGN §7.1, §6, §7.9).
+fn run_cmd(args: &[String]) -> i32 {
+    let mut root = PathBuf::from(DEVICE_ROOT);
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--root" => match value(&mut it, "--root") {
+                Ok(dir) => root = PathBuf::from(dir),
+                Err(msg) => {
+                    eprintln!("folio run: {msg}");
+                    print_usage();
+                    return 2;
+                }
+            },
+            other => {
+                eprintln!("folio run: unknown option `{other}`");
+                print_usage();
+                return 2;
+            }
+        }
+    }
+
+    // Safe mode (§6.2): leave the display alone so the user can fix things.
+    if root.join("SAFE").exists() {
+        println!("safe mode: SAFE file present");
+        return 0;
+    }
+    install_panic_hook(&root);
+    run_device(&root)
+}
+
+/// Appends panics to root/log.txt, then runs the default hook (which exits non-zero).
+fn install_panic_hook(root: &Path) {
+    let log = root.join("log.txt");
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&log) {
+            let _ = writeln!(f, "panic: {info}");
+        }
+        default(info);
+    }));
+}
+
+#[cfg(target_os = "linux")]
+fn run_device(root: &Path) -> i32 {
+    use folio_app::app::{App, Outcome};
+    use folio_app::config::Config;
+    use folio_app::storage::Paths;
+    use folio_hal::evdev::EvdevInput;
+    use folio_hal::fb::KindleFb;
+    use folio_hal::lipc::{KindlePower, KindleWifi};
+    use folio_hal::{Calibration, GestureConfig, Input as _};
+
+    let display = match KindleFb::open() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("folio run: display: {e}");
+            return 2;
+        }
+    };
+    let mut input = match EvdevInput::open(Calibration::default(), GestureConfig::default()) {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("folio run: touch: {e}");
+            return 2;
+        }
+    };
+    let paths = Paths::new(root);
+    let (config, warning) = Config::load(&paths.config);
+    if let Some(w) = warning {
+        eprintln!("folio run: config: {w}");
+    }
+    let mut app = App::new(display, KindlePower, KindleWifi, paths, config);
+    if let Err(e) = app.start() {
+        eprintln!("folio run: start: {e}");
+        return 2;
+    }
+
+    loop {
+        match input.next_event(Some(500)) {
+            Ok(Some(g)) => {
+                if app.on_gesture(g) == Outcome::Exit {
+                    break;
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("folio run: input: {e}");
+                return 1;
+            }
+        }
+        app.on_tick();
+        if let Err(e) = app.check_display() {
+            eprintln!("folio run: display: {e}");
+            return 2;
+        }
+    }
+    0
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_device(_root: &Path) -> i32 {
+    eprintln!("run is device-only; use `folio render` on the Mac");
+    2
+}
+
+struct RenderOpts {
+    file: PathBuf,
+    out: PathBuf,
+    pages: usize,
+    size: Option<f32>,
+}
+
+fn render_cmd(args: &[String]) -> i32 {
+    let opts = match parse_render(args) {
+        Ok(o) => o,
+        Err(msg) => {
+            eprintln!("folio render: {msg}");
+            print_usage();
+            return 2;
+        }
+    };
+    match run_render(&opts) {
+        Ok(()) => 0,
+        Err(msg) => {
+            eprintln!("folio render: {msg}");
+            1
+        }
+    }
+}
+
+fn parse_render(args: &[String]) -> Result<RenderOpts, String> {
+    let mut file: Option<PathBuf> = None;
+    let mut out = PathBuf::from("./render-out");
+    let mut pages = 20usize;
+    let mut size: Option<f32> = None;
+
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--out" => out = PathBuf::from(value(&mut it, "--out")?),
+            "--pages" => {
+                pages = value(&mut it, "--pages")?
+                    .parse()
+                    .map_err(|_| "--pages needs a number".to_string())?
+            }
+            "--size" => {
+                size = Some(
+                    value(&mut it, "--size")?
+                        .parse()
+                        .map_err(|_| "--size needs a number".to_string())?,
+                )
+            }
+            flag if flag.starts_with("--") => return Err(format!("unknown option `{flag}`")),
+            path => {
+                if file.is_some() {
+                    return Err("only one file can be given".to_string());
+                }
+                file = Some(PathBuf::from(path));
+            }
+        }
+    }
+    let file = file.ok_or_else(|| "missing <file>".to_string())?;
+    Ok(RenderOpts {
+        file,
+        out,
+        pages,
+        size,
+    })
+}
+
+fn value<'a>(it: &mut std::slice::Iter<'a, String>, flag: &str) -> Result<&'a String, String> {
+    it.next().ok_or_else(|| format!("{flag} needs a value"))
+}
+
+/// Opens the file in place (no copy) and writes DIR/pNNN.pgm for each page.
+fn run_render(opts: &RenderOpts) -> Result<(), String> {
+    let name = opts
+        .file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("{}: not a valid file name", opts.file.display()))?;
+    let dir: &Path = match opts.file.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let mut book = Book::open(dir, name).map_err(|e| format!("{name}: {e}"))?;
+    println!("title:  {}", book.title);
+    println!("author: {}", book.author.as_deref().unwrap_or("(none)"));
+
+    fs::create_dir_all(&opts.out).map_err(|e| format!("{}: {e}", opts.out.display()))?;
+
+    let mut settings = Settings::default();
+    if let Some(pt) = opts.size {
+        settings.size_pt = pt;
+    }
+    let mut fonts = Fonts::new();
+
+    let chapters = book.spine_len();
+    let mut written = 0usize;
+    for i in 0..chapters {
+        if written >= opts.pages {
+            break;
+        }
+        let ch = book
+            .chapter(i)
+            .map_err(|e| format!("chapter {}: {e}", i + 1))?;
+        let mut pos: Pos = (0, 0);
+        loop {
+            if written >= opts.pages {
+                break;
+            }
+            let page: Page = paginate_from(&mut fonts, &settings, &ch, pos, &mut book.images());
+            let byte = ch.byte_of(page.start.0 as usize).unwrap_or(0) as u64;
+            let label = book.progress_label(i as u32, byte);
+
+            let mut canvas = Canvas::new(settings.width, settings.height);
+            render(&mut fonts, &page, &mut canvas);
+            draw_footer(&mut fonts, &mut canvas, &settings, &label);
+
+            written += 1;
+            let path = opts.out.join(format!("p{written:03}.pgm"));
+            fs::write(&path, canvas.to_pgm()).map_err(|e| format!("{}: {e}", path.display()))?;
+
+            if page.at_chapter_end || page.end <= page.start {
+                break;
+            }
+            pos = page.end;
+        }
+    }
+    println!("chapters: {chapters}");
+    println!("pages written: {written} to {}", opts.out.display());
+    Ok(())
+}

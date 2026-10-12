@@ -1,0 +1,27 @@
+[package]
+name = "folio-app"
+description = "Screens, storage, upload server and the `folio` binary (DESIGN §7.2)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "folio"
+path = "src/main.rs"
+
+[dependencies]
+folio-doc = { workspace = true }
+folio-hal = { workspace = true }
+folio-layout = { workspace = true }
+folio-parse = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+libc = "0.2"
+tiny_http = "0.12"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif"] }
+
+[dev-dependencies]
+tempfile = "3"

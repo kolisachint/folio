@@ -1,0 +1,166 @@
+//! Hardware access for Folio. This is the only crate that touches the device.
+//!
+//! Pure logic (gestures, calibration, event parsing, pixel packing) builds on
+//! every host. Device code is `cfg(target_os = "linux")` and refuses to touch
+//! hardware while a fact in `device_facts` is `None`.
+
+use std::fmt;
+use std::net::Ipv4Addr;
+
+pub mod device_facts;
+pub mod evdev;
+pub mod fb;
+pub mod gesture;
+pub mod lipc;
+pub mod mock;
+pub mod net;
+
+pub use gesture::{Calibration, Gesture, GestureConfig, GestureRecognizer, TouchKind, TouchSample};
+
+/// Return the value, or `Unverified(name)` if the device fact is still `None`.
+pub(crate) fn require<T>(value: Option<T>, name: &'static str) -> Result<T, HalError> {
+    value.ok_or(HalError::Unverified(name))
+}
+
+/// Screen width in pixels.
+pub const SCREEN_WIDTH: u32 = 600;
+/// Screen height in pixels.
+pub const SCREEN_HEIGHT: u32 = 800;
+
+/// Errors from hardware access.
+#[derive(Debug)]
+pub enum HalError {
+    /// An OS call or a child process failed.
+    Io(std::io::Error),
+    /// A device fact in `device_facts` is still `None`. The payload is the
+    /// constant's name.
+    Unverified(&'static str),
+    /// Input did not match what the code expects.
+    Format(String),
+}
+
+impl fmt::Display for HalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HalError::Io(e) => write!(f, "I/O error: {e}"),
+            HalError::Unverified(name) => {
+                write!(f, "device fact {name} is not verified yet")
+            }
+            HalError::Format(msg) => write!(f, "format error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for HalError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            HalError::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for HalError {
+    fn from(e: std::io::Error) -> Self {
+        HalError::Io(e)
+    }
+}
+
+/// An axis-aligned rectangle in screen pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl Rect {
+    /// The whole screen.
+    pub fn full(w: u32, h: u32) -> Self {
+        Rect { x: 0, y: 0, w, h }
+    }
+
+    /// True if the point is inside the rectangle (right and bottom edges
+    /// excluded).
+    pub fn contains(&self, px: i32, py: i32) -> bool {
+        let x2 = self.x as i64 + self.w as i64;
+        let y2 = self.y as i64 + self.h as i64;
+        (px as i64) >= self.x as i64
+            && (px as i64) < x2
+            && (py as i64) >= self.y as i64
+            && (py as i64) < y2
+    }
+}
+
+/// Refresh modes. v1 uses only full GC16.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshMode {
+    Gc16Full,
+}
+
+/// The e-ink panel.
+pub trait Display {
+    /// Width and height in pixels.
+    fn size(&self) -> (u32, u32);
+
+    /// Show a frame. `gray` is `w * h` bytes, 8-bit, 255 is white.
+    /// Converts to the framebuffer format, starts the update and waits for it
+    /// to finish.
+    fn present(&mut self, gray: &[u8], mode: RefreshMode) -> Result<(), HalError>;
+}
+
+/// Touch input, delivered as finished gestures.
+pub trait Input {
+    /// Wait for the next gesture.
+    ///
+    /// `timeout_ms`: `None` waits until a gesture arrives. `Some(ms)` returns
+    /// `Ok(None)` after `ms` with nothing to report.
+    fn next_event(&mut self, timeout_ms: Option<u32>) -> Result<Option<Gesture>, HalError>;
+}
+
+/// Sleep and screensaver control.
+pub trait Power {
+    /// Ask powerd to suspend the device.
+    fn suspend(&mut self) -> Result<(), HalError>;
+
+    /// Stop (`true`) or allow (`false`) powerd's own screensaver and auto-sleep.
+    fn block_screensaver(&mut self, on: bool) -> Result<(), HalError>;
+}
+
+/// Wi-Fi control.
+pub trait Wifi {
+    /// Turn Wi-Fi on or off through wifid.
+    fn set_enabled(&mut self, on: bool) -> Result<(), HalError>;
+
+    /// The IPv4 address of an interface, if it has one.
+    fn ipv4(&self, iface: &str) -> Option<Ipv4Addr>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rect_contains_excludes_right_and_bottom_edges() {
+        let r = Rect {
+            x: 10,
+            y: 20,
+            w: 5,
+            h: 5,
+        };
+        assert!(r.contains(10, 20));
+        assert!(r.contains(14, 24));
+        assert!(!r.contains(15, 20));
+        assert!(!r.contains(10, 25));
+        assert!(!r.contains(9, 20));
+    }
+
+    #[test]
+    fn hal_error_display_is_readable() {
+        let s = HalError::Unverified("FB_BITS_PER_PIXEL").to_string();
+        assert!(s.contains("FB_BITS_PER_PIXEL"));
+        let s = HalError::Format("bad".into()).to_string();
+        assert!(s.contains("bad"));
+    }
+}

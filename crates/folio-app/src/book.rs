@@ -1,0 +1,576 @@
+//! Opening a book from the books folder (DESIGN §7.7, §7.8, §7.9).
+//!
+//! Three formats: EPUB (streamed), Markdown and plain text (read once).
+//! A folder holds one `.md` file at its root or in one subfolder, with its
+//! images next to it. Only text is parsed here; images are decoded on demand.
+
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, BufReader, Cursor};
+use std::path::{Path, PathBuf};
+
+use folio_doc::{Chapter, Meta};
+use folio_layout::{GrayImage, ImageSource};
+use folio_parse::{markdown, Epub};
+
+/// Largest text file we read whole (DESIGN §7.9).
+const MAX_TEXT_BYTES: u64 = 10 * 1024 * 1024;
+/// Largest encoded image we read from a Markdown folder.
+const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+/// Images with more pixels than this are refused before decoding.
+const MAX_PIXELS: u64 = 12_000_000;
+/// Largest side, and most bytes the decoder may allocate at once.
+const MAX_SIDE: u32 = 8000;
+const MAX_DECODE_ALLOC: u64 = 48 * 1024 * 1024;
+/// Decoded images are shrunk to fit this box.
+const MAX_W: u32 = 600;
+const MAX_H: u32 = 800;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Epub,
+    Md,
+    Txt,
+}
+
+#[derive(Debug)]
+pub enum BookError {
+    Drm,
+    /// Holds the file name, with any detail in brackets after it.
+    Damaged(String),
+    Unsupported,
+    Io(io::Error),
+}
+
+impl fmt::Display for BookError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BookError::Drm => write!(f, "Can't open: this book has DRM."),
+            BookError::Damaged(name) => write!(f, "Can't open {name}: file is damaged."),
+            BookError::Unsupported => write!(f, "Only .epub, .md, .txt and .zip."),
+            BookError::Io(e) => write!(f, "Can't read the file: {e}."),
+        }
+    }
+}
+
+impl std::error::Error for BookError {}
+
+impl From<io::Error> for BookError {
+    fn from(e: io::Error) -> Self {
+        BookError::Io(e)
+    }
+}
+
+impl From<folio_parse::Error> for BookError {
+    fn from(e: folio_parse::Error) -> Self {
+        match e {
+            folio_parse::Error::Drm => BookError::Drm,
+            folio_parse::Error::Damaged(detail) => BookError::Damaged(detail),
+            folio_parse::Error::Io(e) => BookError::Io(e),
+            folio_parse::Error::TooLarge => BookError::Damaged("too large".to_string()),
+        }
+    }
+}
+
+/// Puts the file name in front of a damage detail: "x.epub (bad zip)".
+fn named(e: BookError, name: &str) -> BookError {
+    match e {
+        BookError::Damaged(detail) => BookError::Damaged(format!("{name} ({detail})")),
+        other => other,
+    }
+}
+
+pub struct Book {
+    pub rel: String,
+    pub format: Format,
+    pub title: String,
+    pub author: Option<String>,
+    /// File name (or folder name), used in error messages.
+    name: String,
+    /// Size of the text file in bytes; for EPUB, the size of the .epub file.
+    size: u64,
+    store: Store,
+}
+
+enum Store {
+    Epub(Epub<BufReader<File>>),
+    /// `root` is the books folder; `dir_rel` is the .md's folder, relative to it.
+    Md {
+        chapter: Chapter,
+        root: PathBuf,
+        dir_rel: String,
+    },
+    Txt {
+        chapter: Chapter,
+    },
+}
+
+impl Book {
+    /// Opens `books_dir/rel`. `rel` may be a file or a folder (a zip upload).
+    pub fn open(books_dir: &Path, rel: &str) -> Result<Book, BookError> {
+        let path = books_dir.join(rel);
+        let name = display_name(rel);
+        if fs::metadata(&path)?.is_dir() {
+            return open_folder(books_dir, rel, &name);
+        }
+        match extension(rel).as_str() {
+            "epub" => open_epub(&path, rel, &name),
+            "md" => {
+                let dir_rel = parent_rel(rel);
+                md_book(books_dir, rel, &path, dir_rel, &name, stem(rel))
+            }
+            "txt" => open_txt(&path, rel, &name),
+            _ => Err(BookError::Unsupported),
+        }
+    }
+
+    /// Number of chapters: EPUB spine length, or 1 for Markdown and text.
+    pub fn spine_len(&self) -> usize {
+        match &self.store {
+            Store::Epub(ep) => ep.spine_len(),
+            Store::Md { .. } | Store::Txt { .. } => 1,
+        }
+    }
+
+    /// Returns chapter `i`. Markdown and text have only chapter 0 in
+    /// practice; for them every index returns the same cached chapter.
+    pub fn chapter(&mut self, i: usize) -> Result<Chapter, BookError> {
+        let name = &self.name;
+        match &mut self.store {
+            Store::Epub(ep) => ep.chapter(i).map_err(|e| named(e.into(), name)),
+            Store::Md { chapter, .. } | Store::Txt { chapter } => Ok(chapter.clone()),
+        }
+    }
+
+    pub fn file_size(&self) -> u64 {
+        self.size
+    }
+
+    /// Image loader for `render`/layout. Borrows the book mutably.
+    pub fn images(&mut self) -> BookImages<'_> {
+        BookImages { book: self }
+    }
+
+    /// Footer text (DESIGN §7.7).
+    /// EPUB: "Ch {n}/{len} · {pct}%", where pct is by chapter index, not bytes.
+    /// Markdown and text: percent of the file read, by byte offset.
+    pub fn progress_label(&self, spine: u32, byte: u64) -> String {
+        match self.format {
+            Format::Epub => epub_progress(spine, self.spine_len()),
+            Format::Md | Format::Txt => format!("{}%", percent(byte, self.size)),
+        }
+    }
+
+    /// Raw bytes for an image source, as written in the book.
+    fn image_bytes(&mut self, src: &str) -> Option<Vec<u8>> {
+        match &mut self.store {
+            Store::Epub(ep) => ep.read_resource(src).ok(),
+            Store::Md { root, dir_rel, .. } => {
+                let rel = markdown::resolve_image(dir_rel, src)?;
+                let path = root.join(rel);
+                if fs::metadata(&path).ok()?.len() > MAX_IMAGE_BYTES {
+                    return None;
+                }
+                fs::read(path).ok()
+            }
+            Store::Txt { .. } => None,
+        }
+    }
+}
+
+/// Image source for one book. Any failure gives `None`.
+pub struct BookImages<'a> {
+    book: &'a mut Book,
+}
+
+impl ImageSource for BookImages<'_> {
+    fn load(&mut self, src: &str) -> Option<GrayImage> {
+        let bytes = self.book.image_bytes(src)?;
+        decode(&bytes)
+    }
+}
+
+/// Title and author for the Library list. Falls back to the file name on any error.
+pub fn title_author(books_dir: &Path, rel: &str) -> (String, Option<String>) {
+    match Book::open(books_dir, rel) {
+        Ok(b) => (b.title, b.author),
+        Err(_) => (stem_or_name(rel), None),
+    }
+}
+
+fn open_folder(books_dir: &Path, rel: &str, name: &str) -> Result<Book, BookError> {
+    // iBooks keeps some EPUBs as unpacked folders. We read only zipped EPUBs.
+    if extension(rel) == "epub" {
+        return Err(BookError::Damaged(format!(
+            "{name} (unpacked EPUB folders are not supported)"
+        )));
+    }
+    let dir = books_dir.join(rel);
+    let md = find_md(&dir).ok_or_else(|| BookError::Damaged(format!("{name} (no .md file)")))?;
+    let sub = md
+        .parent()
+        .and_then(|p| p.strip_prefix(&dir).ok())
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    let dir_rel = if sub.is_empty() {
+        rel.to_string()
+    } else {
+        format!("{rel}/{sub}")
+    };
+    md_book(books_dir, rel, &md, dir_rel, name, name.to_string())
+}
+
+/// The first .md at the folder root, else the first .md in a subfolder.
+fn find_md(dir: &Path) -> Option<PathBuf> {
+    if let Some(p) = list_md(dir).into_iter().next() {
+        return Some(p);
+    }
+    for sub in list_dirs(dir) {
+        if let Some(p) = list_md(&sub).into_iter().next() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn list_md(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = match fs::read_dir(dir) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_file() && extension_of(p) == "md")
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    out.sort();
+    out
+}
+
+fn list_dirs(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = match fs::read_dir(dir) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    out.sort();
+    out
+}
+
+fn open_epub(path: &Path, rel: &str, name: &str) -> Result<Book, BookError> {
+    let size = fs::metadata(path)?.len();
+    let file = BufReader::new(File::open(path)?);
+    let epub = Epub::open(file).map_err(|e| named(e.into(), name))?;
+    let meta: Meta = epub.meta();
+    Ok(Book {
+        rel: rel.to_string(),
+        format: Format::Epub,
+        title: nonempty(meta.title).unwrap_or_else(|| stem(rel)),
+        author: nonempty(meta.author),
+        name: name.to_string(),
+        size,
+        store: Store::Epub(epub),
+    })
+}
+
+fn md_book(
+    books_dir: &Path,
+    rel: &str,
+    md_path: &Path,
+    dir_rel: String,
+    name: &str,
+    fallback: String,
+) -> Result<Book, BookError> {
+    let bytes = read_capped(md_path, name)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let (meta, chapter) = markdown::parse(&text);
+    Ok(Book {
+        rel: rel.to_string(),
+        format: Format::Md,
+        title: nonempty(meta.title).unwrap_or(fallback),
+        author: nonempty(meta.author),
+        name: name.to_string(),
+        size: bytes.len() as u64,
+        store: Store::Md {
+            chapter,
+            root: books_dir.to_path_buf(),
+            dir_rel,
+        },
+    })
+}
+
+fn open_txt(path: &Path, rel: &str, name: &str) -> Result<Book, BookError> {
+    let bytes = read_capped(path, name)?;
+    let chapter = folio_doc::txt::parse(&bytes);
+    Ok(Book {
+        rel: rel.to_string(),
+        format: Format::Txt,
+        title: stem(rel),
+        author: None,
+        name: name.to_string(),
+        size: bytes.len() as u64,
+        store: Store::Txt { chapter },
+    })
+}
+
+fn read_capped(path: &Path, name: &str) -> Result<Vec<u8>, BookError> {
+    if fs::metadata(path)?.len() > MAX_TEXT_BYTES {
+        return Err(BookError::Damaged(format!("{name} (too large)")));
+    }
+    Ok(fs::read(path)?)
+}
+
+/// Decodes an image, refuses huge ones, and shrinks it to fit the page box.
+fn decode(bytes: &[u8]) -> Option<GrayImage> {
+    let (w, h) = image_reader(bytes)?.into_dimensions().ok()?;
+    if u64::from(w) * u64::from(h) > MAX_PIXELS {
+        return None;
+    }
+    let luma = image_reader(bytes)?.decode().ok()?.to_luma8();
+    let (w, h) = luma.dimensions();
+    Some(fit(GrayImage {
+        w,
+        h,
+        pixels: luma.into_raw(),
+    }))
+}
+
+/// A format-guessing reader over `bytes`, with decode limits set.
+fn image_reader(bytes: &[u8]) -> Option<image::ImageReader<Cursor<&[u8]>>> {
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    // `Limits` is non-exhaustive, so set the fields on a default value.
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_DECODE_ALLOC);
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    reader.limits(limits);
+    Some(reader)
+}
+
+/// Box-average downscale so that the image fits in MAX_W x MAX_H.
+fn fit(src: GrayImage) -> GrayImage {
+    if src.w <= MAX_W && src.h <= MAX_H {
+        return src;
+    }
+    let scale = f64::min(
+        f64::from(MAX_W) / f64::from(src.w),
+        f64::from(MAX_H) / f64::from(src.h),
+    );
+    let nw = ((f64::from(src.w) * scale).floor() as u32).clamp(1, MAX_W);
+    let nh = ((f64::from(src.h) * scale).floor() as u32).clamp(1, MAX_H);
+    let (sw, sh) = (u64::from(src.w), u64::from(src.h));
+    let (dw, dh) = (u64::from(nw), u64::from(nh));
+    let mut out = vec![0u8; (dw * dh) as usize];
+    for y in 0..dh {
+        let y0 = y * sh / dh;
+        let y1 = ((y + 1) * sh / dh).max(y0 + 1);
+        for x in 0..dw {
+            let x0 = x * sw / dw;
+            let x1 = ((x + 1) * sw / dw).max(x0 + 1);
+            let mut sum = 0u64;
+            let mut n = 0u64;
+            for sy in y0..y1 {
+                let row = (sy * sw) as usize;
+                for sx in x0..x1 {
+                    sum += u64::from(src.pixels[row + sx as usize]);
+                    n += 1;
+                }
+            }
+            out[(y * dw + x) as usize] = (sum / n) as u8;
+        }
+    }
+    GrayImage {
+        w: nw,
+        h: nh,
+        pixels: out,
+    }
+}
+
+fn epub_progress(spine: u32, len: usize) -> String {
+    let len = len.max(1);
+    let idx = spine as usize;
+    let pct = idx * 100 / len;
+    format!("Ch {}/{} · {}%", idx + 1, len, pct)
+}
+
+fn percent(byte: u64, size: u64) -> u64 {
+    if size == 0 {
+        return 0;
+    }
+    (byte.saturating_mul(100) / size).min(100)
+}
+
+fn nonempty(s: Option<String>) -> Option<String> {
+    s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// File name with extension, or folder name.
+fn display_name(rel: &str) -> String {
+    Path::new(rel)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| rel.to_string())
+}
+
+/// File name without extension.
+fn stem(rel: &str) -> String {
+    Path::new(rel)
+        .file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| rel.to_string())
+}
+
+/// Stem for book files, full name for folders.
+fn stem_or_name(rel: &str) -> String {
+    match extension(rel).as_str() {
+        "epub" | "md" | "txt" => stem(rel),
+        _ => display_name(rel),
+    }
+}
+
+/// Folder of `rel` relative to the books folder: "" at the top level.
+fn parent_rel(rel: &str) -> String {
+    Path::new(rel)
+        .parent()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default()
+}
+
+fn extension(rel: &str) -> String {
+    extension_of(Path::new(rel))
+}
+
+fn extension_of(p: &Path) -> String {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn write(dir: &Path, rel: &str, data: &[u8]) {
+        let p = dir.join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(p, data).unwrap();
+    }
+
+    #[test]
+    fn txt_title_falls_back_to_file_name() {
+        let d = tempdir().unwrap();
+        write(d.path(), "Moby Dick.txt", b"Call me Ishmael.");
+        let b = Book::open(d.path(), "Moby Dick.txt").unwrap();
+        assert_eq!(b.title, "Moby Dick");
+        assert_eq!(b.format, Format::Txt);
+        assert_eq!(b.spine_len(), 1);
+        assert_eq!(b.author, None);
+    }
+
+    #[test]
+    fn md_title_falls_back_to_file_name() {
+        let d = tempdir().unwrap();
+        write(d.path(), "notes.md", b"Just some text.");
+        let b = Book::open(d.path(), "notes.md").unwrap();
+        assert_eq!(b.title, "notes");
+        assert_eq!(b.format, Format::Md);
+    }
+
+    #[test]
+    fn md_front_matter_title() {
+        let d = tempdir().unwrap();
+        write(
+            d.path(),
+            "plan.md",
+            b"---\ntitle: Front Title\n---\n\nSome body text.\n",
+        );
+        let b = Book::open(d.path(), "plan.md").unwrap();
+        assert_eq!(b.title, "Front Title");
+    }
+
+    #[test]
+    fn folder_book_loads_image_from_md_folder() {
+        let d = tempdir().unwrap();
+        write(d.path(), "Trip/guide.md", b"Some text ![pic](pic.png)\n");
+        let img = image::GrayImage::new(4, 4);
+        img.save(d.path().join("Trip/pic.png")).unwrap();
+
+        let mut b = Book::open(d.path(), "Trip").unwrap();
+        assert_eq!(b.title, "Trip");
+        assert_eq!(b.format, Format::Md);
+        let loaded = b.images().load("pic.png");
+        let loaded = loaded.expect("image should load");
+        assert_eq!((loaded.w, loaded.h), (4, 4));
+    }
+
+    fn png_bytes(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Cursor::new(Vec::new());
+        image::GrayImage::new(w, h)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn decode_refuses_too_wide_image() {
+        // 8001 x 1 has few pixels but is wider than the side limit.
+        assert!(decode(&png_bytes(MAX_SIDE + 1, 1)).is_none());
+        assert!(decode(&png_bytes(MAX_SIDE, 1)).is_some());
+    }
+
+    #[test]
+    fn decode_refuses_more_than_max_pixels() {
+        // 3500 x 3500 is 12.25 M pixels, over the 12 M cap.
+        assert!(decode(&png_bytes(3500, 3500)).is_none());
+        assert!(decode(&png_bytes(100, 100)).is_some());
+    }
+
+    #[test]
+    fn folder_book_finds_md_in_subfolder() {
+        let d = tempdir().unwrap();
+        write(d.path(), "Trip/sub/guide.md", b"text\n");
+        let b = Book::open(d.path(), "Trip").unwrap();
+        assert_eq!(b.format, Format::Md);
+    }
+
+    #[test]
+    fn broken_epub_is_damaged() {
+        let d = tempdir().unwrap();
+        write(d.path(), "x.epub", b"this is not a zip file");
+        let err = Book::open(d.path(), "x.epub").err().expect("should fail");
+        assert!(matches!(err, BookError::Damaged(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn unknown_extension_is_unsupported() {
+        let d = tempdir().unwrap();
+        write(d.path(), "a.pdf", b"%PDF");
+        let err = Book::open(d.path(), "a.pdf").err().expect("should fail");
+        assert!(matches!(err, BookError::Unsupported));
+    }
+
+    #[test]
+    fn title_author_falls_back_on_error() {
+        let d = tempdir().unwrap();
+        write(d.path(), "x.epub", b"junk");
+        assert_eq!(title_author(d.path(), "x.epub"), ("x".to_string(), None));
+    }
+
+    #[test]
+    fn progress_labels() {
+        let d = tempdir().unwrap();
+        write(d.path(), "notes.txt", b"abcdefghij");
+        let b = Book::open(d.path(), "notes.txt").unwrap();
+        assert_eq!(b.progress_label(0, 0), "0%");
+        assert_eq!(b.progress_label(0, 5), "50%");
+        assert_eq!(b.progress_label(0, 99), "100%");
+        assert_eq!(epub_progress(3, 10), "Ch 4/10 · 30%");
+        assert_eq!(epub_progress(0, 0), "Ch 1/1 · 0%");
+    }
+}

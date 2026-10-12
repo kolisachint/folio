@@ -1,0 +1,4 @@
+# Link the Kindle target with Rust's bundled lld and self-contained musl.
+# cargo-zigbuild (zig 0.17) fails here: its musl lacks fminimum_num/fmaximum_numf.
+[target.armv7-unknown-linux-musleabi]
+linker = "rust-lld"

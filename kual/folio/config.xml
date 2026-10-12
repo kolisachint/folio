@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- KUAL extension for Folio. Copy this folder to /mnt/us/extensions/folio. (verify) -->
+<extension>
+  <name>Folio</name>
+  <displayName>Folio</displayName>
+  <version>0.1</version>
+  <creator>Folio</creator>
+  <description>Start the Folio e-reader. Returns to the Kindle UI when Folio exits.</description>
+  <min-framework-version>0</min-framework-version>
+</extension>

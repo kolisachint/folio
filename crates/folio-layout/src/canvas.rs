@@ -1,0 +1,124 @@
+//! 8-bit gray page bitmap (DESIGN §7.5). 255 is white, 0 is black.
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Canvas {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+impl Canvas {
+    /// A white canvas.
+    pub fn new(width: u32, height: u32) -> Self {
+        Canvas {
+            width,
+            height,
+            pixels: vec![255; (width * height) as usize],
+        }
+    }
+
+    pub fn fill(&mut self, v: u8) {
+        self.pixels.fill(v);
+    }
+
+    /// Fill a rectangle, clipped to the canvas.
+    pub fn fill_rect(&mut self, x: i32, y: i32, w: u32, h: u32, v: u8) {
+        let x0 = x.max(0) as u32;
+        let y0 = y.max(0) as u32;
+        let x1 = (x + w as i32).clamp(0, self.width as i32) as u32;
+        let y1 = (y + h as i32).clamp(0, self.height as i32) as u32;
+        for yy in y0..y1 {
+            let row = (yy * self.width) as usize;
+            self.pixels[row + x0 as usize..row + x1 as usize].fill(v);
+        }
+    }
+
+    /// Blend a coverage mask (0 = none, 255 = full) toward black, clipped.
+    pub fn blend_mask(&mut self, x: i32, y: i32, w: u32, h: u32, mask: &[u8]) {
+        for my in 0..h as i32 {
+            let cy = y + my;
+            if cy < 0 || cy >= self.height as i32 {
+                continue;
+            }
+            for mx in 0..w as i32 {
+                let cx = x + mx;
+                if cx < 0 || cx >= self.width as i32 {
+                    continue;
+                }
+                let a = mask[(my as u32 * w + mx as u32) as usize] as u32;
+                if a == 0 {
+                    continue;
+                }
+                let p = &mut self.pixels[(cy as u32 * self.width + cx as u32) as usize];
+                *p = ((*p as u32 * (255 - a)) / 255) as u8;
+            }
+        }
+    }
+
+    /// Binary PGM (P5). macOS Preview opens it.
+    pub fn to_pgm(&self) -> Vec<u8> {
+        let mut out = format!("P5\n{} {}\n255\n", self.width, self.height).into_bytes();
+        out.extend_from_slice(&self.pixels);
+        out
+    }
+
+    /// Parse a P5 file written by [`Canvas::to_pgm`].
+    pub fn from_pgm(data: &[u8]) -> Option<Canvas> {
+        let mut fields = Vec::new();
+        let mut i = 0;
+        while fields.len() < 4 {
+            while i < data.len() && data[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let s = i;
+            while i < data.len() && !data[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if s == i {
+                return None;
+            }
+            fields.push(std::str::from_utf8(&data[s..i]).ok()?.to_string());
+        }
+        i += 1; // one whitespace byte after maxval
+        if fields[0] != "P5" || fields[3] != "255" {
+            return None;
+        }
+        let width: u32 = fields[1].parse().ok()?;
+        let height: u32 = fields[2].parse().ok()?;
+        let pixels = data.get(i..i + (width * height) as usize)?.to_vec();
+        Some(Canvas {
+            width,
+            height,
+            pixels,
+        })
+    }
+}
+
+/// Quantize to 16 gray levels with no dithering (DESIGN §7.5).
+pub fn quantize16(v: u8) -> u8 {
+    (v & 0xF0) | (v >> 4)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quantize_is_16_levels() {
+        let mut levels: Vec<u8> = (0..=255u8).map(quantize16).collect();
+        levels.dedup();
+        assert_eq!(levels.len(), 16);
+        assert_eq!(quantize16(0), 0);
+        assert_eq!(quantize16(255), 255);
+    }
+
+    #[test]
+    fn pgm_round_trip_and_clipping() {
+        let mut c = Canvas::new(5, 4);
+        c.fill_rect(-2, 3, 10, 10, 7);
+        c.blend_mask(4, 0, 2, 1, &[255, 255]);
+        assert_eq!(c.pixels[15..20], [7; 5]);
+        assert_eq!(c.pixels[4], 0);
+        assert_eq!(Canvas::from_pgm(&c.to_pgm()), Some(c));
+    }
+}

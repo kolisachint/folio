@@ -1,0 +1,9 @@
+[package]
+name = "folio-doc"
+description = "Document model and .txt parser (DESIGN §7.2). Depends on nothing."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

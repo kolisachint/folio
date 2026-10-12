@@ -1,0 +1,249 @@
+//! lipc access through the device's own command-line tools.
+//!
+//! Folio runs `lipc-get-prop`, `lipc-set-prop` and `lipc-send-event` as child
+//! processes. It links no Amazon code (DESIGN §2). Arguments are passed as
+//! separate argv entries, never through a shell.
+//!
+//! Publisher, property and event names are device facts (`device_facts.rs`).
+//! The Kindle `Power` and `Wifi` impls return `Unverified` until those names
+//! are filled in, so nothing is spawned with a guessed name.
+
+use std::net::Ipv4Addr;
+use std::process::Command;
+
+use crate::device_facts::{
+    POWERD_PREVENT_SCREENSAVER_PROP, POWERD_PREVENT_SCREENSAVER_VALUES, POWERD_PUBLISHER,
+    POWERD_SUSPEND_EVENT, WIFI_ENABLE_PROP, WIFI_ENABLE_VALUES, WIFI_PUBLISHER,
+};
+use crate::{require, HalError, Power, Wifi};
+
+/// Tool that reads a property.
+pub const GET_PROP_TOOL: &str = "lipc-get-prop";
+/// Tool that sets a property.
+pub const SET_PROP_TOOL: &str = "lipc-set-prop";
+/// Tool that sends an event.
+pub const SEND_EVENT_TOOL: &str = "lipc-send-event";
+
+/// Reject names that could be read as options or that contain whitespace or
+/// control characters.
+fn check_arg(what: &str, s: &str) -> Result<(), HalError> {
+    if s.is_empty() {
+        return Err(HalError::Format(format!("lipc {what} is empty")));
+    }
+    if s.starts_with('-') {
+        return Err(HalError::Format(format!(
+            "lipc {what} must not start with '-': {s}"
+        )));
+    }
+    if s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(HalError::Format(format!(
+            "lipc {what} has whitespace or control characters: {s:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// Argv for `lipc-get-prop <publisher> <prop>`.
+pub fn get_prop_args(publisher: &str, prop: &str) -> Result<Vec<String>, HalError> {
+    check_arg("publisher", publisher)?;
+    check_arg("property", prop)?;
+    Ok(vec![publisher.to_string(), prop.to_string()])
+}
+
+/// Argv for `lipc-set-prop <publisher> <prop> <value>`.
+pub fn set_prop_args(publisher: &str, prop: &str, value: &str) -> Result<Vec<String>, HalError> {
+    check_arg("publisher", publisher)?;
+    check_arg("property", prop)?;
+    check_arg("value", value)?;
+    Ok(vec![
+        publisher.to_string(),
+        prop.to_string(),
+        value.to_string(),
+    ])
+}
+
+/// Argv for `lipc-send-event <publisher> <event>`.
+pub fn send_event_args(publisher: &str, event: &str) -> Result<Vec<String>, HalError> {
+    check_arg("publisher", publisher)?;
+    check_arg("event", event)?;
+    Ok(vec![publisher.to_string(), event.to_string()])
+}
+
+/// Run a tool and return its stdout with surrounding whitespace trimmed.
+/// A non-zero exit is an error that includes stderr.
+fn run_tool(tool: &str, args: &[String]) -> Result<String, HalError> {
+    let out = Command::new(tool).args(args).output()?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(HalError::Io(std::io::Error::other(format!(
+            "{tool} exited with {}: {}",
+            out.status,
+            stderr.trim()
+        ))));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Read a property with `lipc-get-prop`.
+pub fn get_prop(publisher: &str, prop: &str) -> Result<String, HalError> {
+    let args = get_prop_args(publisher, prop)?;
+    run_tool(GET_PROP_TOOL, &args)
+}
+
+/// Set a property with `lipc-set-prop`.
+pub fn set_prop(publisher: &str, prop: &str, value: &str) -> Result<(), HalError> {
+    let args = set_prop_args(publisher, prop, value)?;
+    run_tool(SET_PROP_TOOL, &args).map(|_| ())
+}
+
+/// Send an event with `lipc-send-event`.
+pub fn send_event(publisher: &str, event: &str) -> Result<(), HalError> {
+    let args = send_event_args(publisher, event)?;
+    run_tool(SEND_EVENT_TOOL, &args).map(|_| ())
+}
+
+/// Power control through powerd. Needs the `POWERD_*` facts.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct KindlePower;
+
+impl Power for KindlePower {
+    fn suspend(&mut self) -> Result<(), HalError> {
+        let publisher = require(POWERD_PUBLISHER, "POWERD_PUBLISHER")?;
+        let event = require(POWERD_SUSPEND_EVENT, "POWERD_SUSPEND_EVENT")?;
+        send_event(publisher, event)
+    }
+
+    fn block_screensaver(&mut self, on: bool) -> Result<(), HalError> {
+        let publisher = require(POWERD_PUBLISHER, "POWERD_PUBLISHER")?;
+        let prop = require(
+            POWERD_PREVENT_SCREENSAVER_PROP,
+            "POWERD_PREVENT_SCREENSAVER_PROP",
+        )?;
+        let (on_value, off_value) = require(
+            POWERD_PREVENT_SCREENSAVER_VALUES,
+            "POWERD_PREVENT_SCREENSAVER_VALUES",
+        )?;
+        set_prop(publisher, prop, if on { on_value } else { off_value })
+    }
+}
+
+/// Wi-Fi control through wifid. Needs the `WIFI_*` facts.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct KindleWifi;
+
+impl Wifi for KindleWifi {
+    fn set_enabled(&mut self, on: bool) -> Result<(), HalError> {
+        let publisher = require(WIFI_PUBLISHER, "WIFI_PUBLISHER")?;
+        let prop = require(WIFI_ENABLE_PROP, "WIFI_ENABLE_PROP")?;
+        let (on_value, off_value) = require(WIFI_ENABLE_VALUES, "WIFI_ENABLE_VALUES")?;
+        set_prop(publisher, prop, if on { on_value } else { off_value })
+    }
+
+    fn ipv4(&self, iface: &str) -> Option<Ipv4Addr> {
+        crate::net::interface_ipv4(iface)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn get_args_are_publisher_then_prop() {
+        let args = get_prop_args("com.lab126.powerd", "battLevel").unwrap();
+        assert_eq!(args, vec!["com.lab126.powerd", "battLevel"]);
+    }
+
+    #[test]
+    fn set_args_are_publisher_prop_value() {
+        let args = set_prop_args("com.lab126.wifid", "enable", "1").unwrap();
+        assert_eq!(args, vec!["com.lab126.wifid", "enable", "1"]);
+    }
+
+    #[test]
+    fn send_event_args_are_publisher_event() {
+        let args = send_event_args("com.lab126.powerd", "suspend").unwrap();
+        assert_eq!(args, vec!["com.lab126.powerd", "suspend"]);
+    }
+
+    #[test]
+    fn arg_builders_reject_bad_names() {
+        assert!(get_prop_args("", "x").is_err());
+        assert!(get_prop_args("-i", "x").is_err());
+        assert!(get_prop_args("a b", "x").is_err());
+        assert!(get_prop_args("a", "x\ny").is_err());
+        assert!(set_prop_args("a", "b", "").is_err());
+        assert!(set_prop_args("a", "b", "-1").is_err());
+        assert!(send_event_args("a", "").is_err());
+    }
+
+    #[test]
+    fn shell_punctuation_is_plain_argv_text_but_spaces_are_rejected() {
+        // Args go straight to exec, with no shell. Punctuation is allowed.
+        // Whitespace is rejected so one value can't become several words.
+        assert!(matches!(
+            set_prop_args("a", "b", "1;rm -rf /"),
+            Err(HalError::Format(_))
+        ));
+        let args = set_prop_args("a", "b", "1;rm").unwrap();
+        assert_eq!(args[2], "1;rm");
+    }
+
+    #[test]
+    fn run_tool_returns_trimmed_stdout() {
+        // `echo` exists on macOS and Linux.
+        let out = run_tool("/bin/echo", &["hello".to_string()]).unwrap();
+        assert_eq!(out, "hello");
+    }
+
+    #[test]
+    fn run_tool_reports_failed_exit() {
+        let args = vec!["-c".to_string(), "echo oops >&2; exit 3".to_string()];
+        let err = run_tool("/bin/sh", &args).unwrap_err();
+        match err {
+            HalError::Io(e) => assert!(e.to_string().contains("oops")),
+            other => panic!("expected Io error, got {other}"),
+        }
+    }
+
+    #[test]
+    fn run_tool_missing_binary_is_io_error() {
+        let err = run_tool("/nonexistent/folio-tool", &[]).unwrap_err();
+        assert!(matches!(err, HalError::Io(_)));
+    }
+
+    #[test]
+    fn kindle_power_is_unverified_until_facts_are_set() {
+        // The publisher is known, but the event and the values are not, so
+        // nothing is spawned.
+        let mut p = KindlePower;
+        assert!(matches!(
+            p.suspend(),
+            Err(HalError::Unverified("POWERD_SUSPEND_EVENT"))
+        ));
+        assert!(matches!(
+            p.block_screensaver(true),
+            Err(HalError::Unverified("POWERD_PREVENT_SCREENSAVER_VALUES"))
+        ));
+    }
+
+    #[test]
+    fn kindle_wifi_is_unverified_until_facts_are_set() {
+        let mut w = KindleWifi;
+        assert!(matches!(
+            w.set_enabled(true),
+            Err(HalError::Unverified("WIFI_PUBLISHER"))
+        ));
+    }
+
+    #[test]
+    fn kindle_wifi_ipv4_uses_interface_lookup() {
+        let w = KindleWifi;
+        let name = if cfg!(target_os = "macos") {
+            "lo0"
+        } else {
+            "lo"
+        };
+        assert_eq!(w.ipv4(name), Some(Ipv4Addr::new(127, 0, 0, 1)));
+    }
+}

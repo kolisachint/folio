@@ -1,0 +1,196 @@
+//! In-memory stand-ins for the hardware traits. For app tests and for running
+//! on a Mac. Always compiled (not `cfg(test)`), so other crates can use them.
+
+use std::collections::VecDeque;
+use std::net::Ipv4Addr;
+
+use crate::{Display, Gesture, HalError, Input, Power, RefreshMode, Wifi};
+
+/// A display that keeps the last frame in memory.
+#[derive(Debug, Clone)]
+pub struct MockDisplay {
+    width: u32,
+    height: u32,
+    frame: Vec<u8>,
+    presents: u32,
+    last_mode: Option<RefreshMode>,
+}
+
+impl MockDisplay {
+    /// A white `width` x `height` display.
+    pub fn new(width: u32, height: u32) -> Self {
+        MockDisplay {
+            width,
+            height,
+            frame: vec![255; width as usize * height as usize],
+            presents: 0,
+            last_mode: None,
+        }
+    }
+
+    /// The last frame shown (`w * h` gray bytes).
+    pub fn last_frame(&self) -> &[u8] {
+        &self.frame
+    }
+
+    /// How many frames were presented successfully.
+    pub fn present_count(&self) -> u32 {
+        self.presents
+    }
+
+    /// The mode used for the last frame.
+    pub fn last_mode(&self) -> Option<RefreshMode> {
+        self.last_mode
+    }
+}
+
+impl Display for MockDisplay {
+    fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    fn present(&mut self, gray: &[u8], mode: RefreshMode) -> Result<(), HalError> {
+        let expected = self.width as usize * self.height as usize;
+        if gray.len() != expected {
+            return Err(HalError::Format(format!(
+                "frame has {} bytes, expected {expected}",
+                gray.len()
+            )));
+        }
+        self.frame.clear();
+        self.frame.extend_from_slice(gray);
+        self.presents += 1;
+        self.last_mode = Some(mode);
+        Ok(())
+    }
+}
+
+/// An input source fed from a queue. It never blocks: when the queue is empty
+/// it returns `Ok(None)` at once, whatever the timeout.
+#[derive(Debug, Default, Clone)]
+pub struct MockInput {
+    queue: VecDeque<Gesture>,
+}
+
+impl MockInput {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Queue a gesture to be returned by `next_event`.
+    pub fn push(&mut self, g: Gesture) {
+        self.queue.push_back(g);
+    }
+
+    /// Gestures still queued.
+    pub fn pending(&self) -> usize {
+        self.queue.len()
+    }
+}
+
+impl Input for MockInput {
+    fn next_event(&mut self, _timeout_ms: Option<u32>) -> Result<Option<Gesture>, HalError> {
+        Ok(self.queue.pop_front())
+    }
+}
+
+/// Records power requests.
+#[derive(Debug, Default, Clone)]
+pub struct MockPower {
+    /// How many times `suspend` was called.
+    pub suspend_count: u32,
+    /// The last value passed to `block_screensaver`.
+    pub screensaver_blocked: bool,
+}
+
+impl Power for MockPower {
+    fn suspend(&mut self) -> Result<(), HalError> {
+        self.suspend_count += 1;
+        Ok(())
+    }
+
+    fn block_screensaver(&mut self, on: bool) -> Result<(), HalError> {
+        self.screensaver_blocked = on;
+        Ok(())
+    }
+}
+
+/// Records Wi-Fi requests. `address` is what `ipv4` returns.
+#[derive(Debug, Default, Clone)]
+pub struct MockWifi {
+    pub enabled: bool,
+    pub address: Option<Ipv4Addr>,
+}
+
+impl Wifi for MockWifi {
+    fn set_enabled(&mut self, on: bool) -> Result<(), HalError> {
+        self.enabled = on;
+        Ok(())
+    }
+
+    fn ipv4(&self, _iface: &str) -> Option<Ipv4Addr> {
+        self.address
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_records_last_frame_and_count() {
+        let mut d = MockDisplay::new(4, 2);
+        assert_eq!(d.size(), (4, 2));
+        assert_eq!(d.last_frame(), &[255u8; 8]);
+        d.present(&[0, 1, 2, 3, 4, 5, 6, 7], RefreshMode::Gc16Full)
+            .unwrap();
+        assert_eq!(d.last_frame(), &[0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(d.present_count(), 1);
+        assert_eq!(d.last_mode(), Some(RefreshMode::Gc16Full));
+    }
+
+    #[test]
+    fn display_rejects_wrong_size_and_keeps_old_frame() {
+        let mut d = MockDisplay::new(2, 2);
+        assert!(matches!(
+            d.present(&[0; 3], RefreshMode::Gc16Full),
+            Err(HalError::Format(_))
+        ));
+        assert_eq!(d.present_count(), 0);
+        assert_eq!(d.last_frame(), &[255u8; 4]);
+    }
+
+    #[test]
+    fn input_returns_queued_gestures_in_order() {
+        let mut i = MockInput::new();
+        i.push(Gesture::Tap { x: 1, y: 2 });
+        i.push(Gesture::LongPress { x: 3, y: 4 });
+        assert_eq!(i.pending(), 2);
+        assert_eq!(
+            i.next_event(None).unwrap(),
+            Some(Gesture::Tap { x: 1, y: 2 })
+        );
+        assert_eq!(
+            i.next_event(Some(10)).unwrap(),
+            Some(Gesture::LongPress { x: 3, y: 4 })
+        );
+        assert_eq!(i.next_event(Some(10)).unwrap(), None);
+    }
+
+    #[test]
+    fn power_and_wifi_record_calls() {
+        let mut p = MockPower::default();
+        p.suspend().unwrap();
+        p.block_screensaver(true).unwrap();
+        assert_eq!(p.suspend_count, 1);
+        assert!(p.screensaver_blocked);
+
+        let mut w = MockWifi {
+            address: Some(Ipv4Addr::new(192, 168, 1, 20)),
+            ..MockWifi::default()
+        };
+        w.set_enabled(true).unwrap();
+        assert!(w.enabled);
+        assert_eq!(w.ipv4("wlan0"), Some(Ipv4Addr::new(192, 168, 1, 20)));
+    }
+}

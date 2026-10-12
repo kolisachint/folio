@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+folio-hal = { path = "crates/folio-hal" }
+folio-doc = { path = "crates/folio-doc" }
+folio-parse = { path = "crates/folio-parse" }
+folio-layout = { path = "crates/folio-layout" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "unwind"
+strip = true
+
+# Font rasterization and layout are slow unoptimized; keep tests fast.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.folio-layout]
+opt-level = 2

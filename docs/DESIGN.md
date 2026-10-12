@@ -1,6 +1,6 @@
 # Folio: Own Software on a Kindle 8th Gen — Design Doc
 
-**Status:** Draft v6
+**Status:** Draft v7
 **Date:** 2026-10-11
 
 **Revision history:**
@@ -13,6 +13,7 @@
 | v4 | Owner answered §11 questions; MIT licensing constraints added; Dropbox moved to v1.1. |
 | v5 | Languages set (English, Hindi, Marathi); Devanagari text pipeline; .txt support added. |
 | v6 | Complexity cut: English-only v1; v1 ends with Amazon disabled (not deleted); 5 crates; full refresh per page; corner-tap sleep. Devanagari, Dropbox, own Wi-Fi/power and strip move to v1.1. |
+| v7 | Screens and interaction (§7.7), storage and data (§7.8), runtime rules (§7.9). Owner decisions: centre-tap bar, Wi-Fi only while Upload is open, long-press delete, " (2)" on name clash, sleep frame, Exit to Kindle, sleep corner moved to top-left, positions keyed by path (known limit). Fixed: airplane mode vs Upload, fonts embedded (not mmap), lipc via CLI tools, M3/M4 open a debug path. Runbook split out (docs/RUNBOOK.md); pre-jailbreak USB copy, wipe risk accepted. |
 
 "Folio" is a working name.
 
@@ -53,9 +54,11 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 | Markdown with images opens | Upload a `.md` folder with an `images/` subfolder; images show in the reader |
 | Plain text opens | Open a `.txt` file; turn pages to the end |
 | Files arrive from iPhone | Upload from iPhone Safari to the on-device page; file appears in the library |
-| Corner-tap sleep works | Tap the top-right corner on any screen; device sleeps via powerd |
+| Corner-tap sleep works | Tap the top-left corner on any screen; device sleeps via powerd |
 | Wake without the button | Plugging in the charger cable wakes the device (verify; see Section 10) |
 | Boot into Folio | Folio starts from KUAL (S3). At boot after about a week of use (S4), Folio starts in place of the Amazon UI |
+| Remove a book | Long-press a book in Library, confirm; file and position are gone |
+| Exit to Kindle | "Exit to Kindle" in the Library bar returns to the Amazon UI (S3 and S4) |
 
 ---
 
@@ -74,7 +77,14 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 | Name | "Folio" (confirmed). | Owner confirmed. |
 | License | MIT for Folio's own code (owner choice). See §13. | Owner choice. |
 | Renderer | Own pure-Rust EPUB, Markdown and text engine. Supports a common CSS subset only. | Layout and e-ink output stay under Folio's control. |
-| Wi-Fi | Use the network already saved on the Kindle. wifid reconnects by itself (test in S3). If that fails, Folio sets the network via lipc from `[wifi]` in `config.toml`. | No on-screen keyboard is needed in v1. Own Wi-Fi code is v1.1. |
+| Wi-Fi | Use the network already saved on the Kindle. Folio turns Wi-Fi on only while the Upload screen is open, and off on close and before sleep (§7.9). wifid reconnects by itself (test in S3). If that fails, Folio sets the network via lipc from `[wifi]` in `config.toml`. | No on-screen keyboard is needed in v1. Wi-Fi is off while reading. Own Wi-Fi code is v1.1. |
+| Airplane mode | On from S0. Turned off at the end of S1, after `renameotabin` is in place. Folio then turns Wi-Fi on and off through wifid (lipc). Own Wi-Fi code is v1.1. | OTA is blocked by the renamed binaries, not by the radio being off. |
+| Navigation | Centre tap in Reader shows a top bar (Library, Upload, Sleep). Library has its own bar (Upload, Exit to Kindle). §7.7. | Owner choice. One rule for every screen. |
+| Delete | Long-press a book in Library, then confirm. Deletes the file (or folder) and its position. | Owner choice. |
+| Upload name clash | Keep both. The new file gets " (2)", " (3)" and so on. | Owner choice. Nothing is overwritten. |
+| Sleep screen | Before suspend, Folio draws a sleep frame: book title and "Plug in cable to wake". | Owner choice. The screen says how to wake a device with a broken button. |
+| Exit | "Exit to Kindle" in the Library bar. Amazon UI is started again on exit and after a crash loop. | Owner choice. Never leave a blank screen. |
+| lipc access | Folio runs the device's `lipc-get-prop`, `lipc-set-prop` and `lipc-send-event` tools as child processes (exact ones per call: verify in M2). It does not link Amazon's lipc library. | No Amazon code is linked, so no licence question. Calls are rare. |
 | Config | `config.toml` edited over USB from the Mac. There is no menu screen. | No on-screen keyboard or settings UI is needed in v1. |
 | Owner profile | Comfortable with Rust. Has a Mac and a micro-USB cable. | These are the tools the plan assumes. |
 | Languages | English only in v1. Hindi and Marathi in v1.1 (§14). | Owner choice; cuts the Devanagari text pipeline from v1. |
@@ -82,7 +92,7 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 | Fonts | Noto Serif Regular, Italic and Bold (body); Noto Sans Regular (UI). All OFL-1.1. Static instances, not variable fonts. Literata dropped. | One design family gives even text colour; static instances keep the rasterizer simple. |
 | Hyphenation and justification | None in v1. Ragged-right; lines break at spaces and hyphens. | Keeps layout small. Both are v1.1 (§14). |
 | Refresh | Full GC16 refresh on every page turn and screen change. Partial refresh in v1.1. | No ghosting; only one waveform mode is needed. Cost: slower and flashier (§10). |
-| Sleep | Fixed corner tap (top-right) on any screen sleeps the device via powerd. Wake by plugging in the cable (verify). | The power button is broken. Idle auto-sleep is v1.1. |
+| Sleep | Fixed corner tap (top-left) on any screen sleeps the device via powerd. Wake by plugging in the cable (verify). | The power button is broken. Idle auto-sleep is v1.1. |
 | Boot | One upstart job starts Folio at boot. Enabled after about a week of running Folio from KUAL. | Gives a trial period before Folio replaces the boot path. |
 | Crates | Five workspace crates (§7.2). External crates are listed in §13. | Smaller build, smaller licence review. |
 | .txt | Supported in v1 | Owner choice; cheap. |
@@ -115,15 +125,27 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 
 These are unknowns. Each one has a check and a stage or milestone where it is needed.
 
+Status 2026-10-11: the first five rows and the upstart version are answered (RUNBOOK §6).
+They were read on the device by scriptlet, and checked against Amazon's GPL kernel for 5.16.2.1.1.
+The update struct is the Lab126 pre-Zelda layout (72 bytes). Upstart is 0.6.6.
+The powerd and wifid rows have candidate properties, still to test.
+
 | Unknown | How to check | Needed by |
 |---------|--------------|-----------|
-| Framebuffer bit depth | Read the framebuffer info on the device (verify tool) | M1 |
-| Waveform IDs | Read the mxcfb and EPDC headers on the device; never copy from one source alone | M1 |
+| Framebuffer bit depth | Read the framebuffer info on the device (verify tool) | Before M1 (read over SSH after S1) |
+| Waveform IDs | Read the mxcfb and EPDC headers on the device; never copy from one source alone | Before M1 (read over SSH after S1) |
+| mxcfb ioctl numbers and `mxcfb_update_data` layout for this kernel (verify) | Read the headers on the device; write the numbers and layout in Rust (§13) | Before M1 |
 | Touch device node | `cat /proc/bus/input/devices`; find the `eventN` for touch | M2 |
 | Binary ABI | `readelf -A` on a device binary; expect soft-float | M1 |
 | Serial UART levels and pads | Multimeter and UART adapter; 1.8 V logic (verify) | Before S2 |
-| Wake sources | Test charger plug, RTC alarm and the USB cable (verify) | S3 |
+| Wake sources | Test charger plug, RTC alarm and the USB cable (verify) | M2 (recheck in S3) |
+| Stop powerd's own screensaver and auto-sleep | Find the powerd lipc property that blocks them (verify) | M2 |
+| Long-press on IR touch | Log down/up times and movement; tune 800 ms / 20 px | M2 |
 | wifid reconnects to saved network without the framework UI | Stop the framework UI; check whether wifid reconnects on its own (verify) | S3 |
+| wifid on/off by lipc | Find the property that turns Wi-Fi on and off (verify) | M5 |
+| lipc property for setting the Wi-Fi network from `[wifi]` (verify) | Find the wifid property that sets the saved network (verify) | S3 |
+| USB drive mode | What volumd does to `/mnt/us` while the Mac has it mounted (verify) | M5 |
+| upstart `normal exit` and `post-stop` | Check the device's upstart version supports them (verify) | M6 |
 
 ---
 
@@ -136,7 +158,7 @@ What stays, what is disabled in v1, and what goes in v1.1. Columns map to the st
 | Linux kernel and modules (EPDC, Wi-Fi, touch, PMIC) | Hardware support | Kept | Kept |
 | Bootloader (u-boot), diagnostics partition and kernel | Boot and recovery | Kept | Kept |
 | upstart, busybox, udev, libc | Base system | Kept | Kept |
-| `lab126_gui`, framework, cvm, awesome (X), appmgrd | Amazon UI stack | Disabled (override); stopped | Deleted |
+| `lab126_gui`, framework, cvm, awesome (X), appmgrd | Amazon UI stack | Stopped (S3); disabled with override (S4) | Deleted |
 | Store, webreader, kfxreader, todo, tmd, rcm, archive, scanner | Amazon apps | Disabled (override) | Deleted |
 | ads (adManager) | Advertising | Disabled (override) | Deleted |
 | OTA (otav3, otaupd) | Firmware updates | Disabled (override); blocked in S1 | Deleted |
@@ -159,10 +181,10 @@ v1 is stages S0–S4. S5 and S6 are v1.1 and are kept here for reference.
 
 | Stage | What | Exit criteria | Rollback |
 |-------|------|---------------|----------|
-| S0. Prep | Charge to 100%. Keep airplane mode on. Back up `/documents` to the Mac (optional, since no Amazon books are kept). | Device at 100%. Airplane mode on. | Not applicable |
-| S1. Jailbreak | WinterBreak first. LanguageBreak as fallback (wipes). Install hotfix, KUAL, MRPI and USBNetwork. Block OTA (`renameotabin`, plus airplane mode). | Device runs custom code from KUAL. OTA blocked. | Fallback to LanguageBreak (wipes device) |
+| S0. Prep | Charge to 100%. Keep airplane mode on until the end of S1. Back up `/documents` to the Mac (optional, since no Amazon books are kept). Copy the visible USB drive contents to the Mac before S1 (§11 row 20). | Device at 100%. Airplane mode on. USB copy on the Mac and checked. | Not applicable |
+| S1. Jailbreak | WinterBreak first. LanguageBreak as fallback (wipes). Install hotfix, KUAL, MRPI and USBNetwork. Block OTA (`renameotabin`, plus airplane mode). | Device runs custom code from KUAL. OTA blocked. Airplane mode off; wlan0 comes up. | Fallback to LanguageBreak (wipes device) |
 | S2. Safety net | Over SSH, `dd` every eMMC partition (whole `mmcblk0` and each `pN`) to the Mac. Checksum each image. Test the USB recovery path: `uuu` SDP (VID 15a2, PID 0063) loads a patched u-boot (MollySophia `imx6_android_u-boot_kindle`, `mx6sl_heisenberg`). Then `fastboot` (VID 1949, PID d0d0). Test reaching fastboot only. Do not flash. | All images checksummed. Recovery reaches fastboot. | Not applicable |
-| S3. Folio from KUAL | Folio runs from KUAL. Its launcher script stops Amazon UI (`stop lab126_gui`) and restores it on exit, as KOReader does. Test whether wifid reconnects to the saved network (§3.1). | Folio starts and exits cleanly from KUAL. Amazon UI restored on exit. | Reboot restores stock UI |
+| S3. Folio from scriptlet | Folio runs from a WinterBreak scriptlet in `documents/`. The scriptlet stops the Amazon UI (`stop lab126_gui`) and restores it on exit. Test whether wifid reconnects to the saved network (§3.1). | Folio starts and exits cleanly from the library. Amazon UI restored on exit. | Reboot restores stock UI |
 | S4. Folio at boot | One upstart job (`folio.conf`) starts Folio in place of `lab126_gui`. Amazon UI and services are disabled with override files and stay on disk (§4). Safe-mode rule applies (Section 6). Enable the job after about a week of running Folio from KUAL. | Device boots into Folio. Safe mode tested. | Remove `folio.conf`, or create the safe-mode file. Remove the override files to re-enable Amazon services. |
 | S5. Own Wi-Fi and power (v1.1) | Replace `wifid` and `powerd` with Folio-owned code. | One week of daily use with no failures. | Re-enable `wifid` and `powerd` |
 | S6. Strip (v1.1) | Remount root read-write. Delete Amazon UI, store and services per Section 4. Keep a list of deleted paths. Compare free space. | Device boots and runs Folio after the strip. | Restore system partition image from S2 |
@@ -182,7 +204,7 @@ v1 is stages S0–S4. S5 and S6 are v1.1 and are kept here for reference.
  power
 ```
 
-Each stage must meet its exit criteria before the next one starts. S2 is a hard gate: nothing is deleted before the image backups are checksummed and recovery is tested. v1 deletes nothing.
+Each stage must meet its exit criteria before the next one starts. S2 is a hard gate: nothing is deleted before the image backups are checksummed and recovery is tested. v1 deletes nothing. Exception: a LanguageBreak wipe in S1 (§11 row 20).
 
 ---
 
@@ -237,7 +259,8 @@ Each stage must meet its exit criteria before the next one starts. S2 is a hard 
 - One static binary, `folio`.
 - Language: Rust.
 - Target: `armv7-unknown-linux-musleabi` (soft-float, static). Not `musleabihf`.
-- Build tool: `cargo-zigbuild`.
+- Build tool: plain `cargo build`, linked by `rust-lld` (`.cargo/config.toml`).
+  `cargo-zigbuild` was tried and fails to link (zig 0.17 musl, RUNBOOK Step 4.3).
 
 The main loop:
 
@@ -253,11 +276,11 @@ The upload server is synchronous and runs in its own thread while the Upload scr
 
 | Crate | Job |
 |-------|-----|
-| `folio-hal` | Hardware access. The only crate that touches the device. Display: mmap `/dev/fb0`, own clean-room mxcfb module (`MXCFB_SEND_UPDATE` GC16 full; `MXCFB_WAIT_FOR_UPDATE_COMPLETE` with non-zero marker). Input: evdev taps, left/centre/right zones, and top-right corner for sleep. Power: powerd via lipc. Network: wifid via lipc. Uses `libc` only. |
+| `folio-hal` | Hardware access. The only crate that touches the device. Display: mmap `/dev/fb0`, own clean-room mxcfb module (`MXCFB_SEND_UPDATE` GC16 full; `MXCFB_WAIT_FOR_UPDATE_COMPLETE` with non-zero marker). Converts the 8-bit gray page to the real framebuffer format. Input: evdev taps and long-presses as raw points; zones are decided in `folio-app` (§7.7). Power: powerd via lipc. Network: wifid via lipc. lipc is reached by running `lipc-get-prop`, `lipc-set-prop` and `lipc-send-event` (§2). Uses `libc` only. |
 | `folio-doc` | Document model (blocks: heading, paragraph, list, quote, code, simple table, image, rule; inline: styled text runs, links). Also the `.txt` parser: UTF-8; blank line = paragraph. Depends on nothing. |
 | `folio-parse` | EPUB: zip, `container.xml`, OPF spine, XHTML with quick-xml. Honours bold, italic and `display:none`. Built-in stylesheet for headings, lists, quotes, code and images. DRM'd or encrypted EPUB is rejected with a message. Spine next/prev; no TOC. Markdown: pulldown-cmark basics; front matter stripped; tables shown as plain rows; images resolved inside an uploaded `.zip` folder. |
 | `folio-layout` | swash shaping and rasterization. Noto Serif Regular/Italic/Bold and Noto Sans Regular. Breaks on spaces and hyphens; ragged-right (no justification, no hyphenation). Lazy per-chapter pagination from the stored anchor (no pagination cache). Images scaled and quantized to 16 grays (no dithering). |
-| `folio-app` | Screens: Library (text list: title, author, progress as chapter fraction or byte %), Reader, Upload (shows the IP address; no mDNS or QR). Upload server with tiny_http (sync; accepts `.epub`, `.md`, `.txt`, `.zip`; size limit 50 MB; no delete or download; runs only while the Upload screen is open). JSON position per book. Reads `config.toml`. Wires everything together. |
+| `folio-app` | Screens (§7.7): Library, Reader, Upload, plus the sleep frame and confirm dialog. Upload server with tiny_http (sync; accepts `.epub`, `.md`, `.txt`, `.zip`; size limit 50 MB; no delete or download over HTTP; runs only while the Upload screen is open). Storage and positions (§7.8). Reads `config.toml`. Wires everything together. |
 
 **Dependency rule:** `folio-doc` depends on nothing in the workspace. Parsers (`folio-parse`, and the `.txt` parser in `folio-doc`) produce `folio-doc` values. `folio-layout` consumes them. Only `folio-hal` touches the device.
 
@@ -293,6 +316,12 @@ psk  = "changeme"
 [reader]
 size = 18
 margins = 40                # pixels
+
+# [debug]
+# open = "books/sample.epub"   # M3–M4 only
+
+# [touch]
+# keys decided in M2
 ```
 
 ### 7.4 Display refresh strategy
@@ -333,21 +362,199 @@ margins = 40                # pixels
 | UI | Noto Sans Regular | OFL-1.1 |
 
 - Ship static instances, not variable fonts.
+- Fonts are embedded in the binary with `include_bytes!`. Four static files are small; this avoids a font path on the device. They count toward the memory budget (§7.9).
 - Ship OFL.txt with the binary.
 - v1 has no monospace font. Code blocks use the fonts above (verify on device in M3). Noto Sans Mono is v1.1 (§14).
+
+### 7.7 Screens and interaction
+
+Screen is 600x800 px. All sizes below are in pixels. Every screen change is a full GC16 refresh.
+
+**Touch rules (checked in this order):**
+
+| Order | Zone | Action |
+|-------|------|--------|
+| 1 | Sleep corner: top-left box, 100x100 | Sleep (§7.9). Works on every screen. No button is placed in this box; a small sleep mark may be drawn. Top-left, so it is away from next page (right third), the most-used tap. |
+| 2 | Bar or dialog, if shown | Press the button under the finger. A tap outside the bar hides it. A tap outside a dialog cancels it. |
+| 3 | Screen-specific zones | See each screen below. |
+
+- **Long-press:** finger down for 800 ms or more without moving more than 20 px (verify on IR touch in M2).
+- **Buttons:** at least 80 px tall, text labels in Noto Sans, no icons only.
+- Taps are acted on at finger-up, so a long-press never also counts as a tap.
+
+**Library**
+
+```
+ +-----+--------------------------------------+
+ | zz  | Folio     [Upload]  [Exit to Kindle] |   bar, always shown
+ +-----+--------------------------------------+
+ | Title of book one                          |
+ | Author                         Ch 3/12     |   one row per book
+ +--------------------------------------------+
+ | Title of book two                          |
+ | Author                         Not started |
+ +--------------------------------------------+
+ |  ...                                       |
+ +--------------------------------------------+
+ | message line (errors, "Removed X")         |
+ | < Prev page          1/3        Next page >|
+ +--------------------------------------------+
+```
+
+- Rows are 100 px tall, so 5 books per page (bar 80 px, nav row 80 px, message line 40 px). Prev/Next page buttons when there are more.
+- Tap a row: open the book at its saved position. Show "Opening…" first.
+- Long-press a row: confirm dialog "Remove <title>?" with [Cancel] and [Remove] buttons, far apart.
+- Sort: last opened first, then never-opened books by upload order (§7.8).
+- Empty state: "No books yet. Tap Upload to add files from your phone."
+- The message line shows the last error or result until the next tap.
+
+**Reader**
+
+| Zone | Action |
+|------|--------|
+| Left third (below the sleep corner) | Previous page |
+| Right third | Next page |
+| Centre third | Show the bar: [Library] [Upload] [Sleep] |
+
+- Footer, always shown in Noto Sans, small: EPUB "Ch 3/12 · 42%"; `.md` and `.txt` "42%" (byte offset of the page start / file size).
+- No clock and no battery level in v1.
+- Last page: an "End of book" page follows it. A next-page tap there returns to Library.
+- First page: a previous-page tap does nothing.
+
+**Upload**
+
+- Shows `http://<wlan0 address>:8080`, in large text.
+- States: "Turning on Wi-Fi…", "Ready" with the address, "No Wi-Fi" after 30 s with a hint to check `[wifi]` in `config.toml`.
+- After each upload, shows "Received <file name>".
+- Bar: [Library]. Leaving the screen stops the server and turns Wi-Fi off.
+- The phone sees one HTML page: a file picker and a submit button. The reply page shows the saved name, or the error, and a link back.
+
+**Sleep frame**
+
+- Book title (or "Folio"), then "Sleeping. Plug in cable to wake." In the fallback build (§7.9) it reads "Sleeping. Tap to continue." instead.
+- On wake, the previous screen is drawn again.
+
+**Errors shown to the user**
+
+| Case | Where | Text (short) |
+|------|-------|--------------|
+| DRM or encrypted EPUB | Upload reply; Library message line if copied over USB | "Can't open: this book has DRM." |
+| Parse failure | Upload reply or Library message line | "Can't open <name>: file is damaged." |
+| Wrong file type | Upload reply | "Only .epub, .md, .txt and .zip." |
+| Bad zip | Upload reply | "Zip must hold exactly one .md file" / "Zip too large or unsafe paths" |
+| Too large / storage full | Upload reply | "File too large" or "Storage full" |
+
+Only encrypted content documents count as DRM. Font obfuscation entries in `META-INF/encryption.xml` are ignored.
+
+### 7.8 Storage and data
+
+**Layout:**
+
+```
+ /mnt/us/folio/
+   config.toml
+   SAFE              (optional; safe mode, §6.2)
+   log.txt           (rotated to log.old.txt at 256 KB, on start)
+   books/            uploaded files; a .zip becomes books/<name>/
+   state/library.json   positions and order
+   tmp/              upload in progress; emptied at start
+```
+
+- `tmp/` and `books/` are on the same filesystem, so a finished upload is a rename.
+- Books copied into `books/` over USB also show up. Folio scans `books/` at start and when Library opens. A book found by scan with no entry gets `added` = current `seq`. On scan, entries whose file is missing are dropped.
+
+**Book identity:** the path relative to `books/`. Known v1 limit, accepted by the owner: the reading position resets when a file is renamed over USB, or when a new version is uploaded (it lands as " (2)", a new path). Keeping positions across these is in §14.
+
+**`state/library.json`:**
+
+```json
+{
+  "v": 1,
+  "seq": 57,
+  "books": {
+    "Dune.epub": { "spine": 3, "block": 41, "char": 120,
+                   "byte": 84512, "opened": 57, "added": 12 }
+  }
+}
+```
+
+- `seq` is a counter, bumped on each open or upload. `opened` and `added` store it. Sorting uses it, so no clock is needed.
+- `byte` is used for the `.md` and `.txt` percentage.
+- Saved on every page turn, before sleep and on exit. Always written to a temp file, then renamed.
+- Unknown or broken file: start fresh and log it. Books keep working; only positions are lost.
+
+**Title and author:**
+
+| Format | Title | Author |
+|--------|-------|--------|
+| EPUB | `dc:title`, else file name | `dc:creator`, else blank |
+| Markdown | front-matter `title`, else first `#` heading, else file name | front-matter `author`, else blank |
+| Text | file name without extension | blank |
+
+**Uploads:**
+
+- The body is streamed to `tmp/`, never held in RAM. Done uploads are renamed into `books/`.
+- Name clash: add " (2)", " (3)" and so on before the extension.
+- Refuse if less than 100 MB would be free afterwards.
+- File names: keep letters, digits, spaces, `.-_()`; replace the rest with `_`.
+- `.zip` rules: exactly one `.md` file (at the root or in one top folder). No absolute paths or `..`. At most 500 entries and 100 MB unpacked. Extracted to `tmp/` first, then renamed to `books/<name>/`. Missing images show their alt text.
+- On an iPhone, make the zip in the Files app (long-press folder, Compress).
+
+**Delete:** removes the file or folder and its `library.json` entry. Then the message line shows "Removed <title>".
+
+### 7.9 Runtime rules
+
+**Wi-Fi:** off while reading. Opening Upload turns it on through wifid (lipc; exact property, verify in M5). Leaving Upload, sleeping or exiting turns it off. On start, Folio turns Wi-Fi off if wifid has reconnected.
+
+**Sleep (corner tap):**
+
+1. Save position.
+2. Stop the upload server and turn Wi-Fi off.
+3. Draw the sleep frame with a full refresh and wait for it to finish.
+4. Ask powerd to suspend (lipc).
+
+If cable wake fails in M2, step 4 is dropped: the sleep frame stays up with Wi-Fi off, and any tap wakes it (§10). In that fallback build the frame reads "Sleeping. Tap to continue." instead of the cable text.
+
+**powerd's own timers:** Folio must stop powerd from showing the Amazon screensaver or sleeping on its own during reading (method, verify in M2). Idle auto-sleep is v1.1.
+
+**USB drive mode:** when the Mac mounts `/mnt/us`, Folio cannot write there (verify how volumd behaves). Folio stops writing, shows "USB connected. Eject on the Mac to continue.", and rescans `books/` and re-reads `config.toml` after eject. The Upload server stops; uploads are refused until eject.
+
+**Exit and crashes:**
+
+- "Exit to Kindle": save, turn Wi-Fi off, exit with code 0.
+- S3: the KUAL launcher script runs `start lab126_gui` when Folio exits for any reason.
+- S4: `folio.conf` uses `normal exit 0` so a clean exit is not respawned. Its `post-stop` runs `start lab126_gui` on a clean exit or once the respawn limit is hit (verify upstart stanzas).
+- A panic hook writes the message to `log.txt` and exits non-zero.
+
+**Config:** read at start and after USB eject. A missing key uses the built-in default. A broken file uses all defaults and logs the error. `size` is in points (167 ppi). `[touch]` holds calibration from M2 (keys decided in M2).
+
+**Memory budget (512 MB total, shared with Amazon's kernel and daemons):**
+
+| Item | Budget |
+|------|--------|
+| Page bitmaps (600x800, 8-bit): current + 1 | 1 MB |
+| Embedded fonts | about 2 MB (verify) |
+| Current EPUB chapter text and layout | 10 MB max; larger chapters are split |
+| Decoded image | 600x800 after scaling; decoded originals over 16 MP are refused |
+| Total target | under 64 MB resident |
+
+**Backward paging:** keep the page-start anchors of the current chapter in memory. Going back from the first page of a chapter lays out the previous chapter from its start.
 
 ---
 
 ## 8. Development workflow
 
+Step-by-step commands for S0, S1, S2, Mac setup and M1: see `docs/RUNBOOK.md`.
+
 | Step | Where | How |
 |------|-------|-----|
 | Layout tests | Mac | Headless render to PNG. About 5 golden fixtures: .txt, Markdown with an image, Markdown table, EPUB chapter, long paragraph. Unit tests for line breaking and anchors. |
 | Licence check | Mac and CI | `cargo-deny` in CI (Section 13). |
-| Cross-compile | Mac | `cargo zigbuild --target armv7-unknown-linux-musleabi --release` |
+| Cross-compile | Mac | `cargo build --target armv7-unknown-linux-musleabi --release` |
 | ABI check | Device | `readelf -A` on device binaries before first run (verify) |
-| Deploy | Mac to device | `scp` over USBNetwork SSH |
-| Run | Device | From KUAL during S3; at boot after S4 |
+| Deploy | Mac to device | `scp` over USBNetwork SSH, or copy to `/mnt/us/folio/` over USB |
+| Run | Device | From a scriptlet during S3; at boot after S4 |
+| Debug open | Device | M3 and M4 come before the Library (M5). A `[debug] open = "books/x.epub"` key opens that file directly. The code path is removed after M5. |
 | Logs | Device | `/mnt/us/folio/log.txt` |
 
 There is no desktop window simulator in v1. The UI is checked on the device.
@@ -359,10 +566,15 @@ There is no desktop window simulator in v1. The UI is checked on the device.
 | Layout of known EPUB, Markdown and text pages | Golden PNG compare (headless) | Spot check on screen |
 | Line breaking and anchors | Unit tests | Covered by Mac tests |
 | Page turn by tap zones | Unit tests on synthetic touch events (verify) | Touch (M2) |
-| Corner-tap sleep and cable wake | Not testable on Mac | Five cycles, recorded (Section 10) |
+| Corner-tap sleep and cable wake | Not testable on Mac | Five cycles, recorded (§9 M2) |
 | Image quantization | Golden PNG compare | Visual check on e-ink |
 | Refresh and ghosting | Not testable on Mac | Visual check over many page turns |
 | Upload from iPhone | Local HTTP test (tiny_http, curl) | iPhone Safari on home Wi-Fi |
+| Name clash, bad zip, full disk | Unit tests: " (2)" naming, `..` paths, entry and size caps, free-space check | One clash upload |
+| Delete | Unit test on `library.json` | Long-press and confirm |
+| Position file safety | Unit test: broken JSON starts fresh | Pull the cable mid-read; position kept |
+| Long-press vs tap | Unit tests on synthetic events | Check in M2 |
+| Exit to Kindle and crash loop | Not testable on Mac | Amazon UI comes back both ways (S3, S4) |
 | Wi-Fi reconnect to saved network | Not testable on Mac | Stop the framework UI and check reconnect (S3) |
 | Restart guard and safe mode | Not testable on Mac | Forced crashes on device (S4) |
 
@@ -373,11 +585,13 @@ There is no desktop window simulator in v1. The UI is checked on the device.
 | Milestone | Demo |
 |-----------|------|
 | M1. Hello e-ink | Rust binary draws text and does a GC16 full refresh on the device. |
-| M2. Taps, page turn and sleep | Touch input turns pages of hardcoded text. Top-right corner tap sleeps the device; cable wake test. Calibrate touch early. |
-| M3. .txt and Markdown reader | Markdown and .txt feed layout. Includes images. English sample text renders correctly. |
-| M4. EPUB reader | Spine order, CSS subset, spine next/prev (no TOC). |
-| M5. Library and upload | Library screen. Upload page works from iPhone Safari. |
+| M2. Taps, page turn and sleep | Touch input turns pages of hardcoded text. Long-press detected. Top-left corner tap shows the sleep frame and sleeps the device; cable wake test. Stop powerd's own screensaver. Calibrate touch early. |
+| M3. .txt and Markdown reader | Markdown and .txt feed layout, opened through `[debug] open`. Includes images. Footer and End of book page. English sample text renders correctly. |
+| M4. EPUB reader | Spine order, CSS subset, spine next/prev (no TOC). DRM rejection. |
+| M5. Library and upload | Library screen with bars, delete and Exit to Kindle. Upload page works from iPhone Safari; Wi-Fi on/off around it. `library.json` positions. |
 | M6. Boot into Folio (S4) | Folio runs from KUAL for about a week. Then the `folio.conf` job is enabled and the device boots into Folio. |
+
+**Stage gates:** M1 needs S1 and S2 done. M1 runs over SSH by hand (stop lab126_gui first, §7.9 S3 steps); M2–M5 run from KUAL (S3). M6 is S4.
 
 v1.1 work is listed in Section 14.
 
@@ -391,14 +605,19 @@ v1.1 work is listed in Section 14.
 | IR touch quirks | Taps land in the wrong place | Calibrate. Test on the device early, in M2. |
 | Wrong waveform IDs | Kernel panic or ghosting | Read IDs from kernel headers. Never use update marker 0. |
 | Full refresh each page feels slow or flashy | Reading comfort | Accept for v1. Partial refresh in v1.1. |
-| Wake by cable is unverified | Device cannot wake without the button | Test in M2 with powerd. Fallback: do not suspend; Wi-Fi off between uses (verify). |
+| Wake by cable is unverified | Device cannot wake without the button | Test in M2 with powerd. Fallback: do not suspend; keep the sleep frame up with Wi-Fi off; any tap wakes (§7.9). |
+| Zip bomb or bad paths in upload | Fills eMMC or writes outside `books/` | Entry and unpacked-size caps, path checks, extract to `tmp/` first (§7.8). |
+| USB drive mode while Folio runs | Corrupt `library.json` or log | Stop writes while the Mac has `/mnt/us`; atomic renames (§7.9). |
+| Long-press on IR touch | Accidental delete | Confirm dialog with far-apart buttons; tune the 800 ms threshold in M2. |
+| Upload left open | Wi-Fi on and server reachable | Server and Wi-Fi stop when the Upload screen closes or the device sleeps. |
 | Boot loop | Device will not start Folio | Safe-mode file, `respawn limit`, SSH access. |
 | Brick | Device unusable | S2 images on the Mac. Tested USB recovery path. |
+| Wipe during jailbreak | Amazon data lost. LanguageBreak wipes the device; scope of wipe (verify). | Owner accepts losing Amazon data, which is not kept. USB drive copied to the Mac before S1 (§5 S0, §11 row 20). Full eMMC image only after the jailbreak (S2). |
 | Soft-float mismatch | Binary will not run | Static musl soft-float build. Check with `readelf`. |
 | Closed third-party binaries in the recovery bundle | Security or trust risk. Flagged by Windows Defender. | Prefer open `uuu` and `fastboot` on the Mac (verify). |
 | Open upload page (no PIN) | Anyone on the same Wi-Fi can upload files | Server runs only while the Upload screen is open; accepts only .epub, .md, .txt, .zip; size limit 50 MB; no delete or download endpoints; Wi-Fi off otherwise. |
 | Licence contamination | A GPL/AGPL dependency would force Folio off MIT | cargo-deny in CI; no FBInk, crengine, MuPDF; KOReader and Plato used as reading references only, never copied. |
-| Font size on 512 MB RAM | Multiple fonts loaded | Load fonts lazily, memory-map font files. |
+| Font size on 512 MB RAM | Multiple fonts loaded | Four static fonts embedded (about 2 MB); memory budget in §7.9. |
 
 ---
 
@@ -418,9 +637,16 @@ v1.1 work is listed in Section 14.
 | 10 | Does v1 delete Amazon software? | No. v1 ends with Amazon UI and services disabled (override files), not deleted. |
 | 11 | Does v1 boot into Folio? | Yes, through one upstart job, enabled after about a week of running Folio from KUAL. |
 | 12 | Refresh strategy | Full GC16 refresh on every page turn. Partial refresh in v1.1. |
-| 13 | Sleep gesture | Fixed corner tap (top-right) on any screen. Wake by plugging in the cable (verify). |
+| 13 | Sleep gesture | Fixed corner tap (top-left) on any screen. Wake by plugging in the cable (verify). |
+| 14 | Navigation between screens | Centre tap in Reader shows a top bar; Library has its own bar (§7.7). |
+| 15 | Airplane mode vs Upload | Folio turns Wi-Fi on only while Upload is open (verify). OTA stays blocked by `renameotabin`. |
+| 16 | Removing books | Long-press in Library, then confirm. |
+| 17 | Upload name clash | Keep both; the new one gets " (2)". |
+| 18 | Sleep screen | Sleep frame with title and "Plug in cable to wake". |
+| 19 | Leaving Folio | "Exit to Kindle" in the Library bar; Amazon UI also returns after a crash loop. |
+| 20 | Backup before the jailbreak? | Before S1, copy the visible USB drive to the Mac (§5 S0). The full eMMC image is only possible after the jailbreak (S2). If WinterBreak fails and LanguageBreak (which wipes) is used, the owner accepts losing Amazon data, which is not kept anyway. |
 
-**Still open:** None right now. New questions will come from on-device checks (§3.1).
+**Still open:** no owner questions. Device facts still to verify are in §3.1; resolved rows that depend on them (13, 15) are marked (verify). New questions will come from on-device checks (§3.1).
 
 ---
 
@@ -484,6 +710,7 @@ Everything removed from v1 is listed here, so nothing is lost. Items are not sch
 
 | Item | Why deferred |
 |------|--------------|
+| Keep position across rename and re-upload | v1 keys positions by path (§7.8). Needs a content key (for example hash of the first 1 MB plus size) and a "replace" choice on name clash. Hashing is slow on this CPU. |
 | Hindi and Marathi | Owner decision: English only in v1. |
 | Devanagari shaping: rustybuzz with per-run language (`set_script`, `set_language`) | Needs rustybuzz in place of swash for Devanagari runs. Language is set per run: from EPUB lang/xml:lang, else per-book setting, else config default. |
 | Devanagari fonts: Noto Serif Devanagari (body), Noto Sans Devanagari (UI) | Font work. Check that Noto Serif Devanagari's GSUB has a Marathi (MAR) `locl` feature with fontTools. If not, use Tiro Devanagari Marathi (OFL, verify). |
@@ -495,10 +722,10 @@ Everything removed from v1 is listed here, so nothing is lost. Items are not sch
 | Dropbox pull | Files pulled from the Kindle Inbox folder. Not needed to read files. Starts only after v1 runs a week without problems. |
 | SNTP time sync | Only needed before HTTPS calls (Dropbox). |
 | HTTPS client: `ureq` with `rustls` | Needed for Dropbox. TLS needs a correct clock. |
-| Own Wi-Fi (wpa_supplicant and udhcpc) | Replaces `wifid` (old S5). v1 uses the saved network through `wifid`. Wi-Fi chip still unknown (verify). |
-| Own power code | Replaces `powerd` (old S5). v1 uses `powerd` through lipc. |
+| Own Wi-Fi (wpa_supplicant and udhcpc) | Replaces `wifid` (S5). v1 uses the saved network through `wifid`. Wi-Fi chip still unknown (verify). |
+| Own power code | Replaces `powerd` (S5). v1 uses `powerd` through lipc. |
 | Own suspend without `powerd` | `echo mem > /sys/power/state` (verify). Risky: suspend without `powerd` may fail to sleep or wake. |
-| Strip Amazon files (old S6) | Deletes files. Only after the replacements are proven and S2 backups are checked. |
+| Strip Amazon files (S6) | Deletes files. Only after the replacements are proven and S2 backups are checked. |
 | Replace `volumd` with own USB gadget | `g_mass_storage`. Wi-Fi config over USB depends on it, so it is replaced first. |
 | Deregistration of Amazon account | Not needed for Folio to run. Do it after the jailbreak is settled. |
 | Partial refresh with GC16 every N pages | v1 uses full refresh on every page. Add when the reading comfort cost is measured. Waveform IDs for GL16 or DU (verify). |

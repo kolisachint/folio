@@ -1,0 +1,11 @@
+[package]
+name = "folio-layout"
+description = "Shaping, line breaking, pagination and rendering to an 8-bit gray page (DESIGN §7.2, §7.5)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+folio-doc = { workspace = true }
+swash = "0.2"

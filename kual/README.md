@@ -1,0 +1,68 @@
+# KUAL launcher for Folio
+
+Files:
+
+- `folio/config.xml` and `folio/menu.json`: the KUAL extension and its one menu item, "Folio".
+- `folio/run.sh`: stops the Amazon UI, runs `folio run`, and always starts the UI again on exit.
+
+Where they go on the Kindle:
+
+- Copy the `kual/folio` folder to `/mnt/us/extensions/folio`.
+- Copy the `folio` binary to `/mnt/us/folio/folio` and make it executable.
+
+Status: the device commands (`stop`, `start`, `lab126_gui`) are marked `(verify)` and are not yet checked on a device.
+
+Note (2026-10-11): KUAL is not installed. WinterBreak calls it obsolete and runs `.sh` scriptlets from `documents/` instead. This launcher may be replaced by a scriptlet (RUNBOOK Step 2.4). The screen and touch facts are filled. Sleep and Wi-Fi facts are not, so parts of `folio run` still return errors.
+
+## If Folio hangs
+
+Do this with the charger connected and SSH open.
+
+1. Check that `killall` exists on the Kindle:
+
+   ```sh
+   ssh KINDLE_USER@KINDLE_IP "which killall"
+   ```
+
+   If it prints nothing, stop. Do not reboot. Read RUNBOOK §0.
+
+2. Stop Folio:
+
+   ```sh
+   ssh KINDLE_USER@KINDLE_IP "killall folio"
+   ```
+
+3. The launcher's exit trap then starts the Kindle UI again (verify, check V3).
+
+Check: the Kindle UI comes back. Then:
+
+```sh
+ssh KINDLE_USER@KINDLE_IP "tail -n 5 /mnt/us/folio/log.txt"
+```
+
+The last line should read "UI restored, exit code N".
+
+Do not use `killall -9 folio`. A kill with signal 9 skips the trap, so the UI stays down.
+
+## Device checklist (V1 to V8)
+
+Run these on the Kindle when you test the launcher. Items marked RISKY need the charger on and SSH open.
+
+- [ ] **V1** Folio shows in KUAL.
+  `ls -l /mnt/us/extensions/folio/`
+- [ ] **V2** The UI job names exist.
+  `which start stop initctl; initctl list | grep -i gui; status lab126_gui`
+- [ ] **V3 RISKY** Stopping `lab126_gui` does not kill the launcher.
+  After a run, `tail -n 5 /mnt/us/folio/log.txt` ends with "UI restored, exit code N".
+- [ ] **V4** The EXIT trap runs on a signal.
+  `ssh KINDLE_USER@KINDLE_IP "sh -c 'trap \"echo EXIT-RAN\" EXIT; trap \"exit 143\" TERM; kill -TERM \$\$'"`
+  You should see `EXIT-RAN`.
+- [ ] **V5** `/mnt/us` and `/tmp` allow exec (no `noexec`).
+  `mount | grep -E 'mnt/us|/tmp'`
+  On the Mac, `git ls-files -s kual/folio/run.sh` should show `100755`.
+- [ ] **V6** The Folio folder exists.
+  `ls -ld /mnt/us/folio`
+- [ ] **V7** The config matches a working extension.
+  `cat /mnt/us/extensions/*/config.xml`
+- [ ] **V8 RISKY** `killall` and `pidof` exist, and `killall folio` restores the UI.
+  `which killall pidof`, then `killall folio` during a run.
