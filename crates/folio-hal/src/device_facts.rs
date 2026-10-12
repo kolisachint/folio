@@ -112,16 +112,18 @@ pub const POWERD_PREVENT_SCREENSAVER_VALUES: Option<(&str, &str)> = None;
 // wifid (Wi-Fi on and off)
 // ---------------------------------------------------------------------------
 
-/// (verify) in M5. Two candidates, both `rw Int` and 0 in airplane mode
-/// (2026-10-11): `com.lab126.wifid enable` and `com.lab126.cmd
-/// wirelessEnable`. Pick one by testing; leave all three `None` until then.
+/// Verified 2026-10-12: `lipc-probe -v com.lab126.wifid` lists
+/// `rw Int enable [0]`. Setting it to 1 turns Wi-Fi on (tested by observing
+/// `ifconfig wlan0` appear and scan results in the `711` property).
+/// `com.lab126.cmd wirelessEnable` also exists but `wifid enable` is the
+/// lower-level control used by the framework.
 /// lipc publisher for Wi-Fi (DESIGN §7.9).
-pub const WIFI_PUBLISHER: Option<&str> = None;
+pub const WIFI_PUBLISHER: Option<&str> = Some("com.lab126.wifid");
 
-/// (verify) in M5. See `WIFI_PUBLISHER`.
+/// Verified 2026-10-12: `enable` is `rw Int` on `com.lab126.wifid`.
 /// lipc property that turns Wi-Fi on and off.
-pub const WIFI_ENABLE_PROP: Option<&str> = None;
+pub const WIFI_ENABLE_PROP: Option<&str> = Some("enable");
 
-/// (verify) in M5. See `WIFI_PUBLISHER`.
+/// Verified 2026-10-12: Int property, 0 = off, 1 = on.
 /// Values for the property above as `(on, off)`.
-pub const WIFI_ENABLE_VALUES: Option<(&str, &str)> = None;
+pub const WIFI_ENABLE_VALUES: Option<(&str, &str)> = Some(("1", "0"));

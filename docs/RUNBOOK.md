@@ -60,9 +60,9 @@ State on the device now (updated 2026-10-12):
 - Folio binary copied to `/Volumes/KINDLE/folio/folio`.
 - **M1 launch succeeded.** Tapping "Folio" from the library runs the binary, draws the
   library screen, and the Amazon UI restores on exit.
-- **Upload screen is blocked** because the Wi-Fi lipc facts (`WIFI_PUBLISHER`,
-  `WIFI_ENABLE_PROP`, `WIFI_ENABLE_VALUES`) are still `None`. Folio refuses to touch
-  Wi-Fi until the facts are verified (expected, safe).
+- **Upload screen was blocked** because the Wi-Fi lipc facts were unverified.
+  Probed 2026-10-12: `com.lab126.wifid enable` is `rw Int`, 0 = off, 1 = on.
+  Facts filled and binary rebuilt.
 - No `/mnt/us/emergency.sh` exists yet (good: it would run at every boot).
 
 Next session, in order:

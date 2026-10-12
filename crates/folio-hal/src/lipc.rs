@@ -228,12 +228,16 @@ mod tests {
     }
 
     #[test]
-    fn kindle_wifi_is_unverified_until_facts_are_set() {
+    fn kindle_wifi_uses_verified_facts() {
+        // WIFI_* facts are now verified, so set_enabled should build argv
+        // and try to run lipc-set-prop. That binary is missing on the Mac,
+        // so the result is an Io error, not Unverified.
         let mut w = KindleWifi;
-        assert!(matches!(
-            w.set_enabled(true),
-            Err(HalError::Unverified("WIFI_PUBLISHER"))
-        ));
+        let err = w.set_enabled(true).unwrap_err();
+        assert!(
+            matches!(err, HalError::Io(_)),
+            "expected Io error from missing lipc-set-prop, got {err:?}"
+        );
     }
 
     #[test]
