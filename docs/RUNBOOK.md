@@ -65,13 +65,25 @@ State on the device now (updated 2026-10-12):
   Facts filled and binary rebuilt.
 - No `/mnt/us/emergency.sh` exists yet (good: it would run at every boot).
 
+Session 2026-10-12 summary:
+
+- Deleted `fill_disk/` (owner OK); USB drive went from 3 GB used to 546 MB used.
+- Built ARM binary with `rust-lld` (zigbuild still broken).
+- Created WinterBreak scriptlets: Folio install, Folio, Folio M1.
+- First launch succeeded: tapping "Folio" in the library draws the library screen
+  and restores the Amazon UI on exit.
+- Probed Wi-Fi lipc: `com.lab126.wifid enable` is `rw Int`, 0 = off, 1 = on.
+- Filled `WIFI_*` device facts and rebuilt binary.
+- Added sample book (`folio/books/README.md`) for offline reading tests.
+- Latest binary copied to Kindle, ready to test Upload screen and reading.
+
 Next session, in order:
 
-1. [x] Delete `fill_disk/` (owner OK, done 2026-10-12).
-2. [ ] Step 2.5: pick an SSH route (options listed there), or skip SSH and use scriptlets.
-3. [ ] Steps 2.7–2.9, then §3 (eMMC backup, hard gate).
-4. [x] Build and ABI check (Steps 4.3–4.6). [x] M1 launch succeeded. [ ] Verify Wi-Fi facts and upload.
-5. [x] Decide the Folio launcher: scriptlet instead of KUAL (Step 2.4).
+1. [ ] Test Upload screen (Wi-Fi on/off, IP address shown, web upload works).
+2. [ ] Test reading the sample book: page turns, back, sleep corner, bar.
+3. [ ] Step 2.5: decide whether to install SSH (UsbNetLite) or stay with scriptlets.
+4. [ ] Steps 2.7–2.9, then §3 (eMMC backup, hard gate).
+5. [ ] Calibrate touch if taps land in wrong place (M2).
 
 Files on the Mac:
 
