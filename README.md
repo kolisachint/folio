@@ -2,23 +2,27 @@
 
 Own Rust software for a jailbroken Kindle 8th gen (2016, KT3).
 
-It reads EPUB, Markdown and plain text. It receives files from an iPhone over Wi-Fi. It sleeps and wakes without the power button.
+It reads EPUB, PDF, Markdown and plain text. It receives files from an iPhone over Wi-Fi. It sleeps and wakes without the power button.
 
 ## Status
 
-- v1 code is written and tested on the Mac.
-- It is **not yet run on the device**.
+- M1 done on the device (2026-10-12). Upload works and exit
+  restores the Amazon UI (owner-tested 2026-10-12).
+- PDF joined v1 (2026-10-12): hayro raster, fit-page, `Pg n/m`.
+- 269 host tests pass. Clippy clean (host and ARM). `cargo deny` ok.
+- ARM binary (2026-10-12): 8,705,828 bytes, static, soft-float,
+  SHA-256 `f444872b…`. **Not yet copied to the device.**
+- Next: reading tests on the device (page turns, bar, sleep, one
+  EPUB + one PDF), then the §3 eMMC backup gate, then M6.
 - The facts live in `crates/folio-hal/src/device_facts.rs`.
-- Screen and touch facts are filled (2026-10-11), from the device and Amazon's GPL kernel source.
-- `folio m1` is no longer blocked by missing facts.
-- 6 lipc facts are still `None` (sleep in M2, Wi-Fi in M5). Code that needs them returns an error.
-- This is deliberate. Nothing touches the hardware with guessed values.
+  Screen, touch and Wi-Fi facts are filled from the device; the
+  remaining `None`s fail closed by design.
 
 ## Crates
 
 - `folio-doc`: document model shared by all readers.
 - `folio-hal`: hardware layer and device facts.
-- `folio-parse`: EPUB, Markdown and plain text parsers.
+- `folio-parse`: EPUB, PDF, Markdown and plain text parsers.
 - `folio-layout`: page layout and golden render tests.
 - `folio-app`: the app. Its binary is `folio`.
 
@@ -65,24 +69,19 @@ The launcher lives in `kual/`. See [kual/README.md](kual/README.md).
 
 ## Next step
 
-Done on 2026-10-11:
+Done on 2026-10-12:
 
-- RUNBOOK §1 prep.
-- Step 2.1: jailbroken with WinterBreak.
-- Steps 2.3, 2.4, 2.6 (check) and 5.1, using the `scriptlets/folio-facts.sh` probe.
-- ARM binary builds and passes ABI checks (Steps 4.3–4.6).
+- M1 on the device; Upload works; exit restores the Amazon UI.
+- PDF in v1 (app + prototype). Prototype reworked to the v1 target
+  (`prototype/folio-v1-ui.html`, review in `prototype/ui-review.html`).
+- ARM binary rebuilt with PDF (SHA-256 `f444872b…`), not yet on the device.
 
-Where we stopped is in the "Status" block at the top of the RUNBOOK.
+Still to do (RUNBOOK "Next session"):
 
-- SSH probe (`scriptlets/folio-ssh-probe.sh`): Amazon's SSH and USB-network binaries are missing.
-- Launcher decision: use WinterBreak scriptlets, not KUAL.
-
-Still to do:
-
-1. Delete `fill_disk/` (owner OK).
+1. Copy the new binary over USB and run the reading tests
+   (sample book + one EPUB + one PDF).
 2. RUNBOOK Step 2.5: pick an SSH route, or keep using USB + scriptlets.
-3. RUNBOOK §3: eMMC backup.
-4. M1. The ARM binary builds; run it from the **Folio M1** scriptlet (no SSH needed).
+3. RUNBOOK Steps 2.7–2.9, then §3: eMMC backup (hard gate for M6).
 
 ## Scriptlets
 

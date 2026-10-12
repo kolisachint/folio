@@ -14,11 +14,10 @@ use std::time::{Duration, Instant};
 
 use tiny_http::{Header, Method, Request, Response, Server};
 
+use crate::limits::{max_bytes_for, MAX_UPLOAD_BYTES};
 use crate::naming::{kind_of, sanitize, unique_folder_name, unique_name, Kind};
 use crate::storage::{check_space, RESERVE_BYTES};
 use crate::zipcheck;
-
-const MAX_BYTES: u64 = 50 * 1024 * 1024;
 const CHUNK: usize = 64 * 1024;
 /// Most bytes read and thrown away after a reply, so a slow or endless
 /// client cannot keep the server busy.
@@ -32,7 +31,7 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 
 const INDEX_BODY: &str = r#"<h1>Send a book to Folio</h1>
 <form method="post" action="/upload" enctype="multipart/form-data">
-<p><input type="file" name="file" accept=".epub,.md,.txt,.zip"></p>
+<p><input type="file" name="file" accept=".epub,.md,.txt,.pdf,.zip"></p>
 <p><button type="submit">Send book</button></p>
 </form>"#;
 
@@ -207,7 +206,7 @@ fn upload(mut req: Request, ctx: &Ctx, n: u64) {
 }
 
 fn receive(req: &mut Request, ctx: &Ctx, n: u64) -> Result<String, Fail> {
-    if req.body_length().is_some_and(|len| len as u64 > MAX_BYTES) {
+    if req.body_length().is_some_and(|len| len as u64 > MAX_UPLOAD_BYTES) {
         return Err(too_large());
     }
     // Check the whole body against free space before reading any of it.
@@ -239,14 +238,14 @@ fn receive(req: &mut Request, ctx: &Ctx, n: u64) -> Result<String, Fail> {
         Some(kind) => kind,
         None => {
             let _ = mp.drain();
-            return Err(Fail::new(400, "Only .epub, .md, .txt and .zip."));
+            return Err(Fail::new(400, "Only .epub, .md, .txt, .pdf and .zip."));
         }
     };
 
     let part = ctx.tmp.join(format!("upload-{n}.part"));
     let copied = File::create(&part)
         .map_err(server_err)
-        .and_then(|mut out| mp.copy_body(&mut out, MAX_BYTES));
+        .and_then(|mut out| mp.copy_body(&mut out, max_bytes_for(kind)));
     let _ = mp.drain();
     let size = match copied {
         Ok(0) => {
@@ -274,6 +273,9 @@ fn store(
     n: u64,
     free: u64,
 ) -> Result<String, Fail> {
+    if size > max_bytes_for(kind) {
+        return Err(too_large());
+    }
     match kind {
         Kind::Zip => unzip(part, name, ctx, n, free),
         _ => {
@@ -668,7 +670,7 @@ Content-Type: application/octet-stream\r\n\r\n"
         let fx = fixture(free_10g);
         let resp = post(fx.server.local_port(), &part("virus.exe", b"MZ"));
         assert!(status_line(&resp).contains("400"), "{resp}");
-        assert!(resp.contains("Only .epub, .md, .txt and .zip."), "{resp}");
+        assert!(resp.contains("Only .epub, .md, .txt, .pdf and .zip."), "{resp}");
         assert!(is_empty(&fx.books));
         assert!(fx.server.events().try_recv().is_err());
     }
@@ -685,6 +687,28 @@ Content-Length: {}\r\n\r\n",
         let resp = raw(fx.server.local_port(), &head, b"");
         assert!(status_line(&resp).contains("413"), "{resp}");
         assert!(resp.contains("File too large"), "{resp}");
+    }
+
+    #[test]
+    fn pdf_over_32mb_is_413() {
+        let fx = fixture(free_10g);
+        let body = part("big.pdf", &[b'x'; 32 * 1024 * 1024 + 1]);
+        let resp = post(fx.server.local_port(), &body);
+        assert!(status_line(&resp).contains("413"), "{resp}");
+        assert!(resp.contains("File too large"), "{resp}");
+        assert!(is_empty(&fx.books));
+        assert!(fx.server.events().try_recv().is_err());
+    }
+
+    #[test]
+    fn txt_over_10mb_is_413() {
+        let fx = fixture(free_10g);
+        let body = part("big.txt", &[b'x'; 10 * 1024 * 1024 + 1]);
+        let resp = post(fx.server.local_port(), &body);
+        assert!(status_line(&resp).contains("413"), "{resp}");
+        assert!(resp.contains("File too large"), "{resp}");
+        assert!(is_empty(&fx.books));
+        assert!(fx.server.events().try_recv().is_err());
     }
 
     #[test]

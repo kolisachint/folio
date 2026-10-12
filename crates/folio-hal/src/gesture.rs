@@ -49,6 +49,8 @@ pub enum TouchKind {
 pub enum Gesture {
     Tap { x: i32, y: i32 },
     LongPress { x: i32, y: i32 },
+    /// The physical power button was pressed.
+    Power,
 }
 
 /// Maps raw touch coordinates to screen coordinates.

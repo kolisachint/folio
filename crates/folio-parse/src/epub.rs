@@ -252,6 +252,13 @@ fn parse_opf(opf: &str, dir: &str) -> (Meta, Vec<String>) {
             Ok(Event::CData(t)) if text_target.is_some() => {
                 buf.push_str(&String::from_utf8_lossy(&t))
             }
+            Ok(Event::GeneralRef(r)) if text_target.is_some() => {
+                let name = String::from_utf8_lossy(&r);
+                match entity(&name) {
+                    Some(c) => buf.push(c),
+                    None => buf.push_str(&format!("&{name};")),
+                }
+            }
             Ok(Event::End(_)) => {
                 if let Some(which) = text_target.take() {
                     let v = collapse(&decode_entities(&buf));
@@ -883,6 +890,13 @@ pub fn xhtml_to_blocks(xhtml: &str, base_path: &str) -> Vec<Block> {
                 b.push_text(&decode_entities(&String::from_utf8_lossy(&t)))
             }
             Ok(Event::CData(t)) if skip == 0 => b.push_text(&String::from_utf8_lossy(&t)),
+            Ok(Event::GeneralRef(r)) if skip == 0 => {
+                let name = String::from_utf8_lossy(&r);
+                match entity(&name) {
+                    Some(c) => b.push_text(&c.to_string()),
+                    None => b.push_text(&format!("&{name};")),
+                }
+            }
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }

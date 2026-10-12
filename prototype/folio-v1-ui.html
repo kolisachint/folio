@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="color-scheme" content="light">
+    <meta name="description" content="Folio V1 clickable UI mockup for a 7-inch e-ink reader. Prototype only, not the device UI.">
+    <title>Folio V1 - 7" E-ink UI</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Strict E-ink constraints: No transitions, no shadows, pure B/W */
+        * {
+            transition: none !important;
+            animation: none !important;
+            box-shadow: none !important;
+            border-radius: 0 !important;
+            text-shadow: none !important;
+            -webkit-tap-highlight-color: transparent;
+            user-select: none;
+        }
+
+        :root {
+            --c-black: #000000;
+            --c-white: #FFFFFF;
+            --border-thick: 4px;
+        }
+
+        body {
+            background-color: var(--c-white);
+            color: var(--c-black);
+            font-family: sans-serif;
+            -webkit-font-smoothing: none; /* Crisp edges for e-ink */
+            overscroll-behavior: none;
+            overflow: hidden;
+            margin: 0;
+            padding: 0;
+        }
+
+        /* 4px Thick Borders */
+        .eink-border { border: var(--border-thick) solid var(--c-black); }
+        .eink-border-b { border-bottom: var(--border-thick) solid var(--c-black); }
+        .eink-border-t { border-top: var(--border-thick) solid var(--c-black); }
+        .eink-border-l { border-left: var(--border-thick) solid var(--c-black); }
+        .eink-border-r { border-right: var(--border-thick) solid var(--c-black); }
+
+        /* Chunky buttons: Min 64px tap target for 7" screens */
+        .eink-btn {
+            border: var(--border-thick) solid var(--c-black);
+            background-color: var(--c-white);
+            color: var(--c-black);
+            font-weight: 900;
+            text-transform: uppercase;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 64px;
+            min-width: 64px;
+            padding: 0.5rem 1rem;
+        }
+
+        .eink-btn:active, .eink-btn.active {
+            background-color: var(--c-black) !important;
+            color: var(--c-white) !important;
+        }
+
+        /* Keyboard focus must be as chunky as everything else (outline, not shadow). */
+        .eink-btn:focus-visible {
+            outline: var(--border-thick) solid var(--c-black);
+            outline-offset: 2px;
+        }
+        .bg-black .eink-btn:focus-visible,
+        .eink-btn.bg-black:focus-visible {
+            outline-color: var(--c-white);
+        }
+
+        .eink-btn svg {
+            width: 36px;
+            height: 36px;
+            stroke-width: 3;
+            stroke-linecap: square;
+            stroke-linejoin: miter;
+        }
+
+        /* Hide scrollbars completely for cleaner e-ink look */
+        ::-webkit-scrollbar { display: none; }
+        
+    </style>
+</head>
+<body>
+    <div id="eink-flash" class="fixed inset-0 bg-black z-[9999] hidden pointer-events-none"></div>
+
+    <div id="app-shell" class="w-screen h-screen flex flex-col relative text-xl bg-white">
+        
+        <nav id="global-nav" class="flex justify-between items-center eink-border-b p-2 bg-white shrink-0 z-40 gap-2 overflow-hidden">
+            <!-- Sleep Icon -->
+            <button class="eink-btn px-2 shrink-0" onclick="triggerAction('Sleep')" title="Sleep" aria-label="Sleep">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+            </button>
+            
+            <div class="nav-group flex-grow flex justify-center items-center gap-4">
+                <!-- Library (Home) Icon -->
+                <button class="eink-btn px-4" onclick="switchView('fm')" title="Library" aria-label="Library">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
+                </button>
+                <!-- WiFi Transfer Icon -->
+                <button class="eink-btn px-4" onclick="switchView('wifi')" title="WiFi Upload" aria-label="WiFi upload">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M5 12.55a11 11 0 0 1 14.08 0"></path><path d="M1.42 9a16 16 0 0 1 21.16 0"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>
+                </button>
+            </div>
+
+            
+            <!-- Exit to Kindle Icon -->
+            <button class="eink-btn px-2 shrink-0" onclick="triggerAction('Exit to Kindle')" title="Exit Folio" aria-label="Exit Folio">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
+            </button>
+        </nav>
+
+        <main class="flex-grow relative overflow-hidden bg-white">
+            
+            <div id="view-fm" class="absolute inset-0 flex flex-col w-full h-full bg-white">
+                <div class="flex justify-between items-center p-3 bg-black text-white shrink-0 eink-border-b">
+                    <div class="text-3xl font-bold uppercase tracking-wider">Library</div>
+                    <div class="flex gap-2 shrink-0">
+                        <button class="eink-btn bg-white text-black text-2xl px-4" id="fm-sort" onclick="fmToggleSort()" aria-label="Toggle sort order">Recent</button>
+                        <button class="eink-btn bg-white text-black text-2xl px-4" onclick="requireSelection('delete')">Del</button>
+                    </div>
+                </div>
+
+                <div class="flex-grow overflow-y-auto p-4 flex flex-col gap-3" id="fm-list">
+                    <!-- Directory List injected via JS -->
+                </div>
+            </div>
+
+            <div id="view-wifi" class="hidden absolute inset-0 flex flex-col w-full h-full bg-white">
+                <div class="flex justify-center items-center p-4 eink-border-b bg-black text-white shrink-0">
+                    <div class="text-3xl font-bold uppercase">WiFi Upload Portal</div>
+                </div>
+                
+                <div class="flex-grow flex flex-col items-center justify-center p-6 text-center">
+                    <div class="eink-border p-10 max-w-2xl w-full bg-white">
+                        <svg class="w-32 h-32 mx-auto mb-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><path d="M5 12.55a11 11 0 0 1 14.08 0"></path><path d="M1.42 9a16 16 0 0 1 21.16 0"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>
+                        <h2 class="text-4xl font-bold uppercase mb-8 border-b-4 border-black pb-6">Ready to receive</h2>
+                        <div class="text-3xl font-bold mb-6">1. Connect to: <br><span class="inline-block border-4 border-black px-6 py-3 mt-4">Folio_Net</span></div>
+                        <div class="text-3xl font-bold mt-10">2. Browse to: <br><span class="inline-block border-4 border-black px-6 py-3 mt-4">192.168.1.50</span></div>
+                    </div>
+                </div>
+            </div>
+
+        </main>
+    </div>
+
+    <div id="view-reader" class="hidden fixed inset-0 z-50 bg-white flex flex-col">
+        
+        <div id="reader-content" class="absolute inset-0 flex items-center justify-center p-8 text-2xl overflow-hidden bg-white">
+            <!-- Reader content (EPUB/PDF) injected via JS -->
+        </div>
+
+        <!-- 3-Column Invisible Tap Zones -->
+        <div class="absolute inset-0 flex z-10 pointer-events-none">
+            <div class="w-1/3 h-full pointer-events-auto" onclick="readerAction('prev')"></div>
+            <!-- Center Tap toggles the Menu UI -->
+            <div class="w-1/3 h-full pointer-events-auto" onclick="readerAction('menu')"></div>
+            <div class="w-1/3 h-full pointer-events-auto" onclick="readerAction('next')"></div>
+        </div>
+
+        <!-- Static Page Indicator -->
+        <div class="absolute bottom-6 right-6 z-10 bg-white eink-border px-6 py-4 font-bold text-3xl pointer-events-none" id="reader-page">
+            1 / 1
+        </div>
+
+        <!-- Toggleable Reader Menu Overlay -->
+        <div id="reader-menu" class="absolute inset-0 z-20 pointer-events-none hidden">
+            <!-- Top Controls Bar -->
+            <div class="absolute top-0 w-full bg-white eink-border-b flex justify-between items-center pointer-events-auto">
+                <div class="flex h-full">
+                    <button class="eink-btn px-6 gap-3 min-w-[140px] border-0 eink-border-r h-full py-4" onclick="closeReader()" aria-label="Back to library">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+                        <span class="text-3xl font-bold">Library</span>
+                    </button>
+                    <!-- Exit to Kindle Icon -->
+                    <button class="eink-btn px-6 gap-3 min-w-[140px] border-0 eink-border-r h-full py-4" onclick="triggerAction('Exit to Kindle')" aria-label="Exit to Kindle">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
+                        <span class="text-3xl font-bold">Exit</span>
+                    </button>
+                </div>
+                
+                <div class="flex items-center gap-3 p-2 bg-white" id="reader-controls">
+                    <span class="font-bold px-4 text-3xl uppercase" id="reader-control-label">Aa</span>
+                    <button class="eink-btn px-8 text-5xl" onclick="readerZoom(-1)" aria-label="Smaller text">-</button>
+                    <button class="eink-btn px-8 text-5xl" onclick="readerZoom(1)" aria-label="Larger text">+</button>
+                </div>
+            </div>
+
+        </div>
+    </div>
+
+    <div id="modal-overlay" class="hidden fixed inset-0 bg-black z-[100] flex items-center justify-center p-6">
+        
+        <div id="modal-content" class="flex-col w-full max-w-2xl bg-white eink-border hidden">
+            <div class="bg-black text-white p-5 text-4xl font-bold uppercase" id="modal-title">Title</div>
+            
+            <div class="p-8" id="modal-body">
+                <!-- Injected Body -->
+            </div>
+            
+            <div class="flex eink-border-t">
+                <button class="flex-1 eink-btn border-none eink-border-r text-3xl py-8" onclick="closeModal()" aria-label="Cancel dialog">Cancel</button>
+                <button class="flex-1 eink-btn border-none text-3xl py-8 bg-black text-white" id="modal-action-btn">OK</button>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        const state = {
+            view: 'fm',
+            sort: 'recent',
+            fm: { selected: null },
+            reader: {
+                id: null, ext: null, page: 1, totalPages: 10,
+                menuVisible: false, fontSize: 36
+            },
+            // V1 library: flat list, most-recent-first. No folders.
+            files: [
+                { id: 'file2', ext: 'epub', name: 'Moby_Dick_Sample.epub', size: '1.8 MB', progress: 'Ch 3/12', opened: 2, pages: 10 },
+                { id: 'file3', ext: 'md', name: 'Field_Notes.md', size: '84 KB', progress: '42%', opened: 1, pages: 4 },
+                { id: 'file1', ext: 'pdf', name: 'Kindle_Rust_Specs.pdf', size: '2.1 MB', progress: 'Pg 1/3', opened: 0, pages: 3 }
+            ]
+        };
+
+        const els = {
+            flash: document.getElementById('eink-flash'),
+            views: {
+                fm: document.getElementById('view-fm'),
+                wifi: document.getElementById('view-wifi'),
+                reader: document.getElementById('view-reader')
+            },
+            fm: {
+                list: document.getElementById('fm-list')
+            },
+            modal: {
+                overlay: document.getElementById('modal-overlay'),
+                content: document.getElementById('modal-content'),
+                title: document.getElementById('modal-title'),
+                body: document.getElementById('modal-body'),
+                btn: document.getElementById('modal-action-btn')
+            },
+            reader: {
+                content: document.getElementById('reader-content'),
+                menu: document.getElementById('reader-menu'),
+                page: document.getElementById('reader-page'),
+                controls: document.getElementById('reader-controls'),
+                controlsLabel: document.getElementById('reader-control-label')
+            }
+        };
+
+        // Simulates physical screen clear to prevent ghosting
+        function eInkFlash(callback) {
+            els.flash.classList.remove('hidden');
+            setTimeout(() => {
+                callback();
+                setTimeout(() => {
+                    els.flash.classList.add('hidden');
+                }, 80);
+            }, 30);
+        }
+
+        function switchView(viewName) {
+            if (state.view === viewName && viewName !== 'reader') return;
+            eInkFlash(() => {
+                state.view = viewName;
+                Object.values(els.views).forEach(el => el.classList.add('hidden'));
+                els.views[viewName].classList.remove('hidden');
+                
+                if (viewName === 'fm') renderFM();
+                if (viewName === 'reader') renderReader();
+            });
+        }
+
+        function triggerAction(action) {
+            eInkFlash(() => { console.log("Action Triggered:", action); });
+        }
+
+        // High contrast chunky SVG icons
+        const icons = {
+            folder: `<svg class="w-12 h-12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="square"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>`,
+            file: `<svg class="w-12 h-12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="square"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>`
+        };
+
+        // V1 library: flat list, most-recent-first. Folders are v1.1.
+        function sortedFiles() {
+            const files = state.files.slice();
+            if (state.sort === 'az') files.sort((a, b) => a.name.localeCompare(b.name));
+            else files.sort((a, b) => b.opened - a.opened);
+            return files;
+        }
+
+        function fmToggleSort() {
+            eInkFlash(() => {
+                state.sort = state.sort === 'recent' ? 'az' : 'recent';
+                state.fm.selected = null;
+                document.getElementById('fm-sort').textContent = state.sort === 'recent' ? 'Recent' : 'A-Z';
+                renderFM();
+            });
+        }
+
+        function renderFM() {
+            els.fm.list.innerHTML = '';
+            const items = sortedFiles();
+
+            if (items.length === 0) {
+                els.fm.list.innerHTML = `<div class="p-10 text-center text-3xl font-bold border-4 border-black mt-4">No books yet. Use WiFi Upload to add some.</div>`;
+                return;
+            }
+
+            items.forEach(item => {
+                const isSel = state.fm.selected === item.id;
+                const div = document.createElement('div');
+                div.className = `flex eink-border items-stretch min-h-[90px] ${isSel ? 'bg-black text-white' : 'bg-white text-black'}`;
+                div.innerHTML = `
+                    <div class="w-24 flex items-center justify-center border-r-4 ${isSel ? 'border-white' : 'border-black'}"
+                         onclick="toggleSelect('${item.id}', event)">
+                        <div class="w-12 h-12 border-4 ${isSel ? 'bg-white border-white' : 'border-black'}"></div>
+                    </div>
+                    <div class="flex-grow p-4 cursor-pointer overflow-hidden flex items-center gap-5"
+                         onclick="fmClick('${item.id}')">
+                        <div class="shrink-0">${icons.file}</div>
+                        <div class="flex flex-col justify-center truncate">
+                            <span class="text-3xl font-bold truncate">${item.name}</span>
+                            <span class="text-2xl font-bold uppercase mt-2 ${isSel ? 'text-white' : 'text-black'}">${item.size} | ${item.ext} | ${item.progress}</span>
+                        </div>
+                    </div>
+                `;
+                els.fm.list.appendChild(div);
+            });
+        }
+
+        function toggleSelect(id, e) {
+            e.stopPropagation();
+            state.fm.selected = state.fm.selected === id ? null : id;
+            renderFM();
+        }
+
+        function fmClick(id) {
+            openFile(id);
+        }
+
+        function requireSelection(action) {
+            if (!state.fm.selected || action !== 'delete') return;
+            const item = state.files.find(i => i.id === state.fm.selected);
+            els.modal.overlay.classList.remove('hidden');
+            els.modal.content.classList.remove('hidden');
+            els.modal.content.classList.add('flex');
+            els.modal.title.textContent = 'Delete Book';
+            els.modal.body.innerHTML = `<div class="text-center text-4xl font-bold my-4">Delete ${item.name}?</div>`;
+            els.modal.btn.textContent = 'Delete';
+            els.modal.btn.onclick = () => {
+                state.files = state.files.filter(i => i.id !== state.fm.selected);
+                state.fm.selected = null;
+                closeModal(); eInkFlash(renderFM);
+            };
+        }
+
+        function closeModal() {
+            els.modal.overlay.classList.add('hidden');
+            els.modal.content.classList.add('hidden');
+            els.modal.content.classList.remove('flex');
+        }
+
+        function openFile(id) {
+            const file = state.files.find(f => f.id === id);
+            state.reader.id = id;
+            state.reader.ext = file.ext;
+            state.reader.page = 1;
+            state.reader.totalPages = file.pages || 10;
+            state.reader.menuVisible = false;
+            switchView('reader');
+        }
+
+        function closeReader() {
+            switchView('fm');
+        }
+
+        function readerAction(action) {
+            if (action === 'menu') {
+                state.reader.menuVisible = !state.reader.menuVisible;
+                renderReaderMenu();
+                return;
+            }
+            
+            if (action === 'next' && state.reader.page < state.reader.totalPages) {
+                eInkFlash(() => { state.reader.page++; renderReaderContent(); });
+            } else if (action === 'prev' && state.reader.page > 1) {
+                eInkFlash(() => { state.reader.page--; renderReaderContent(); });
+            }
+        }
+
+        function readerZoom(amt) {
+            eInkFlash(() => {
+                state.reader.fontSize = Math.max(20, Math.min(72, state.reader.fontSize + (amt * 4)));
+                renderReaderContent();
+                renderReaderMenu();
+            });
+        }
+
+        function renderReader() {
+            renderReaderContent();
+            renderReaderMenu();
+        }
+
+        function renderReaderContent() {
+            els.reader.page.textContent = `${state.reader.page} / ${state.reader.totalPages}`;
+            const file = state.files.find(f => f.id === state.reader.id);
+            
+            if (state.reader.ext === 'epub') {
+                els.reader.content.style.fontSize = `${state.reader.fontSize}px`;
+                els.reader.content.innerHTML = `
+                    <div class="w-full h-full max-w-4xl text-justify leading-snug pt-12">
+                        <h1 class="font-bold border-b-4 border-black pb-4 mb-8 uppercase text-[1.2em]">${file.name}</h1>
+                        <p class="mb-8">This text represents reflowable EPUB content. The font size is manipulated via CSS variables. By tapping the left or right edges of the display, the Rust backend serves the next page tile.</p>
+                        <p class="mb-8 font-bold bg-black text-white p-4">Tap the center of the screen to toggle the Reading Menu.</p>
+                    </div>
+                `;
+            } else if (state.reader.ext === 'pdf') {
+                els.reader.content.style.fontSize = '';
+                els.reader.content.innerHTML = `
+                    <div class="eink-border bg-white p-10 w-[520px] max-w-full">
+                        <h1 class="text-4xl font-bold mb-8 uppercase text-center">${file.name}</h1>
+                        <div class="w-full h-5 bg-black mb-6"></div>
+                        <div class="w-11/12 h-5 bg-black mb-6"></div>
+                        <div class="w-full h-5 bg-black mb-6"></div>
+                        <div class="w-4/5 h-5 bg-black mb-12"></div>
+                        <div class="eink-border p-6 font-bold text-center text-3xl">
+                            Fixed page ${state.reader.page} of ${state.reader.totalPages}.<br><br>
+                            Tap the edges to turn pages.
+                        </div>
+                    </div>
+                `;
+            } else {
+                els.reader.content.style.fontSize = `${state.reader.fontSize}px`;
+                els.reader.content.innerHTML = `
+                    <div class="w-full h-full max-w-4xl text-justify leading-snug pt-12">
+                        <h1 class="font-bold border-b-4 border-black pb-4 mb-8 uppercase text-[1.2em]">${file.name}</h1>
+                        <p class="mb-8">Plain reflowable text. Same tap zones, same menu, same font size control as EPUB.</p>
+                    </div>
+                `;
+            }
+        }
+
+                function renderReaderMenu() {
+            if (state.reader.menuVisible) els.reader.menu.classList.remove('hidden');
+            else els.reader.menu.classList.add('hidden');
+            els.reader.controlsLabel.textContent = 'Aa Font';
+            // Fixed-layout PDF pages have no font size, so the +/- hides.
+            if (state.reader.ext === 'pdf') els.reader.controls.classList.add('hidden');
+            else els.reader.controls.classList.remove('hidden');
+        }
+
+        // Init
+        renderFM();
+    </script>
+</body>
+</html>

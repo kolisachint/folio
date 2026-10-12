@@ -4,19 +4,23 @@
 //! A folder holds one `.md` file at its root or in one subfolder, with its
 //! images next to it. Only text is parsed here; images are decoded on demand.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Cursor};
 use std::path::{Path, PathBuf};
 
-use folio_doc::{Chapter, Meta};
+use crate::limits::{MAX_IMAGE_BYTES, MAX_PDF_BYTES, MAX_TEXT_BYTES};
+use folio_doc::{Block, Chapter, Meta};
 use folio_layout::{GrayImage, ImageSource};
+use folio_parse::pdf::{PdfDoc, PdfError};
 use folio_parse::{markdown, Epub};
-
-/// Largest text file we read whole (DESIGN §7.9).
-const MAX_TEXT_BYTES: u64 = 10 * 1024 * 1024;
-/// Largest encoded image we read from a Markdown folder.
-const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+/// Longer side of a rasterized PDF page. `fit` shrinks it to the 600x800
+/// page box; rendering at 2x keeps text sharp on e-ink.
+const PDF_RENDER_SIDE: u32 = 1200;
+/// Rendered PDF pages kept around the current one. A page renders once
+/// per visit instead of once per layout pass.
+const PDF_CACHE_RADIUS: usize = 2;
 /// Images with more pixels than this are refused before decoding.
 const MAX_PIXELS: u64 = 12_000_000;
 /// Largest side, and most bytes the decoder may allocate at once.
@@ -31,6 +35,7 @@ pub enum Format {
     Epub,
     Md,
     Txt,
+    Pdf,
 }
 
 #[derive(Debug)]
@@ -38,6 +43,8 @@ pub enum BookError {
     Drm,
     /// Holds the file name, with any detail in brackets after it.
     Damaged(String),
+    /// Holds the file name. The file is encrypted; v1 has no password UI.
+    Password(String),
     Unsupported,
     Io(io::Error),
 }
@@ -47,7 +54,8 @@ impl fmt::Display for BookError {
         match self {
             BookError::Drm => write!(f, "Can't open: this book has DRM."),
             BookError::Damaged(name) => write!(f, "Can't open {name}: file is damaged."),
-            BookError::Unsupported => write!(f, "Only .epub, .md, .txt and .zip."),
+            BookError::Password(name) => write!(f, "Can't open {name}: it needs a password."),
+            BookError::Unsupported => write!(f, "Only .epub, .md, .txt, .pdf and .zip."),
             BookError::Io(e) => write!(f, "Can't read the file: {e}."),
         }
     }
@@ -103,6 +111,12 @@ enum Store {
     Txt {
         chapter: Chapter,
     },
+    Pdf {
+        doc: PdfDoc,
+        pages: usize,
+        /// Rasterized pages around the current one (page index to image).
+        rendered: HashMap<usize, GrayImage>,
+    },
 }
 
 impl Book {
@@ -120,14 +134,17 @@ impl Book {
                 md_book(books_dir, rel, &path, dir_rel, &name, stem(rel))
             }
             "txt" => open_txt(&path, rel, &name),
+            "pdf" => open_pdf(&path, rel, &name),
             _ => Err(BookError::Unsupported),
         }
     }
 
-    /// Number of chapters: EPUB spine length, or 1 for Markdown and text.
+    /// Number of chapters: EPUB spine length, PDF page count,
+    /// or 1 for Markdown and text.
     pub fn spine_len(&self) -> usize {
         match &self.store {
             Store::Epub(ep) => ep.spine_len(),
+            Store::Pdf { pages, .. } => *pages,
             Store::Md { .. } | Store::Txt { .. } => 1,
         }
     }
@@ -139,6 +156,18 @@ impl Book {
         match &mut self.store {
             Store::Epub(ep) => ep.chapter(i).map_err(|e| named(e.into(), name)),
             Store::Md { chapter, .. } | Store::Txt { chapter } => Ok(chapter.clone()),
+            Store::Pdf { pages, .. } => {
+                if i >= *pages {
+                    return Err(BookError::Damaged(format!("{name} (no page {})", i + 1)));
+                }
+                Ok(Chapter {
+                    blocks: vec![Block::Image {
+                        src: format!("pdf:{i}"),
+                        alt: format!("Page {}", i + 1),
+                    }],
+                    byte_offsets: vec![],
+                })
+            }
         }
     }
 
@@ -154,9 +183,11 @@ impl Book {
     /// Footer text (DESIGN §7.7).
     /// EPUB: "Ch {n}/{len} · {pct}%", where pct is by chapter index, not bytes.
     /// Markdown and text: percent of the file read, by byte offset.
+    /// PDF: current page over page count.
     pub fn progress_label(&self, spine: u32, byte: u64) -> String {
         match self.format {
             Format::Epub => epub_progress(spine, self.spine_len()),
+            Format::Pdf => format!("Pg {}/{}", spine as usize + 1, self.spine_len().max(1)),
             Format::Md | Format::Txt => format!("{}%", percent(byte, self.size)),
         }
     }
@@ -173,8 +204,38 @@ impl Book {
                 }
                 fs::read(path).ok()
             }
-            Store::Txt { .. } => None,
+            Store::Txt { .. } | Store::Pdf { .. } => None,
         }
+    }
+
+    /// Renders PDF page `i` into the page box, caching its neighbours.
+    fn pdf_page(&mut self, i: usize) -> Option<GrayImage> {
+        let pages = match &self.store {
+            Store::Pdf { pages, .. } => *pages,
+            _ => return None,
+        };
+        if i >= pages {
+            return None;
+        }
+        if let Store::Pdf { rendered, .. } = &self.store {
+            if let Some(img) = rendered.get(&i) {
+                return Some(img.clone());
+            }
+        }
+        let gray = match &self.store {
+            Store::Pdf { doc, .. } => doc.render_page(i, PDF_RENDER_SIDE).ok()?,
+            _ => return None,
+        };
+        let img = fit(GrayImage {
+            w: gray.w,
+            h: gray.h,
+            pixels: gray.gray,
+        });
+        if let Store::Pdf { rendered, .. } = &mut self.store {
+            rendered.insert(i, img.clone());
+            rendered.retain(|&k, _| k.abs_diff(i) <= PDF_CACHE_RADIUS);
+        }
+        Some(img)
     }
 }
 
@@ -185,17 +246,53 @@ pub struct BookImages<'a> {
 
 impl ImageSource for BookImages<'_> {
     fn load(&mut self, src: &str) -> Option<GrayImage> {
+        if let Some(page) = src.strip_prefix("pdf:") {
+            return self.book.pdf_page(page.parse().ok()?);
+        }
         let bytes = self.book.image_bytes(src)?;
         decode(&bytes)
     }
 }
 
+/// Lightweight metadata for the Library list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BookMetadata {
+    pub title: String,
+    pub author: Option<String>,
+    /// PDF page count; `None` for other formats or on any error.
+    pub pages: Option<usize>,
+}
+
+/// Title, author and PDF page count for the Library list.
+/// Falls back to the file name on any error.
+pub fn metadata(books_dir: &Path, rel: &str) -> BookMetadata {
+    match Book::open(books_dir, rel) {
+        Ok(b) => {
+            let pages = (b.format == Format::Pdf).then(|| b.spine_len());
+            BookMetadata {
+                title: b.title,
+                author: b.author,
+                pages,
+            }
+        }
+        Err(_) => BookMetadata {
+            title: stem_or_name(rel),
+            author: None,
+            pages: None,
+        },
+    }
+}
+
 /// Title and author for the Library list. Falls back to the file name on any error.
 pub fn title_author(books_dir: &Path, rel: &str) -> (String, Option<String>) {
-    match Book::open(books_dir, rel) {
-        Ok(b) => (b.title, b.author),
-        Err(_) => (stem_or_name(rel), None),
-    }
+    let m = metadata(books_dir, rel);
+    (m.title, m.author)
+}
+
+/// Page count for PDFs (the Library shows "Pg n/count").
+/// `None` for other formats and on any error.
+pub fn page_count(books_dir: &Path, rel: &str) -> Option<usize> {
+    metadata(books_dir, rel).pages
 }
 
 fn open_folder(books_dir: &Path, rel: &str, name: &str) -> Result<Book, BookError> {
@@ -295,6 +392,32 @@ fn md_book(
             chapter,
             root: books_dir.to_path_buf(),
             dir_rel,
+        },
+    })
+}
+
+fn open_pdf(path: &Path, rel: &str, name: &str) -> Result<Book, BookError> {
+    let size = fs::metadata(path)?.len();
+    if size > MAX_PDF_BYTES {
+        return Err(BookError::Damaged(format!("{name} (too large)")));
+    }
+    let doc = PdfDoc::open(fs::read(path)?).map_err(|e| match e {
+        PdfError::Encrypted => BookError::Password(name.to_string()),
+        PdfError::Invalid => BookError::Damaged(name.to_string()),
+    })?;
+    let pages = doc.page_count();
+    let (title, author) = doc.meta();
+    Ok(Book {
+        rel: rel.to_string(),
+        format: Format::Pdf,
+        title: nonempty(title).unwrap_or_else(|| stem(rel)),
+        author: nonempty(author),
+        name: name.to_string(),
+        size,
+        store: Store::Pdf {
+            doc,
+            pages,
+            rendered: HashMap::new(),
         },
     })
 }
@@ -425,7 +548,7 @@ fn stem(rel: &str) -> String {
 /// Stem for book files, full name for folders.
 fn stem_or_name(rel: &str) -> String {
     match extension(rel).as_str() {
-        "epub" | "md" | "txt" => stem(rel),
+        "epub" | "md" | "txt" | "pdf" => stem(rel),
         _ => display_name(rel),
     }
 }
@@ -460,6 +583,108 @@ mod tests {
             fs::create_dir_all(parent).unwrap();
         }
         fs::write(p, data).unwrap();
+    }
+
+    /// Minimal valid PDF: Helvetica text, one stream per page, Info dict.
+    fn sample_pdf(title: &str, page_texts: &[&str]) -> Vec<u8> {
+        let mut objs: Vec<Vec<u8>> = Vec::new();
+        objs.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+        let kids: String = (0..page_texts.len())
+            .map(|i| format!("{} 0 R ", 4 + i * 2))
+            .collect();
+        objs.push(
+            format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", page_texts.len())
+                .into_bytes(),
+        );
+        objs.push(format!("<< /Title ({title}) /Author (Folio Test) >>").into_bytes());
+        for (i, text) in page_texts.iter().enumerate() {
+            let cont = 5 + i * 2;
+            objs.push(
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+                     /Resources << /Font << /F1 {} 0 R >> >> /Contents {cont} 0 R >>",
+                    4 + page_texts.len() * 2
+                )
+                .into_bytes(),
+            );
+            let stream = format!("BT /F1 24 Tf 72 720 Td ({text}) Tj ET");
+            objs.push(
+                format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len())
+                    .into_bytes(),
+            );
+        }
+        objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = vec![0usize];
+        for (i, body) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_at = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n", objs.len() + 1).as_bytes());
+        out.extend_from_slice(b"0000000000 65535 f \n");
+        for off in offsets.iter().skip(1) {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R /Info 3 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
+                objs.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    fn write_pdf(dir: &Path, name: &str, title: &str, pages: &[&str]) {
+        write(dir, name, &sample_pdf(title, pages));
+    }
+
+    #[test]
+    fn pdf_opens_with_meta_and_page_count() {
+        let d = tempdir().unwrap();
+        write_pdf(d.path(), "doc.pdf", "Hello Title", &["First", "Second"]);
+        let b = Book::open(d.path(), "doc.pdf").unwrap();
+        assert_eq!(b.format, Format::Pdf);
+        assert_eq!(b.spine_len(), 2);
+        assert_eq!(b.title, "Hello Title");
+        assert_eq!(b.author.as_deref(), Some("Folio Test"));
+        assert_eq!(page_count(d.path(), "doc.pdf"), Some(2));
+    }
+
+    #[test]
+    fn pdf_chapter_renders_image_in_page_box() {
+        let d = tempdir().unwrap();
+        write_pdf(d.path(), "doc.pdf", "T", &["First", "Second"]);
+        let mut b = Book::open(d.path(), "doc.pdf").unwrap();
+        let ch = b.chapter(1).unwrap();
+        assert!(matches!(ch.blocks.as_slice(), [Block::Image { .. }]));
+        let img = b.images().load("pdf:1").expect("renders");
+        assert!(img.w <= MAX_W && img.h <= MAX_H);
+        assert_eq!(img.pixels.len(), img.w as usize * img.h as usize);
+        assert!(img.pixels.iter().any(|&v| v < 128), "no text ink");
+        assert!(b.chapter(2).is_err(), "only 2 pages");
+    }
+
+    #[test]
+    fn pdf_progress_is_page_over_count() {
+        let d = tempdir().unwrap();
+        write_pdf(d.path(), "doc.pdf", "T", &["A", "B", "C"]);
+        let b = Book::open(d.path(), "doc.pdf").unwrap();
+        assert_eq!(b.progress_label(0, 0), "Pg 1/3");
+        assert_eq!(b.progress_label(2, 0), "Pg 3/3");
+        write(d.path(), "notes.txt", b"hi");
+        assert_eq!(page_count(d.path(), "notes.txt"), None);
+    }
+
+    #[test]
+    fn pdf_junk_is_damaged() {
+        let d = tempdir().unwrap();
+        write(d.path(), "bad.pdf", b"not a pdf");
+        let err = Book::open(d.path(), "bad.pdf").err().expect("should fail");
+        assert!(matches!(err, BookError::Damaged(_)));
     }
 
     #[test]
@@ -550,8 +775,8 @@ mod tests {
     #[test]
     fn unknown_extension_is_unsupported() {
         let d = tempdir().unwrap();
-        write(d.path(), "a.pdf", b"%PDF");
-        let err = Book::open(d.path(), "a.pdf").err().expect("should fail");
+        write(d.path(), "a.exe", b"MZ");
+        let err = Book::open(d.path(), "a.exe").err().expect("should fail");
         assert!(matches!(err, BookError::Unsupported));
     }
 

@@ -11,6 +11,7 @@ pub mod app;
 pub mod book;
 pub mod config;
 pub mod library;
+pub mod limits;
 pub mod naming;
 pub mod storage;
 pub mod ui;

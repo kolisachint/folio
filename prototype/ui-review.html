@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="Folio UI review: HTML prototype versus the working device UI, with feasibility verdicts.">
+<title>Folio UI: prototype vs device</title>
+<style>
+:root {
+  --paper: #FDF6E3;
+  --ink: #073642;
+  --muted: #657B83;
+  --line: #93A1A1;
+  --accent: #16679E;
+  --good: #5C7A00;
+  --caution: #8A6300;
+  --later-bg: #EEE8D5;
+  --card: #FFFFFF;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #002B36;
+    --ink: #EEE8D5;
+    --muted: #93A1A1;
+    --line: #586E75;
+    --accent: #4FB3E8;
+    --good: #A4C400;
+    --caution: #E0A800;
+    --later-bg: #073642;
+    --card: #073642;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 1.125rem;
+  line-height: 1.6;
+  margin: 0;
+  padding: 0;
+}
+main {
+  max-width: 68ch;
+  margin: 0 auto;
+  padding: 2rem 1.25rem 4rem;
+  display: flex;
+  flex-direction: column;
+  gap: 2.5rem;
+}
+h1, h2, h3 {
+  font-family: Georgia, "Iowan Old Style", "Times New Roman", serif;
+  line-height: 1.2;
+  text-wrap: balance;
+  margin: 0 0 0.75rem;
+}
+h1 { font-size: 2rem; }
+h2 { font-size: 1.5rem; border-bottom: 2px solid var(--line); padding-bottom: 0.4rem; }
+h3 { font-size: 1.2rem; }
+p, ul, ol { margin: 0 0 1rem; }
+ul, ol { padding-left: 1.5rem; }
+li { margin-bottom: 0.4rem; }
+.eyebrow {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 0.95rem;
+  color: var(--muted);
+  margin-bottom: 0.5rem;
+}
+code, .num {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.95em;
+}
+.num { font-variant-numeric: tabular-nums; }
+.table-wrap { overflow-x: auto; }
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 1rem;
+  margin-bottom: 1rem;
+}
+th, td {
+  border: 1px solid var(--line);
+  padding: 0.55rem 0.7rem;
+  text-align: left;
+  vertical-align: top;
+}
+th {
+  font-family: Georgia, "Iowan Old Style", serif;
+  background: var(--later-bg);
+}
+.pill {
+  display: inline-block;
+  font-size: 0.85rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  border: 2px solid currentColor;
+  padding: 0.1rem 0.5rem;
+  white-space: nowrap;
+}
+.v1 { color: var(--good); }
+.v11 { color: var(--caution); }
+.vlater { color: var(--muted); }
+.card {
+  background: var(--card);
+  border: 2px solid var(--line);
+  padding: 1.25rem 1.25rem 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-bottom: 1.25rem;
+}
+.card h3 { margin: 0; }
+.cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+}
+@media (max-width: 560px) { .cols { grid-template-columns: 1fr; } }
+.cols h4 {
+  font-size: 0.9rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin: 0 0 0.35rem;
+}
+.cols p { font-size: 1rem; }
+.verdict {
+  border-top: 2px solid var(--line);
+  padding-top: 0.75rem;
+  font-size: 1rem;
+}
+a { color: var(--accent); }
+a:focus-visible, button:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+footer { color: var(--muted); font-size: 1rem; }
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}
+</style>
+</head>
+<body>
+<main>
+
+<header>
+<div class="eyebrow">Folio &middot; Kindle 8th gen &middot; 600&times;800 e-ink</div>
+<h1>Prototype vs device UI</h1>
+<p>What the HTML mockup proposes, what the Rust UI already does, and what is
+actually worth building. Ground rules first: every screen redraw is a full
+GC16 flash, there is no keyboard (settings ride in over USB), taps are the
+only input, and the bar is 80&thinsp;px tall on a 800&thinsp;px screen. Any
+control must earn its pixels against those.</p>
+</header>
+
+<section aria-labelledby="matrix">
+<h2 id="matrix">Verdict matrix</h2>
+<div class="table-wrap">
+<table>
+<thead>
+<tr><th scope="col">Feature</th><th scope="col">Device now</th><th scope="col">Prototype adds</th><th scope="col">Verdict</th></tr>
+</thead>
+<tbody>
+<tr><td>Library list</td><td>Flat, 5 rows/page, title + author + progress</td><td>Folders, nesting, select, +Folder, Move, Delete</td><td><span class="pill v11">v1.1</span></td></tr>
+<tr><td>Remove book</td><td>Long-press &rarr; confirm dialog</td><td>Select + Del button</td><td><span class="pill v1">keep now</span></td></tr>
+<tr><td>Reader taps</td><td>Thirds: prev / bar / next</td><td>Thirds: prev / menu / next</td><td><span class="pill v1">same</span></td></tr>
+<tr><td>Reader bar</td><td>Library &middot; Upload &middot; Sleep</td><td>Library &middot; Exit &middot; Aa/zoom +/&minus;</td><td><span class="pill v1">merge</span></td></tr>
+<tr><td>Page position</td><td>Footer label per page</td><td>Persistent <span class="num">3 / 12</span> indicator</td><td><span class="pill v1">adopt</span></td></tr>
+<tr><td>Font size</td><td><code>config.toml</code> over USB</td><td>On-screen +/&minus;</td><td><span class="pill v1">adopt</span></td></tr>
+<tr><td>Borders</td><td>2&thinsp;px</td><td>4&thinsp;px</td><td><span class="pill v1">adopt</span></td></tr>
+<tr><td>Upload screen</td><td>URL + received list</td><td>Network name + IP in boxes</td><td><span class="pill v1">adopt</span></td></tr>
+<tr><td>Sleep affordance</td><td><code>zz</code> corner mark</td><td>Moon icon + label</td><td><span class="pill v1">fix now</span></td></tr>
+<tr><td>Exit to Kindle</td><td>Library bar button</td><td>Every nav bar</td><td><span class="pill v1">keep now</span></td></tr>
+<tr><td>Landscape</td><td>None (portrait)</td><td>Rotate toggle, side nav</td><td><span class="pill vlater">later</span></td></tr>
+<tr><td>PDF pages</td><td>hayro raster, fit-page, Pg n/m</td><td>Fixed page view, no zoom/pan</td><td><span class="pill v1">v1</span></td></tr>
+</tbody>
+</table>
+</div>
+<p><span class="pill v1">v1</span> build now &middot;
+<span class="pill v11">v1.1</span> queue &middot;
+<span class="pill vlater">later</span> needs an engine or hardware rework.</p>
+</section>
+
+<section aria-labelledby="library">
+<h2 id="library">Library</h2>
+<div class="card">
+<h3>Flat list vs file manager</h3>
+<div class="cols">
+<div><h4>Device now</h4><p>Flat list sorted by last opened. Five 100&thinsp;px rows. Long-press removes. Works.</p></div>
+<div><h4>Prototype adds</h4><p>Nested folders, checkboxes, +Folder, Move, Delete, breadcrumb, Back.</p></div>
+</div>
+<p class="verdict"><strong>Verdict: stay flat for v1.</strong> Storage already uses nested
+relative paths, so folders are a <em>navigation</em> cost, not a storage cost: a new
+screen state, a back stack, hierarchy zones, and twice the tap-target testing. The
+v1 goal is reading, and a flat recency list is the fastest path to the next book.
+Take nothing here except the bolder 4&thinsp;px row dividers.</p>
+</div>
+</section>
+
+<section aria-labelledby="reader">
+<h2 id="reader">Reader</h2>
+<div class="card">
+<h3>Tap zones agree &mdash; bars should merge</h3>
+<div class="cols">
+<div><h4>Device now</h4><p>Thirds: prev, centre toggles bar, next. Bar: Library, Upload, Sleep. Progress in the footer.</p></div>
+<div><h4>Prototype adds</h4><p>Same thirds. Menu bar: Library, Exit, Aa +/&minus;, persistent page indicator, PDF D-pad.</p></div>
+</div>
+<p class="verdict"><strong>Verdict: merge the bars.</strong> Keep centre-toggles-bar and
+add the prototype&rsquo;s font +/&minus; (it writes the existing
+<code>reader.size</code> setting &mdash; no keyboard needed) and the persistent
+<span class="num">N / M</span> indicator. Skip Exit in the reader bar: one exit
+path in the Library is enough, and every button costs 80&thinsp;px of reading
+space. Skip the D-pad: there is no PDF engine, and panning fights full-refresh
+e-ink on every move.</p>
+</div>
+</section>
+
+<section aria-labelledby="upload">
+<h2 id="upload">Upload</h2>
+<div class="card">
+<h3>Same screen, clearer boxes</h3>
+<div class="cols">
+<div><h4>Device now</h4><p>States for turning-on, ready (URL + received files), no-Wi-Fi, error.</p></div>
+<div><h4>Prototype adds</h4><p>&ldquo;Ready to receive&rdquo; with the network name and address as boxed values.</p></div>
+</div>
+<p class="verdict"><strong>Verdict: adopt the boxes.</strong> Showing the SSID next to the
+URL answers the only real support question (&ldquo;which network am I on?&rdquo;).
+Pure drawing change, no new state, no new gestures.</p>
+</div>
+</section>
+
+<section aria-labelledby="system">
+<h2 id="system">Sleep, exit, orientation</h2>
+<div class="card">
+<h3>The <code>zz</code> mark has to go</h3>
+<div class="cols">
+<div><h4>Device now</h4><p>100&thinsp;px corner tap with a small <code>zz</code>. Undiscoverable.</p></div>
+<div><h4>Prototype adds</h4><p>Labeled moon-icon Sleep button in the nav, on every screen.</p></div>
+</div>
+<p class="verdict"><strong>Verdict: label it.</strong> Keep the corner tap (it costs no
+pixels), but the only visible affordance today is a cryptic mark. A Sleep button
+in the Library bar plus the word &ldquo;Sleeping. Tap to continue.&rdquo; on the
+sleep screen is the smallest fix. Do not copy the always-visible global nav:
+repeating Sleep/Exit on every screen burns bar space for solved problems.
+Landscape stays out &mdash; portrait panel, layout and touch remap for no
+reading benefit.</p>
+</div>
+</section>
+
+<section aria-labelledby="order">
+<h2 id="order">Build order</h2>
+<ol>
+<li><strong>Finish reading tests on device</strong> (page turns, bar, sleep, one EPUB). Unknowns first.</li>
+<li><strong>Four v1 adoptions:</strong> 4&thinsp;px borders, page indicator, font +/&minus;, upload boxes + labeled sleep. One build, one test pass.</li>
+<li><strong>Safety gate:</strong> eMMC backup + recovery test, then M6 boot-into-Folio. Nothing UI-related outranks this.</li>
+<li><strong>v1.1 queue:</strong> folders, cover grid, menu screen, highlights. Revisit only after a week of M6.</li>
+<li><strong>Never on this hardware:</strong> free pan/zoom, global nav chrome. Each costs more than the reading it serves. (PDF raster joined v1 via hayro: fit-page only, encrypted files refused.)</li>
+</ol>
+</section>
+
+<footer>
+<p>Update 2026-10-12: the prototype now shows the v1 target. Folders, PDF, and landscape are replaced by the alternatives in <code>prototype/README.md</code>.</p>
+<p>Sources: <code>prototype/folio-v1-ui.html</code>, <code>crates/folio-app/src/ui.rs</code>,
+<code>zones.rs</code>, <code>app.rs</code>, <code>config.rs</code>, <code>library.rs</code>.
+Minimalism test used throughout: a control ships only if reading fails without it.</p>
+</footer>
+
+</main>
+</body>
+</html>

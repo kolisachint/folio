@@ -169,7 +169,7 @@ impl Library {
             } else {
                 matches!(
                     naming::kind_of(name),
-                    Some(Kind::Epub | Kind::Md | Kind::Txt)
+                    Some(Kind::Epub | Kind::Md | Kind::Txt | Kind::Pdf)
                 )
             };
             if is_book {
@@ -472,7 +472,10 @@ mod tests {
         let mut lib = Library::default();
         lib.scan(books).unwrap();
         let keys: Vec<&String> = lib.books.keys().collect();
-        assert_eq!(keys, vec!["F", "G", "K", "a.epub", "b.md", "c.TXT"]);
+        assert_eq!(
+            keys,
+            vec!["F", "G", "K", "a.epub", "b.md", "c.TXT", "d.pdf"]
+        );
         assert_eq!(lib.seq, 1);
         assert!(lib.books.values().all(|e| e.added == Some(1)));
         assert!(lib.books.values().all(|e| e.opened.is_none()));

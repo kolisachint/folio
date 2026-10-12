@@ -14,8 +14,8 @@
 #[cfg(target_os = "linux")]
 use crate::device_facts::{INPUT_EVENT_SIZE, TOUCH_DEVICE_PATH};
 #[cfg(target_os = "linux")]
-use crate::gesture::{Calibration, Gesture, GestureConfig, GestureRecognizer};
-use crate::gesture::{TouchKind, TouchSample};
+use crate::gesture::{Calibration, GestureConfig, GestureRecognizer};
+use crate::gesture::{Gesture, TouchKind, TouchSample};
 #[cfg(target_os = "linux")]
 use crate::{HalError, Input};
 #[cfg(target_os = "linux")]
@@ -32,6 +32,7 @@ pub const ABS_MT_POSITION_X: u16 = 0x35;
 pub const ABS_MT_POSITION_Y: u16 = 0x36;
 pub const ABS_MT_TRACKING_ID: u16 = 0x39;
 pub const BTN_TOUCH: u16 = 0x14a;
+pub const KEY_POWER: u16 = 0x74;
 
 /// Byte layout of one `input_event`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +120,15 @@ pub fn parse_event(b: &[u8], layout: EventLayout) -> Option<RawEvent> {
 pub fn parse_events(buf: &[u8], layout: EventLayout) -> impl Iterator<Item = RawEvent> + '_ {
     buf.chunks_exact(layout.size())
         .filter_map(move |c| parse_event(c, layout))
+}
+
+/// Returns a power-button press gesture if `ev` is one.
+pub fn decode_power_event(ev: &RawEvent) -> Option<Gesture> {
+    if ev.ty == EV_KEY && ev.code == KEY_POWER && ev.value == 1 {
+        Some(Gesture::Power)
+    } else {
+        None
+    }
 }
 
 /// Turns raw events into touch samples.
@@ -301,6 +311,10 @@ impl EvdevInput {
             let Some(ev) = parse_event(chunk, self.layout) else {
                 continue;
             };
+            if decode_power_event(&ev).is_some() {
+                self.pending.push_front(Gesture::Power);
+                continue;
+            }
             if let Some(sample) = self.decoder.feed(&ev, now) {
                 let sample = self.calib.apply_sample(sample);
                 if let Some(g) = self.gestures.feed(sample) {
@@ -651,5 +665,28 @@ mod tests {
                 kind: TouchKind::Down { x: 8, y: 9 }
             }]
         );
+    }
+
+    #[test]
+    fn power_key_press_decodes_to_power_gesture() {
+        let press = RawEvent {
+            time_us: 0,
+            ty: EV_KEY,
+            code: KEY_POWER,
+            value: 1,
+        };
+        assert_eq!(decode_power_event(&press), Some(Gesture::Power));
+
+        let release = RawEvent { value: 0, ..press };
+        assert_eq!(decode_power_event(&release), None);
+
+        let repeat = RawEvent { value: 2, ..press };
+        assert_eq!(decode_power_event(&repeat), None);
+
+        let other_key = RawEvent {
+            code: BTN_TOUCH,
+            ..press
+        };
+        assert_eq!(decode_power_event(&other_key), None);
     }
 }

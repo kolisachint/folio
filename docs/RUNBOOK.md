@@ -77,10 +77,72 @@ Session 2026-10-12 summary:
 - Added sample book (`folio/books/README.md`) for offline reading tests.
 - Latest binary copied to Kindle, ready to test Upload screen and reading.
 
+Session 2026-10-12 (evening):
+
+- **Upload works** (owner-tested): Wi-Fi on/off, IP shown, web upload
+  from iPhone Safari. Back to Library and exit to Kindle UI both work.
+- **PDF joined v1** (owner decision). Engine: hayro 0.8 (pure Rust,
+  no `unsafe`, MIT/Apache; `cargo deny` ok). Fit-page raster at 1200 px
+  long side through the existing image path; `Pg n/m` progress;
+  32 MB cap; encrypted files refused with a password note.
+- Prototype reworked to the v1 target: flat library + Recent/A–Z sort,
+  fixed PDF page view, no folders/landscape/pan. Logic smoke-tested
+  with node (`/tmp/prototest.js`, not kept).
+  Files: `prototype/folio-v1-ui.html`, `prototype/ui-review.html`.
+- Restored accidentally deleted `docs/DESIGN.md`.
+- Upgraded `quick-xml` 0.37.5 → 0.41.0 to close
+  `RUSTSEC-2026-0194` and `RUSTSEC-2026-0195`; updated EPUB parser
+  for the new `GeneralRef` event model.
+- Added shared `crates/folio-app/src/limits.rs` so upload cap and
+  book opener agree per format.
+- Added in-memory metadata cache so the Library does not reopen every
+  PDF on every redraw.
+- 274 host tests pass; clippy clean host + ARM; `cargo deny` ok;
+  ARM release rebuilt:
+  8,705,828 bytes, static, soft-float (`e_flags` 0x05000200),
+  SHA-256 `f444872b17b70bfacad4d932bf4e25349f19ee0c933aed9f3d2e599dd18bd706…`. **Not yet copied to the device.**
+
+Problem found during this session:
+
+- The owner was using Folio; the Kindle suspended and would not wake
+  when reconnected to Mac USB.
+- Root cause: Folio only handled touch events. The physical power
+  button sends an evdev `EV_KEY`/`KEY_POWER` event that Folio ignored.
+  Once the Kindle's own suspend took over, Folio could not wake it.
+- The Kindle's power button is already a hardware issue (reason the
+  project exists); when the firmware suspends, the usual Mac-USB-wake
+  path sometimes does not work.
+- Fix: added `Gesture::Power` to `folio-hal`, decoded in evdev, and
+  mapped it to `Outcome::Exit` in `folio-app`. A power press while
+  Folio is awake now exits back to the Amazon UI; while asleep it
+  wakes the app. This helps devices with a working power button, but
+  does **not** help this Kindle because the power button is broken.
+- Recovery for the current incident: leave the Kindle unplugged until
+  the battery fully drains, then plug into Mac USB (or a wall charger)
+  and wait for it to boot.
+
+Open item for next session (power-button alternative):
+
+- Implement the DESIGN §7.9 fallback because cable wake failed:
+  1. Make the sleep corner a "soft sleep": draw the sleep frame, set
+     `sleeping = true`, but do **not** call `power.suspend()`. Any tap
+     wakes Folio (already works via the existing `on_gesture` check).
+  2. Add an inactivity timeout (e.g. 5 minutes) that exits Folio
+     automatically when there is no touch input. This returns control
+     to the Amazon UI before powerd can deep-suspend the device, and
+     it avoids draining the battery with the CPU left on.
+  3. Change `on_tick` to return `Outcome` so the main loop can exit
+     on inactivity.
+  4. Update the sleep test in `folio-app/src/app.rs` and add an
+     inactivity-timeout test.
+  5. Rebuild the ARM binary and re-test sleep/wake on the device.
+
 Next session, in order:
 
-1. [ ] Test Upload screen (Wi-Fi on/off, IP address shown, web upload works).
-2. [ ] Test reading the sample book: page turns, back, sleep corner, bar.
+1. [x] Test Upload screen (Wi-Fi on/off, IP address shown, web upload works).
+2. [ ] Copy the new binary over USB, then test reading: sample book
+   page turns, back, sleep corner, bar — plus one EPUB and one PDF
+   (turns, `Pg n/m`, encrypted-PDF note).
 3. [ ] Step 2.5: decide whether to install SSH (UsbNetLite) or stay with scriptlets.
 4. [ ] Steps 2.7–2.9, then §3 (eMMC backup, hard gate).
 5. [ ] Calibrate touch if taps land in wrong place (M2).

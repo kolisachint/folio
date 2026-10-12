@@ -10,7 +10,7 @@ use crate::zones::{
     BAR_H, DIALOG_BTN_Y0, DIALOG_BTN_Y1, DIALOG_CANCEL_X0, DIALOG_CANCEL_X1, DIALOG_REMOVE_X0,
     DIALOG_REMOVE_X1, DIALOG_X0, DIALOG_X1, DIALOG_Y0, DIALOG_Y1, LIB_BAR_LEFT, LIB_BAR_SPLIT,
     LIB_MSG_TOP, LIB_NAV_TOP, LIB_ROWS_PER_PAGE, LIB_ROW_H, READER_THIRD_1, READER_THIRD_2,
-    SLEEP_CORNER,
+    SCREEN_W, SLEEP_CORNER,
 };
 
 const BLACK: u8 = 0;
@@ -49,6 +49,33 @@ pub enum UploadView {
 /// Fill a rectangle given as origin and size.
 fn fill(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, v: u8) {
     c.fill_rect(x, y, w.max(0) as u32, h.max(0) as u32, v);
+}
+
+/// Draw a QR code for `data` centred in a `max_size` square at `(x, y)`.
+/// Returns the side length of the drawn code (including the 4-module quiet
+/// zone), or `None` if the data cannot be encoded.
+fn draw_qr(c: &mut Canvas, x: i32, y: i32, max_size: i32, data: &str) -> Option<i32> {
+    let code = qrcode::QrCode::new(data.as_bytes()).ok()?;
+    let modules = code.width() as i32;
+    let total = modules + 8; // 4-module quiet zone on each side
+    let module_size = (max_size / total).max(3);
+    let size = module_size * total;
+    let x0 = x + (max_size - size) / 2;
+    let y0 = y + (max_size - size) / 2;
+
+    // Quiet zone and background.
+    fill(c, x0, y0, size, size, WHITE);
+    let offset = 4 * module_size;
+    for my in 0..modules {
+        for mx in 0..modules {
+            if code[(mx as usize, my as usize)] == qrcode::Color::Dark {
+                let px = x0 + offset + mx * module_size;
+                let py = y0 + offset + my * module_size;
+                fill(c, px, py, module_size, module_size, BLACK);
+            }
+        }
+    }
+    Some(size)
 }
 
 /// Truncate `text` with "…" so it fits within `max_w` at the given size.
@@ -300,14 +327,26 @@ pub fn draw_upload(fonts: &mut Fonts, c: &mut Canvas, state: &UploadView) {
             while px > 28.0 && fonts.measure_text(Face::SerifBold, px, url) > max_w {
                 px -= 2.0;
             }
-            fonts.draw_text(c, Face::SerifBold, px, 20.0, 250.0, url);
+            fonts.draw_text(c, Face::SerifBold, px, 20.0, 190.0, url);
+
+            // QR code for the URL, centred on the screen below the URL.
+            let qr_top = 230;
+            let qr_max = 280;
+            let qr_left = (SCREEN_W - qr_max) / 2;
+            let qr_size = draw_qr(c, qr_left, qr_top, qr_max, url).unwrap_or(0);
+
+            let prompt_y = if qr_size > 0 {
+                qr_top + qr_size + 30
+            } else {
+                310
+            };
             text_block(
                 fonts,
                 c,
                 Face::Sans,
                 BODY_PX,
-                (20.0, 310.0),
-                "Open this on your phone (same Wi-Fi)",
+                (20.0, prompt_y as f32),
+                "Scan with your phone (same Wi-Fi).",
                 max_w,
             );
             let start = received.len().saturating_sub(5);
@@ -319,7 +358,7 @@ pub fn draw_upload(fonts: &mut Fonts, c: &mut Canvas, state: &UploadView) {
                     &format!("Received {name}"),
                     max_w,
                 );
-                fonts.draw_text(c, Face::Sans, BODY_PX, 20.0, 400.0 + i as f32 * 48.0, &line);
+                fonts.draw_text(c, Face::Sans, BODY_PX, 20.0, 600.0 + i as f32 * 40.0, &line);
             }
         }
     }

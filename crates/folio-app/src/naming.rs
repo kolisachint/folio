@@ -11,6 +11,7 @@ pub enum Kind {
     Epub,
     Md,
     Txt,
+    Pdf,
     Zip,
 }
 
@@ -28,6 +29,7 @@ pub fn kind_of(name: &str) -> Option<Kind> {
         "epub" => Some(Kind::Epub),
         "md" => Some(Kind::Md),
         "txt" => Some(Kind::Txt),
+        "pdf" => Some(Kind::Pdf),
         "zip" => Some(Kind::Zip),
         _ => None,
     }
@@ -196,11 +198,12 @@ mod tests {
         assert_eq!(kind_of("b.Md"), Some(Kind::Md));
         assert_eq!(kind_of("c.TXT"), Some(Kind::Txt));
         assert_eq!(kind_of("d.zip"), Some(Kind::Zip));
+        assert_eq!(kind_of("e.PDF"), Some(Kind::Pdf));
     }
 
     #[test]
     fn kind_of_rejects_others() {
-        assert_eq!(kind_of("e.pdf"), None);
+        assert_eq!(kind_of("e.exe"), None);
         assert_eq!(kind_of("noext"), None);
         assert_eq!(kind_of("folder.md.bak"), None);
         assert_eq!(kind_of("x.epub.txt"), Some(Kind::Txt));

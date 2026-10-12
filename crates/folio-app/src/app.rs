@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use folio_doc::Chapter;
 use folio_hal::{Display, Gesture, HalError, Power, RefreshMode, Wifi};
@@ -20,6 +20,14 @@ use crate::storage::{self, Paths};
 use crate::ui::{self, LibraryRow, UploadView};
 use crate::upload::{UploadEvent, UploadServer};
 use crate::zones::{self, Hit, LIB_ROWS_PER_PAGE};
+
+/// Cached library metadata, keyed by path relative to `books/`.
+#[derive(Debug, Clone)]
+struct CachedMetadata {
+    meta: book::BookMetadata,
+    modified: Option<SystemTime>,
+    size: u64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -69,6 +77,7 @@ pub struct App<D: Display, P: Power, W: Wifi> {
     reader: Option<ReaderState>,
     sleeping: bool,
     rows_cache: Vec<String /*rel*/>,
+    metadata_cache: BTreeMap<String, CachedMetadata>,
     upload: Option<UploadServer>,
     upload_view: UploadView,
     upload_since: Option<Instant>,
@@ -131,6 +140,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             reader: None,
             sleeping: false,
             rows_cache: Vec::new(),
+            metadata_cache: BTreeMap::new(),
             upload: None,
             upload_view: UploadView::TurningOn,
             upload_since: None,
@@ -155,6 +165,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         if let Err(e) = self.lib.scan(&self.paths.books) {
             self.log(&format!("scan: {e}"));
         }
+        self.refresh_metadata();
         if let Err(e) = self.power.block_screensaver(true) {
             self.log(&format!("block_screensaver: {e:?}"));
         }
@@ -175,9 +186,13 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             self.present();
             return Outcome::Continue;
         }
+        if g == Gesture::Power {
+            return Outcome::Exit;
+        }
         let (x, y, long) = match g {
             Gesture::Tap { x, y } => (x, y, false),
             Gesture::LongPress { x, y } => (x, y, true),
+            Gesture::Power => unreachable!("handled above"),
         };
         match self.screen.clone() {
             Screen::Library { page, confirm, .. } => self.on_library(x, y, long, page, confirm),
@@ -288,26 +303,36 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             .skip(page * LIB_ROWS_PER_PAGE)
             .take(LIB_ROWS_PER_PAGE)
             .map(|rel| {
-                let (title, author) = book::title_author(&self.paths.books, rel);
+                let meta = self.book_metadata(rel);
                 let progress = match entries.get(rel) {
-                    Some(e) => self.progress_label(rel, e),
+                    Some(e) => self.progress_label(rel, e, &meta),
                     None => "Not started".to_string(),
                 };
                 LibraryRow {
-                    title,
-                    author,
+                    title: meta.title,
+                    author: meta.author,
                     progress,
                 }
             })
             .collect()
     }
 
-    fn progress_label(&self, rel: &str, e: &Entry) -> String {
+    fn progress_label(&self, rel: &str, e: &Entry, meta: &book::BookMetadata) -> String {
         if e.opened.is_none() {
             return "Not started".to_string();
         }
         if rel.to_ascii_lowercase().ends_with(".epub") {
             return format!("Ch {}", e.pos.spine + 1);
+        }
+        if rel.to_ascii_lowercase().ends_with(".pdf") {
+            return match meta.pages {
+                Some(n) => format!(
+                    "Pg {}/{}",
+                    (e.pos.spine as usize + 1).min(n.max(1)),
+                    n.max(1)
+                ),
+                None => "Opened".to_string(),
+            };
         }
         match fs::metadata(self.paths.books.join(rel)) {
             Ok(m) if m.is_dir() => "Opened".to_string(),
@@ -322,7 +347,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
     fn reader_title(&self) -> String {
         self.reader
             .as_ref()
-            .map(|r| book::title_author(&self.paths.books, &r.rel).0)
+            .map(|r| self.book_metadata(&r.rel).title)
             .unwrap_or_default()
     }
 
@@ -340,6 +365,45 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
 
     fn refresh_rows(&mut self) {
         self.rows_cache = self.lib.sorted().into_iter().map(|(rel, _)| rel).collect();
+    }
+
+    /// Rebuild the in-memory metadata cache from the current library.
+    /// Called after any scan/upload/delete that changes the set of books.
+    fn refresh_metadata(&mut self) {
+        self.metadata_cache.clear();
+        let books_dir = &self.paths.books;
+        for (rel, _) in self.lib.sorted() {
+            let path = books_dir.join(&rel);
+            let (modified, size) = match fs::metadata(&path) {
+                Ok(m) => (m.modified().ok(), m.len()),
+                Err(_) => (None, 0),
+            };
+            let meta = book::metadata(books_dir, &rel);
+            self.metadata_cache.insert(
+                rel,
+                CachedMetadata {
+                    meta,
+                    modified,
+                    size,
+                },
+            );
+        }
+    }
+
+    /// Title/author/page-count for `rel`, preferring the cache and falling back
+    /// to a fresh read when the file has changed since the cache was built.
+    fn book_metadata(&self, rel: &str) -> book::BookMetadata {
+        let path = self.paths.books.join(rel);
+        if let Some(cached) = self.metadata_cache.get(rel) {
+            if let Ok(m) = fs::metadata(&path) {
+                let modified = m.modified().ok();
+                let size = m.len();
+                if modified == cached.modified && size == cached.size {
+                    return cached.meta.clone();
+                }
+            }
+        }
+        book::metadata(&self.paths.books, rel)
     }
 
     fn library_page(&self) -> usize {
@@ -372,7 +436,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
     }
 
     fn remove_book(&mut self, rel: &str) {
-        let (title, _) = book::title_author(&self.paths.books, rel);
+        let title = self.book_metadata(rel).title;
         let message = match storage::delete_book(&self.paths, &mut self.lib, rel) {
             Ok(()) => format!("Removed {title}"),
             Err(e) => format!("Remove failed: {e}"),
@@ -381,6 +445,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         if let Err(e) = self.lib.scan(&self.paths.books) {
             self.log(&format!("scan: {e}"));
         }
+        self.refresh_metadata();
         let page = self.library_page();
         self.show_library(page, Some(message));
     }
@@ -635,11 +700,12 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         }
     }
 
-    /// Adds any new files to the library and saves it.
+    /// Adds any new files to the library, refreshes cached metadata and saves it.
     fn scan_books(&mut self) {
         if let Err(e) = self.lib.scan(&self.paths.books) {
             self.log(&format!("scan: {e}"));
         }
+        self.refresh_metadata();
         self.save_library();
     }
 
@@ -735,7 +801,8 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
 mod tests {
     use super::*;
     use crate::zones::{LIB_ROWS_TOP, LIB_ROW_H};
-    use folio_hal::mock::{MockDisplay, MockPower, MockWifi};
+    use folio_hal::mock::{MockDisplay, MockInput, MockPower, MockWifi};
+    use folio_hal::Input;
     use std::cell::Cell;
     use std::fs;
     use std::rc::Rc;
@@ -991,6 +1058,29 @@ mod tests {
         app.start().unwrap();
         let outcome = app.on_gesture(Gesture::Tap { x: 475, y: 40 });
         assert_eq!(outcome, Outcome::Exit);
+    }
+
+    #[test]
+    fn power_button_exits() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let mut input = MockInput::new();
+        input.push(Gesture::Power);
+        let g = input.next_event(None).unwrap().unwrap();
+        let outcome = app.on_gesture(g);
+        assert_eq!(outcome, Outcome::Exit);
+    }
+
+    #[test]
+    fn power_button_while_sleeping_only_wakes() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        assert!(app.sleeping);
+
+        let outcome = app.on_gesture(Gesture::Power);
+        assert_eq!(outcome, Outcome::Continue);
+        assert!(!app.sleeping);
     }
 
     /// Sends one `.txt` file to the upload server as a multipart POST.
