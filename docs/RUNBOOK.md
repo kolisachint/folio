@@ -58,6 +58,11 @@ State on the device now (updated 2026-10-12):
 - Folio scriptlets in `documents/`: "Folio facts", "Folio SSH probe", "Folio install",
   "Folio", "Folio M1". The install/launcher/M1 scriptlets are new.
 - Folio binary copied to `/Volumes/KINDLE/folio/folio`.
+- **M1 launch succeeded.** Tapping "Folio" from the library runs the binary, draws the
+  library screen, and the Amazon UI restores on exit.
+- **Upload screen is blocked** because the Wi-Fi lipc facts (`WIFI_PUBLISHER`,
+  `WIFI_ENABLE_PROP`, `WIFI_ENABLE_VALUES`) are still `None`. Folio refuses to touch
+  Wi-Fi until the facts are verified (expected, safe).
 - No `/mnt/us/emergency.sh` exists yet (good: it would run at every boot).
 
 Next session, in order:
@@ -65,7 +70,7 @@ Next session, in order:
 1. [x] Delete `fill_disk/` (owner OK, done 2026-10-12).
 2. [ ] Step 2.5: pick an SSH route (options listed there), or skip SSH and use scriptlets.
 3. [ ] Steps 2.7–2.9, then §3 (eMMC backup, hard gate).
-4. [x] Build and ABI check (Steps 4.3–4.6). [ ] M1 (run from the "Folio M1" scriptlet).
+4. [x] Build and ABI check (Steps 4.3–4.6). [x] M1 launch succeeded. [ ] Verify Wi-Fi facts and upload.
 5. [x] Decide the Folio launcher: scriptlet instead of KUAL (Step 2.4).
 
 Files on the Mac:
