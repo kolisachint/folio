@@ -202,3 +202,71 @@ pub fn render_all(out: &Path) -> Result<Vec<PathBuf>, String> {
     snap(&app, out, "pdf-zoom", &mut made)?;
     Ok(made)
 }
+
+/// Books for `render_formats`: one per format, from `tests/fixtures`.
+const FORMAT_BOOKS: [(&str, &str); 7] = [
+    ("alice-epub2.epub", "epub2"),
+    ("moby-epub3.epub", "epub3"),
+    ("three-page.pdf", "pdf"),
+    ("utf8-long.txt", "txt"),
+    ("sample.md", "md"),
+    ("latin1.txt", "latin1"),
+    ("crlf.txt", "crlf"),
+];
+
+/// Screens for each format: the first page, a later page and the reader menu
+/// (and the zoomed PDF page). `folio render --formats DIR`.
+pub fn render_formats(out: &Path) -> Result<Vec<PathBuf>, String> {
+    fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let root = out.join("formats-root");
+    if root.exists() {
+        fs::remove_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+    }
+    let paths = Paths::new(&root);
+    paths.prepare().map_err(|e| e.to_string())?;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for file in FORMAT_BOOKS.iter().map(|b| b.0).chain(["fig.png"]) {
+        let src = fixtures.join(file);
+        fs::copy(&src, paths.books.join(file)).map_err(|e| format!("{}: {e}", src.display()))?;
+    }
+    let mut made = Vec::new();
+    let mut app = App::new(
+        MockDisplay::new(600, 800),
+        MockPower::default(),
+        MockWifi::default(),
+        paths,
+        Config::default(),
+    );
+    app.upload_addr = "127.0.0.1:0".to_string();
+    app.start().map_err(|e| format!("start: {e:?}"))?;
+    snap(&app, out, "library", &mut made)?;
+
+    let next = Gesture::Tap { x: 550, y: 400 };
+    let menu = Gesture::Tap { x: 300, y: 400 };
+    let back = Gesture::Tap { x: 150, y: 40 };
+    let larger = Gesture::Tap { x: 550, y: 40 };
+    for (file, tag) in FORMAT_BOOKS {
+        open_book(&mut app, &root, file)?;
+        snap(&app, out, &format!("{tag}-p1"), &mut made)?;
+        app.on_gesture(next);
+        snap(&app, out, &format!("{tag}-p2"), &mut made)?;
+        if tag != "pdf" {
+            // A later page: three more turns.
+            for _ in 0..3 {
+                app.on_gesture(next);
+            }
+            snap(&app, out, &format!("{tag}-mid"), &mut made)?;
+        }
+        app.on_gesture(menu);
+        snap(&app, out, &format!("{tag}-menu"), &mut made)?;
+        if tag == "pdf" {
+            app.on_gesture(larger);
+            app.on_gesture(larger);
+            app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // leave the menu
+            app.on_gesture(menu);
+            snap(&app, out, "pdf-zoom-menu", &mut made)?;
+        }
+        app.on_gesture(back);
+    }
+    Ok(made)
+}
