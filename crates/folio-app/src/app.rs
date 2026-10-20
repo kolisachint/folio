@@ -1575,12 +1575,14 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         self.present();
     }
 
-    /// Zoom- or Zoom+ on a PDF. The view is re-centred on each change.
+    /// Zoom- or Zoom+ on a PDF. Zooming in starts at the top left of the page:
+    /// a centred view at 150% shows the middle of the page and cuts off the
+    /// text in the top and left margins. Fit goes back to centred.
     fn pdf_zoom_by(&mut self, delta: i32) {
         if let Some(r) = self.reader.as_mut() {
             let next = (r.zoom as i32 + delta).clamp(0, pdf_view::ZOOMS.len() as i32 - 1);
             r.zoom = next as usize;
-            r.pan = None;
+            r.pan = (r.zoom > 0).then_some((0, 0));
         }
         self.present();
     }

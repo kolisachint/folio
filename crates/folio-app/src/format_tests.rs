@@ -257,6 +257,16 @@ fn import(book: &str, fx: &str) -> (TempDir, TestApp) {
     (dir, app)
 }
 
+/// Dark pixels in the content area of the last frame the display showed.
+fn content_ink(app: &TestApp) -> usize {
+    let frame = app.display.last_frame();
+    // The content area is below the top bar and above the footer.
+    frame[48 * 600..736 * 600]
+        .iter()
+        .filter(|&&v| v < 128)
+        .count()
+}
+
 /// Every PDF page rasterizes with dark pixels (text or shapes), not a blank white box.
 fn assert_pages_have_ink(app: &mut TestApp, pages: usize) {
     let book = &mut app.reader.as_mut().expect("a book is open").book;
@@ -420,6 +430,61 @@ fn epub2_alice_imports_opens_and_reads_to_the_end() {
         .load(&image)
         .unwrap_or_else(|| panic!("{image} does not decode"));
     assert_eq!((img.w, img.h), (160, 100));
+}
+
+#[test]
+fn zoomed_pdf_shows_the_top_of_a_page_with_text_only_at_the_top() {
+    // The screenshot seed PDF has its only text near the top edge. Zooming in
+    // must show that text, not the empty middle of the page.
+    let dir = tempdir().unwrap();
+    let books = Paths::new(dir.path()).books;
+    fs::create_dir_all(&books).unwrap();
+    fs::write(
+        books.join("Manual.pdf"),
+        crate::book::sample_pdf("Manual", &["First page of the manual", "Second page"]),
+    )
+    .unwrap();
+    let mut app = fresh(&dir);
+    app.start().unwrap();
+    tap_book(&mut app, "Manual.pdf");
+    bar_larger(&mut app);
+    bar_larger(&mut app);
+    assert_eq!(reader(&app).zoom, 2, "Zoom+ twice from 100% is 150%");
+    hide_bar(&mut app);
+    assert_eq!(
+        reader(&app).pan,
+        Some((0, 0)),
+        "view starts at the top left"
+    );
+    let shown = content_ink(&app);
+    assert!(
+        shown > 200,
+        "zoomed page shows no ink ({shown} dark pixels)"
+    );
+}
+
+#[test]
+fn sample_pdf_used_by_the_screenshots_rasterizes_with_text() {
+    // The generated PDF from `book::sample_pdf` (the screenshot seed) must
+    // draw its text when rasterized, not a blank white page.
+    let dir = tempdir().unwrap();
+    let books = Paths::new(dir.path()).books;
+    fs::create_dir_all(&books).unwrap();
+    fs::write(
+        books.join("Manual.pdf"),
+        crate::book::sample_pdf("Manual", &["First page of the manual", "Second page"]),
+    )
+    .unwrap();
+    let mut book = Book::open(&books, "Manual.pdf").unwrap();
+    for i in 0..2 {
+        let img = book.pdf_image(i).expect("page renders");
+        let dark = img.pixels.iter().filter(|&&v| v < 128).count();
+        assert!(
+            dark > 200,
+            "sample page {} is blank ({dark} dark pixels)",
+            i + 1
+        );
+    }
 }
 
 #[test]

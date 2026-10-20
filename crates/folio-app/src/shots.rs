@@ -199,7 +199,11 @@ pub fn render_all(out: &Path) -> Result<Vec<PathBuf>, String> {
     app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // menu
     app.on_gesture(Gesture::Tap { x: 550, y: 40 }); // Zoom+
     app.on_gesture(Gesture::Tap { x: 550, y: 40 }); // Zoom+
+                                                    // The menu covers the top 150 px and the bottom panel, so close it for the
+                                                    // page shot; the zoomed page then shows its text at the top.
+    app.on_gesture(Gesture::Tap { x: 300, y: 400 });
     snap(&app, out, "pdf-zoom", &mut made)?;
+    app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // menu back, with the pan pad
     Ok(made)
 }
 
