@@ -62,6 +62,48 @@ pub enum Block {
     Rule,
 }
 
+/// A run of invalid UTF-8 in the source, shown as one U+FFFD.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Replaced {
+    /// Where the U+FFFD starts in the decoded text.
+    pub at: usize,
+    /// How many source bytes the run took.
+    pub len: usize,
+}
+
+/// Decodes UTF-8 and replaces each invalid run with U+FFFD. Returns the text
+/// and where the replacements are, so that offsets into the text can be turned
+/// back into byte offsets in the file with `source_offset`.
+pub fn decode_utf8(bytes: &[u8]) -> (String, Vec<Replaced>) {
+    let mut text = String::with_capacity(bytes.len());
+    let mut replaced = Vec::new();
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        let bad = chunk.invalid();
+        if !bad.is_empty() {
+            replaced.push(Replaced {
+                at: text.len(),
+                len: bad.len(),
+            });
+            text.push('\u{fffd}');
+        }
+    }
+    (text, replaced)
+}
+
+/// Byte offset in the source file of byte `text_off` of text made by `decode_utf8`.
+/// Each replacement is 3 bytes in the text but `len` bytes in the file.
+pub fn source_offset(replaced: &[Replaced], text_off: usize) -> usize {
+    let mut off = text_off as i64;
+    for r in replaced {
+        if text_off < r.at + '\u{fffd}'.len_utf8() {
+            break;
+        }
+        off += r.len as i64 - '\u{fffd}'.len_utf8() as i64;
+    }
+    off as usize
+}
+
 /// Styled text run. Adjacent runs with the same style may be merged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Run {
@@ -163,6 +205,25 @@ impl Block {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decode_utf8_maps_offsets_back_to_the_file() {
+        // "a", a bad byte, "b", a bad byte (0xC3 is not followed by a
+        // continuation byte, so "(" is not part of it), "(", "c".
+        let src = b"a\xffb\xc3(c";
+        let (text, replaced) = decode_utf8(src);
+        assert_eq!(text, "a\u{fffd}b\u{fffd}(c");
+        // Each U+FFFD is 3 bytes in the text and 1 in the file.
+        assert_eq!(source_offset(&replaced, 4), 2); // "b"
+        assert_eq!(src[source_offset(&replaced, 4)], b'b');
+        assert_eq!(src[source_offset(&replaced, 8)], b'(');
+        assert_eq!(src[source_offset(&replaced, 9)], b'c');
+        // Valid text has no map and offsets are unchanged.
+        let (plain, none) = decode_utf8("héllo".as_bytes());
+        assert_eq!(plain, "héllo");
+        assert!(none.is_empty());
+        assert_eq!(source_offset(&none, 3), 3);
+    }
 
     #[test]
     fn text_len_counts_nested() {
