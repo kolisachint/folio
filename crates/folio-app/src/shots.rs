@@ -178,6 +178,18 @@ pub fn render_all(out: &Path) -> Result<Vec<PathBuf>, String> {
     snap(&app, out, "upload", &mut made)?;
     app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done
 
+    // Wi-Fi with no address: the retry screen (the timeout has passed).
+    app.wifi.address = None;
+    app.wifi_timeout = Duration::ZERO;
+    app.on_gesture(Gesture::Tap { x: 450, y: 40 });
+    for _ in 0..3 {
+        app.on_tick();
+    }
+    snap(&app, out, "nowifi", &mut made)?;
+    app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done
+    app.wifi.address = Some(Ipv4Addr::new(192, 168, 1, 50));
+    app.wifi_timeout = Duration::from_secs(30);
+
     // Sleep, then wake.
     app.on_gesture(Gesture::Tap { x: 10, y: 10 });
     snap(&app, out, "sleep", &mut made)?;
@@ -200,5 +212,11 @@ pub fn render_all(out: &Path) -> Result<Vec<PathBuf>, String> {
     app.on_gesture(Gesture::Tap { x: 550, y: 40 }); // Zoom+
     app.on_gesture(Gesture::Tap { x: 550, y: 40 }); // Zoom+
     snap(&app, out, "pdf-zoom", &mut made)?;
+
+    // An empty folder: create it on disk, then open it from the library.
+    fs::create_dir_all(root.join("books").join("Empty")).map_err(|e| e.to_string())?;
+    app.on_gesture(Gesture::Tap { x: 150, y: 40 }); // Library
+    app.on_gesture(row(0)); // "Empty" sorts first among the folders
+    snap(&app, out, "empty-folder", &mut made)?;
     Ok(made)
 }
