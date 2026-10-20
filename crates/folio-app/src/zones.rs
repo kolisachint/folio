@@ -31,8 +31,8 @@ pub const BAR_H: i32 = 80;
 //                 BarButton(5) next chapter (or page) 300..600, both in y 692..788;
 //                 the progress text above them is nothing.
 //     PDF zoomed: the panel starts at y 480 (progress at its top), and the 3x3 pan
-//                 pad replaces the chapter buttons. It is 270 px square, centred at
-//                 x 165..435, y 524..794 (cells of 90 px). Cells are PdfPan(dx, dy); the centre is PdfFit.
+//                 pad replaces the chapter buttons. It is 270 px square at
+//                 x 165..435, y 528..798 (cells of 90 px). Cells are PdfPan(dx, dy); the centre is PdfFit.
 
 /// Left edge of the middle third in the reader.
 pub const READER_THIRD_1: i32 = SCREEN_W / 3;
@@ -47,7 +47,7 @@ pub const READER_PAD_PANEL_TOP: i32 = 480;
 /// Left edge of the 3x3 pan pad.
 pub const PAD_X0: i32 = 165;
 /// Top edge of the 3x3 pan pad.
-pub const PAD_Y0: i32 = 524;
+pub const PAD_Y0: i32 = 528;
 /// Side of one pan pad cell.
 pub const PAD_CELL: i32 = 90;
 /// Top of the chapter/page buttons in the bottom panel.
@@ -99,9 +99,10 @@ pub const LIB_EXIT_X: i32 = 500;
 
 // ---- Confirm dialog (spec: Delete) ----------------------------------------
 //
-//   card:      x 40..560, y 220..540
-//   [Cancel]:  x 44..300, y 420..520
-//   [Delete]:  x 300..556, y 420..520
+//   card:      x 40..560, top 230. Title bar 234..314 (4 px border inside).
+//              Message block: 40 px, 38 px per line, 40 px (one line: 314..432).
+//   buttons:   a 4 px rule, then 96 px: [Cancel] x 44..300, [Delete] x 300..556
+//              (one line: y 436..532). The card grows by 38 px per message line.
 //   inside the card but not on a button: Nothing. Outside the card: Cancel.
 
 /// Dialog card, left edge.
@@ -109,13 +110,7 @@ pub const DIALOG_X0: i32 = 40;
 /// Dialog card, right edge.
 pub const DIALOG_X1: i32 = 560;
 /// Dialog card, top edge.
-pub const DIALOG_Y0: i32 = 220;
-/// Dialog card, bottom edge.
-pub const DIALOG_Y1: i32 = 540;
-/// Button top edge.
-pub const DIALOG_BTN_Y0: i32 = 420;
-/// Button bottom edge.
-pub const DIALOG_BTN_Y1: i32 = 520;
+pub const DIALOG_Y0: i32 = 230;
 /// [Cancel] left edge.
 pub const DIALOG_CANCEL_X0: i32 = 44;
 /// [Cancel] right edge.
@@ -125,52 +120,97 @@ pub const DIALOG_OK_X0: i32 = 300;
 /// [Delete] right edge.
 pub const DIALOG_OK_X1: i32 = 556;
 
-// Buttons must be at least 80 px tall (spec).
-const _: () = assert!(DIALOG_BTN_Y1 - DIALOG_BTN_Y0 >= 80);
+/// Most message lines the delete dialog shows.
+pub const DIALOG_MAX_LINES: usize = 3;
+
+/// Where the delete dialog's parts sit for a message of `lines` lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DialogGeom {
+    /// Card bottom edge (exclusive).
+    pub y1: i32,
+    /// Button top edge.
+    pub btn_y0: i32,
+    /// Button bottom edge (exclusive).
+    pub btn_y1: i32,
+}
+
+/// Geometry of the delete dialog for `lines` message lines (1 to 3).
+pub fn dialog_geom(lines: usize) -> DialogGeom {
+    let lines = lines.clamp(1, DIALOG_MAX_LINES) as i32;
+    // 4 px top border, 80 px title, message block, 4 px rule, 96 px buttons, 4 px bottom.
+    let body = 80 + 38 * lines;
+    let btn_y0 = DIALOG_Y0 + 4 + 80 + body + 4;
+    DialogGeom {
+        y1: btn_y0 + 96 + 4,
+        btn_y0,
+        btn_y1: btn_y0 + 96,
+    }
+}
 
 // ---- Move-to picker (spec: Move to…) ---------------------------------------
 //
-//   card:      x 40..560, y 60..740
-//   title:     y 60..140 (black bar)
-//   rows:      y 140..540, 5 rows of 80 px. MoveRow(i)
-//   nav row:   y 540..620, only when paged: [Prev] x 44..300, [Next] x 300..556
-//   [Cancel]:  y 620..732, x 44..556
+//   card:      x 40..560, centred vertically (never above y 110)
+//   title:     a 80 px black bar under a 4 px border
+//   rows:      80 px each (76 px plus a 4 px rule), MoveRow(i)
+//   pager:     only when there is more than one page: [Prev] x 44..144,
+//              [Next] x 456..556, 80 px tall with a rule under it
+//   [Cancel]:  100 px tall, x 44..556
 //   outside the card: Cancel
 
-/// Move picker card top.
-pub const MOVE_Y0: i32 = 60;
-/// Move picker card bottom.
-pub const MOVE_Y1: i32 = 740;
-/// Top of the destination rows.
-pub const MOVE_ROWS_TOP: i32 = 140;
-/// Height of one destination row.
-pub const MOVE_ROW_H: i32 = 80;
+/// Vertical layout of the move picker for `rows` destinations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoveGeom {
+    /// Card top edge.
+    pub top: i32,
+    /// Card bottom edge (exclusive).
+    pub bottom: i32,
+    /// Top of the first destination row.
+    pub rows_top: i32,
+    /// Top of the pager row (or of [Cancel] when there is no pager).
+    pub nav_top: i32,
+    /// Top of [Cancel].
+    pub cancel_top: i32,
+}
+
+/// Move picker geometry. `rows` is the number of destinations on this page
+/// (at least one row is drawn); `paged` says whether the pager shows.
+pub fn move_geom(rows: usize, paged: bool) -> MoveGeom {
+    let n = rows.max(1) as i32;
+    let pager = if paged { 80 } else { 0 };
+    let inner = 80 + 80 * n + pager + 100;
+    let top = ((SCREEN_H - (inner + 4)) / 2).max(110);
+    let rows_top = top + 4 + 80;
+    let nav_top = rows_top + 80 * n;
+    MoveGeom {
+        top,
+        bottom: top + inner + 8,
+        rows_top,
+        nav_top,
+        cancel_top: nav_top + pager,
+    }
+}
+
 /// Destination rows per page.
 pub const MOVE_ROWS_PER_PAGE: usize = 5;
-/// Top of the nav row (paged only).
-pub const MOVE_NAV_TOP: i32 = 540;
-/// Top of [Cancel].
-pub const MOVE_CANCEL_TOP: i32 = 620;
-/// Bottom of [Cancel].
-pub const MOVE_CANCEL_BOTTOM: i32 = 732;
 
 // ---- New folder (spec: New folder with on-screen keyboard) -----------------
 //
-//   card:      x 40..560, y 40..460 (title 40..120, field 140..220,
-//              message line 240..300)
-//   keyboard:  y 480..800, 4 rows of 80 px. Letter keys are 60 px wide. Rows:
+//   card:      x 40..560, y 110..389 (title 114..194, "Folder name" 214,
+//              field 249..321, hint line 335..361)
+//   keyboard:  a 4 px rule at y 476, then y 480..800, 4 rows of 80 px.
+//              Letter keys are 60 px wide, 2 px border. Rows:
 //     1: Q W E R T Y U I O P                         (10 x 60)
 //     2:   A S D F G H J K L                         (9 x 60, centred at x 30)
 //     3: [Shift 0..90] Z X C V B N M [Del 510..600]  (7 x 60 from x 90)
-//     4: [123|ABC 0..100] [Space 100..300] [Cancel 300..450] [Create 450..600]
+//     4: [123|ABC 0..120] [Space 120..360] [Cancel 360..480] [Create 480..600]
 //   The 123 page: digits 1-0; - _ ( ) . and Back 300 wide; Space full width (row 3).
 //   Letter keys are upper-case here; the app sets the case typed (see keyboard.rs).
 
 /// Card top.
-pub const NEWFOLDER_Y0: i32 = 40;
-/// Card bottom.
-pub const NEWFOLDER_Y1: i32 = 460;
-/// Top of the on-screen keyboard.
+pub const NEWFOLDER_Y0: i32 = 110;
+/// Card bottom (one hint line).
+pub const NEWFOLDER_Y1: i32 = 389;
+/// Top of the on-screen keyboard (its 4 px rule sits just above).
 pub const KB_TOP: i32 = 480;
 /// Height of one keyboard row.
 pub const KB_ROW_H: i32 = 80;
@@ -270,22 +310,22 @@ pub fn keyboard(numeric: bool) -> [Vec<KeySpec>; 4] {
             KeySpec {
                 key: Key::Toggle,
                 x: 0,
-                w: 100,
+                w: 120,
             },
             KeySpec {
                 key: Key::Space,
-                x: 100,
-                w: 200,
+                x: 120,
+                w: 240,
             },
             KeySpec {
                 key: Key::Cancel,
-                x: 300,
-                w: 150,
+                x: 360,
+                w: 120,
             },
             KeySpec {
                 key: Key::Create,
-                x: 450,
-                w: 150,
+                x: 480,
+                w: 120,
             },
         ];
         [row("QWERTYUIOP", KB_KEY_W), r2, r3, bottom]
@@ -396,10 +436,11 @@ pub fn reader_hit(x: i32, y: i32, menu: bool, pdf_zoomed: bool) -> Hit {
         {
             let col = (x - PAD_X0) / PAD_CELL;
             let row = (y - PAD_Y0) / PAD_CELL;
-            return if col == 1 && row == 1 {
-                Hit::PdfFit
-            } else {
-                Hit::PdfPan(col - 1, row - 1)
+            // The demo's corner cells are empty: they do nothing.
+            return match (col, row) {
+                (1, 1) => Hit::PdfFit,
+                (1, _) | (_, 1) => Hit::PdfPan(col - 1, row - 1),
+                _ => Hit::Nothing,
             };
         }
         return Hit::Nothing;
@@ -478,11 +519,11 @@ pub fn end_hit(x: i32, y: i32) -> Hit {
     Hit::Nothing
 }
 
-/// [Library] on the end-of-book screen.
-pub const END_BUTTON_X0: i32 = 150;
-pub const END_BUTTON_X1: i32 = 450;
-pub const END_BUTTON_Y0: i32 = 520;
-pub const END_BUTTON_Y1: i32 = 600;
+/// [Library] on the end-of-book screen (280 x 100, centred).
+pub const END_BUTTON_X0: i32 = 160;
+pub const END_BUTTON_X1: i32 = 440;
+pub const END_BUTTON_Y0: i32 = 477;
+pub const END_BUTTON_Y1: i32 = 577;
 
 /// Hit test for the Upload screen (spec: Wi-Fi Upload).
 ///
@@ -509,25 +550,26 @@ pub fn upload_hit(x: i32, y: i32, retry_shown: bool) -> Hit {
     Hit::Nothing
 }
 
-/// [Retry] on the Upload screen: left, right, top and bottom edges.
-pub const UPLOAD_RETRY_X0: i32 = 150;
-pub const UPLOAD_RETRY_X1: i32 = 450;
-pub const UPLOAD_RETRY_Y0: i32 = 520;
-pub const UPLOAD_RETRY_Y1: i32 = 600;
+/// [Retry] on the Upload screen (240 x 100, centred): left, right, top and bottom edges.
+pub const UPLOAD_RETRY_X0: i32 = 180;
+pub const UPLOAD_RETRY_X1: i32 = 420;
+pub const UPLOAD_RETRY_Y0: i32 = 457;
+pub const UPLOAD_RETRY_Y1: i32 = 557;
 
 /// Left edge of the Upload screen's Done button.
 pub const UPLOAD_DONE_X: i32 = 450;
 
-/// Hit test for the confirm dialog (Delete).
-pub fn dialog_hit(x: i32, y: i32) -> Hit {
+/// Hit test for the confirm dialog (Delete). `lines` is the message's line count.
+pub fn dialog_hit(x: i32, y: i32, lines: usize) -> Hit {
     if in_sleep_corner(x, y) {
         return Hit::Sleep;
     }
-    let in_card = (DIALOG_X0..DIALOG_X1).contains(&x) && (DIALOG_Y0..DIALOG_Y1).contains(&y);
+    let g = dialog_geom(lines);
+    let in_card = (DIALOG_X0..DIALOG_X1).contains(&x) && (DIALOG_Y0..g.y1).contains(&y);
     if !in_card {
         return Hit::DialogCancel;
     }
-    if (DIALOG_BTN_Y0..DIALOG_BTN_Y1).contains(&y) {
+    if (g.btn_y0..g.btn_y1).contains(&y) {
         if (DIALOG_CANCEL_X0..DIALOG_CANCEL_X1).contains(&x) {
             return Hit::DialogCancel;
         }
@@ -539,32 +581,36 @@ pub fn dialog_hit(x: i32, y: i32) -> Hit {
 }
 
 /// Hit test for the Move-to picker. `rows_on_page` is how many rows are filled.
+/// The pager shows when either page button is available.
 pub fn move_hit(x: i32, y: i32, rows_on_page: usize, has_prev: bool, has_next: bool) -> Hit {
     if in_sleep_corner(x, y) {
         return Hit::Sleep;
     }
-    let in_card = (DIALOG_X0..DIALOG_X1).contains(&x) && (MOVE_Y0..MOVE_Y1).contains(&y);
+    let paged = has_prev || has_next;
+    let g = move_geom(rows_on_page, paged);
+    let in_card = (DIALOG_X0..DIALOG_X1).contains(&x) && (g.top..g.bottom).contains(&y);
     if !in_card {
         return Hit::DialogCancel;
     }
-    if (MOVE_ROWS_TOP..MOVE_NAV_TOP).contains(&y) {
-        let row = ((y - MOVE_ROWS_TOP) / MOVE_ROW_H) as usize;
+    if (g.rows_top..g.nav_top).contains(&y) {
+        let row = ((y - g.rows_top) / 80) as usize;
         return if row < rows_on_page {
             Hit::MoveRow(row)
         } else {
             Hit::Nothing
         };
     }
-    if (MOVE_NAV_TOP..MOVE_CANCEL_TOP).contains(&y) {
-        return if x < DIALOG_OK_X0 && has_prev {
+    if paged && (g.nav_top..g.cancel_top).contains(&y) {
+        // Prev: x 44..144. Next: x 456..556. The page label between them does nothing.
+        return if x < 144 && has_prev {
             Hit::MovePrev
-        } else if x >= DIALOG_OK_X0 && has_next {
+        } else if (456..DIALOG_X1 - 4).contains(&x) && has_next {
             Hit::MoveNext
         } else {
             Hit::Nothing
         };
     }
-    if (MOVE_CANCEL_TOP..MOVE_CANCEL_BOTTOM).contains(&y) {
+    if (g.cancel_top..g.cancel_top + 100).contains(&y) {
         return Hit::DialogCancel;
     }
     Hit::Nothing
@@ -596,7 +642,7 @@ mod tests {
         assert_eq!(reader_hit(0, 0, false, false), Hit::Sleep);
         assert_eq!(reader_hit(99, 99, true, false), Hit::Sleep);
         assert_eq!(library_hit(50, 50, 5, true, true), Hit::Sleep);
-        assert_eq!(dialog_hit(10, 10), Hit::Sleep);
+        assert_eq!(dialog_hit(10, 10, 1), Hit::Sleep);
         assert_eq!(move_hit(10, 10, 5, true, true), Hit::Sleep);
     }
 
@@ -664,10 +710,14 @@ mod tests {
 
     #[test]
     fn pdf_pan_pad_cells() {
-        // Pad is x 165..435, y 524..794. Top-left cell is up and left; centre is Fit.
-        assert_eq!(reader_hit(200, 560, true, true), Hit::PdfPan(-1, -1));
+        // Pad is x 165..435, y 528..798. Edge cells pan, the centre is Fit,
+        // and the corners are empty.
+        assert_eq!(reader_hit(300, 560, true, true), Hit::PdfPan(0, -1), "up");
+        assert_eq!(reader_hit(200, 660, true, true), Hit::PdfPan(-1, 0), "left");
+        assert_eq!(reader_hit(420, 660, true, true), Hit::PdfPan(1, 0), "right");
+        assert_eq!(reader_hit(300, 770, true, true), Hit::PdfPan(0, 1), "down");
+        assert_eq!(reader_hit(200, 560, true, true), Hit::Nothing, "corner");
         assert_eq!(reader_hit(300, 660, true, true), Hit::PdfFit);
-        assert_eq!(reader_hit(420, 770, true, true), Hit::PdfPan(1, 1));
         assert_eq!(reader_hit(450, 300, true, true), Hit::OutsideBar);
         assert_eq!(
             reader_hit(300, 500, true, true),
@@ -744,42 +794,76 @@ mod tests {
     }
 
     #[test]
+    fn dialog_geometry_matches_the_demo_for_one_line() {
+        // Demo: card 230..536, buttons 436..532.
+        let g = dialog_geom(1);
+        assert_eq!((g.btn_y0, g.btn_y1, g.y1), (436, 532, 536));
+        // Each extra message line adds 38 px to the card.
+        assert_eq!(dialog_geom(2).y1, 574);
+        assert_eq!(dialog_geom(9).y1, dialog_geom(3).y1, "clamped to 3 lines");
+    }
+
+    #[test]
     fn dialog_buttons() {
-        assert_eq!(dialog_hit(150, 470), Hit::DialogCancel);
-        assert_eq!(dialog_hit(450, 470), Hit::DialogOk);
-        assert_eq!(dialog_hit(44, 420), Hit::DialogCancel);
-        assert_eq!(dialog_hit(555, 519), Hit::DialogOk);
+        assert_eq!(dialog_hit(150, 470, 1), Hit::DialogCancel);
+        assert_eq!(dialog_hit(450, 470, 1), Hit::DialogOk);
+        assert_eq!(dialog_hit(44, 440, 1), Hit::DialogCancel);
+        assert_eq!(dialog_hit(555, 531, 1), Hit::DialogOk);
+        // Two lines: the buttons move down by 38 px.
+        assert_eq!(dialog_hit(450, 470, 2), Hit::Nothing);
+        assert_eq!(dialog_hit(450, 508, 2), Hit::DialogOk);
     }
 
     #[test]
     fn dialog_gap_and_body_are_nothing() {
         assert_eq!(
-            dialog_hit(300, 470),
+            dialog_hit(300, 470, 1),
             Hit::DialogOk,
             "the split belongs to Delete"
         );
-        assert_eq!(dialog_hit(300, 300), Hit::Nothing);
-        assert_eq!(dialog_hit(200, 410), Hit::Nothing);
+        assert_eq!(dialog_hit(300, 300, 1), Hit::Nothing);
+        assert_eq!(dialog_hit(200, 410, 1), Hit::Nothing);
     }
 
     #[test]
     fn dialog_outside_card_is_cancel() {
-        assert_eq!(dialog_hit(200, 150), Hit::DialogCancel);
-        assert_eq!(dialog_hit(300, 100), Hit::DialogCancel);
-        assert_eq!(dialog_hit(300, 700), Hit::DialogCancel);
-        assert_eq!(dialog_hit(-10, -10), Hit::DialogCancel);
+        assert_eq!(dialog_hit(200, 150, 1), Hit::DialogCancel);
+        assert_eq!(dialog_hit(300, 100, 1), Hit::DialogCancel);
+        assert_eq!(dialog_hit(300, 700, 1), Hit::DialogCancel);
+        assert_eq!(dialog_hit(-10, -10, 1), Hit::DialogCancel);
     }
 
     #[test]
     fn move_picker_rows_nav_and_cancel() {
-        assert_eq!(move_hit(300, 150, 5, false, false), Hit::MoveRow(0));
-        assert_eq!(move_hit(300, 539, 5, false, false), Hit::MoveRow(4));
-        assert_eq!(move_hit(300, 230, 2, false, false), Hit::MoveRow(1));
-        assert_eq!(move_hit(300, 230, 0, false, false), Hit::Nothing);
-        assert_eq!(move_hit(150, 580, 5, true, true), Hit::MovePrev);
-        assert_eq!(move_hit(450, 580, 5, true, true), Hit::MoveNext);
-        assert_eq!(move_hit(300, 660, 5, true, true), Hit::DialogCancel);
+        // Five rows and a pager: card 110..778 (never above 110), rows 194..594,
+        // pager 594..674, Cancel 674..774.
+        let g = move_geom(5, true);
+        assert_eq!(
+            (g.top, g.rows_top, g.nav_top, g.cancel_top),
+            (110, 194, 594, 674)
+        );
+        assert_eq!(move_hit(300, 194, 5, false, true), Hit::MoveRow(0));
+        assert_eq!(move_hit(300, 593, 5, false, true), Hit::MoveRow(4));
+        assert_eq!(
+            move_hit(300, 150, 5, false, true),
+            Hit::Nothing,
+            "title bar"
+        );
+        assert_eq!(move_hit(120, 620, 5, true, true), Hit::MovePrev);
+        assert_eq!(move_hit(500, 620, 5, true, true), Hit::MoveNext);
+        assert_eq!(
+            move_hit(300, 620, 5, true, true),
+            Hit::Nothing,
+            "page label"
+        );
+        assert_eq!(move_hit(300, 700, 5, true, true), Hit::DialogCancel);
         assert_eq!(move_hit(300, 20, 5, true, true), Hit::DialogCancel);
+        // Two rows, no pager: Cancel follows the rows directly.
+        assert_eq!(move_hit(300, 320, 2, false, false), Hit::MoveRow(0));
+        assert_eq!(move_hit(300, 400, 2, false, false), Hit::MoveRow(1));
+        assert_eq!(move_hit(300, 500, 2, false, false), Hit::DialogCancel);
+        // No destinations: the "no folder" line is not a row.
+        assert_eq!(move_hit(300, 320, 0, false, false), Hit::Nothing);
     }
 
     #[test]
@@ -827,7 +911,8 @@ mod tests {
         assert_eq!(upload_hit(450, 99, false), Hit::BarButton(0));
         assert_eq!(upload_hit(300, 40, false), Hit::Nothing);
         assert_eq!(upload_hit(10, 10, false), Hit::Sleep);
-        assert_eq!(upload_hit(300, 560, true), Hit::UploadRetry);
-        assert_eq!(upload_hit(300, 560, false), Hit::Nothing);
+        assert_eq!(upload_hit(300, 500, true), Hit::UploadRetry);
+        assert_eq!(upload_hit(300, 500, false), Hit::Nothing);
+        assert_eq!(upload_hit(300, 560, true), Hit::Nothing, "below Retry");
     }
 }

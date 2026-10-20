@@ -173,6 +173,10 @@ struct ReaderInfo {
     fraction: f32,
     prev_on: bool,
     next_on: bool,
+    /// Aa- or Zoom- is available.
+    minus_on: bool,
+    /// Aa+ or Zoom+ is available.
+    plus_on: bool,
 }
 
 fn reader_info(r: &ReaderState, font_step: usize) -> ReaderInfo {
@@ -232,6 +236,12 @@ fn reader_info(r: &ReaderState, font_step: usize) -> ReaderInfo {
         fraction,
         prev_on,
         next_on,
+        minus_on: if pdf { r.zoom > 0 } else { font_step > 0 },
+        plus_on: if pdf {
+            r.zoom + 1 < pdf_view::ZOOMS.len()
+        } else {
+            font_step + 1 < FONT_STEPS.len()
+        },
     }
 }
 
@@ -669,6 +679,8 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
                 fraction: info.fraction,
                 prev_on: info.prev_on,
                 next_on: info.next_on,
+                minus_on: info.minus_on,
+                plus_on: info.plus_on,
             };
             ui::draw_reader_menu(&mut self.fonts, c, &m);
         } else {
@@ -1394,12 +1406,17 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             _ => 0,
         };
         match modal {
-            Modal::Delete { rel } => match zones::dialog_hit(x, y) {
-                Hit::DialogOk => self.delete_item(&rel, &folder, page),
-                Hit::DialogCancel => self.set_modal(None),
-                Hit::Sleep => self.do_sleep(),
-                _ => {}
-            },
+            Modal::Delete { rel } => {
+                // The dialog grows with its message, so the hit boxes need its line count.
+                let body = self.delete_question(&rel);
+                let lines = ui::delete_message_lines(&mut self.fonts, &body);
+                match zones::dialog_hit(x, y, lines) {
+                    Hit::DialogOk => self.delete_item(&rel, &folder, page),
+                    Hit::DialogCancel => self.set_modal(None),
+                    Hit::Sleep => self.do_sleep(),
+                    _ => {}
+                }
+            }
             Modal::Move { rel, page: mpage } => {
                 let dests = self.move_targets(&folder, &rel);
                 let mpages = dests.len().div_ceil(zones::MOVE_ROWS_PER_PAGE).max(1);
@@ -2234,7 +2251,10 @@ mod tests {
             })
         );
         // Home is not offered (it is the current folder), so "Books" is row 0.
-        app.on_gesture(Gesture::Tap { x: 300, y: 150 });
+        app.on_gesture(Gesture::Tap {
+            x: 300,
+            y: zones::move_geom(1, false).rows_top + 40,
+        });
         assert!(app.paths.books.join("Books/short.txt").is_file());
         assert_eq!(app.lib.books["Books/short.txt"].pos.block, 3);
         assert!(!app.lib.books.contains_key("short.txt"));
@@ -2252,7 +2272,10 @@ mod tests {
         let dests = app.move_targets("", "A");
         assert_eq!(dests, vec!["C".to_string()]);
         // Tapping the first picker row moves C, never A into itself.
-        app.on_gesture(Gesture::Tap { x: 300, y: 150 });
+        app.on_gesture(Gesture::Tap {
+            x: 300,
+            y: zones::move_geom(1, false).rows_top + 40,
+        });
         assert!(app.paths.books.join("C/A").is_dir());
     }
 
