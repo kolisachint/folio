@@ -1069,7 +1069,15 @@ pub struct ReaderMenu<'a> {
     pub minus_on: bool,
     /// Larger text or higher zoom is available (Aa+ or Zoom+).
     pub plus_on: bool,
+    /// Canvas row where the first fully visible page line starts. The band
+    /// from under the title strip down to it is blanked, so the line the
+    /// strip cuts through shows no partial glyphs. At or below the strip's
+    /// rule, nothing is blanked.
+    pub text_top: u32,
 }
+
+/// Canvas row just below the reader menu's title strip and its rule.
+pub const MENU_BAR_BOTTOM: u32 = 150;
 
 /// The reader's menu (demo `viewReader`, menu shown). Drawn over the page.
 pub fn draw_reader_menu(fonts: &mut Fonts, c: &mut Canvas, m: &ReaderMenu) {
@@ -1140,6 +1148,10 @@ pub fn draw_reader_menu(fonts: &mut Fonts, c: &mut Canvas, m: &ReaderMenu) {
     // Title strip: the book title on the left, size or zoom on the right, bold.
     fill(c, 0, 100, w, 46, WHITE);
     fill(c, 0, 146, w, 4, BLACK);
+    if m.text_top > MENU_BAR_BOTTOM {
+        let h = (m.text_top - MENU_BAR_BOTTOM) as i32;
+        fill(c, 0, MENU_BAR_BOTTOM as i32, w, h, WHITE);
+    }
     let status_w = fonts.measure_text(Face::SansBold, BUTTON_PX, m.status);
     let title = fit(
         fonts,
@@ -1693,6 +1705,7 @@ mod tests {
             next_on: false,
             minus_on: true,
             plus_on: true,
+            text_top: 0,
         }
     }
 
@@ -1897,11 +1910,51 @@ mod tests {
             next_on: false,
             minus_on: true,
             plus_on: true,
+            text_top: 0,
         };
         draw_reader_menu(&mut fonts, &mut c, &m);
         // Rule under the top bar, and the Library button's left edge at x 108.
         assert_eq!(px(&c, 300, 98), BLACK);
         assert_eq!(px(&c, 109, 50), BLACK);
+    }
+
+    #[test]
+    fn reader_menu_blanks_the_line_the_bar_cuts() {
+        // A line whose glyphs straddle the strip's rule (rows 140 to 170),
+        // as the page shows under the menu, and the first full line at 170.
+        let cut_line = |c: &mut Canvas| fill(c, 40, 140, 520, 30, BLACK);
+        let menu = |text_top: u32| ReaderMenu {
+            title: "Dune",
+            status: "Size 4/8",
+            pdf: false,
+            pad: false,
+            progress: "",
+            fraction: 0.0,
+            prev_on: false,
+            next_on: false,
+            minus_on: true,
+            plus_on: true,
+            text_top,
+        };
+        let mut fonts = Fonts::new();
+
+        // Without the fix the cut line shows below the rule.
+        let mut c = blank();
+        cut_line(&mut c);
+        draw_reader_menu(&mut fonts, &mut c, &menu(0));
+        assert_eq!(px(&c, 100, 152), BLACK, "the partial glyphs show");
+
+        // With the first full line at 170, the band 150 to 170 is white and
+        // the rule at 146 to 150 is kept.
+        let mut c = blank();
+        cut_line(&mut c);
+        draw_reader_menu(&mut fonts, &mut c, &menu(170));
+        for y in MENU_BAR_BOTTOM as i32..170 {
+            assert_eq!(px(&c, 100, y), WHITE, "row {y} is blank");
+            assert_eq!(px(&c, 500, y), WHITE, "row {y} is blank");
+        }
+        assert_eq!(px(&c, 300, 148), BLACK, "the rule stays");
+        assert_eq!(px(&c, 300, 120), WHITE, "the strip stays white");
     }
 
     #[test]

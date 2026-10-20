@@ -628,6 +628,17 @@ pub fn page_starts(
     }
 }
 
+/// Canvas row of the first line of `page` whose top is at or below `min_y`,
+/// so a line starting there is shown in full under an overlay that covers
+/// the rows above `min_y`. `None` if no line starts at or below `min_y`.
+pub fn first_line_top_below(page: &Page, min_y: u32) -> Option<u32> {
+    page.lines
+        .iter()
+        .map(|(y, _)| (page.origin.1 + y).round().max(0.0) as u32)
+        .filter(|&top| top >= min_y)
+        .min()
+}
+
 /// Index of the page that contains `p`: the last start `<= p`.
 pub fn page_index_for(starts: &[Pos], p: Pos) -> usize {
     starts.partition_point(|&s| s <= p).saturating_sub(1)
@@ -748,6 +759,26 @@ mod tests {
         blocks.push(Block::Rule);
         blocks.push(Block::Code("fn main() {\n    x\n}\n\n\nend".into()));
         check_chain(&chapter(blocks));
+    }
+
+    #[test]
+    fn first_full_line_is_the_first_below_the_bar() {
+        let ch = chapter(vec![para(&words(400))]);
+        let mut f = Fonts::new();
+        let s = Settings::default();
+        let page = paginate_from(&mut f, &s, &ch, (0, 0), &mut NoImages);
+        let top = first_line_top_below(&page, 150).expect("a line below the bar");
+        assert!(top >= 150, "{top}");
+        // The line above it starts above the bar, so it is the partial one.
+        let above = page
+            .lines
+            .iter()
+            .map(|(y, _)| (page.origin.1 + y).round() as u32)
+            .filter(|&t| t < 150)
+            .max()
+            .expect("a line above the bar");
+        assert!(above < 150 && top - above < 60, "{above} {top}");
+        assert_eq!(first_line_top_below(&page, 10_000), None);
     }
 
     #[test]

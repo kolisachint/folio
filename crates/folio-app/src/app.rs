@@ -9,7 +9,8 @@ use std::time::{Duration, Instant, SystemTime};
 use folio_doc::Chapter;
 use folio_hal::{Display, Gesture, HalError, Power, RefreshMode, Wifi};
 use folio_layout::layout::{
-    draw_footer, page_index_for, page_starts, paginate_from, render, Pos, Settings,
+    draw_footer, first_line_top_below, page_index_for, page_starts, paginate_from, render, Pos,
+    Settings,
 };
 use folio_layout::{Canvas, Fonts};
 
@@ -656,6 +657,8 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             return;
         };
         let info = reader_info(r, self.font_step);
+        // The first page line that the menu's title strip does not cut.
+        let mut text_top = 0;
         if r.book.format == Format::Pdf {
             self.draw_pdf_page(c);
         } else if let Some(r) = self.reader.as_mut() {
@@ -668,6 +671,8 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
                 &mut r.book.images(),
             );
             render(&mut self.fonts, &page, c);
+            // No line starts below the strip: the rest of the band is empty.
+            text_top = first_line_top_below(&page, ui::MENU_BAR_BOTTOM).unwrap_or(c.height);
         }
         if menu {
             let m = ui::ReaderMenu {
@@ -681,6 +686,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
                 next_on: info.next_on,
                 minus_on: info.minus_on,
                 plus_on: info.plus_on,
+                text_top,
             };
             ui::draw_reader_menu(&mut self.fonts, c, &m);
         } else {
