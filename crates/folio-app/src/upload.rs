@@ -300,7 +300,7 @@ fn receive(req: &mut Request, ctx: &Ctx, n: u64) -> Result<String, Fail> {
     let size = match copied {
         Ok(0) => {
             let _ = fs::remove_file(&part);
-            return Err(Fail::new(400, "No file chosen."));
+            return Err(Fail::new(400, "That file is empty."));
         }
         Ok(size) => size,
         Err(fail) => {

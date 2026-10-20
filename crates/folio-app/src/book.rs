@@ -45,6 +45,8 @@ pub enum BookError {
     Damaged(String),
     /// Holds the file name. The file is encrypted; v1 has no password UI.
     Password(String),
+    /// Holds the file name. A zero-byte file has nothing to read.
+    Empty(String),
     Unsupported,
     Io(io::Error),
 }
@@ -55,6 +57,7 @@ impl fmt::Display for BookError {
             BookError::Drm => write!(f, "Can't open: this book has DRM."),
             BookError::Damaged(name) => write!(f, "Can't open {name}: file is damaged."),
             BookError::Password(name) => write!(f, "Can't open {name}: it needs a password."),
+            BookError::Empty(name) => write!(f, "Can't open {name}: the file is empty."),
             BookError::Unsupported => write!(f, "Only .epub, .md, .txt, .pdf and .zip."),
             BookError::Io(e) => write!(f, "Can't read the file: {e}."),
         }
@@ -124,8 +127,12 @@ impl Book {
     pub fn open(books_dir: &Path, rel: &str) -> Result<Book, BookError> {
         let path = books_dir.join(rel);
         let name = display_name(rel);
-        if fs::metadata(&path)?.is_dir() {
+        let meta = fs::metadata(&path)?;
+        if meta.is_dir() {
             return open_folder(books_dir, rel, &name);
+        }
+        if meta.len() == 0 && matches!(extension(rel).as_str(), "epub" | "md" | "txt" | "pdf") {
+            return Err(BookError::Empty(name));
         }
         match extension(rel).as_str() {
             "epub" => open_epub(&path, rel, &name),
@@ -389,8 +396,12 @@ fn md_book(
     fallback: String,
 ) -> Result<Book, BookError> {
     let bytes = read_capped(md_path, name)?;
-    let text = String::from_utf8_lossy(&bytes);
-    let (meta, chapter) = markdown::parse(&text);
+    let (text, replaced) = folio_doc::decode_utf8(&bytes);
+    let (meta, mut chapter) = markdown::parse(&text);
+    // Offsets are in decoded-text terms; the footer and saved position use file bytes.
+    for at in &mut chapter.byte_offsets {
+        *at = folio_doc::source_offset(&replaced, *at);
+    }
     Ok(Book {
         rel: rel.to_string(),
         format: Format::Md,

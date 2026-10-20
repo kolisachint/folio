@@ -98,7 +98,9 @@ impl<R: Read + Seek> Epub<R> {
         self.spine.len()
     }
 
-    /// Parse one spine document. A missing document is an empty chapter.
+    /// Parse one spine document. A document the spine names but the zip does
+    /// not hold gets a one-line note in place of its text, so the reader
+    /// shows why the page is short instead of a silent blank page.
     pub fn chapter(&mut self, idx: usize) -> Result<Chapter, Error> {
         let path = self
             .spine
@@ -107,7 +109,7 @@ impl<R: Read + Seek> Epub<R> {
             .clone();
         let xhtml = match read_text(&mut self.zip, &path, MAX_CHAPTER_BYTES) {
             Ok(t) => t,
-            Err(Error::Damaged(_)) => return Ok(Chapter::default()),
+            Err(Error::Damaged(_)) => return Ok(missing_chapter()),
             Err(e) => return Err(e),
         };
         Ok(Chapter {
@@ -119,6 +121,16 @@ impl<R: Read + Seek> Epub<R> {
     /// Read a resource (for images), by full zip path.
     pub fn read_resource(&mut self, path: &str) -> Result<Vec<u8>, Error> {
         read_bytes(&mut self.zip, path, MAX_RESOURCE_BYTES)
+    }
+}
+
+/// The stand-in for a spine document that is not in the zip.
+fn missing_chapter() -> Chapter {
+    Chapter {
+        blocks: vec![Block::Paragraph(vec![Run::plain(
+            "This part of the book is missing from the file.",
+        )])],
+        byte_offsets: Vec::new(),
     }
 }
 

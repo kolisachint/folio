@@ -34,6 +34,7 @@ fn print_usage() {
     println!("  folio render <file> [--out DIR] [--pages N] [--size PX]");
     println!("                                           render pages to DIR as .pgm files");
     println!("  folio render --screens DIR               write PNG shots of every screen to DIR");
+    println!("  folio render --formats DIR               write PNG shots of each format to DIR");
 }
 
 /// M1 check (RUNBOOK §5): draw a test frame and show it on the panel.
@@ -273,6 +274,15 @@ fn render_cmd(args: &[String]) -> i32 {
             }
         };
     }
+    if let Some(i) = args.iter().position(|a| a == "--formats") {
+        return match args.get(i + 1) {
+            Some(dir) => render_formats(Path::new(dir)),
+            None => {
+                eprintln!("folio render: --formats needs a directory");
+                2
+            }
+        };
+    }
     let opts = match parse_render(args) {
         Ok(o) => o,
         Err(msg) => {
@@ -292,7 +302,16 @@ fn render_cmd(args: &[String]) -> i32 {
 
 /// `folio render --screens DIR`: the dev screenshot set (mock HAL, sample library).
 fn render_screens(out: &Path) -> i32 {
-    match folio_app::shots::render_all(out) {
+    print_shots(folio_app::shots::render_all(out))
+}
+
+/// `folio render --formats DIR`: page and menu shots for each format in tests/fixtures.
+fn render_formats(out: &Path) -> i32 {
+    print_shots(folio_app::shots::render_formats(out))
+}
+
+fn print_shots(result: Result<Vec<std::path::PathBuf>, String>) -> i32 {
+    match result {
         Ok(files) => {
             for f in &files {
                 println!("{}", f.display());
