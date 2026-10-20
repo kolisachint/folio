@@ -14,6 +14,7 @@ use folio_layout::layout::{
 use folio_layout::{Canvas, Fonts};
 
 use crate::book::{self, Book, Format};
+use crate::keyboard;
 use crate::config::Config;
 use crate::library::{self, Item, Library, Position};
 use crate::pdf_view;
@@ -66,12 +67,12 @@ pub enum Modal {
     NewFolder {
         name: String,
         numeric: bool,
+        /// One-shot Shift: the next letter is a capital.
+        shift: bool,
         error: Option<String>,
     },
 }
 
-/// Longest name typed on the keyboard, in bytes.
-const TYPED_NAME_MAX: usize = crate::naming::MAX_NAME_BYTES;
 /// Default name in the New folder field.
 const DEFAULT_FOLDER_NAME: &str = "New folder";
 /// Font sizes the reader's Aa buttons step through, in pixels (spec).
@@ -478,9 +479,10 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             Some(Modal::NewFolder {
                 name,
                 numeric,
+                shift,
                 error,
             }) => {
-                ui::draw_new_folder(&mut self.fonts, c, name, *numeric, error.as_deref());
+                ui::draw_new_folder(&mut self.fonts, c, name, *numeric, *shift, error.as_deref());
             }
         }
     }
@@ -1096,6 +1098,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
                 self.set_modal(Some(Modal::NewFolder {
                     name: DEFAULT_FOLDER_NAME.to_string(),
                     numeric: false,
+                    shift: false,
                     error: None,
                 }));
             }
@@ -1181,42 +1184,30 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             Modal::NewFolder {
                 mut name,
                 mut numeric,
+                mut shift,
                 error,
             } => match zones::newfolder_hit(x, y, numeric) {
-                Hit::Key(key) => match key {
-                    Key::Char(ch) => {
-                        if name.len() + ch.len_utf8() <= TYPED_NAME_MAX {
-                            name.push(ch);
-                        }
-                        self.set_modal(Some(Modal::NewFolder { name, numeric, error: None }));
+                Hit::Key(Key::Toggle) => {
+                    numeric = !numeric;
+                    self.set_modal(Some(Modal::NewFolder { name, numeric, shift, error }));
+                }
+                Hit::Key(Key::Cancel) => self.set_modal(None),
+                Hit::Key(Key::Create) => match storage::create_folder(&self.paths, &folder, &name) {
+                    Ok(rel) => {
+                        let leaf = rel.rsplit('/').next().unwrap_or(&rel).to_string();
+                        self.go_library(folder, page, None, Some(format!("Created {leaf}")));
                     }
-                    Key::Space => {
-                        if name.len() < TYPED_NAME_MAX {
-                            name.push(' ');
-                        }
-                        self.set_modal(Some(Modal::NewFolder { name, numeric, error: None }));
-                    }
-                    Key::Back => {
-                        name.pop();
-                        self.set_modal(Some(Modal::NewFolder { name, numeric, error: None }));
-                    }
-                    Key::Toggle => {
-                        numeric = !numeric;
-                        self.set_modal(Some(Modal::NewFolder { name, numeric, error }));
-                    }
-                    Key::Cancel => self.set_modal(None),
-                    Key::Create => match storage::create_folder(&self.paths, &folder, &name) {
-                        Ok(rel) => {
-                            let leaf = rel.rsplit('/').next().unwrap_or(&rel).to_string();
-                            self.go_library(folder, page, None, Some(format!("Created {leaf}")));
-                        }
-                        Err(e) => self.set_modal(Some(Modal::NewFolder {
-                            name,
-                            numeric,
-                            error: Some(e.to_string()),
-                        })),
-                    },
+                    Err(e) => self.set_modal(Some(Modal::NewFolder {
+                        name,
+                        numeric,
+                        shift,
+                        error: Some(e.to_string()),
+                    })),
                 },
+                Hit::Key(key) => {
+                    keyboard::press(&mut name, &mut shift, key);
+                    self.set_modal(Some(Modal::NewFolder { name, numeric, shift, error: None }));
+                }
                 Hit::Sleep => self.do_sleep(),
                 _ => {}
             },
@@ -1695,6 +1686,8 @@ mod tests {
         panic!("no key {key:?}");
     }
 
+    /// Types `text` on the letter page. Letters go in as the layout's capitals,
+    /// and the app sets the case (lowercase unless it is the first letter).
     fn type_text(app: &mut TestApp, text: &str) {
         for ch in text.chars() {
             let key = if ch == ' ' {
@@ -1723,19 +1716,19 @@ mod tests {
             app.on_gesture(key_tap(Key::Back, false));
         }
         type_text(&mut app, "fiction");
-        assert_eq!(folder_modal_name(&app), "FICTION");
+        assert_eq!(folder_modal_name(&app), "Fiction");
         app.on_gesture(key_tap(Key::Create, false));
         assert_eq!(library_modal(&app), None);
-        assert!(app.paths.books.join("FICTION").is_dir());
-        assert_eq!(library_message(&app).as_deref(), Some("Created FICTION"));
-        assert!(app.listing.iter().any(|i| i.rel() == "FICTION" && i.is_folder()));
+        assert!(app.paths.books.join("Fiction").is_dir());
+        assert_eq!(library_message(&app).as_deref(), Some("Created Fiction"));
+        assert!(app.listing.iter().any(|i| i.rel() == "Fiction" && i.is_folder()));
     }
 
     #[test]
     fn new_folder_duplicate_gets_a_number_and_bad_name_is_refused() {
         let (_dir, mut app) = setup();
         app.start().unwrap();
-        fs::create_dir(app.paths.books.join("NOTES")).unwrap();
+        fs::create_dir(app.paths.books.join("Notes")).unwrap();
         app.go_library(String::new(), 0, None, None);
         app.on_gesture(action(1));
         for _ in 0.."New folder".len() {
@@ -1747,9 +1740,35 @@ mod tests {
             Some(Modal::NewFolder { error: Some(_), .. })
         ));
         type_text(&mut app, "notes");
+        assert_eq!(folder_modal_name(&app), "Notes");
         app.on_gesture(key_tap(Key::Create, false));
-        assert!(app.paths.books.join("NOTES 2").is_dir());
-        assert!(app.paths.books.join("NOTES").is_dir());
+        assert!(app.paths.books.join("Notes 2").is_dir());
+        assert!(app.paths.books.join("Notes").is_dir());
+    }
+
+    #[test]
+    fn new_folder_shift_key_capitalises_one_letter() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(action(1));
+        for _ in 0.."New folder".len() {
+            app.on_gesture(key_tap(Key::Back, false));
+        }
+        type_text(&mut app, "ab");
+        assert_eq!(folder_modal_name(&app), "Ab");
+        app.on_gesture(key_tap(Key::Shift, false));
+        assert!(matches!(
+            library_modal(&app),
+            Some(Modal::NewFolder { shift: true, .. })
+        ));
+        type_text(&mut app, "c");
+        assert_eq!(folder_modal_name(&app), "AbC");
+        assert!(matches!(
+            library_modal(&app),
+            Some(Modal::NewFolder { shift: false, .. })
+        ));
+        type_text(&mut app, "d");
+        assert_eq!(folder_modal_name(&app), "AbCd");
     }
 
     #[test]

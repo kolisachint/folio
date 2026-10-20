@@ -7,6 +7,7 @@
 use folio_layout::{Canvas, Face, Fonts};
 
 use crate::icons;
+use crate::keyboard;
 use crate::zones::{
     keyboard, Key, DIALOG_BTN_Y0, DIALOG_BTN_Y1, DIALOG_CANCEL_X0, DIALOG_CANCEL_X1,
     DIALOG_OK_X0, DIALOG_OK_X1, DIALOG_X0, DIALOG_X1, DIALOG_Y0, DIALOG_Y1, KB_ROW_H,
@@ -490,7 +491,14 @@ pub fn draw_move_picker(fonts: &mut Fonts, c: &mut Canvas, labels: &[String], pa
 
 /// New folder screen (spec: Modals, New folder): the name field, a message
 /// line, and the on-screen keyboard.
-pub fn draw_new_folder(fonts: &mut Fonts, c: &mut Canvas, name: &str, numeric: bool, error: Option<&str>) {
+pub fn draw_new_folder(
+    fonts: &mut Fonts,
+    c: &mut Canvas,
+    name: &str,
+    numeric: bool,
+    shift: bool,
+    error: Option<&str>,
+) {
     let w = c.width as i32;
     card(c, DIALOG_X0, NEWFOLDER_Y0, DIALOG_X1, NEWFOLDER_Y1);
     modal_title(fonts, c, DIALOG_X0, DIALOG_X1, NEWFOLDER_Y0, NEWFOLDER_Y0 + 80, "New folder");
@@ -510,11 +518,14 @@ pub fn draw_new_folder(fonts: &mut Fonts, c: &mut Canvas, name: &str, numeric: b
         let top = KB_TOP + r as i32 * KB_ROW_H;
         for spec in row {
             let (x, cw) = (spec.x, spec.w);
-            let create = spec.key == Key::Create;
+            // Create is the primary key and Shift is inverted while it is on.
+            let inverted = spec.key == Key::Create || (spec.key == Key::Shift && shift);
             fill(c, x, top, cw, KB_ROW_H, BLACK);
-            fill(c, x + 2, top + 2, cw - 4, KB_ROW_H - 4, if create { BLACK } else { WHITE });
+            fill(c, x + 2, top + 2, cw - 4, KB_ROW_H - 4, if inverted { BLACK } else { WHITE });
             let (label, px): (String, f32) = match spec.key {
-                Key::Char(ch) => (ch.to_string(), 30.0),
+                // Caps show the case the next letter will be typed in.
+                Key::Char(ch) => (keyboard::letter_for(ch, name, shift).to_string(), 30.0),
+                Key::Shift => ("Shift".to_string(), 22.0),
                 Key::Back => ("Del".to_string(), 22.0),
                 Key::Space => ("Space".to_string(), 22.0),
                 Key::Toggle => (if numeric { "ABC" } else { "123" }.to_string(), 22.0),
@@ -524,7 +535,7 @@ pub fn draw_new_folder(fonts: &mut Fonts, c: &mut Canvas, name: &str, numeric: b
             let tw = fonts.measure_text(Face::Sans, px, &label);
             let base = top as f32 + KB_ROW_H as f32 / 2.0 + px * 0.36;
             let x_text = x as f32 + (cw as f32 - tw) / 2.0;
-            if create {
+            if inverted {
                 ink_text(fonts, c, Face::Sans, px, x_text, base, &label);
             } else {
                 fonts.draw_text(c, Face::Sans, px, x_text, base, &label);
@@ -878,7 +889,10 @@ mod tests {
         for numeric in [false, true] {
             for err in [None, Some("Use letters, digits, spaces and . - _ ( )")] {
                 let mut c = blank();
-                draw_new_folder(&mut fonts, &mut c, "New folder", numeric, err);
+                draw_new_folder(&mut fonts, &mut c, "New folder", numeric, false, err);
+                assert!(has_ink(&c));
+                let mut c = blank();
+                draw_new_folder(&mut fonts, &mut c, "Notes", numeric, true, err);
                 assert!(has_ink(&c));
             }
         }

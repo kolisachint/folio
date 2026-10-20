@@ -144,7 +144,7 @@ pub fn render_all(out: &Path) -> Result<Vec<PathBuf>, String> {
 
     app.on_gesture(action(1)); // + Folder
     snap(&app, out, "newfolder", &mut made)?;
-    app.on_gesture(Gesture::Tap { x: 250, y: 760 }); // Cancel
+    app.on_gesture(Gesture::Tap { x: 370, y: 760 }); // Cancel (keyboard row 4)
 
     // Open the sample book, turn two pages, then the reader menu.
     open_book(&mut app, &root, "sample.md")?;

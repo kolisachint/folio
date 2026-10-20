@@ -158,12 +158,13 @@ pub const MOVE_CANCEL_BOTTOM: i32 = 732;
 //
 //   card:      x 40..560, y 40..460 (title 40..120, field 140..220,
 //              message line 240..300)
-//   keyboard:  y 480..800, 4 rows of 80 px. Keys are 60 px wide. Rows:
-//     1: Q W E R T Y U I O P                    (10 x 60)
-//     2: A S D F G H J K L  Back                (9 x 60, Back 60)
-//     3: Z X C V B N M  Space                   (7 x 60, Space 180)
-//     4: [123|ABC] 0..120  [Cancel] 120..360  [Create] 360..600
-//   The 123 page: digits 1-0; - _ ( ) . and Back 300 wide; Space full width.
+//   keyboard:  y 480..800, 4 rows of 80 px. Letter keys are 60 px wide. Rows:
+//     1: Q W E R T Y U I O P                         (10 x 60)
+//     2:   A S D F G H J K L                         (9 x 60, centred at x 30)
+//     3: [Shift 0..90] Z X C V B N M [Del 510..600]  (7 x 60 from x 90)
+//     4: [123|ABC 0..100] [Space 100..300] [Cancel 300..450] [Create 450..600]
+//   The 123 page: digits 1-0; - _ ( ) . and Back 300 wide; Space full width (row 3).
+//   Letter keys are upper-case here; the app sets the case typed (see keyboard.rs).
 
 /// Card top.
 pub const NEWFOLDER_Y0: i32 = 40;
@@ -182,6 +183,8 @@ pub enum Key {
     Char(char),
     Back,
     Space,
+    /// One-shot capital for the next letter. Drawn inverted while on.
+    Shift,
     /// Switch between the letter page and the 123 page.
     Toggle,
     Cancel,
@@ -208,53 +211,35 @@ pub fn keyboard(numeric: bool) -> [Vec<KeySpec>; 4] {
             })
             .collect()
     };
-    let bottom = vec![
-        KeySpec {
-            key: Key::Toggle,
-            x: 0,
-            w: 120,
-        },
-        KeySpec {
-            key: Key::Cancel,
-            x: 120,
-            w: 240,
-        },
-        KeySpec {
-            key: Key::Create,
-            x: 360,
-            w: 240,
-        },
-    ];
     if numeric {
+        let bottom = vec![
+            KeySpec { key: Key::Toggle, x: 0, w: 120 },
+            KeySpec { key: Key::Cancel, x: 120, w: 240 },
+            KeySpec { key: Key::Create, x: 360, w: 240 },
+        ];
         let mut r2 = row("-_().", KB_KEY_W);
-        r2.push(KeySpec {
-            key: Key::Back,
-            x: 300,
-            w: 300,
-        });
+        r2.push(KeySpec { key: Key::Back, x: 300, w: 300 });
         [
             row("1234567890", KB_KEY_W),
             r2,
-            vec![KeySpec {
-                key: Key::Space,
-                x: 0,
-                w: 600,
-            }],
+            vec![KeySpec { key: Key::Space, x: 0, w: 600 }],
             bottom,
         ]
     } else {
-        let mut r2 = row("ASDFGHJKL", KB_KEY_W);
-        r2.push(KeySpec {
-            key: Key::Back,
-            x: 540,
-            w: KB_KEY_W,
-        });
-        let mut r3 = row("ZXCVBNM", KB_KEY_W);
-        r3.push(KeySpec {
-            key: Key::Space,
-            x: 420,
-            w: 180,
-        });
+        // Row 2 is nine keys, centred.
+        let r2: Vec<KeySpec> = row("ASDFGHJKL", KB_KEY_W)
+            .into_iter()
+            .map(|k| KeySpec { x: k.x + 30, ..k })
+            .collect();
+        let mut r3 = vec![KeySpec { key: Key::Shift, x: 0, w: 90 }];
+        r3.extend(row("ZXCVBNM", KB_KEY_W).into_iter().map(|k| KeySpec { x: k.x + 90, ..k }));
+        r3.push(KeySpec { key: Key::Back, x: 510, w: 90 });
+        let bottom = vec![
+            KeySpec { key: Key::Toggle, x: 0, w: 100 },
+            KeySpec { key: Key::Space, x: 100, w: 200 },
+            KeySpec { key: Key::Cancel, x: 300, w: 150 },
+            KeySpec { key: Key::Create, x: 450, w: 150 },
+        ];
         [row("QWERTYUIOP", KB_KEY_W), r2, r3, bottom]
     }
 }
@@ -720,9 +705,13 @@ mod tests {
     fn keyboard_keys_hit_their_own_cell() {
         assert_eq!(newfolder_hit(30, 520, false), Hit::Key(Key::Char('Q')));
         assert_eq!(newfolder_hit(570, 520, false), Hit::Key(Key::Char('P')));
-        assert_eq!(newfolder_hit(570, 600, false), Hit::Key(Key::Back));
+        assert_eq!(newfolder_hit(40, 600, false), Hit::Key(Key::Char('A')));
+        assert_eq!(newfolder_hit(30, 680, false), Hit::Key(Key::Shift));
+        assert_eq!(newfolder_hit(120, 680, false), Hit::Key(Key::Char('Z')));
+        assert_eq!(newfolder_hit(570, 680, false), Hit::Key(Key::Back));
         assert_eq!(newfolder_hit(50, 760, false), Hit::Key(Key::Toggle));
-        assert_eq!(newfolder_hit(250, 760, false), Hit::Key(Key::Cancel));
+        assert_eq!(newfolder_hit(200, 760, false), Hit::Key(Key::Space));
+        assert_eq!(newfolder_hit(370, 760, false), Hit::Key(Key::Cancel));
         assert_eq!(newfolder_hit(500, 760, false), Hit::Key(Key::Create));
         assert_eq!(newfolder_hit(300, 400, false), Hit::Nothing, "above the keyboard");
     }
