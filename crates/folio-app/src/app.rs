@@ -2664,3 +2664,8 @@ mod tests {
         assert!(app.upload.is_none());
     }
 }
+
+/// Format end-to-end tests (EPUB, PDF, TXT, Markdown), in their own file.
+#[cfg(test)]
+#[path = "format_tests.rs"]
+mod format_tests;
