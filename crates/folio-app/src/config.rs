@@ -13,6 +13,7 @@ pub struct Config {
     /// Optional fallback Wi-Fi network, used only if the saved one fails.
     pub wifi: Option<Wifi>,
     pub reader: Reader,
+    pub power: PowerConfig,
     pub debug: Debug,
     /// Touch key mapping. Kept as raw TOML; keys are decided in M2.
     pub touch: toml::Table,
@@ -37,6 +38,19 @@ pub struct Reader {
     pub margins: u32,
 }
 
+/// The `[power]` table (AGENTS.md: the power button is broken).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct PowerConfig {
+    /// Keep powerd's own screensaver and auto-suspend blocked (`preventScreenSaver 1`).
+    ///
+    /// Default true. The power button is broken, so a real suspend can only be
+    /// undone by a fully drained battery and the charger. Leave this true. The
+    /// launchers set `preventScreenSaver 1` again before they start the stock UI,
+    /// whatever this value is.
+    pub keep_awake: bool,
+}
+
 /// The `[debug]` table. Development only (M3–M4).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -50,9 +64,16 @@ impl Default for Config {
         Config {
             wifi: None,
             reader: Reader::default(),
+            power: PowerConfig::default(),
             debug: Debug::default(),
             touch: toml::Table::new(),
         }
+    }
+}
+
+impl Default for PowerConfig {
+    fn default() -> Self {
+        PowerConfig { keep_awake: true }
     }
 }
 
@@ -160,6 +181,20 @@ left = "prev"
         assert_eq!(c.reader.margins, 50);
         assert_eq!(c.debug.open.as_deref(), Some("books/sample.epub"));
         assert_eq!(c.touch.get("left").and_then(|v| v.as_str()), Some("prev"));
+    }
+
+    #[test]
+    fn power_defaults_keep_the_device_awake() {
+        let (c, err) = Config::parse("");
+        assert!(err.is_none());
+        assert!(c.power.keep_awake);
+    }
+
+    #[test]
+    fn power_table_parses() {
+        let (c, err) = Config::parse("[power]\nkeep_awake = false\n");
+        assert!(err.is_none(), "{err:?}");
+        assert!(!c.power.keep_awake);
     }
 
     #[test]

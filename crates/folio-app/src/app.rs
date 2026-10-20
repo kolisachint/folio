@@ -300,8 +300,12 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             self.log(&format!("scan: {e}"));
         }
         self.refresh_metadata();
-        if let Err(e) = self.power.block_screensaver(true) {
-            self.log(&format!("block_screensaver: {e:?}"));
+        // AGENTS.md: the device must stay wakeable by touch. This value is
+        // never reset to 0 at runtime, not even on exit.
+        if self.config.power.keep_awake {
+            if let Err(e) = self.power.block_screensaver(true) {
+                self.log(&format!("keep awake (preventScreenSaver 1): {e:?}"));
+            }
         }
         if let Err(e) = self.wifi.set_enabled(false) {
             self.log(&format!("wifi off: {e:?}"));
@@ -1855,6 +1859,55 @@ mod tests {
         assert!(matches!(app.screen(), Screen::Library { .. }));
         assert!(app.reader.is_none());
         assert!(!app.sleeping);
+    }
+
+    #[test]
+    fn keep_awake_is_set_at_start_and_never_cleared() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        assert_eq!(app.power.screensaver_calls, vec![true]);
+        // Exit must not reset preventScreenSaver to 0 (AGENTS.md).
+        app.on_gesture(Gesture::Tap { x: 550, y: 40 });
+        assert_eq!(app.power.screensaver_calls, vec![true]);
+        assert!(app.power.screensaver_blocked);
+    }
+
+    #[test]
+    fn keep_awake_off_leaves_powerd_alone() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        fs::create_dir_all(&paths.books).unwrap();
+        let mut config = Config::default();
+        config.power.keep_awake = false;
+        let mut app = App::new(
+            MockDisplay::new(600, 800),
+            MockPower::default(),
+            MockWifi::default(),
+            paths,
+            config,
+        );
+        app.start().unwrap();
+        assert!(app.power.screensaver_calls.is_empty());
+    }
+
+    #[test]
+    fn keep_awake_failure_does_not_stop_start() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        fs::create_dir_all(&paths.books).unwrap();
+        let power = MockPower {
+            fail: true,
+            ..MockPower::default()
+        };
+        let mut app = App::new(
+            MockDisplay::new(600, 800),
+            power,
+            MockWifi::default(),
+            paths,
+            Config::default(),
+        );
+        app.start().unwrap();
+        assert!(matches!(app.screen(), Screen::Library { .. }));
     }
 
     #[test]

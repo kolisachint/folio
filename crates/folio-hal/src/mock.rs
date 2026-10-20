@@ -94,23 +94,50 @@ impl Input for MockInput {
     }
 }
 
-/// Records power requests.
+/// Records power requests. Every call succeeds unless `fail` is set.
 #[derive(Debug, Default, Clone)]
 pub struct MockPower {
-    /// How many times `suspend` was called.
+    /// How many times `suspend` was called. The runtime must keep this at 0.
     pub suspend_count: u32,
     /// The last value passed to `block_screensaver`.
     pub screensaver_blocked: bool,
+    /// Every `block_screensaver` call, in order.
+    pub screensaver_calls: Vec<bool>,
+    /// How many times `wake_up` was called.
+    pub wake_count: u32,
+    /// When set, every call returns `Unverified`, like an unfilled device fact.
+    pub fail: bool,
+}
+
+impl MockPower {
+    fn unverified(name: &'static str) -> Result<(), HalError> {
+        Err(HalError::Unverified(name))
+    }
 }
 
 impl Power for MockPower {
     fn suspend(&mut self) -> Result<(), HalError> {
         self.suspend_count += 1;
+        if self.fail {
+            return Self::unverified("POWERD_SUSPEND_EVENT");
+        }
         Ok(())
     }
 
     fn block_screensaver(&mut self, on: bool) -> Result<(), HalError> {
+        self.screensaver_calls.push(on);
         self.screensaver_blocked = on;
+        if self.fail {
+            return Self::unverified("POWERD_PREVENT_SCREENSAVER_VALUES");
+        }
+        Ok(())
+    }
+
+    fn wake_up(&mut self) -> Result<(), HalError> {
+        self.wake_count += 1;
+        if self.fail {
+            return Self::unverified("POWERD_WAKE_PROP");
+        }
         Ok(())
     }
 }

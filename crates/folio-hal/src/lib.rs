@@ -120,12 +120,23 @@ pub trait Input {
 }
 
 /// Sleep and screensaver control.
+///
+/// The Kindle's power button is broken, so nothing but the charger can wake a
+/// device that has suspended. The runtime must never call `suspend` (AGENTS.md).
+/// Folio's "sleep" is a soft sleep in the app, not a call to this trait.
 pub trait Power {
     /// Ask powerd to suspend the device.
+    ///
+    /// Not called by Folio. Kept for future use, and must not be wired up
+    /// while the power button is broken.
     fn suspend(&mut self) -> Result<(), HalError>;
 
     /// Stop (`true`) or allow (`false`) powerd's own screensaver and auto-sleep.
+    /// Folio sets `true` at start and leaves it set (AGENTS.md).
     fn block_screensaver(&mut self, on: bool) -> Result<(), HalError>;
+
+    /// Ask powerd to wake the device. Unverified on the Kindle (see `POWERD_WAKE_PROP`).
+    fn wake_up(&mut self) -> Result<(), HalError>;
 }
 
 /// Wi-Fi control.

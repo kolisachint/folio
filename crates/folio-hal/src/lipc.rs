@@ -13,7 +13,7 @@ use std::process::Command;
 
 use crate::device_facts::{
     POWERD_PREVENT_SCREENSAVER_PROP, POWERD_PREVENT_SCREENSAVER_VALUES, POWERD_PUBLISHER,
-    POWERD_SUSPEND_EVENT, WIFI_ENABLE_PROP, WIFI_ENABLE_VALUES, WIFI_PUBLISHER,
+    POWERD_SUSPEND_EVENT, POWERD_WAKE_PROP, WIFI_ENABLE_PROP, WIFI_ENABLE_VALUES, WIFI_PUBLISHER,
 };
 use crate::{require, HalError, Power, Wifi};
 
@@ -125,6 +125,12 @@ impl Power for KindlePower {
         )?;
         set_prop(publisher, prop, if on { on_value } else { off_value })
     }
+
+    fn wake_up(&mut self) -> Result<(), HalError> {
+        let publisher = require(POWERD_PUBLISHER, "POWERD_PUBLISHER")?;
+        let prop = require(POWERD_WAKE_PROP, "POWERD_WAKE_PROP")?;
+        set_prop(publisher, prop, "1")
+    }
 }
 
 /// Wi-Fi control through wifid. Needs the `WIFI_*` facts.
@@ -213,17 +219,32 @@ mod tests {
     }
 
     #[test]
-    fn kindle_power_is_unverified_until_facts_are_set() {
-        // The publisher is known, but the event and the values are not, so
-        // nothing is spawned.
+    fn kindle_power_suspend_stays_unverified() {
+        // Suspend is kept for future use only. Its event is `None`, so nothing
+        // is spawned, and the runtime never calls it (AGENTS.md).
         let mut p = KindlePower;
         assert!(matches!(
             p.suspend(),
             Err(HalError::Unverified("POWERD_SUSPEND_EVENT"))
         ));
+    }
+
+    #[test]
+    fn kindle_power_keep_awake_facts_are_set() {
+        // preventScreenSaver has its values now, so block_screensaver builds
+        // argv and runs lipc-set-prop. That tool is missing on the Mac, so the
+        // error is Io, not Unverified.
+        assert_eq!(POWERD_PREVENT_SCREENSAVER_VALUES, Some(("1", "0")));
+        let mut p = KindlePower;
+        assert!(matches!(p.block_screensaver(true), Err(HalError::Io(_))));
+    }
+
+    #[test]
+    fn wake_prop_is_unverified() {
+        let mut p = KindlePower;
         assert!(matches!(
-            p.block_screensaver(true),
-            Err(HalError::Unverified("POWERD_PREVENT_SCREENSAVER_VALUES"))
+            p.wake_up(),
+            Err(HalError::Unverified("POWERD_WAKE_PROP"))
         ));
     }
 
