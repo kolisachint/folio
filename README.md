@@ -81,15 +81,16 @@ Then check the binary with `readelf` and `sha256sum`. See RUNBOOK §4 and §5.2.
 
 ## CI
 
-`.github/workflows/ci.yml` runs on pull requests and on pushes to `main`:
+The workflow is staged at `ci/github-actions-ci.yml`. It is not active yet, because it is not under `.github/workflows/`. It runs on pull requests and on pushes to `main`:
 
+- **fmt check.** Runs `cargo fmt --all -- --check`.
 - **test (host).** Clippy with warnings denied, then `cargo test --workspace --locked`.
 - **build armv7 (Kindle).** Builds the release binary for `armv7-unknown-linux-musleabi` with `--locked`, checks that it is an ARM and statically linked, prints its SHA-256, and uploads it as the artifact `folio-armv7`.
 - **cargo deny.** Runs `cargo deny check` with the rules in `deny.toml`.
 
 The toolchain is pinned by `rust-toolchain.toml`, which the jobs install with `rustup show`.
 
-Gaps: the workflow in the `claude/folio-ci` branch has no `cargo fmt --check` step, so run it locally. The workflow file is not on `claude/folio-v1-prod`. Adding it to `.github/workflows/` needs a maintainer with workflow permission. If it is absent from the default branch, add it there before relying on the artifact.
+To enable it, a maintainer with workflow permission moves the file to `.github/workflows/ci.yml`. In the GitHub web UI, open `ci/github-actions-ci.yml`, choose edit, and change the path to `.github/workflows/ci.yml`. Or run `git mv ci/github-actions-ci.yml .github/workflows/ci.yml` and push. Until then, run the checks locally.
 
 ## KUAL launcher
 
