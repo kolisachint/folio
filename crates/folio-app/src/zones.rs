@@ -276,6 +276,8 @@ pub enum Hit {
     ReaderCentre,
     /// Reader: next page (right third).
     ReaderNext,
+    /// Upload screen: [Retry] after no Wi-Fi or an error.
+    UploadRetry,
     /// PDF pan pad: a cell other than the centre. `(dx, dy)` is -1, 0 or 1.
     PdfPan(i32, i32),
     /// PDF pan pad: the centre cell, which resets zoom to Fit.
@@ -423,12 +425,33 @@ pub fn library_hit(x: i32, y: i32, rows_on_page: usize, has_prev: bool, has_next
     }
 }
 
+/// Hit test for the end-of-book screen: the [Library] button, or the reader's thirds.
+pub fn end_hit(x: i32, y: i32) -> Hit {
+    if !on_screen(x, y) {
+        return Hit::Nothing;
+    }
+    if in_sleep_corner(x, y) {
+        return Hit::Sleep;
+    }
+    if (END_BUTTON_X0..END_BUTTON_X1).contains(&x) && (END_BUTTON_Y0..END_BUTTON_Y1).contains(&y) {
+        return Hit::BarButton(0);
+    }
+    Hit::Nothing
+}
+
+/// [Library] on the end-of-book screen.
+pub const END_BUTTON_X0: i32 = 150;
+pub const END_BUTTON_X1: i32 = 450;
+pub const END_BUTTON_Y0: i32 = 520;
+pub const END_BUTTON_Y1: i32 = 600;
+
 /// Hit test for the Upload screen (spec: Wi-Fi Upload).
 ///
 ///   y 0..100: sleep corner 0..100 (wins); the title 100..450 has no zone;
 ///   Done 450..600 is BarButton(0).
+///   [Retry] 150..450 x 520..600 is UploadRetry, when `retry_shown`.
 ///   below the bar: Nothing.
-pub fn upload_hit(x: i32, y: i32) -> Hit {
+pub fn upload_hit(x: i32, y: i32, retry_shown: bool) -> Hit {
     if !on_screen(x, y) {
         return Hit::Nothing;
     }
@@ -438,8 +461,17 @@ pub fn upload_hit(x: i32, y: i32) -> Hit {
     if y < LIB_TOP_H && x >= UPLOAD_DONE_X {
         return Hit::BarButton(0);
     }
+    if retry_shown && (UPLOAD_RETRY_X0..UPLOAD_RETRY_X1).contains(&x) && (UPLOAD_RETRY_Y0..UPLOAD_RETRY_Y1).contains(&y) {
+        return Hit::UploadRetry;
+    }
     Hit::Nothing
 }
+
+/// [Retry] on the Upload screen: left, right, top and bottom edges.
+pub const UPLOAD_RETRY_X0: i32 = 150;
+pub const UPLOAD_RETRY_X1: i32 = 450;
+pub const UPLOAD_RETRY_Y0: i32 = 520;
+pub const UPLOAD_RETRY_Y1: i32 = 600;
 
 /// Left edge of the Upload screen's Done button.
 pub const UPLOAD_DONE_X: i32 = 450;
@@ -697,10 +729,12 @@ mod tests {
 
     #[test]
     fn upload_done_button_zone() {
-        assert_eq!(upload_hit(500, 40), Hit::BarButton(0));
-        assert_eq!(upload_hit(450, 99), Hit::BarButton(0));
-        assert_eq!(upload_hit(300, 40), Hit::Nothing);
-        assert_eq!(upload_hit(10, 10), Hit::Sleep);
+        assert_eq!(upload_hit(500, 40, false), Hit::BarButton(0));
+        assert_eq!(upload_hit(450, 99, false), Hit::BarButton(0));
+        assert_eq!(upload_hit(300, 40, false), Hit::Nothing);
+        assert_eq!(upload_hit(10, 10, false), Hit::Sleep);
+        assert_eq!(upload_hit(300, 560, true), Hit::UploadRetry);
+        assert_eq!(upload_hit(300, 560, false), Hit::Nothing);
     }
 
 }

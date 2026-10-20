@@ -341,8 +341,10 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             },
             Screen::Reader { bar } => self.on_reader(x, y, bar),
             Screen::Upload => {
-                match zones::upload_hit(x, y) {
+                let retry = matches!(self.upload_view, UploadView::NoWifi | UploadView::Error(_));
+                match zones::upload_hit(x, y, retry) {
                     Hit::BarButton(0) => self.leave_upload(),
+                    Hit::UploadRetry => self.enter_upload(),
                     Hit::Sleep => self.do_sleep(),
                     _ => {}
                 }
@@ -940,13 +942,8 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             };
             self.refresh_listing("");
         }
-        let title = if reading {
-            Some(self.reader_title())
-        } else {
-            None
-        };
         let mut canvas = Canvas::new(600, 800);
-        ui::draw_sleep(&mut self.fonts, &mut canvas, title.as_deref(), true);
+        ui::draw_sleep(&mut self.fonts, &mut canvas);
         self.push(&canvas);
         self.sleeping = true;
         if let Err(e) = self.power.suspend() {
@@ -990,6 +987,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
                     self.set_upload_view(UploadView::Ready {
                         url,
                         received: Vec::new(),
+                        total: 0,
                     });
                 }
                 Err(e) => self.set_upload_view(UploadView::Error(format!("Upload server: {e}"))),
@@ -1025,7 +1023,8 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         }
         for name in names {
             self.log(&format!("uploaded: {name}"));
-            if let UploadView::Ready { received, .. } = &mut self.upload_view {
+            if let UploadView::Ready { received, total, .. } = &mut self.upload_view {
+                *total += 1;
                 received.push(name);
                 let excess = received.len().saturating_sub(5);
                 received.drain(..excess);
@@ -1365,18 +1364,22 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
     }
 
     fn on_end_of_book(&mut self, x: i32, y: i32) -> Outcome {
-        match zones::reader_hit(x, y, false, false) {
+        match zones::end_hit(x, y) {
+            Hit::BarButton(0) => self.return_to_library(),
             Hit::Sleep => self.do_sleep(),
-            Hit::ReaderNext => self.return_to_library(),
-            Hit::ReaderPrev => {
-                if let Some(r) = self.reader.as_mut() {
-                    r.page = r.starts.len().saturating_sub(1);
+            _ => match zones::reader_hit(x, y, false, false) {
+                Hit::Sleep => self.do_sleep(),
+                Hit::ReaderNext => self.return_to_library(),
+                Hit::ReaderPrev => {
+                    if let Some(r) = self.reader.as_mut() {
+                        r.page = r.starts.len().saturating_sub(1);
+                    }
+                    self.screen = Screen::Reader { bar: false };
+                    self.save_position();
+                    self.present();
                 }
-                self.screen = Screen::Reader { bar: false };
-                self.save_position();
-                self.present();
-            }
-            _ => {}
+                _ => {}
+            },
         }
         Outcome::Continue
     }

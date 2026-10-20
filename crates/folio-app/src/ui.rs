@@ -13,7 +13,9 @@ use crate::zones::{
     KB_TOP, LIB_ACTION_W, LIB_LIST_TOP, LIB_ROWS_PER_PAGE, LIB_ROW_H, LIB_TOP_H, MOVE_CANCEL_BOTTOM,
     MOVE_CANCEL_TOP, MOVE_NAV_TOP, MOVE_ROWS_TOP, MOVE_ROW_H, MOVE_Y0, MOVE_Y1, NEWFOLDER_Y0,
     NEWFOLDER_Y1, PAD_CELL, PAD_X0, PAD_Y0, READER_BAR_H, READER_BTN_BOTTOM, READER_BTN_TOP,
-    READER_PANEL_TOP, READER_PAD_PANEL_TOP, SCREEN_W, SLEEP_CORNER, UPLOAD_DONE_X,
+    READER_PANEL_TOP, READER_PAD_PANEL_TOP, SLEEP_CORNER, UPLOAD_DONE_X,
+    UPLOAD_RETRY_X0, UPLOAD_RETRY_X1, UPLOAD_RETRY_Y0, UPLOAD_RETRY_Y1, END_BUTTON_X0, END_BUTTON_X1,
+    END_BUTTON_Y0, END_BUTTON_Y1,
 };
 
 const BLACK: u8 = 0;
@@ -60,7 +62,12 @@ pub struct LibraryView<'a> {
 /// What the Upload screen shows.
 pub enum UploadView {
     TurningOn,
-    Ready { url: String, received: Vec<String> },
+    /// `received` holds the last names; `total` counts every upload this session.
+    Ready {
+        url: String,
+        received: Vec<String>,
+        total: usize,
+    },
     NoWifi,
     Error(String),
 }
@@ -138,26 +145,6 @@ fn wrap(fonts: &mut Fonts, face: Face, px: f32, text: &str, max_w: f32) -> Vec<S
         out.push(fit(fonts, face, px, line, max_w));
     }
     out
-}
-
-/// Draw a button: 2 px black border, white fill, centred Sans label.
-/// The rectangle is `x0..x1` by `y0..y1`, with `y1 - y0 >= 80`.
-fn button(fonts: &mut Fonts, c: &mut Canvas, x0: i32, y0: i32, x1: i32, y1: i32, label: &str) {
-    fill(c, x0, y0, x1 - x0, y1 - y0, BLACK);
-    fill(c, x0 + 2, y0 + 2, x1 - x0 - 4, y1 - y0 - 4, WHITE);
-    let label = fit(fonts, Face::Sans, BUTTON_PX, label, (x1 - x0 - 16) as f32);
-    let tw = fonts.measure_text(Face::Sans, BUTTON_PX, &label);
-    let x = x0 as f32 + ((x1 - x0) as f32 - tw) / 2.0;
-    // Centre the text box (height ~ ascent) vertically inside the button.
-    let baseline = y0 as f32 + ((y1 - y0) as f32 + BUTTON_PX * 0.72) / 2.0;
-    fonts.draw_text(c, Face::Sans, BUTTON_PX, x, baseline, &label);
-}
-
-/// Draw one line of text centred on the screen width.
-fn centred(fonts: &mut Fonts, c: &mut Canvas, face: Face, px: f32, baseline: f32, text: &str) {
-    let w = c.width as f32;
-    let tw = fonts.measure_text(face, px, text);
-    fonts.draw_text(c, face, px, (w - tw) / 2.0, baseline, text);
 }
 
 /// Draw wrapped text, centred on the screen, around `mid_y`. Keeps at most `max_lines` lines.
@@ -651,101 +638,67 @@ pub fn draw_upload(fonts: &mut Fonts, c: &mut Canvas, state: &UploadView) {
     let w = c.width as i32;
     let h = c.height as i32;
     fill(c, 0, 0, w, h, WHITE);
-    button(fonts, c, UPLOAD_DONE_X, 0, w, LIB_TOP_H, "Done");
-    fill(c, 0, LIB_TOP_H - 4, w, 4, BLACK);
     draw_sleep_mark(fonts, c);
+    fonts.draw_text(c, Face::SerifBold, 32.0, 120.0, 62.0, "Wi-Fi Upload");
+    chrome_btn(fonts, c, (UPLOAD_DONE_X + 4, 4, w - 4, LIB_TOP_H - 4), "Done", Style::Inverted);
+    fill(c, 0, LIB_TOP_H, w, 4, BLACK);
 
     let max_w = (w - 40) as f32;
-    fonts.draw_text(c, Face::SerifBold, 40.0, 120.0, 62.0, "Wi-Fi Upload");
-
     match state {
         UploadView::TurningOn => {
-            text_block(
-                fonts,
-                c,
-                Face::Sans,
-                BODY_PX,
-                (20.0, 240.0),
-                "Turning on Wi-Fi…",
-                max_w,
-            );
+            icons::wifi(c, 300, 390, 120, BLACK);
+            centred_label(fonts, c, 300, 480, 30.0, "Turning on Wi-Fi…");
         }
         UploadView::NoWifi => {
-            text_block(
-                fonts,
-                c,
-                Face::Sans,
-                BODY_PX,
-                (20.0, 240.0),
-                "No Wi-Fi. Check [wifi] in config.toml",
-                max_w,
-            );
+            centred_label(fonts, c, 300, 300, 32.0, "No Wi-Fi connection");
+            centred_label(fonts, c, 300, 350, 26.0, "Connect in Kindle settings first");
+            chrome_btn(fonts, c, (UPLOAD_RETRY_X0, UPLOAD_RETRY_Y0, UPLOAD_RETRY_X1, UPLOAD_RETRY_Y1), "Retry", Style::Normal);
         }
         UploadView::Error(msg) => {
-            text_block(fonts, c, Face::Sans, BODY_PX, (20.0, 240.0), msg, max_w);
+            text_block(fonts, c, Face::Sans, 26.0, (40.0, 300.0), msg, max_w);
+            chrome_btn(fonts, c, (UPLOAD_RETRY_X0, UPLOAD_RETRY_Y0, UPLOAD_RETRY_X1, UPLOAD_RETRY_Y1), "Retry", Style::Normal);
         }
-        UploadView::Ready { url, received } => {
-            // Shrink the URL until it fits on one line, so it is never cut.
-            let mut px = 40.0;
-            while px > 28.0 && fonts.measure_text(Face::SerifBold, px, url) > max_w {
-                px -= 2.0;
+        UploadView::Ready { url, received, total } => {
+            // QR code, 300 x 300, at y 140.
+            draw_qr(c, 150, 140, 300, url);
+            text_block(fonts, c, Face::Sans, 26.0, (40.0, 490.0), "1. Join the same Wi-Fi as your phone", max_w);
+            text_block(fonts, c, Face::Sans, 26.0, (40.0, 540.0), "2. Scan the code or open", max_w);
+            // URL in a 4 px dashed box, shrunk until it fits on one line.
+            icons::dashed_outline(c, (40, 560, 520, 60), 4, 10, BLACK);
+            let mut px = 28.0;
+            while px > 18.0 && fonts.measure_text(Face::SerifBold, px, url) > 480.0 {
+                px -= 1.0;
             }
-            fonts.draw_text(c, Face::SerifBold, px, 20.0, 190.0, url);
-
-            // QR code for the URL, centred on the screen below the URL.
-            let qr_top = 230;
-            let qr_max = 280;
-            let qr_left = (SCREEN_W - qr_max) / 2;
-            let qr_size = draw_qr(c, qr_left, qr_top, qr_max, url).unwrap_or(0);
-
-            let prompt_y = if qr_size > 0 {
-                qr_top + qr_size + 30
-            } else {
-                310
-            };
+            let uw = fonts.measure_text(Face::SerifBold, px, url);
+            fonts.draw_text(c, Face::SerifBold, px, 300.0 - uw / 2.0, 600.0, url);
+            let books = if *total == 1 { "book" } else { "books" };
             text_block(
                 fonts,
                 c,
                 Face::Sans,
-                BODY_PX,
-                (20.0, prompt_y as f32),
-                "Scan with your phone (same Wi-Fi).",
+                22.0,
+                (40.0, 670.0),
+                &format!("Received this session: {total} {books}"),
                 max_w,
             );
-            let start = received.len().saturating_sub(5);
+            let start = received.len().saturating_sub(3);
             for (i, name) in received[start..].iter().enumerate() {
-                let line = fit(
-                    fonts,
-                    Face::Sans,
-                    BODY_PX,
-                    &format!("Received {name}"),
-                    max_w,
-                );
-                fonts.draw_text(c, Face::Sans, BODY_PX, 20.0, 600.0 + i as f32 * 40.0, &line);
+                let line = fit(fonts, Face::Sans, 22.0, name, max_w);
+                fonts.draw_text(c, Face::Sans, 22.0, 40.0, 710.0 + i as f32 * 30.0, &line);
             }
         }
     }
 }
 
-pub fn draw_sleep(fonts: &mut Fonts, c: &mut Canvas, title: Option<&str>, cable_wake: bool) {
+/// The sleep frame (spec: Sleep screen): white, "Folio", a moon and a hint.
+/// The next tap anywhere wakes the device.
+pub fn draw_sleep(fonts: &mut Fonts, c: &mut Canvas) {
     let w = c.width as i32;
     let h = c.height as i32;
     fill(c, 0, 0, w, h, WHITE);
-    centred_block(
-        fonts,
-        c,
-        Face::SerifBold,
-        48.0,
-        340.0,
-        title.unwrap_or("Folio"),
-        4,
-    );
-    let line = if cable_wake {
-        "Sleeping. Plug in cable to wake."
-    } else {
-        "Sleeping. Tap to continue."
-    };
-    centred(fonts, c, Face::Sans, BODY_PX, 540.0, line);
+    centred_label(fonts, c, w / 2, 300, 64.0, "Folio");
+    icons::moon(c, w / 2, 400, 60, BLACK);
+    centred_label(fonts, c, w / 2, 560, BODY_PX, "Tap anywhere to wake");
 }
 
 pub fn draw_message(fonts: &mut Fonts, c: &mut Canvas, text: &str) {
@@ -756,13 +709,23 @@ pub fn draw_message(fonts: &mut Fonts, c: &mut Canvas, text: &str) {
     centred_block(fonts, c, Face::Sans, BODY_PX, h as f32 / 2.0, text, 8);
 }
 
+/// End of book (spec: EndOfBook): "The End", the title, and [Library].
 pub fn draw_end_of_book(fonts: &mut Fonts, c: &mut Canvas, title: &str) {
     let w = c.width as i32;
     let h = c.height as i32;
     fill(c, 0, 0, w, h, WHITE);
     draw_sleep_mark(fonts, c);
-    centred_block(fonts, c, Face::SerifBold, 40.0, 340.0, title, 4);
-    centred(fonts, c, Face::Sans, BODY_PX, 540.0, "End of book");
+    centred_label(fonts, c, w / 2, 330, 56.0, "The End");
+    let shown = fit(fonts, Face::SerifBold, 30.0, title, (w - 80) as f32);
+    centred_label(fonts, c, w / 2, 400, 30.0, &shown);
+    chrome_btn(
+        fonts,
+        c,
+        (END_BUTTON_X0, END_BUTTON_Y0, END_BUTTON_X1, END_BUTTON_Y1),
+        "Library",
+        Style::Normal,
+    );
+    icons::chevron(c, END_BUTTON_X0 + 34, (END_BUTTON_Y0 + END_BUTTON_Y1) / 2, 24, true, BLACK);
 }
 
 #[cfg(test)]
@@ -870,10 +833,12 @@ mod tests {
             UploadView::Ready {
                 url: "http://192.168.100.100:8080".into(),
                 received: vec![],
+                total: 0,
             },
             UploadView::Ready {
                 url: format!("http://{}:8080", "1".repeat(200)),
-                received: (0..7).map(|i| format!("file{i}.epub")).collect(),
+                received: (0..3).map(|i| format!("file{i}.epub")).collect(),
+                total: 7,
             },
         ];
         for s in &states {
@@ -911,13 +876,10 @@ mod tests {
     fn sleep_has_ink() {
         let mut fonts = Fonts::new();
         let long = long_title();
-        for title in [None, Some(""), Some("Dune"), Some(long.as_str())] {
-            for cable in [true, false] {
-                let mut c = blank();
-                draw_sleep(&mut fonts, &mut c, title, cable);
-                assert!(has_ink(&c));
-            }
-        }
+        let mut c = blank();
+        draw_sleep(&mut fonts, &mut c);
+        assert!(has_ink(&c));
+        let _ = long;
     }
 
     #[test]
@@ -1085,7 +1047,8 @@ mod tests {
                 "upload_ready",
                 UploadView::Ready {
                     url: "http://192.168.100.100:8080".into(),
-                    received: (1..=6).map(|i| format!("file{i}.epub")).collect(),
+                    received: (1..=3).map(|i| format!("file{i}.epub")).collect(),
+                    total: 6,
                 },
             ),
         ];
@@ -1096,12 +1059,10 @@ mod tests {
         }
 
         let mut c = blank();
-        draw_sleep(&mut fonts, &mut c, Some("Dune"), true);
-        shots.push(("sleep_cable", c));
+        draw_sleep(&mut fonts, &mut c);
+        shots.push(("sleep", c));
 
-        let mut c = blank();
-        draw_sleep(&mut fonts, &mut c, None, false);
-        shots.push(("sleep_tap", c));
+
 
         let mut c = blank();
         draw_message(
