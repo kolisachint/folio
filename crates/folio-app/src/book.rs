@@ -591,8 +591,11 @@ pub fn sample_pdf(title: &str, page_texts: &[&str]) -> Vec<u8> {
         .map(|i| format!("{} 0 R ", 4 + i * 2))
         .collect();
     objs.push(
-        format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", page_texts.len())
-            .into_bytes(),
+        format!(
+            "<< /Type /Pages /Kids [{kids}] /Count {} >>",
+            page_texts.len()
+        )
+        .into_bytes(),
     );
     objs.push(format!("<< /Title ({title}) /Author (Folio Test) >>").into_bytes());
     for (i, text) in page_texts.iter().enumerate() {
@@ -607,8 +610,11 @@ pub fn sample_pdf(title: &str, page_texts: &[&str]) -> Vec<u8> {
         );
         let stream = format!("BT /F1 24 Tf 72 720 Td ({text}) Tj ET");
         objs.push(
-            format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len())
-                .into_bytes(),
+            format!(
+                "<< /Length {} >>\nstream\n{stream}\nendstream",
+                stream.len()
+            )
+            .into_bytes(),
         );
     }
     objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
@@ -635,7 +641,6 @@ pub fn sample_pdf(title: &str, page_texts: &[&str]) -> Vec<u8> {
     );
     out
 }
-
 
 #[cfg(test)]
 mod tests {

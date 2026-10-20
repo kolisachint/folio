@@ -107,7 +107,12 @@ impl PdfDoc {
 fn over_white_to_luma(rgba: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(rgba.len() / 4);
     for px in rgba.as_chunks::<4>().0 {
-        let (r, g, b, a) = (u32::from(px[0]), u32::from(px[1]), u32::from(px[2]), u32::from(px[3]));
+        let (r, g, b, a) = (
+            u32::from(px[0]),
+            u32::from(px[1]),
+            u32::from(px[2]),
+            u32::from(px[3]),
+        );
         // Straight colour over opaque white: c + 255 * (1 - a/255).
         let over = |c: u32| c + (255 * (255 - a)) / 255;
         let (r, g, b) = (over(r), over(g), over(b));
@@ -131,7 +136,11 @@ fn decode_text(raw: &Option<Vec<u8>>) -> Option<String> {
         String::from_utf8_lossy(bytes).into_owned()
     };
     let s = s.trim().to_string();
-    if s.is_empty() { None } else { Some(s) }
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
 }
 
 #[derive(Debug)]
@@ -165,11 +174,7 @@ mod tests {
             .into_bytes(),
         );
         objs.push(
-            format!(
-                "<< /Title ({}) /Author (Folio Test) >>",
-                pdf_escape(title)
-            )
-            .into_bytes(),
+            format!("<< /Title ({}) /Author (Folio Test) >>", pdf_escape(title)).into_bytes(),
         );
         for (i, text) in page_texts.iter().enumerate() {
             let cont_obj = 5 + i * 2;
@@ -182,10 +187,7 @@ mod tests {
                 )
                 .into_bytes(),
             );
-            let stream = format!(
-                "BT /F1 24 Tf 72 720 Td ({}) Tj ET",
-                pdf_escape(text)
-            );
+            let stream = format!("BT /F1 24 Tf 72 720 Td ({}) Tj ET", pdf_escape(text));
             objs.push(
                 format!(
                     "<< /Length {} >>\nstream\n{}\nendstream",
@@ -236,7 +238,10 @@ mod tests {
         assert_eq!(doc.page_count(), 2);
         assert_eq!(
             doc.meta(),
-            (Some("Hello Title".to_string()), Some("Folio Test".to_string()))
+            (
+                Some("Hello Title".to_string()),
+                Some("Folio Test".to_string())
+            )
         );
     }
 

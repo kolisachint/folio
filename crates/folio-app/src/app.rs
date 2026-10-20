@@ -14,10 +14,10 @@ use folio_layout::layout::{
 use folio_layout::{Canvas, Fonts};
 
 use crate::book::{self, Book, Format};
-use crate::keyboard;
-use crate::pagecount::{self, Counts};
 use crate::config::Config;
+use crate::keyboard;
 use crate::library::{self, Item, Library, Position};
+use crate::pagecount::{self, Counts};
 use crate::pdf_view;
 use crate::resume::{self, ClockSample};
 use crate::storage::{self, Paths};
@@ -151,7 +151,11 @@ pub struct App<D: Display, P: Power, W: Wifi> {
 /// The font step nearest to a configured size in pixels.
 fn nearest_step(px: f32) -> usize {
     (0..FONT_STEPS.len())
-        .min_by(|&a, &b| (FONT_STEPS[a] - px).abs().total_cmp(&(FONT_STEPS[b] - px).abs()))
+        .min_by(|&a, &b| {
+            (FONT_STEPS[a] - px)
+                .abs()
+                .total_cmp(&(FONT_STEPS[b] - px).abs())
+        })
         .unwrap_or(DEFAULT_FONT_STEP)
 }
 
@@ -178,16 +182,27 @@ fn reader_info(r: &ReaderState, font_step: usize) -> ReaderInfo {
     let page = r.page.min(pages - 1);
     let chapters = r.book.spine_len();
     // The book's page number, once every chapter of an EPUB is counted.
-    let known = r.counts.as_ref().and_then(|c| c.position(r.chapter_idx, page));
+    let known = r
+        .counts
+        .as_ref()
+        .and_then(|c| c.position(r.chapter_idx, page));
     let (fraction, place, footer_right) = if txt {
         let len = r.book.file_size().max(1);
         let byte = r.chapter.byte_of(r.starts[page].0 as usize).unwrap_or(0) as u64;
         let frac = (byte as f32 / len as f32).clamp(0.0, 1.0);
-        (frac, format!("Page {} of {pages}", page + 1), format!("{} / {pages}", page + 1))
+        (
+            frac,
+            format!("Page {} of {pages}", page + 1),
+            format!("{} / {pages}", page + 1),
+        )
     } else if pdf {
         let n = r.book.spine_len().max(1);
         let frac = (r.chapter_idx + 1) as f32 / n as f32;
-        (frac, format!("Page {} of {n}", r.chapter_idx + 1), format!("{} / {n}", r.chapter_idx + 1))
+        (
+            frac,
+            format!("Page {} of {n}", r.chapter_idx + 1),
+            format!("{} / {n}", r.chapter_idx + 1),
+        )
     } else {
         let n = chapters.max(1);
         (
@@ -429,7 +444,14 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
                 selected,
                 message,
                 modal,
-            } => self.draw_library_screen(c, folder, *page, selected.as_deref(), message.as_deref(), modal.as_ref()),
+            } => self.draw_library_screen(
+                c,
+                folder,
+                *page,
+                selected.as_deref(),
+                message.as_deref(),
+                modal.as_ref(),
+            ),
             Screen::Reader { bar } => self.draw_reader(c, *bar),
             Screen::EndOfBook => {
                 let title = self.reader_title();
@@ -563,7 +585,12 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
                     (e.pos.spine as u64 * 100 / n).min(100)
                 } else {
                     let len = fs::metadata(&path).map_or(0, |m| m.len());
-                    e.pos.byte.saturating_mul(100).checked_div(len).unwrap_or(0).min(100)
+                    e.pos
+                        .byte
+                        .saturating_mul(100)
+                        .checked_div(len)
+                        .unwrap_or(0)
+                        .min(100)
                 };
                 format!("{pct}%")
             }
@@ -665,7 +692,13 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         let Some(img) = r.book.pdf_image(idx) else {
             return;
         };
-        let f = pdf_view::fit(img.w, img.h, PDF_VIEW_W, PDF_VIEW_H, pdf_view::ZOOMS[r.zoom]);
+        let f = pdf_view::fit(
+            img.w,
+            img.h,
+            PDF_VIEW_W,
+            PDF_VIEW_H,
+            pdf_view::ZOOMS[r.zoom],
+        );
         let off = pdf_view::offset(f, PDF_VIEW_W, PDF_VIEW_H, r.pan);
         pdf_view::draw(&img, f, off, PDF_VIEW_W, PDF_VIEW_H, PDF_VIEW_TOP, c);
     }
@@ -901,9 +934,15 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             self.go_library(String::new(), 0, None, None);
             return;
         };
-        let folder = rel.rsplit_once('/').map_or(String::new(), |(f, _)| f.to_string());
+        let folder = rel
+            .rsplit_once('/')
+            .map_or(String::new(), |(f, _)| f.to_string());
         self.refresh_listing(&folder);
-        let index = self.listing.iter().position(|i| i.rel() == rel).unwrap_or(0);
+        let index = self
+            .listing
+            .iter()
+            .position(|i| i.rel() == rel)
+            .unwrap_or(0);
         self.go_library(folder, index / LIB_ROWS_PER_PAGE, Some(rel), None);
     }
 
@@ -1044,7 +1083,10 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         self.clock_last = Some(now);
         match gap {
             Some(g) if resume::is_suspend(g, resume::SUSPEND_THRESHOLD) => {
-                self.log(&format!("resumed after {} s suspended: redrawing", g.as_secs()));
+                self.log(&format!(
+                    "resumed after {} s suspended: redrawing",
+                    g.as_secs()
+                ));
                 true
             }
             _ => false,
@@ -1166,7 +1208,10 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         self.last_input = Instant::now();
         for name in names {
             self.log(&format!("uploaded: {name}"));
-            if let UploadView::Ready { received, total, .. } = &mut self.upload_view {
+            if let UploadView::Ready {
+                received, total, ..
+            } = &mut self.upload_view
+            {
                 *total += 1;
                 received.push(name);
                 let excess = received.len().saturating_sub(5);
@@ -1194,7 +1239,8 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         };
         let (pages, failed) = match r.book.chapter(idx) {
             Ok(ch) => (
-                page_starts(&mut self.fonts, &self.settings, &ch, &mut r.book.images()).len() as u32,
+                page_starts(&mut self.fonts, &self.settings, &ch, &mut r.book.images()).len()
+                    as u32,
                 false,
             ),
             Err(_) => (1, true),
@@ -1203,7 +1249,9 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         let done = counts.to_cached();
         let rel = r.rel.clone();
         if failed {
-            self.log(&format!("page count: chapter {idx} of {rel} cannot be read"));
+            self.log(&format!(
+                "page count: chapter {idx} of {rel} cannot be read"
+            ));
         }
         if let Some(cached) = done {
             self.lib.books.entry(rel).or_default().pages = Some(cached);
@@ -1323,7 +1371,13 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
     }
 
     /// Select `rel`, or clear the selection if it was already selected.
-    fn toggle_selection(&mut self, folder: &str, page: usize, selected: Option<String>, rel: String) {
+    fn toggle_selection(
+        &mut self,
+        folder: &str,
+        page: usize,
+        selected: Option<String>,
+        rel: String,
+    ) {
         let next = if selected.as_deref() == Some(rel.as_str()) {
             None
         } else {
@@ -1351,7 +1405,10 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
                 let mpages = dests.len().div_ceil(zones::MOVE_ROWS_PER_PAGE).max(1);
                 let mpage = mpage.min(mpages - 1);
                 let start = mpage * zones::MOVE_ROWS_PER_PAGE;
-                let on_page = dests.len().saturating_sub(start).min(zones::MOVE_ROWS_PER_PAGE);
+                let on_page = dests
+                    .len()
+                    .saturating_sub(start)
+                    .min(zones::MOVE_ROWS_PER_PAGE);
                 let has_prev = mpage > 0;
                 let has_next = mpage + 1 < mpages;
                 match zones::move_hit(x, y, on_page, has_prev, has_next) {
@@ -1375,24 +1432,36 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             } => match zones::newfolder_hit(x, y, numeric) {
                 Hit::Key(Key::Toggle) => {
                     numeric = !numeric;
-                    self.set_modal(Some(Modal::NewFolder { name, numeric, shift, error }));
-                }
-                Hit::Key(Key::Cancel) => self.set_modal(None),
-                Hit::Key(Key::Create) => match storage::create_folder(&self.paths, &folder, &name) {
-                    Ok(rel) => {
-                        let leaf = rel.rsplit('/').next().unwrap_or(&rel).to_string();
-                        self.go_library(folder, page, None, Some(format!("Created {leaf}")));
-                    }
-                    Err(e) => self.set_modal(Some(Modal::NewFolder {
+                    self.set_modal(Some(Modal::NewFolder {
                         name,
                         numeric,
                         shift,
-                        error: Some(e.to_string()),
-                    })),
-                },
+                        error,
+                    }));
+                }
+                Hit::Key(Key::Cancel) => self.set_modal(None),
+                Hit::Key(Key::Create) => {
+                    match storage::create_folder(&self.paths, &folder, &name) {
+                        Ok(rel) => {
+                            let leaf = rel.rsplit('/').next().unwrap_or(&rel).to_string();
+                            self.go_library(folder, page, None, Some(format!("Created {leaf}")));
+                        }
+                        Err(e) => self.set_modal(Some(Modal::NewFolder {
+                            name,
+                            numeric,
+                            shift,
+                            error: Some(e.to_string()),
+                        })),
+                    }
+                }
                 Hit::Key(key) => {
                     keyboard::press(&mut name, &mut shift, key);
-                    self.set_modal(Some(Modal::NewFolder { name, numeric, shift, error: None }));
+                    self.set_modal(Some(Modal::NewFolder {
+                        name,
+                        numeric,
+                        shift,
+                        error: None,
+                    }));
                 }
                 Hit::Sleep => self.do_sleep(),
                 _ => {}
@@ -1456,7 +1525,9 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
     }
 
     fn is_pdf(&self) -> bool {
-        self.reader.as_ref().is_some_and(|r| r.book.format == Format::Pdf)
+        self.reader
+            .as_ref()
+            .is_some_and(|r| r.book.format == Format::Pdf)
     }
 
     /// Change the font size, re-lay out the chapter so the same text stays
@@ -1531,7 +1602,13 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         let Some(img) = r.book.pdf_image(r.chapter_idx) else {
             return;
         };
-        let f = pdf_view::fit(img.w, img.h, PDF_VIEW_W, PDF_VIEW_H, pdf_view::ZOOMS[r.zoom]);
+        let f = pdf_view::fit(
+            img.w,
+            img.h,
+            PDF_VIEW_W,
+            PDF_VIEW_H,
+            pdf_view::ZOOMS[r.zoom],
+        );
         r.pan = Some(pdf_view::panned(f, PDF_VIEW_W, PDF_VIEW_H, r.pan, dx, dy));
         self.present();
     }
@@ -1580,9 +1657,9 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::zones::Key;
     use crate::zones::{LIB_ACTION_W, LIB_LIST_TOP, LIB_ROW_H};
     use folio_hal::mock::{MockDisplay, MockInput, MockPower, MockWifi};
-    use crate::zones::Key;
     use folio_hal::Input;
     use std::cell::Cell;
     use std::fs;
@@ -1643,9 +1720,13 @@ mod tests {
                 .to_string(),
         );
         let items: String = (0..chapters)
-            .map(|i| format!(r#"<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>"#))
+            .map(|i| {
+                format!(r#"<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>"#)
+            })
             .collect();
-        let refs: String = (0..chapters).map(|i| format!(r#"<itemref idref="c{i}"/>"#)).collect();
+        let refs: String = (0..chapters)
+            .map(|i| format!(r#"<itemref idref="c{i}"/>"#))
+            .collect();
         put(
             "OEBPS/content.opf",
             format!(
@@ -1848,7 +1929,11 @@ mod tests {
         assert!(!r.counts.as_ref().unwrap().is_complete());
         // Until every chapter is counted, the footer shows the chapter and the page in it.
         let info = reader_info(r, app.font_step);
-        assert!(info.footer_right.starts_with("Ch 1/3 · 1/"), "{}", info.footer_right);
+        assert!(
+            info.footer_right.starts_with("Ch 1/3 · 1/"),
+            "{}",
+            info.footer_right
+        );
         for _ in 0..3 {
             app.on_tick();
         }
@@ -1856,15 +1941,29 @@ mod tests {
         assert!(r.counts.as_ref().unwrap().is_complete());
         let cached = app.lib.books["novel.epub"].pages.clone().unwrap();
         assert_eq!(cached.pages.len(), 3);
-        assert!(cached.pages[0] < cached.pages[2], "later chapters are longer");
+        assert!(
+            cached.pages[0] < cached.pages[2],
+            "later chapters are longer"
+        );
         let total: u32 = cached.pages.iter().sum();
         let info = reader_info(r, app.font_step);
         assert_eq!(info.footer_right, format!("1 / {total}"));
-        assert!(info.panel.starts_with(&format!("Page 1 of {total} · ")), "{}", info.panel);
+        assert!(
+            info.panel.starts_with(&format!("Page 1 of {total} · ")),
+            "{}",
+            info.panel
+        );
         // Reopening at the same size uses the cached counts at once.
         app.reader = None;
         app.open_book("novel.epub");
-        assert!(app.reader.as_ref().unwrap().counts.as_ref().unwrap().is_complete());
+        assert!(app
+            .reader
+            .as_ref()
+            .unwrap()
+            .counts
+            .as_ref()
+            .unwrap()
+            .is_complete());
     }
 
     #[test]
@@ -1880,13 +1979,26 @@ mod tests {
         let step = app.font_step;
         app.set_font_step(if step > 0 { step - 1 } else { step + 1 });
         let r = app.reader.as_ref().unwrap();
-        assert!(!r.counts.as_ref().unwrap().is_complete(), "counts are made again, lazily");
+        assert!(
+            !r.counts.as_ref().unwrap().is_complete(),
+            "counts are made again, lazily"
+        );
         assert_ne!(r.counts.as_ref().unwrap().key(), before);
-        assert!(app.lib.books["novel.epub"].pages.is_none(), "the old cache is dropped");
+        assert!(
+            app.lib.books["novel.epub"].pages.is_none(),
+            "the old cache is dropped"
+        );
         for _ in 0..3 {
             app.on_tick();
         }
-        assert!(app.reader.as_ref().unwrap().counts.as_ref().unwrap().is_complete());
+        assert!(app
+            .reader
+            .as_ref()
+            .unwrap()
+            .counts
+            .as_ref()
+            .unwrap()
+            .is_complete());
         assert!(app.lib.books["novel.epub"].pages.is_some());
     }
 
@@ -2011,7 +2123,10 @@ mod tests {
         assert_eq!(library_modal(&app), None);
         assert!(app.paths.books.join("Fiction").is_dir());
         assert_eq!(library_message(&app).as_deref(), Some("Created Fiction"));
-        assert!(app.listing.iter().any(|i| i.rel() == "Fiction" && i.is_folder()));
+        assert!(app
+            .listing
+            .iter()
+            .any(|i| i.rel() == "Fiction" && i.is_folder()));
     }
 
     #[test]
@@ -2177,7 +2292,11 @@ mod tests {
         assert_ne!(app.display.last_frame(), &before[..], "sleep frame is up");
 
         app.on_gesture(Gesture::Tap { x: 10, y: 10 });
-        assert_eq!(app.display.last_frame(), &before[..], "previous screen is back");
+        assert_eq!(
+            app.display.last_frame(),
+            &before[..],
+            "previous screen is back"
+        );
         assert_eq!(app.display.last_mode(), Some(RefreshMode::Gc16Full));
     }
 

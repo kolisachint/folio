@@ -39,10 +39,7 @@ const MAX_FOLDER_FIELD: u64 = 512;
 fn index_body(folders: &[String]) -> String {
     let mut options = String::from("<option value=\"\">Home</option>");
     for rel in folders {
-        options.push_str(&format!(
-            "<option value=\"{0}\">{0}</option>",
-            escape(rel)
-        ));
+        options.push_str(&format!("<option value=\"{0}\">{0}</option>", escape(rel)));
     }
     format!(
         "<h1>Send a book to Folio</h1>\n\
@@ -202,7 +199,11 @@ fn handle(req: Request, ctx: &Ctx, n: u64) {
     match (method, path.as_str()) {
         (Method::Get, "/") => {
             let folders = library::all_folders(&ctx.books);
-            reply(req, 200, &page("Send a book to Folio", &index_body(&folders)))
+            reply(
+                req,
+                200,
+                &page("Send a book to Folio", &index_body(&folders)),
+            )
         }
         (Method::Post, "/upload") => upload(req, ctx, n),
         (_, "/") | (_, "/upload") => reply(req, 405, &error_page("Method not allowed.")),
@@ -228,7 +229,10 @@ fn upload(mut req: Request, ctx: &Ctx, n: u64) {
 }
 
 fn receive(req: &mut Request, ctx: &Ctx, n: u64) -> Result<String, Fail> {
-    if req.body_length().is_some_and(|len| len as u64 > MAX_UPLOAD_BYTES) {
+    if req
+        .body_length()
+        .is_some_and(|len| len as u64 > MAX_UPLOAD_BYTES)
+    {
         return Err(too_large());
     }
     // Check the whole body against free space before reading any of it.
@@ -364,7 +368,14 @@ fn store(
 ///
 /// `zipcheck::extract` strips the single top folder (if any), so the book
 /// (its `.md` and any images) sits at the root of `dest`.
-fn unzip(part: &Path, name: &str, ctx: &Ctx, n: u64, free: u64, into: &Path) -> Result<String, Fail> {
+fn unzip(
+    part: &Path,
+    name: &str,
+    ctx: &Ctx,
+    n: u64,
+    free: u64,
+    into: &Path,
+) -> Result<String, Fail> {
     let tmp_dest = ctx.tmp.join(format!("x-{n}"));
     fs::create_dir(&tmp_dest).map_err(server_err)?;
     let result = extract_into(part, name, &tmp_dest, into, unpack_limit(free));
@@ -749,7 +760,10 @@ Content-Type: application/octet-stream\r\n\r\n"
         let fx = fixture(free_10g);
         let resp = post(fx.server.local_port(), &part("virus.exe", b"MZ"));
         assert!(status_line(&resp).contains("400"), "{resp}");
-        assert!(resp.contains("Only .epub, .md, .txt, .pdf and .zip."), "{resp}");
+        assert!(
+            resp.contains("Only .epub, .md, .txt, .pdf and .zip."),
+            "{resp}"
+        );
         assert!(is_empty(&fx.books));
         assert!(fx.server.events().try_recv().is_err());
     }
@@ -995,7 +1009,10 @@ Content-Length: 1000\r\n\r\n"
         fs::create_dir_all(fx.books.join("Fiction")).unwrap();
         let resp = get(fx.server.local_port(), "/");
         assert!(resp.contains("<option value=\"\">Home</option>"), "{resp}");
-        assert!(resp.contains("<option value=\"Fiction\">Fiction</option>"), "{resp}");
+        assert!(
+            resp.contains("<option value=\"Fiction\">Fiction</option>"),
+            "{resp}"
+        );
         let select = resp.find("name=\"folder\"").unwrap();
         let file = resp.find("name=\"file\"").unwrap();
         assert!(select < file, "folder must come before the file");
@@ -1008,7 +1025,10 @@ Content-Length: 1000\r\n\r\n"
         let body = with_folder("Fiction", "dune.txt", b"hello");
         let resp = post(fx.server.local_port(), &body);
         assert!(status_line(&resp).contains("200"), "{resp}");
-        assert_eq!(fs::read(fx.books.join("Fiction/dune.txt")).unwrap(), b"hello");
+        assert_eq!(
+            fs::read(fx.books.join("Fiction/dune.txt")).unwrap(),
+            b"hello"
+        );
         assert!(!fx.books.join("dune.txt").exists());
         assert_eq!(
             next_event(&fx.server),
@@ -1040,7 +1060,10 @@ Content-Length: 1000\r\n\r\n"
         let fx = fixture(free_10g);
         fs::create_dir_all(fx.books.join("Exploded")).unwrap();
         fs::write(fx.books.join("Exploded/book.md"), b"# T").unwrap();
-        let resp = post(fx.server.local_port(), &with_folder("Exploded", "x.txt", b"x"));
+        let resp = post(
+            fx.server.local_port(),
+            &with_folder("Exploded", "x.txt", b"x"),
+        );
         assert!(status_line(&resp).contains("400"), "{resp}");
         assert!(!fx.books.join("Exploded/x.txt").exists());
     }

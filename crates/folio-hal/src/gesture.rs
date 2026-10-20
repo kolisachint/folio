@@ -47,8 +47,14 @@ pub enum TouchKind {
 /// A finished gesture, at the point where the finger went down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gesture {
-    Tap { x: i32, y: i32 },
-    LongPress { x: i32, y: i32 },
+    Tap {
+        x: i32,
+        y: i32,
+    },
+    LongPress {
+        x: i32,
+        y: i32,
+    },
     /// The physical power button was pressed.
     Power,
 }

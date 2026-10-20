@@ -213,16 +213,36 @@ pub fn keyboard(numeric: bool) -> [Vec<KeySpec>; 4] {
     };
     if numeric {
         let bottom = vec![
-            KeySpec { key: Key::Toggle, x: 0, w: 120 },
-            KeySpec { key: Key::Cancel, x: 120, w: 240 },
-            KeySpec { key: Key::Create, x: 360, w: 240 },
+            KeySpec {
+                key: Key::Toggle,
+                x: 0,
+                w: 120,
+            },
+            KeySpec {
+                key: Key::Cancel,
+                x: 120,
+                w: 240,
+            },
+            KeySpec {
+                key: Key::Create,
+                x: 360,
+                w: 240,
+            },
         ];
         let mut r2 = row("-_().", KB_KEY_W);
-        r2.push(KeySpec { key: Key::Back, x: 300, w: 300 });
+        r2.push(KeySpec {
+            key: Key::Back,
+            x: 300,
+            w: 300,
+        });
         [
             row("1234567890", KB_KEY_W),
             r2,
-            vec![KeySpec { key: Key::Space, x: 0, w: 600 }],
+            vec![KeySpec {
+                key: Key::Space,
+                x: 0,
+                w: 600,
+            }],
             bottom,
         ]
     } else {
@@ -231,14 +251,42 @@ pub fn keyboard(numeric: bool) -> [Vec<KeySpec>; 4] {
             .into_iter()
             .map(|k| KeySpec { x: k.x + 30, ..k })
             .collect();
-        let mut r3 = vec![KeySpec { key: Key::Shift, x: 0, w: 90 }];
-        r3.extend(row("ZXCVBNM", KB_KEY_W).into_iter().map(|k| KeySpec { x: k.x + 90, ..k }));
-        r3.push(KeySpec { key: Key::Back, x: 510, w: 90 });
+        let mut r3 = vec![KeySpec {
+            key: Key::Shift,
+            x: 0,
+            w: 90,
+        }];
+        r3.extend(
+            row("ZXCVBNM", KB_KEY_W)
+                .into_iter()
+                .map(|k| KeySpec { x: k.x + 90, ..k }),
+        );
+        r3.push(KeySpec {
+            key: Key::Back,
+            x: 510,
+            w: 90,
+        });
         let bottom = vec![
-            KeySpec { key: Key::Toggle, x: 0, w: 100 },
-            KeySpec { key: Key::Space, x: 100, w: 200 },
-            KeySpec { key: Key::Cancel, x: 300, w: 150 },
-            KeySpec { key: Key::Create, x: 450, w: 150 },
+            KeySpec {
+                key: Key::Toggle,
+                x: 0,
+                w: 100,
+            },
+            KeySpec {
+                key: Key::Space,
+                x: 100,
+                w: 200,
+            },
+            KeySpec {
+                key: Key::Cancel,
+                x: 300,
+                w: 150,
+            },
+            KeySpec {
+                key: Key::Create,
+                x: 450,
+                w: 150,
+            },
         ];
         [row("QWERTYUIOP", KB_KEY_W), r2, r3, bottom]
     }
@@ -330,7 +378,11 @@ pub fn reader_hit(x: i32, y: i32, menu: bool, pdf_zoomed: bool) -> Hit {
             Hit::BarButton(3)
         };
     }
-    let panel_top = if pdf_zoomed { READER_PAD_PANEL_TOP } else { READER_PANEL_TOP };
+    let panel_top = if pdf_zoomed {
+        READER_PAD_PANEL_TOP
+    } else {
+        READER_PANEL_TOP
+    };
     if y < panel_top {
         return if (100..150).contains(&y) {
             Hit::Nothing
@@ -339,7 +391,9 @@ pub fn reader_hit(x: i32, y: i32, menu: bool, pdf_zoomed: bool) -> Hit {
         };
     }
     if pdf_zoomed && y >= READER_PAD_PANEL_TOP {
-        if (PAD_X0..PAD_X0 + 3 * PAD_CELL).contains(&x) && (PAD_Y0..PAD_Y0 + 3 * PAD_CELL).contains(&y) {
+        if (PAD_X0..PAD_X0 + 3 * PAD_CELL).contains(&x)
+            && (PAD_Y0..PAD_Y0 + 3 * PAD_CELL).contains(&y)
+        {
             let col = (x - PAD_X0) / PAD_CELL;
             let row = (y - PAD_Y0) / PAD_CELL;
             return if col == 1 && row == 1 {
@@ -446,7 +500,10 @@ pub fn upload_hit(x: i32, y: i32, retry_shown: bool) -> Hit {
     if y < LIB_TOP_H && x >= UPLOAD_DONE_X {
         return Hit::BarButton(0);
     }
-    if retry_shown && (UPLOAD_RETRY_X0..UPLOAD_RETRY_X1).contains(&x) && (UPLOAD_RETRY_Y0..UPLOAD_RETRY_Y1).contains(&y) {
+    if retry_shown
+        && (UPLOAD_RETRY_X0..UPLOAD_RETRY_X1).contains(&x)
+        && (UPLOAD_RETRY_Y0..UPLOAD_RETRY_Y1).contains(&y)
+    {
         return Hit::UploadRetry;
     }
     Hit::Nothing
@@ -564,7 +621,11 @@ mod tests {
 
     #[test]
     fn reader_menu_top_bar_buttons() {
-        assert_eq!(reader_hit(150, 40, true, false), Hit::BarButton(0), "Library");
+        assert_eq!(
+            reader_hit(150, 40, true, false),
+            Hit::BarButton(0),
+            "Library"
+        );
         assert_eq!(reader_hit(350, 40, true, false), Hit::BarButton(1), "Wi-Fi");
         assert_eq!(reader_hit(450, 40, true, false), Hit::BarButton(2), "Aa-");
         assert_eq!(reader_hit(550, 40, true, false), Hit::BarButton(3), "Aa+");
@@ -573,16 +634,32 @@ mod tests {
 
     #[test]
     fn reader_menu_outside_hides_and_title_is_nothing() {
-        assert_eq!(reader_hit(300, 125, true, false), Hit::Nothing, "title strip");
+        assert_eq!(
+            reader_hit(300, 125, true, false),
+            Hit::Nothing,
+            "title strip"
+        );
         assert_eq!(reader_hit(300, 300, true, false), Hit::OutsideBar);
         assert_eq!(reader_hit(50, 500, true, false), Hit::OutsideBar);
     }
 
     #[test]
     fn reader_menu_bottom_panel_buttons() {
-        assert_eq!(reader_hit(100, 740, true, false), Hit::BarButton(4), "prev chapter");
-        assert_eq!(reader_hit(500, 740, true, false), Hit::BarButton(5), "next chapter");
-        assert_eq!(reader_hit(300, 650, true, false), Hit::Nothing, "progress text");
+        assert_eq!(
+            reader_hit(100, 740, true, false),
+            Hit::BarButton(4),
+            "prev chapter"
+        );
+        assert_eq!(
+            reader_hit(500, 740, true, false),
+            Hit::BarButton(5),
+            "next chapter"
+        );
+        assert_eq!(
+            reader_hit(300, 650, true, false),
+            Hit::Nothing,
+            "progress text"
+        );
     }
 
     #[test]
@@ -592,7 +669,11 @@ mod tests {
         assert_eq!(reader_hit(300, 660, true, true), Hit::PdfFit);
         assert_eq!(reader_hit(420, 770, true, true), Hit::PdfPan(1, 1));
         assert_eq!(reader_hit(450, 300, true, true), Hit::OutsideBar);
-        assert_eq!(reader_hit(300, 500, true, true), Hit::Nothing, "panel text, above the pad");
+        assert_eq!(
+            reader_hit(300, 500, true, true),
+            Hit::Nothing,
+            "panel text, above the pad"
+        );
         // Chapter buttons are not there when the pad is shown.
         assert_eq!(reader_hit(100, 740, true, true), Hit::Nothing);
     }
@@ -601,8 +682,16 @@ mod tests {
     fn library_top_bar_zones() {
         assert_eq!(library_hit(50, 50, 5, false, false), Hit::Sleep);
         assert_eq!(library_hit(250, 50, 5, false, false), Hit::Nothing, "title");
-        assert_eq!(library_hit(450, 50, 5, false, false), Hit::BarButton(0), "Wi-Fi");
-        assert_eq!(library_hit(550, 50, 5, false, false), Hit::BarButton(1), "Exit");
+        assert_eq!(
+            library_hit(450, 50, 5, false, false),
+            Hit::BarButton(0),
+            "Wi-Fi"
+        );
+        assert_eq!(
+            library_hit(550, 50, 5, false, false),
+            Hit::BarButton(1),
+            "Exit"
+        );
     }
 
     #[test]
@@ -639,7 +728,11 @@ mod tests {
     #[test]
     fn library_nav_row_halves() {
         assert_eq!(library_hit(100, 750, 5, true, true), Hit::LibraryPrevPage);
-        assert_eq!(library_hit(300, 750, 5, true, true), Hit::Nothing, "page label");
+        assert_eq!(
+            library_hit(300, 750, 5, true, true),
+            Hit::Nothing,
+            "page label"
+        );
         assert_eq!(library_hit(500, 750, 5, true, true), Hit::LibraryNextPage);
         assert_eq!(library_hit(500, 799, 5, true, true), Hit::LibraryNextPage);
     }
@@ -660,7 +753,11 @@ mod tests {
 
     #[test]
     fn dialog_gap_and_body_are_nothing() {
-        assert_eq!(dialog_hit(300, 470), Hit::DialogOk, "the split belongs to Delete");
+        assert_eq!(
+            dialog_hit(300, 470),
+            Hit::DialogOk,
+            "the split belongs to Delete"
+        );
         assert_eq!(dialog_hit(300, 300), Hit::Nothing);
         assert_eq!(dialog_hit(200, 410), Hit::Nothing);
     }
@@ -691,7 +788,11 @@ mod tests {
             for (r, row) in keyboard(numeric).iter().enumerate() {
                 let mut covered = vec![false; 600];
                 for spec in row {
-                    assert!(spec.x >= 0 && spec.x + spec.w <= 600, "row {r} key {:?}", spec.key);
+                    assert!(
+                        spec.x >= 0 && spec.x + spec.w <= 600,
+                        "row {r} key {:?}",
+                        spec.key
+                    );
                     for x in spec.x..spec.x + spec.w {
                         assert!(!covered[x as usize], "row {r} overlap at {x}");
                         covered[x as usize] = true;
@@ -713,7 +814,11 @@ mod tests {
         assert_eq!(newfolder_hit(200, 760, false), Hit::Key(Key::Space));
         assert_eq!(newfolder_hit(370, 760, false), Hit::Key(Key::Cancel));
         assert_eq!(newfolder_hit(500, 760, false), Hit::Key(Key::Create));
-        assert_eq!(newfolder_hit(300, 400, false), Hit::Nothing, "above the keyboard");
+        assert_eq!(
+            newfolder_hit(300, 400, false),
+            Hit::Nothing,
+            "above the keyboard"
+        );
     }
 
     #[test]
@@ -725,5 +830,4 @@ mod tests {
         assert_eq!(upload_hit(300, 560, true), Hit::UploadRetry);
         assert_eq!(upload_hit(300, 560, false), Hit::Nothing);
     }
-
 }

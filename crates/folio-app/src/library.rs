@@ -514,7 +514,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("library.json");
         // An entry written before page counts existed still loads, without counts.
-        fs::write(&path, r#"{"v":1,"seq":2,"books":{"a.epub":{"spine":1,"opened":2}}}"#).unwrap();
+        fs::write(
+            &path,
+            r#"{"v":1,"seq":2,"books":{"a.epub":{"spine":1,"opened":2}}}"#,
+        )
+        .unwrap();
         let (mut lib, err) = Library::load(&path);
         assert!(err.is_none());
         assert_eq!(lib.books["a.epub"].pages, None);

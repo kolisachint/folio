@@ -28,7 +28,13 @@ pub fn outline(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, t: i32, v: u8) {
 
 /// Rectangle outline with a dashed border: `dash` pixels on, `dash` off.
 /// `(x, y, w, h)` is the box, `t` the border width.
-pub fn dashed_outline(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), t: i32, dash: i32, v: u8) {
+pub fn dashed_outline(
+    c: &mut Canvas,
+    (x, y, w, h): (i32, i32, i32, i32),
+    t: i32,
+    dash: i32,
+    v: u8,
+) {
     let on = |i: i32| (i / dash) % 2 == 0;
     let mut i = 0;
     while i < w {
@@ -83,7 +89,13 @@ pub fn wifi(c: &mut Canvas, cx: i32, base: i32, size: i32, v: u8) {
     for r in [size / 3, size * 2 / 3, size] {
         arc_up(c, cx, base, r, STROKE, v);
     }
-    c.fill_rect(cx - STROKE, base - STROKE, (2 * STROKE) as u32, (2 * STROKE) as u32, v);
+    c.fill_rect(
+        cx - STROKE,
+        base - STROKE,
+        (2 * STROKE) as u32,
+        (2 * STROKE) as u32,
+        v,
+    );
 }
 
 /// Upper quarter-ring-ish arc (about 90 degrees) around (cx, cy).
@@ -103,8 +115,24 @@ fn arc_up(c: &mut Canvas, cx: i32, cy: i32, r: i32, t: i32, v: u8) {
 /// Chevron pointing left (`left == true`) or right, centred on (cx, cy).
 pub fn chevron(c: &mut Canvas, cx: i32, cy: i32, size: i32, left: bool, v: u8) {
     let s = if left { -1 } else { 1 };
-    line(c, cx - s * size / 2, cy - size / 2, cx + s * size / 2, cy, STROKE, v);
-    line(c, cx + s * size / 2, cy, cx - s * size / 2, cy + size / 2, STROKE, v);
+    line(
+        c,
+        cx - s * size / 2,
+        cy - size / 2,
+        cx + s * size / 2,
+        cy,
+        STROKE,
+        v,
+    );
+    line(
+        c,
+        cx + s * size / 2,
+        cy,
+        cx - s * size / 2,
+        cy + size / 2,
+        STROKE,
+        v,
+    );
 }
 
 /// Exit: a box with an arrow leaving it to the right.
@@ -143,7 +171,15 @@ pub fn arrow(c: &mut Canvas, cx: i32, cy: i32, size: i32, dir: Dir, v: u8) {
     let h = size as f32 / 2.0;
     let (tx, ty) = (cx as f32 + dx * h, cy as f32 + dy * h);
     let (bx, by) = (cx as f32 - dx * h, cy as f32 - dy * h);
-    line(c, bx.round() as i32, by.round() as i32, tx.round() as i32, ty.round() as i32, STROKE, v);
+    line(
+        c,
+        bx.round() as i32,
+        by.round() as i32,
+        tx.round() as i32,
+        ty.round() as i32,
+        STROKE,
+        v,
+    );
     // Head strokes start at the tip and go back at 45 degrees either side.
     let head = size as f32 / 3.0;
     let (ux, uy) = (-dx, -dy); // back along the shaft

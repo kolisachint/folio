@@ -176,7 +176,12 @@ pub fn create_folder(paths: &Paths, parent: &str, name: &str) -> Result<String, 
 /// is resolved the same way as an upload. Every library entry under the old
 /// path is re-keyed, so reading positions move with the book. The library is
 /// changed in memory; the caller saves it. Returns the new path.
-pub fn move_item(paths: &Paths, lib: &mut Library, rel: &str, dest: &str) -> Result<String, OpError> {
+pub fn move_item(
+    paths: &Paths,
+    lib: &mut Library,
+    rel: &str,
+    dest: &str,
+) -> Result<String, OpError> {
     let src = safe_join(&paths.books, rel)?;
     let parent = rel.rsplit_once('/').map_or("", |(p, _)| p);
     real_dir(&paths.books, parent)?;
@@ -480,10 +485,19 @@ mod tests {
     fn create_folder_rejects_bad_names_and_missing_parent() {
         let (_d, p) = setup_books();
         for bad in ["", "  ", "a/b", "a\\b", "a:b", ".x"] {
-            assert!(matches!(create_folder(&p, "", bad), Err(OpError::Name(_))), "{bad}");
+            assert!(
+                matches!(create_folder(&p, "", bad), Err(OpError::Name(_))),
+                "{bad}"
+            );
         }
-        assert!(matches!(create_folder(&p, "nope", "X"), Err(OpError::NotFound)));
-        assert!(matches!(create_folder(&p, "../x", "X"), Err(OpError::Unsafe)));
+        assert!(matches!(
+            create_folder(&p, "nope", "X"),
+            Err(OpError::NotFound)
+        ));
+        assert!(matches!(
+            create_folder(&p, "../x", "X"),
+            Err(OpError::Unsafe)
+        ));
     }
 
     #[test]
@@ -493,7 +507,13 @@ mod tests {
         create_folder(&p, "", "Fiction").unwrap();
         let mut lib = Library::default();
         lib.record_open("Dune.epub");
-        lib.set_position("Dune.epub", Position { spine: 7, ..Position::default() });
+        lib.set_position(
+            "Dune.epub",
+            Position {
+                spine: 7,
+                ..Position::default()
+            },
+        );
         let new = move_item(&p, &mut lib, "Dune.epub", "Fiction").unwrap();
         assert_eq!(new, "Fiction/Dune.epub");
         assert!(p.books.join("Fiction/Dune.epub").is_file());
@@ -511,7 +531,13 @@ mod tests {
         create_folder(&p, "", "Shelf").unwrap();
         fs::create_dir(p.books.join("Shelf/Fiction")).unwrap();
         let mut lib = Library::default();
-        lib.set_position("Fiction/Classics/Dune.epub", Position { spine: 2, ..Position::default() });
+        lib.set_position(
+            "Fiction/Classics/Dune.epub",
+            Position {
+                spine: 2,
+                ..Position::default()
+            },
+        );
         let new = move_item(&p, &mut lib, "Fiction", "Shelf").unwrap();
         assert_eq!(new, "Shelf/Fiction 2");
         assert!(p.books.join("Shelf/Fiction 2/Classics/Dune.epub").is_file());
@@ -523,8 +549,14 @@ mod tests {
         let (_d, p) = setup_books();
         fs::create_dir_all(p.books.join("A/B")).unwrap();
         let mut lib = Library::default();
-        assert!(matches!(move_item(&p, &mut lib, "A", "A"), Err(OpError::IntoItself)));
-        assert!(matches!(move_item(&p, &mut lib, "A", "A/B"), Err(OpError::IntoItself)));
+        assert!(matches!(
+            move_item(&p, &mut lib, "A", "A"),
+            Err(OpError::IntoItself)
+        ));
+        assert!(matches!(
+            move_item(&p, &mut lib, "A", "A/B"),
+            Err(OpError::IntoItself)
+        ));
         assert!(p.books.join("A/B").is_dir());
     }
 
@@ -535,9 +567,15 @@ mod tests {
         fs::create_dir_all(p.books.join("A/B/C")).unwrap(); // C is at depth 3
         let mut lib = Library::default();
         // Moving X (height 2) under A/B (depth 2) would reach level 5.
-        assert!(matches!(move_item(&p, &mut lib, "X", "A/B"), Err(OpError::TooDeep)));
+        assert!(matches!(
+            move_item(&p, &mut lib, "X", "A/B"),
+            Err(OpError::TooDeep)
+        ));
         // Moving X under A (depth 1) reaches level 4 (A/X/Y/Z): still too deep.
-        assert!(matches!(move_item(&p, &mut lib, "X", "A"), Err(OpError::TooDeep)));
+        assert!(matches!(
+            move_item(&p, &mut lib, "X", "A"),
+            Err(OpError::TooDeep)
+        ));
         // Moving X to Home is fine.
         fs::create_dir_all(p.books.join("Q")).unwrap();
         assert!(move_item(&p, &mut lib, "A/B", "Q").is_ok());
@@ -549,7 +587,10 @@ mod tests {
         fs::create_dir_all(p.books.join("A")).unwrap();
         fs::write(p.books.join("A/x.epub"), b"x").unwrap();
         let mut lib = Library::default();
-        assert_eq!(move_item(&p, &mut lib, "A/x.epub", "A").unwrap(), "A/x.epub");
+        assert_eq!(
+            move_item(&p, &mut lib, "A/x.epub", "A").unwrap(),
+            "A/x.epub"
+        );
         assert!(p.books.join("A/x.epub").is_file());
     }
 
@@ -559,7 +600,10 @@ mod tests {
         fs::write(p.books.join("file.txt"), b"x").unwrap();
         fs::write(p.books.join("a.epub"), b"x").unwrap();
         let mut lib = Library::default();
-        assert!(matches!(move_item(&p, &mut lib, "a.epub", "file.txt"), Err(OpError::NotFound)));
+        assert!(matches!(
+            move_item(&p, &mut lib, "a.epub", "file.txt"),
+            Err(OpError::NotFound)
+        ));
     }
 
     #[test]
@@ -569,7 +613,10 @@ mod tests {
         fs::write(p.books.join("Book/book.md"), b"x").unwrap();
         fs::write(p.books.join("a.epub"), b"x").unwrap();
         let mut lib = Library::default();
-        assert!(matches!(move_item(&p, &mut lib, "a.epub", "Book"), Err(OpError::NotFound)));
+        assert!(matches!(
+            move_item(&p, &mut lib, "a.epub", "Book"),
+            Err(OpError::NotFound)
+        ));
     }
 
     #[test]
@@ -579,7 +626,10 @@ mod tests {
         fs::write(p.books.join("F/Dune.epub"), b"x").unwrap();
         fs::write(p.books.join("Dune.epub"), b"y").unwrap();
         let mut lib = Library::default();
-        assert_eq!(move_item(&p, &mut lib, "Dune.epub", "F").unwrap(), "F/Dune (2).epub");
+        assert_eq!(
+            move_item(&p, &mut lib, "Dune.epub", "F").unwrap(),
+            "F/Dune (2).epub"
+        );
     }
 
     #[test]
@@ -587,7 +637,8 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         fs::write(outside.path().join("keep.epub"), b"x").unwrap();
         let (_d, p) = setup_books();
-        std::os::unix::fs::symlink(outside.path().join("keep.epub"), p.books.join("link.epub")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("keep.epub"), p.books.join("link.epub"))
+            .unwrap();
         fs::create_dir(p.books.join("F")).unwrap();
         let mut lib = Library::default();
         assert!(move_item(&p, &mut lib, "link.epub", "F").is_err());

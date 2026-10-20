@@ -225,7 +225,11 @@ fn run_loop(
         // Asleep: wait for a tap, with a long timeout (AGENTS.md: minimal
         // activity). The timeout only lets powerd events and resume checks run.
         // Awake: wake every 500 ms for upload events and the idle check.
-        let timeout = if app.is_sleeping() { Some(60_000) } else { Some(500) };
+        let timeout = if app.is_sleeping() {
+            Some(60_000)
+        } else {
+            Some(500)
+        };
         match input.next_event(timeout) {
             Ok(Some(g)) => {
                 if app.on_gesture(g) == Outcome::Exit {

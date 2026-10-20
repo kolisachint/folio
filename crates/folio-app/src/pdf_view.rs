@@ -197,7 +197,10 @@ mod tests {
         let (x2, _) = panned(f, 600, 688, Some((x1, 0)), 1, 0);
         let (x3, _) = panned(f, 600, 688, Some((x2, 0)), 1, 0);
         let (x4, _) = panned(f, 600, 688, Some((x3, 0)), 1, 0);
-        assert!(x4 >= (600.0 - f.w).floor() as i32, "never past the far edge");
+        assert!(
+            x4 >= (600.0 - f.w).floor() as i32,
+            "never past the far edge"
+        );
     }
 
     #[test]

@@ -52,8 +52,7 @@ impl Settings {
         self.width.saturating_sub(2 * self.margin_px) as f32
     }
     fn content_h(&self) -> f32 {
-        self.height
-            .saturating_sub(self.top_px + self.bottom_px) as f32
+        self.height.saturating_sub(self.top_px + self.bottom_px) as f32
     }
 }
 
@@ -655,7 +654,15 @@ pub fn draw_footer(
     let room = (w - 2.0 * margin - right_w - 24.0).max(0.0);
     let left = fit(fonts, Face::Sans, size, left, room);
     fonts.draw_text_ink(canvas, Face::Sans, size, margin, h - 22.0, &left, GREY);
-    fonts.draw_text_ink(canvas, Face::SansBold, size, w - margin - right_w, h - 22.0, right, GREY);
+    fonts.draw_text_ink(
+        canvas,
+        Face::SansBold,
+        size,
+        w - margin - right_w,
+        h - 22.0,
+        right,
+        GREY,
+    );
     let bar_y = 756;
     canvas.fill_rect(0, bar_y, s.width, 2, TRACK);
     let fill = (fraction.clamp(0.0, 1.0) * w).round() as u32;

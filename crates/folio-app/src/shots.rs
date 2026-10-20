@@ -12,10 +12,10 @@ use folio_hal::mock::{MockDisplay, MockPower, MockWifi};
 use folio_hal::Gesture;
 
 use crate::app::{App, Screen};
-use crate::config::Config;
-use crate::storage::Paths;
 use crate::book::sample_pdf;
+use crate::config::Config;
 use crate::library;
+use crate::storage::Paths;
 use crate::zones::{LIB_ACTION_W, LIB_LIST_TOP, LIB_ROW_H};
 
 /// Sample text used for the seeded `.txt` books.
@@ -48,19 +48,29 @@ fn seed(root: &Path) -> Result<Paths, String> {
     fs::create_dir_all(b.join("Fiction")).map_err(|e| e.to_string())?;
     fs::write(b.join("Fiction/Dune.txt"), lorem("Dune", 8)).map_err(|e| e.to_string())?;
     fs::write(b.join("Fiction/Emma.txt"), lorem("Emma", 5)).map_err(|e| e.to_string())?;
-    fs::write(b.join("Manual.pdf"), sample_pdf("Manual", &["First page of the manual", "Second page"]))
-        .map_err(|e| e.to_string())?;
+    fs::write(
+        b.join("Manual.pdf"),
+        sample_pdf("Manual", &["First page of the manual", "Second page"]),
+    )
+    .map_err(|e| e.to_string())?;
     fs::create_dir_all(b.join("Reference")).map_err(|e| e.to_string())?;
-    fs::write(b.join("Reference/Ten Notes.txt"), lorem("Ten Notes", 2)).map_err(|e| e.to_string())?;
+    fs::write(b.join("Reference/Ten Notes.txt"), lorem("Ten Notes", 2))
+        .map_err(|e| e.to_string())?;
     Ok(paths)
 }
 
 /// Writes the display's last frame as a grey PNG.
-fn snap(app: &App<MockDisplay, MockPower, MockWifi>, out: &Path, name: &str, made: &mut Vec<PathBuf>) -> Result<(), String> {
+fn snap(
+    app: &App<MockDisplay, MockPower, MockWifi>,
+    out: &Path,
+    name: &str,
+    made: &mut Vec<PathBuf>,
+) -> Result<(), String> {
     let frame = app.display.last_frame().to_vec();
     let img = image::GrayImage::from_raw(600, 800, frame).ok_or("frame size")?;
     let path = out.join(format!("{name}.png"));
-    img.save(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    img.save(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     made.push(path);
     Ok(())
 }
@@ -90,7 +100,11 @@ fn action(i: i32) -> Gesture {
 }
 
 /// Opens a root-level book by file name: pages to its page, then taps its row.
-fn open_book(app: &mut App<MockDisplay, MockPower, MockWifi>, root: &Path, name: &str) -> Result<(), String> {
+fn open_book(
+    app: &mut App<MockDisplay, MockPower, MockWifi>,
+    root: &Path,
+    name: &str,
+) -> Result<(), String> {
     let items = library::list_folder(&root.join("books"), "").map_err(|e| e.to_string())?;
     let index = items
         .iter()
