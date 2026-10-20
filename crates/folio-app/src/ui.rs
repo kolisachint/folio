@@ -702,13 +702,13 @@ pub fn draw_upload(fonts: &mut Fonts, c: &mut Canvas, state: &UploadView) {
     }
 }
 
-/// The sleep frame (spec: Sleep screen): white, "Folio", a moon and a hint.
-/// The next tap anywhere wakes the device.
+/// The sleep frame (spec: Sleep screen, DESIGN §7.9): white, "Sleeping", a moon
+/// and "Tap anywhere to wake". Folio soft-sleeps here; it does not suspend.
 pub fn draw_sleep(fonts: &mut Fonts, c: &mut Canvas) {
     let w = c.width as i32;
     let h = c.height as i32;
     fill(c, 0, 0, w, h, WHITE);
-    centred_label(fonts, c, w / 2, 300, 64.0, "Folio");
+    centred_label(fonts, c, w / 2, 300, 64.0, "Sleeping");
     icons::moon(c, w / 2, 400, 60, BLACK);
     centred_label(fonts, c, w / 2, 560, BODY_PX, "Tap anywhere to wake");
 }

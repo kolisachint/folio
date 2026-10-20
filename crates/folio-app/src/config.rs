@@ -49,6 +49,9 @@ pub struct PowerConfig {
     /// launchers set `preventScreenSaver 1` again before they start the stock UI,
     /// whatever this value is.
     pub keep_awake: bool,
+    /// Soft-sleep after this many minutes with no touch or upload activity.
+    /// Default 10. 0 means never. Soft sleep is not a suspend: see AGENTS.md.
+    pub sleep_after_minutes: u32,
 }
 
 /// The `[debug]` table. Development only (M3–M4).
@@ -73,7 +76,10 @@ impl Default for Config {
 
 impl Default for PowerConfig {
     fn default() -> Self {
-        PowerConfig { keep_awake: true }
+        PowerConfig {
+            keep_awake: true,
+            sleep_after_minutes: 10,
+        }
     }
 }
 
@@ -192,9 +198,17 @@ left = "prev"
 
     #[test]
     fn power_table_parses() {
-        let (c, err) = Config::parse("[power]\nkeep_awake = false\n");
+        let (c, err) = Config::parse("[power]\nkeep_awake = false\nsleep_after_minutes = 0\n");
         assert!(err.is_none(), "{err:?}");
         assert!(!c.power.keep_awake);
+        assert_eq!(c.power.sleep_after_minutes, 0);
+    }
+
+    #[test]
+    fn sleep_after_defaults_to_ten_minutes() {
+        let (c, err) = Config::parse("[power]\nkeep_awake = true\n");
+        assert!(err.is_none());
+        assert_eq!(c.power.sleep_after_minutes, 10);
     }
 
     #[test]

@@ -151,7 +151,10 @@ fn run_device(root: &Path) -> i32 {
     }
 
     loop {
-        match input.next_event(Some(500)) {
+        // Asleep: block until a tap, with no timer (AGENTS.md: minimal activity).
+        // Awake: wake every 500 ms for upload events and the idle check.
+        let timeout = if app.is_sleeping() { None } else { Some(500) };
+        match input.next_event(timeout) {
             Ok(Some(g)) => {
                 if app.on_gesture(g) == Outcome::Exit {
                     break;
