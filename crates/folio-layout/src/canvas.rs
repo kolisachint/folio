@@ -23,13 +23,14 @@ impl Canvas {
 
     /// Fill a rectangle, clipped to the canvas.
     pub fn fill_rect(&mut self, x: i32, y: i32, w: u32, h: u32, v: u8) {
-        let x0 = x.max(0) as u32;
-        let y0 = y.max(0) as u32;
+        let x0 = x.clamp(0, self.width as i32) as u32;
+        let y0 = y.clamp(0, self.height as i32) as u32;
         let x1 = (x + w as i32).clamp(0, self.width as i32) as u32;
         let y1 = (y + h as i32).clamp(0, self.height as i32) as u32;
         for yy in y0..y1 {
             let row = (yy * self.width) as usize;
-            self.pixels[row + x0 as usize..row + x1 as usize].fill(v);
+            let (a, b) = (row + x0 as usize, row + x1.max(x0) as usize);
+            self.pixels[a..b].fill(v);
         }
     }
 

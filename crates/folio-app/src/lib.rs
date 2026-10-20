@@ -10,6 +10,7 @@
 pub mod app;
 pub mod book;
 pub mod config;
+pub mod icons;
 pub mod library;
 pub mod limits;
 pub mod naming;

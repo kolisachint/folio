@@ -32,72 +32,214 @@ pub const READER_THIRD_1: i32 = SCREEN_W / 3;
 /// Left edge of the right third in the reader.
 pub const READER_THIRD_2: i32 = 2 * SCREEN_W / 3;
 
-// ---- Library (§7.7) ------------------------------------------------------
+// ---- Library (spec: Library / file manager) ------------------------------
 //
-//   y   0..80    bar: [Upload] x 100..350 | [Exit to Kindle] x 350..600
-//                (x 0..100 is the sleep corner, which wins)
-//   y  80..580   5 rows, 100 px each. Row i is LibraryRow(i), but only when
-//                i < rows_on_page. Otherwise Nothing.
-//   y 580..620   message line: Nothing
-//   y 620..800   nav row. Left half (x < 300) LibraryPrevPage, right half
-//                (x >= 300) LibraryNextPage. Each only when available.
-//                Taps below y 700 count as nav too (the spec allows that).
-//
-// The bar buttons are BarButton(0) for Upload and BarButton(1) for Exit.
+//   y   0..100   top bar: sleep corner 0..100 (wins), title 100..400 (no zone),
+//                BarButton(0) Wi-Fi Upload 400..500, BarButton(1) Exit 500..600
+//   y 100..104   4 px rule
+//   y 104..184   action row, 150 px cells: LibAction(0) Back 0..150,
+//                LibAction(1) + Folder 150..300, LibAction(2) Move 300..450,
+//                LibAction(3) Delete 450..600. Disabled cells are still hit;
+//                the app ignores them.
+//   y 184..188   4 px rule
+//   y 188..688   5 rows, 100 px each. x 0..100 LibSelect(i), x 100..600
+//                LibRowBody(i). Only rows i < rows_on_page count.
+//   y 688..692   4 px rule
+//   y 692..800   nav row: x 0..200 LibraryPrevPage, x 200..400 nothing
+//                (page label or toast), x 400..600 LibraryNextPage.
+//                Each only when available.
 
-/// Top of the library's row area.
-pub const LIB_ROWS_TOP: i32 = BAR_H;
+/// Height of the library top bar.
+pub const LIB_TOP_H: i32 = 100;
+/// Top of the action row.
+pub const LIB_ACTION_TOP: i32 = 104;
+/// Bottom of the action row.
+pub const LIB_ACTION_BOTTOM: i32 = 184;
+/// Width of one action button.
+pub const LIB_ACTION_W: i32 = 150;
+/// Top of the list.
+pub const LIB_LIST_TOP: i32 = 188;
+/// Bottom of the list (5 rows).
+pub const LIB_LIST_BOTTOM: i32 = 688;
 /// Height of one library row.
 pub const LIB_ROW_H: i32 = 100;
 /// Rows on a full library page.
 pub const LIB_ROWS_PER_PAGE: usize = 5;
-/// Top of the message line.
-pub const LIB_MSG_TOP: i32 = LIB_ROWS_TOP + LIB_ROW_H * LIB_ROWS_PER_PAGE as i32;
-/// Top of the nav row (also the bottom of the message line).
-pub const LIB_NAV_TOP: i32 = 620;
-/// Where the Upload / Exit split sits in the library bar.
-pub const LIB_BAR_SPLIT: i32 = 350;
-/// Left edge of the library bar buttons (the sleep corner is left of this).
-pub const LIB_BAR_LEFT: i32 = SLEEP_CORNER;
-/// Left/right split of the nav row.
-pub const LIB_NAV_SPLIT: i32 = SCREEN_W / 2;
+/// Width of the select-box zone at the left of a row.
+pub const LIB_SELECT_W: i32 = 100;
+/// Top of the bottom nav row.
+pub const LIB_NAV_TOP: i32 = 692;
+/// Left of the top bar's Wi-Fi button.
+pub const LIB_WIFI_X: i32 = 400;
+/// Left of the top bar's Exit button.
+pub const LIB_EXIT_X: i32 = 500;
 
-// ---- Confirm dialog (§7.7) -----------------------------------------------
+// ---- Confirm dialog (spec: Delete) ----------------------------------------
 //
-//   box:        x 40..560, y 260..540
-//   [Cancel]:   x 60..260, y 440..520  (220 x 80)
-//   [Remove]:   x 340..540, y 440..520 (220 x 80)
-//   between the buttons, or inside the box above them: Nothing
-//   outside the box: Cancel
+//   card:      x 40..560, y 220..540
+//   [Cancel]:  x 44..300, y 420..520
+//   [Delete]:  x 300..556, y 420..520
+//   inside the card but not on a button: Nothing. Outside the card: Cancel.
 
-/// Dialog box, left edge.
+/// Dialog card, left edge.
 pub const DIALOG_X0: i32 = 40;
-/// Dialog box, right edge.
+/// Dialog card, right edge.
 pub const DIALOG_X1: i32 = 560;
-/// Dialog box, top edge.
-pub const DIALOG_Y0: i32 = 260;
-/// Dialog box, bottom edge.
+/// Dialog card, top edge.
+pub const DIALOG_Y0: i32 = 220;
+/// Dialog card, bottom edge.
 pub const DIALOG_Y1: i32 = 540;
 /// Button top edge.
-pub const DIALOG_BTN_Y0: i32 = 440;
+pub const DIALOG_BTN_Y0: i32 = 420;
 /// Button bottom edge.
 pub const DIALOG_BTN_Y1: i32 = 520;
 /// [Cancel] left edge.
-pub const DIALOG_CANCEL_X0: i32 = 60;
+pub const DIALOG_CANCEL_X0: i32 = 44;
 /// [Cancel] right edge.
-pub const DIALOG_CANCEL_X1: i32 = 260;
-/// [Remove] left edge.
-pub const DIALOG_REMOVE_X0: i32 = 340;
-/// [Remove] right edge.
-pub const DIALOG_REMOVE_X1: i32 = 540;
+pub const DIALOG_CANCEL_X1: i32 = 300;
+/// [Delete] left edge.
+pub const DIALOG_OK_X0: i32 = 300;
+/// [Delete] right edge.
+pub const DIALOG_OK_X1: i32 = 556;
 
-// Buttons must be at least 80 px tall (§7.7).
+// Buttons must be at least 80 px tall (spec).
 const _: () = assert!(DIALOG_BTN_Y1 - DIALOG_BTN_Y0 >= 80);
+
+// ---- Move-to picker (spec: Move to…) ---------------------------------------
+//
+//   card:      x 40..560, y 60..740
+//   title:     y 60..140 (black bar)
+//   rows:      y 140..540, 5 rows of 80 px. MoveRow(i)
+//   nav row:   y 540..620, only when paged: [Prev] x 44..300, [Next] x 300..556
+//   [Cancel]:  y 620..720, x 44..556
+//   outside the card: Cancel
+
+/// Move picker card top.
+pub const MOVE_Y0: i32 = 60;
+/// Move picker card bottom.
+pub const MOVE_Y1: i32 = 740;
+/// Top of the destination rows.
+pub const MOVE_ROWS_TOP: i32 = 140;
+/// Height of one destination row.
+pub const MOVE_ROW_H: i32 = 80;
+/// Destination rows per page.
+pub const MOVE_ROWS_PER_PAGE: usize = 5;
+/// Top of the nav row (paged only).
+pub const MOVE_NAV_TOP: i32 = 540;
+/// Top of [Cancel].
+pub const MOVE_CANCEL_TOP: i32 = 620;
+/// Bottom of [Cancel].
+pub const MOVE_CANCEL_BOTTOM: i32 = 720;
+
+// ---- New folder (spec: New folder with on-screen keyboard) -----------------
+//
+//   card:      x 40..560, y 40..460 (title 40..120, field 140..220,
+//              message line 240..300)
+//   keyboard:  y 480..800, 4 rows of 80 px. Keys are 60 px wide. Rows:
+//     1: Q W E R T Y U I O P                    (10 x 60)
+//     2: A S D F G H J K L  Back                (9 x 60, Back 60)
+//     3: Z X C V B N M  Space                   (7 x 60, Space 180)
+//     4: [123|ABC] 0..120  [Cancel] 120..360  [Create] 360..600
+//   The 123 page: digits 1-0; - _ ( ) . and Back 300 wide; Space full width.
+
+/// Card top.
+pub const NEWFOLDER_Y0: i32 = 40;
+/// Card bottom.
+pub const NEWFOLDER_Y1: i32 = 460;
+/// Top of the on-screen keyboard.
+pub const KB_TOP: i32 = 480;
+/// Height of one keyboard row.
+pub const KB_ROW_H: i32 = 80;
+/// Width of a letter key.
+pub const KB_KEY_W: i32 = 60;
+
+/// A key on the on-screen keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    Back,
+    Space,
+    /// Switch between the letter page and the 123 page.
+    Toggle,
+    Cancel,
+    Create,
+}
+
+/// One key placed on the keyboard: its action, left edge and width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeySpec {
+    pub key: Key,
+    pub x: i32,
+    pub w: i32,
+}
+
+/// The keyboard rows for the letter page (`numeric == false`) or the 123 page.
+pub fn keyboard(numeric: bool) -> [Vec<KeySpec>; 4] {
+    let row = |keys: &str, y_w: i32| -> Vec<KeySpec> {
+        keys.chars()
+            .enumerate()
+            .map(|(i, c)| KeySpec {
+                key: Key::Char(c),
+                x: i as i32 * y_w,
+                w: y_w,
+            })
+            .collect()
+    };
+    let bottom = vec![
+        KeySpec {
+            key: Key::Toggle,
+            x: 0,
+            w: 120,
+        },
+        KeySpec {
+            key: Key::Cancel,
+            x: 120,
+            w: 240,
+        },
+        KeySpec {
+            key: Key::Create,
+            x: 360,
+            w: 240,
+        },
+    ];
+    if numeric {
+        let mut r2 = row("-_().", KB_KEY_W);
+        r2.push(KeySpec {
+            key: Key::Back,
+            x: 300,
+            w: 300,
+        });
+        [
+            row("1234567890", KB_KEY_W),
+            r2,
+            vec![KeySpec {
+                key: Key::Space,
+                x: 0,
+                w: 600,
+            }],
+            bottom,
+        ]
+    } else {
+        let mut r2 = row("ASDFGHJKL", KB_KEY_W);
+        r2.push(KeySpec {
+            key: Key::Back,
+            x: 540,
+            w: KB_KEY_W,
+        });
+        let mut r3 = row("ZXCVBNM", KB_KEY_W);
+        r3.push(KeySpec {
+            key: Key::Space,
+            x: 420,
+            w: 180,
+        });
+        [row("QWERTYUIOP", KB_KEY_W), r2, r3, bottom]
+    }
+}
 
 /// What a tap means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
-    /// No action: message line, gaps, or off-screen.
+    /// No action: title, gaps, message or nav middle, or off-screen.
     Nothing,
     /// Sleep corner (top-left 100x100). Works on every screen.
     Sleep,
@@ -111,16 +253,28 @@ pub enum Hit {
     ReaderCentre,
     /// Reader: next page (right third).
     ReaderNext,
-    /// Library: a book row, numbered from the top of the page.
-    LibraryRow(usize),
+    /// Library: the select box of row `i` on this page.
+    LibSelect(usize),
+    /// Library: the body of row `i` on this page.
+    LibRowBody(usize),
+    /// Library: action button `i` (0 Back, 1 + Folder, 2 Move, 3 Delete).
+    LibAction(usize),
     /// Library: previous page.
     LibraryPrevPage,
     /// Library: next page.
     LibraryNextPage,
-    /// Confirm dialog: [Cancel], or a tap outside the box.
+    /// Dialog or picker: cancel (or a tap outside the card).
     DialogCancel,
-    /// Confirm dialog: [Remove].
-    DialogRemove,
+    /// Confirm dialog: [Delete].
+    DialogOk,
+    /// Move picker: destination row `i` on this page.
+    MoveRow(usize),
+    /// Move picker: previous page.
+    MovePrev,
+    /// Move picker: next page.
+    MoveNext,
+    /// New folder keyboard key.
+    Key(Key),
 }
 
 fn on_screen(x: i32, y: i32) -> bool {
@@ -162,8 +316,8 @@ pub fn reader_hit(x: i32, y: i32, bar_shown: bool) -> Hit {
 
 /// Hit test for the library.
 ///
-/// `rows_on_page` is how many book rows are filled (at most 5).
-/// `has_prev` and `has_next` say whether the page buttons are available.
+/// `rows_on_page` is how many rows are filled (at most 5).
+/// `has_prev` and `has_next` say whether the page buttons apply.
 pub fn library_hit(x: i32, y: i32, rows_on_page: usize, has_prev: bool, has_next: bool) -> Hit {
     if !on_screen(x, y) {
         return Hit::Nothing;
@@ -171,52 +325,134 @@ pub fn library_hit(x: i32, y: i32, rows_on_page: usize, has_prev: bool, has_next
     if in_sleep_corner(x, y) {
         return Hit::Sleep;
     }
-    if y < LIB_ROWS_TOP {
-        return if x < LIB_BAR_SPLIT {
+    if y < LIB_TOP_H {
+        return if x < LIB_WIFI_X {
+            Hit::Nothing
+        } else if x < LIB_EXIT_X {
             Hit::BarButton(0)
         } else {
             Hit::BarButton(1)
         };
     }
-    if y < LIB_MSG_TOP {
-        let row = ((y - LIB_ROWS_TOP) / LIB_ROW_H) as usize;
-        return if row < rows_on_page {
-            Hit::LibraryRow(row)
+    if (LIB_ACTION_TOP..LIB_ACTION_BOTTOM).contains(&y) {
+        return Hit::LibAction((x / LIB_ACTION_W) as usize);
+    }
+    if (LIB_LIST_TOP..LIB_LIST_BOTTOM).contains(&y) {
+        let row = ((y - LIB_LIST_TOP) / LIB_ROW_H) as usize;
+        if row >= rows_on_page {
+            return Hit::Nothing;
+        }
+        return if x < LIB_SELECT_W {
+            Hit::LibSelect(row)
         } else {
-            Hit::Nothing
+            Hit::LibRowBody(row)
         };
     }
     if y < LIB_NAV_TOP {
         return Hit::Nothing;
     }
-    if x < LIB_NAV_SPLIT {
+    if x < 200 {
         if has_prev {
             Hit::LibraryPrevPage
         } else {
             Hit::Nothing
         }
-    } else if has_next {
-        Hit::LibraryNextPage
+    } else if x >= 400 {
+        if has_next {
+            Hit::LibraryNextPage
+        } else {
+            Hit::Nothing
+        }
     } else {
         Hit::Nothing
     }
 }
 
-/// Hit test for the confirm dialog.
+/// Hit test for the Upload screen (spec: Wi-Fi Upload).
+///
+///   y 0..100: sleep corner 0..100 (wins); the title 100..450 has no zone;
+///   Done 450..600 is BarButton(0).
+///   below the bar: Nothing.
+pub fn upload_hit(x: i32, y: i32) -> Hit {
+    if !on_screen(x, y) {
+        return Hit::Nothing;
+    }
+    if in_sleep_corner(x, y) {
+        return Hit::Sleep;
+    }
+    if y < LIB_TOP_H && x >= UPLOAD_DONE_X {
+        return Hit::BarButton(0);
+    }
+    Hit::Nothing
+}
+
+/// Left edge of the Upload screen's Done button.
+pub const UPLOAD_DONE_X: i32 = 450;
+
+/// Hit test for the confirm dialog (Delete).
 pub fn dialog_hit(x: i32, y: i32) -> Hit {
     if in_sleep_corner(x, y) {
         return Hit::Sleep;
     }
-    let in_box = (DIALOG_X0..DIALOG_X1).contains(&x) && (DIALOG_Y0..DIALOG_Y1).contains(&y);
-    if !in_box {
+    let in_card = (DIALOG_X0..DIALOG_X1).contains(&x) && (DIALOG_Y0..DIALOG_Y1).contains(&y);
+    if !in_card {
         return Hit::DialogCancel;
     }
     if (DIALOG_BTN_Y0..DIALOG_BTN_Y1).contains(&y) {
         if (DIALOG_CANCEL_X0..DIALOG_CANCEL_X1).contains(&x) {
             return Hit::DialogCancel;
         }
-        if (DIALOG_REMOVE_X0..DIALOG_REMOVE_X1).contains(&x) {
-            return Hit::DialogRemove;
+        if (DIALOG_OK_X0..DIALOG_OK_X1).contains(&x) {
+            return Hit::DialogOk;
+        }
+    }
+    Hit::Nothing
+}
+
+/// Hit test for the Move-to picker. `rows_on_page` is how many rows are filled.
+pub fn move_hit(x: i32, y: i32, rows_on_page: usize, has_prev: bool, has_next: bool) -> Hit {
+    if in_sleep_corner(x, y) {
+        return Hit::Sleep;
+    }
+    let in_card = (DIALOG_X0..DIALOG_X1).contains(&x) && (MOVE_Y0..MOVE_Y1).contains(&y);
+    if !in_card {
+        return Hit::DialogCancel;
+    }
+    if (MOVE_ROWS_TOP..MOVE_NAV_TOP).contains(&y) {
+        let row = ((y - MOVE_ROWS_TOP) / MOVE_ROW_H) as usize;
+        return if row < rows_on_page {
+            Hit::MoveRow(row)
+        } else {
+            Hit::Nothing
+        };
+    }
+    if (MOVE_NAV_TOP..MOVE_CANCEL_TOP).contains(&y) {
+        return if x < DIALOG_OK_X0 && has_prev {
+            Hit::MovePrev
+        } else if x >= DIALOG_OK_X0 && has_next {
+            Hit::MoveNext
+        } else {
+            Hit::Nothing
+        };
+    }
+    if (MOVE_CANCEL_TOP..MOVE_CANCEL_BOTTOM).contains(&y) {
+        return Hit::DialogCancel;
+    }
+    Hit::Nothing
+}
+
+/// Hit test for the New folder screen: the keyboard keys.
+pub fn newfolder_hit(x: i32, y: i32, numeric: bool) -> Hit {
+    if in_sleep_corner(x, y) {
+        return Hit::Sleep;
+    }
+    if !(KB_TOP..SCREEN_H).contains(&y) || !(0..SCREEN_W).contains(&x) {
+        return Hit::Nothing;
+    }
+    let row = ((y - KB_TOP) / KB_ROW_H) as usize;
+    for spec in &keyboard(numeric)[row] {
+        if (spec.x..spec.x + spec.w).contains(&x) {
+            return Hit::Key(spec.key);
         }
     }
     Hit::Nothing
@@ -240,7 +476,7 @@ mod tests {
         assert_eq!(reader_hit(100, 0, false), Hit::ReaderPrev);
         assert_eq!(reader_hit(0, 100, false), Hit::ReaderPrev);
         assert_eq!(reader_hit(100, 0, true), Hit::BarButton(0));
-        assert_eq!(library_hit(100, 0, 0, false, false), Hit::BarButton(0));
+        assert_eq!(library_hit(100, 0, 0, false, false), Hit::Nothing);
     }
 
     #[test]
@@ -273,71 +509,126 @@ mod tests {
     }
 
     #[test]
-    fn library_bar_buttons() {
-        assert_eq!(library_hit(150, 40, 5, false, false), Hit::BarButton(0));
-        assert_eq!(library_hit(349, 40, 5, false, false), Hit::BarButton(0));
-        assert_eq!(library_hit(350, 40, 5, false, false), Hit::BarButton(1));
-        assert_eq!(library_hit(580, 79, 5, false, false), Hit::BarButton(1));
+    fn library_top_bar_zones() {
+        assert_eq!(library_hit(50, 50, 5, false, false), Hit::Sleep);
+        assert_eq!(library_hit(250, 50, 5, false, false), Hit::Nothing, "title");
+        assert_eq!(library_hit(450, 50, 5, false, false), Hit::BarButton(0), "Wi-Fi");
+        assert_eq!(library_hit(550, 50, 5, false, false), Hit::BarButton(1), "Exit");
     }
 
     #[test]
-    fn library_rows_follow_geometry() {
-        assert_eq!(library_hit(300, 80, 5, false, false), Hit::LibraryRow(0));
-        assert_eq!(library_hit(300, 179, 5, false, false), Hit::LibraryRow(0));
-        assert_eq!(library_hit(300, 180, 5, false, false), Hit::LibraryRow(1));
-        assert_eq!(library_hit(300, 579, 5, false, false), Hit::LibraryRow(4));
+    fn library_action_row_cells() {
+        assert_eq!(library_hit(10, 140, 5, false, false), Hit::LibAction(0));
+        assert_eq!(library_hit(160, 140, 5, false, false), Hit::LibAction(1));
+        assert_eq!(library_hit(310, 140, 5, false, false), Hit::LibAction(2));
+        assert_eq!(library_hit(590, 140, 5, false, false), Hit::LibAction(3));
+    }
+
+    #[test]
+    fn library_rows_have_select_box_and_body() {
+        assert_eq!(library_hit(50, 188, 5, false, false), Hit::LibSelect(0));
+        assert_eq!(library_hit(99, 287, 5, false, false), Hit::LibSelect(0));
+        assert_eq!(library_hit(100, 287, 5, false, false), Hit::LibRowBody(0));
+        assert_eq!(library_hit(300, 388, 5, false, false), Hit::LibRowBody(2));
+        assert_eq!(library_hit(300, 687, 5, false, false), Hit::LibRowBody(4));
     }
 
     #[test]
     fn library_rows_stop_at_rows_on_page() {
-        assert_eq!(library_hit(300, 180, 2, false, false), Hit::LibraryRow(1));
-        assert_eq!(library_hit(300, 480, 2, false, false), Hit::Nothing);
-        assert_eq!(library_hit(300, 80, 0, false, false), Hit::Nothing);
+        assert_eq!(library_hit(300, 288, 2, false, false), Hit::LibRowBody(1));
+        assert_eq!(library_hit(300, 488, 2, false, false), Hit::Nothing);
+        assert_eq!(library_hit(300, 188, 0, false, false), Hit::Nothing);
     }
 
     #[test]
-    fn library_message_line_is_nothing() {
-        assert_eq!(library_hit(300, 580, 5, true, true), Hit::Nothing);
-        assert_eq!(library_hit(50, 619, 5, true, true), Hit::Nothing);
+    fn library_rules_and_gaps_are_nothing() {
+        assert_eq!(library_hit(300, 102, 5, true, true), Hit::Nothing);
+        assert_eq!(library_hit(300, 186, 5, true, true), Hit::Nothing);
+        assert_eq!(library_hit(300, 690, 5, true, true), Hit::Nothing);
     }
 
     #[test]
     fn library_nav_row_halves() {
-        assert_eq!(library_hit(100, 650, 5, true, true), Hit::LibraryPrevPage);
-        assert_eq!(library_hit(299, 650, 5, true, true), Hit::LibraryPrevPage);
-        assert_eq!(library_hit(300, 650, 5, true, true), Hit::LibraryNextPage);
-        assert_eq!(library_hit(500, 650, 5, true, true), Hit::LibraryNextPage);
-        // Below y 700, down to 800, is still the nav row.
         assert_eq!(library_hit(100, 750, 5, true, true), Hit::LibraryPrevPage);
+        assert_eq!(library_hit(300, 750, 5, true, true), Hit::Nothing, "page label");
+        assert_eq!(library_hit(500, 750, 5, true, true), Hit::LibraryNextPage);
         assert_eq!(library_hit(500, 799, 5, true, true), Hit::LibraryNextPage);
-        assert_eq!(library_hit(500, 800, 5, true, true), Hit::Nothing);
     }
 
     #[test]
     fn library_nav_respects_availability() {
-        assert_eq!(library_hit(100, 650, 5, false, true), Hit::Nothing);
-        assert_eq!(library_hit(500, 650, 5, true, false), Hit::Nothing);
+        assert_eq!(library_hit(100, 750, 5, false, true), Hit::Nothing);
+        assert_eq!(library_hit(500, 750, 5, true, false), Hit::Nothing);
     }
 
     #[test]
     fn dialog_buttons() {
-        assert_eq!(dialog_hit(150, 480), Hit::DialogCancel);
-        assert_eq!(dialog_hit(450, 480), Hit::DialogRemove);
-        assert_eq!(dialog_hit(60, 440), Hit::DialogCancel);
-        assert_eq!(dialog_hit(539, 519), Hit::DialogRemove);
+        assert_eq!(dialog_hit(150, 470), Hit::DialogCancel);
+        assert_eq!(dialog_hit(450, 470), Hit::DialogOk);
+        assert_eq!(dialog_hit(44, 420), Hit::DialogCancel);
+        assert_eq!(dialog_hit(555, 519), Hit::DialogOk);
     }
 
     #[test]
     fn dialog_gap_and_body_are_nothing() {
-        assert_eq!(dialog_hit(300, 480), Hit::Nothing);
+        assert_eq!(dialog_hit(300, 470), Hit::DialogOk, "the split belongs to Delete");
         assert_eq!(dialog_hit(300, 300), Hit::Nothing);
+        assert_eq!(dialog_hit(200, 410), Hit::Nothing);
     }
 
     #[test]
-    fn dialog_outside_box_is_cancel() {
+    fn dialog_outside_card_is_cancel() {
         assert_eq!(dialog_hit(200, 150), Hit::DialogCancel);
         assert_eq!(dialog_hit(300, 100), Hit::DialogCancel);
         assert_eq!(dialog_hit(300, 700), Hit::DialogCancel);
         assert_eq!(dialog_hit(-10, -10), Hit::DialogCancel);
     }
+
+    #[test]
+    fn move_picker_rows_nav_and_cancel() {
+        assert_eq!(move_hit(300, 150, 5, false, false), Hit::MoveRow(0));
+        assert_eq!(move_hit(300, 539, 5, false, false), Hit::MoveRow(4));
+        assert_eq!(move_hit(300, 230, 2, false, false), Hit::MoveRow(1));
+        assert_eq!(move_hit(300, 230, 0, false, false), Hit::Nothing);
+        assert_eq!(move_hit(150, 580, 5, true, true), Hit::MovePrev);
+        assert_eq!(move_hit(450, 580, 5, true, true), Hit::MoveNext);
+        assert_eq!(move_hit(300, 660, 5, true, true), Hit::DialogCancel);
+        assert_eq!(move_hit(300, 20, 5, true, true), Hit::DialogCancel);
+    }
+
+    #[test]
+    fn keyboard_rows_fit_and_keys_do_not_overlap() {
+        for numeric in [false, true] {
+            for (r, row) in keyboard(numeric).iter().enumerate() {
+                let mut covered = vec![false; 600];
+                for spec in row {
+                    assert!(spec.x >= 0 && spec.x + spec.w <= 600, "row {r} key {:?}", spec.key);
+                    for x in spec.x..spec.x + spec.w {
+                        assert!(!covered[x as usize], "row {r} overlap at {x}");
+                        covered[x as usize] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn keyboard_keys_hit_their_own_cell() {
+        assert_eq!(newfolder_hit(30, 520, false), Hit::Key(Key::Char('Q')));
+        assert_eq!(newfolder_hit(570, 520, false), Hit::Key(Key::Char('P')));
+        assert_eq!(newfolder_hit(570, 600, false), Hit::Key(Key::Back));
+        assert_eq!(newfolder_hit(50, 760, false), Hit::Key(Key::Toggle));
+        assert_eq!(newfolder_hit(250, 760, false), Hit::Key(Key::Cancel));
+        assert_eq!(newfolder_hit(500, 760, false), Hit::Key(Key::Create));
+        assert_eq!(newfolder_hit(300, 400, false), Hit::Nothing, "above the keyboard");
+    }
+
+    #[test]
+    fn upload_done_button_zone() {
+        assert_eq!(upload_hit(500, 40), Hit::BarButton(0));
+        assert_eq!(upload_hit(450, 99), Hit::BarButton(0));
+        assert_eq!(upload_hit(300, 40), Hit::Nothing);
+        assert_eq!(upload_hit(10, 10), Hit::Sleep);
+    }
+
 }

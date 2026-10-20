@@ -261,6 +261,8 @@ pub struct BookMetadata {
     pub author: Option<String>,
     /// PDF page count; `None` for other formats or on any error.
     pub pages: Option<usize>,
+    /// Chapters (EPUB spine) or pages (PDF); 1 for Markdown and text.
+    pub chapters: usize,
 }
 
 /// Title, author and PDF page count for the Library list.
@@ -269,16 +271,19 @@ pub fn metadata(books_dir: &Path, rel: &str) -> BookMetadata {
     match Book::open(books_dir, rel) {
         Ok(b) => {
             let pages = (b.format == Format::Pdf).then(|| b.spine_len());
+            let chapters = b.spine_len();
             BookMetadata {
                 title: b.title,
                 author: b.author,
                 pages,
+                chapters,
             }
         }
         Err(_) => BookMetadata {
             title: stem_or_name(rel),
             author: None,
             pages: None,
+            chapters: 1,
         },
     }
 }

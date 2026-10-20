@@ -15,11 +15,11 @@ use folio_layout::{Canvas, Fonts};
 
 use crate::book::{self, Book};
 use crate::config::Config;
-use crate::library::{Entry, Library, Position};
+use crate::library::{self, Item, Library, Position};
 use crate::storage::{self, Paths};
-use crate::ui::{self, LibraryRow, UploadView};
+use crate::ui::{self, LibraryRow, LibraryView, UploadView};
 use crate::upload::{UploadEvent, UploadServer};
-use crate::zones::{self, Hit, LIB_ROWS_PER_PAGE};
+use crate::zones::{self, Hit, Key, LIB_ROWS_PER_PAGE};
 
 /// Cached library metadata, keyed by path relative to `books/`.
 #[derive(Debug, Clone)]
@@ -38,9 +38,14 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
     Library {
+        /// Folder shown, relative to `books/`. `""` is Home.
+        folder: String,
         page: usize,
+        /// The selected item's path, if any. Only one item is selected.
+        selected: Option<String>,
+        /// A transient message, shown in place of the page label.
         message: Option<String>,
-        confirm: Option<String>,
+        modal: Option<Modal>,
     },
     Reader {
         bar: bool,
@@ -48,6 +53,26 @@ pub enum Screen {
     Upload,
     EndOfBook,
 }
+
+/// A dialog drawn over the library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Modal {
+    /// Confirm delete of the item at `rel`.
+    Delete { rel: String },
+    /// Pick a destination for the item at `rel`. `page` is the picker page.
+    Move { rel: String, page: usize },
+    /// Type a name for a new folder.
+    NewFolder {
+        name: String,
+        numeric: bool,
+        error: Option<String>,
+    },
+}
+
+/// Longest name typed on the keyboard, in bytes.
+const TYPED_NAME_MAX: usize = crate::naming::MAX_NAME_BYTES;
+/// Default name in the New folder field.
+const DEFAULT_FOLDER_NAME: &str = "New folder";
 
 struct ReaderState {
     /// Library-relative path of the open book.
@@ -76,7 +101,8 @@ pub struct App<D: Display, P: Power, W: Wifi> {
     screen: Screen,
     reader: Option<ReaderState>,
     sleeping: bool,
-    rows_cache: Vec<String /*rel*/>,
+    /// Items in the folder on screen, in listing order.
+    listing: Vec<Item>,
     metadata_cache: BTreeMap<String, CachedMetadata>,
     upload: Option<UploadServer>,
     upload_view: UploadView,
@@ -93,6 +119,24 @@ pub struct App<D: Display, P: Power, W: Wifi> {
     shown: bool,
     /// Set when a display failure must stop the app. Taken by `check_display`.
     display_fault: Option<HalError>,
+}
+
+/// "Home", or the folder path with " › " between levels ("Fiction › Classics").
+fn folder_title(folder: &str) -> String {
+    if folder.is_empty() {
+        "Home".to_string()
+    } else {
+        format!("Home › {}", folder.replace('/', " › "))
+    }
+}
+
+/// Size for the meta line: "320 KB", "1.8 MB".
+fn human_size(bytes: u64) -> String {
+    if bytes < 1024 * 1024 {
+        format!("{} KB", (bytes / 1024).max(1))
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
 }
 
 fn log_line(path: &Path, msg: &str) {
@@ -133,13 +177,15 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             fonts: Fonts::new(),
             settings,
             screen: Screen::Library {
+                folder: String::new(),
                 page: 0,
+                selected: None,
                 message: None,
-                confirm: None,
+                modal: None,
             },
             reader: None,
             sleeping: false,
-            rows_cache: Vec::new(),
+            listing: Vec::new(),
             metadata_cache: BTreeMap::new(),
             upload: None,
             upload_view: UploadView::TurningOn,
@@ -172,7 +218,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         if let Err(e) = self.wifi.set_enabled(false) {
             self.log(&format!("wifi off: {e:?}"));
         }
-        self.refresh_rows();
+        self.refresh_listing("");
         match self.config.debug.open.clone() {
             Some(rel) => self.open_book(&rel),
             None => self.present(),
@@ -195,10 +241,19 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             Gesture::Power => unreachable!("handled above"),
         };
         match self.screen.clone() {
-            Screen::Library { page, confirm, .. } => self.on_library(x, y, long, page, confirm),
+            Screen::Library {
+                folder,
+                page,
+                selected,
+                modal,
+                ..
+            } => match modal {
+                Some(m) => self.on_modal(x, y, m),
+                None => self.on_library(x, y, long, &folder, page, selected),
+            },
             Screen::Reader { bar } => self.on_reader(x, y, bar),
             Screen::Upload => {
-                match zones::library_hit(x, y, 0, false, false) {
+                match zones::upload_hit(x, y) {
                     Hit::BarButton(0) => self.leave_upload(),
                     Hit::Sleep => self.do_sleep(),
                     _ => {}
@@ -252,19 +307,12 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
     fn draw_screen(&mut self, screen: &Screen, c: &mut Canvas) {
         match screen {
             Screen::Library {
+                folder,
                 page,
+                selected,
                 message,
-                confirm,
-            } => {
-                let pages = self.page_count();
-                let page = (*page).min(pages - 1);
-                let rows = self.library_rows(page);
-                ui::draw_library(&mut self.fonts, c, &rows, page, pages, message.as_deref());
-                if let Some(rel) = confirm {
-                    let (title, _) = book::title_author(&self.paths.books, rel);
-                    ui::draw_confirm(&mut self.fonts, c, &format!("Remove {title}?"));
-                }
-            }
+                modal,
+            } => self.draw_library_screen(c, folder, *page, selected.as_deref(), message.as_deref(), modal.as_ref()),
             Screen::Reader { bar } => {
                 if let Some(r) = self.reader.as_mut() {
                     let start = r.starts[r.page];
@@ -293,55 +341,176 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
     }
 
     fn page_count(&self) -> usize {
-        self.rows_cache.len().div_ceil(LIB_ROWS_PER_PAGE).max(1)
+        self.listing.len().div_ceil(LIB_ROWS_PER_PAGE).max(1)
     }
 
-    fn library_rows(&self, page: usize) -> Vec<LibraryRow> {
-        let entries: BTreeMap<String, Entry> = self.lib.sorted().into_iter().collect();
-        self.rows_cache
+    /// Draws the library, then the modal (if any) over it.
+    fn draw_library_screen(
+        &mut self,
+        c: &mut Canvas,
+        folder: &str,
+        page: usize,
+        selected: Option<&str>,
+        message: Option<&str>,
+        modal: Option<&Modal>,
+    ) {
+        let pages = self.page_count();
+        let page = page.min(pages - 1);
+        let start = page * LIB_ROWS_PER_PAGE;
+        let rows: Vec<LibraryRow> = self
+            .listing
             .iter()
-            .skip(page * LIB_ROWS_PER_PAGE)
+            .skip(start)
             .take(LIB_ROWS_PER_PAGE)
-            .map(|rel| {
-                let meta = self.book_metadata(rel);
-                let progress = match entries.get(rel) {
-                    Some(e) => self.progress_label(rel, e, &meta),
-                    None => "Not started".to_string(),
-                };
-                LibraryRow {
-                    title: meta.title,
-                    author: meta.author,
-                    progress,
-                }
-            })
-            .collect()
+            .map(|item| self.library_row(item, selected))
+            .collect();
+        let title = folder_title(folder);
+        let actions = [
+            !folder.is_empty(),
+            true,
+            selected.is_some(),
+            selected.is_some(),
+        ];
+        let view = LibraryView {
+            title: &title,
+            rows: &rows,
+            actions,
+            page,
+            pages,
+            toast: message,
+            empty: self.listing.is_empty(),
+        };
+        ui::draw_library(&mut self.fonts, c, &view);
+
+        match modal {
+            None => {}
+            Some(Modal::Delete { rel }) => {
+                let body = self.delete_question(rel);
+                ui::draw_delete_confirm(&mut self.fonts, c, &body);
+            }
+            Some(Modal::Move { rel, page }) => {
+                let dests = self.move_targets(folder, rel);
+                let mpages = dests.len().div_ceil(zones::MOVE_ROWS_PER_PAGE).max(1);
+                let mpage = (*page).min(mpages - 1);
+                let labels: Vec<String> = dests
+                    .iter()
+                    .skip(mpage * zones::MOVE_ROWS_PER_PAGE)
+                    .take(zones::MOVE_ROWS_PER_PAGE)
+                    .map(|d| folder_title(d))
+                    .collect();
+                ui::draw_move_picker(&mut self.fonts, c, &labels, mpage, mpages);
+            }
+            Some(Modal::NewFolder {
+                name,
+                numeric,
+                error,
+            }) => {
+                ui::draw_new_folder(&mut self.fonts, c, name, *numeric, error.as_deref());
+            }
+        }
     }
 
-    fn progress_label(&self, rel: &str, e: &Entry, meta: &book::BookMetadata) -> String {
-        if e.opened.is_none() {
-            return "Not started".to_string();
+    /// One row for the library list.
+    fn library_row(&self, item: &Item, selected: Option<&str>) -> LibraryRow {
+        let is_selected = selected == Some(item.rel());
+        match item {
+            Item::Folder { name, rel } => {
+                let n = library::direct_count(&self.paths.books, rel);
+                LibraryRow {
+                    name: name.clone(),
+                    meta: format!("Folder · {n} {}", if n == 1 { "item" } else { "items" }),
+                    is_folder: true,
+                    selected: is_selected,
+                }
+            }
+            Item::Book { rel, .. } => {
+                let meta = self.book_metadata(rel);
+                LibraryRow {
+                    name: meta.title.clone(),
+                    meta: self.book_meta_line(rel, &meta),
+                    is_folder: false,
+                    selected: is_selected,
+                }
+            }
         }
-        if rel.to_ascii_lowercase().ends_with(".epub") {
-            return format!("Ch {}", e.pos.spine + 1);
-        }
-        if rel.to_ascii_lowercase().ends_with(".pdf") {
-            return match meta.pages {
-                Some(n) => format!(
-                    "Pg {}/{}",
-                    (e.pos.spine as usize + 1).min(n.max(1)),
-                    n.max(1)
-                ),
-                None => "Opened".to_string(),
-            };
-        }
-        match fs::metadata(self.paths.books.join(rel)) {
-            Ok(m) if m.is_dir() => "Opened".to_string(),
-            Ok(m) if m.len() > 0 => {
-                let pct = (e.pos.byte.saturating_mul(100) / m.len()).min(100);
+    }
+
+    /// "EPUB · 1.8 MB · 42%" for a book. "Not started" replaces the percentage
+    /// until the book is first opened.
+    fn book_meta_line(&self, rel: &str, meta: &book::BookMetadata) -> String {
+        let path = self.paths.books.join(rel);
+        let lower = rel.to_ascii_lowercase();
+        let kind = if fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
+            "MD"
+        } else if lower.ends_with(".epub") {
+            "EPUB"
+        } else if lower.ends_with(".pdf") {
+            "PDF"
+        } else if lower.ends_with(".md") {
+            "MD"
+        } else {
+            "TXT"
+        };
+        let size = match fs::metadata(&path) {
+            Ok(m) if m.is_file() => Some(human_size(m.len())),
+            _ => None,
+        };
+        let progress = match self.lib.books.get(rel).filter(|e| e.opened.is_some()) {
+            None => "Not started".to_string(),
+            Some(e) => {
+                let pct = if kind == "EPUB" || kind == "PDF" {
+                    let n = meta.chapters.max(1) as u64;
+                    (e.pos.spine as u64 * 100 / n).min(100)
+                } else {
+                    let len = fs::metadata(&path).map_or(0, |m| m.len());
+                    e.pos.byte.saturating_mul(100).checked_div(len).unwrap_or(0).min(100)
+                };
                 format!("{pct}%")
             }
-            _ => "Opened".to_string(),
+        };
+        match size {
+            Some(size) => format!("{kind} · {size} · {progress}"),
+            None => format!("{kind} · {progress}"),
         }
+    }
+
+    /// Question for the delete dialog.
+    fn delete_question(&self, rel: &str) -> String {
+        let path = self.paths.books.join(rel);
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        if fs::metadata(&path).is_ok_and(|m| m.is_dir()) && library::is_plain_folder(&path) {
+            let n = library::count_books(&self.paths.books, rel);
+            format!(
+                "Delete folder “{name}” and its {n} {}?",
+                if n == 1 { "book" } else { "books" }
+            )
+        } else {
+            let title = self.book_metadata(rel).title;
+            format!("Delete “{title}”?")
+        }
+    }
+
+    /// Folders a selected item can move to, Home first. Excludes the folder
+    /// the item is in, and for a folder, itself and everything inside it.
+    fn move_targets(&self, folder: &str, rel: &str) -> Vec<String> {
+        let mut out = vec![String::new()];
+        let is_folder = library::is_plain_folder(&self.paths.books.join(rel));
+        let height = if is_folder {
+            library::subtree_height(&self.paths.books, rel)
+        } else {
+            0
+        };
+        for dir in library::all_folders(&self.paths.books) {
+            if dir == folder || dir == rel || dir.starts_with(&format!("{rel}/")) {
+                continue;
+            }
+            if is_folder && library::depth_of(&dir) + 1 + height > library::MAX_DEPTH {
+                continue;
+            }
+            out.push(dir);
+        }
+        out.retain(|d| d != folder);
+        out
     }
 
     fn reader_title(&self) -> String {
@@ -363,8 +532,18 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         }
     }
 
-    fn refresh_rows(&mut self) {
-        self.rows_cache = self.lib.sorted().into_iter().map(|(rel, _)| rel).collect();
+    /// Reload the folder listing. Returns false if the folder is not there.
+    fn refresh_listing(&mut self, folder: &str) -> bool {
+        match library::list_folder(&self.paths.books, folder) {
+            Ok(items) => {
+                self.listing = items;
+                true
+            }
+            Err(_) => {
+                self.listing.clear();
+                false
+            }
+        }
     }
 
     /// Rebuild the in-memory metadata cache from the current library.
@@ -372,7 +551,8 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
     fn refresh_metadata(&mut self) {
         self.metadata_cache.clear();
         let books_dir = &self.paths.books;
-        for (rel, _) in self.lib.sorted() {
+        let rels: Vec<String> = self.lib.books.keys().cloned().collect();
+        for rel in rels {
             let path = books_dir.join(&rel);
             let (modified, size) = match fs::metadata(&path) {
                 Ok(m) => (m.modified().ok(), m.len()),
@@ -406,48 +586,81 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         book::metadata(&self.paths.books, rel)
     }
 
-    fn library_page(&self) -> usize {
-        match self.screen {
-            Screen::Library { page, .. } => page,
-            _ => 0,
+    /// The folder on screen, or Home when another screen is shown.
+    fn library_folder(&self) -> String {
+        match &self.screen {
+            Screen::Library { folder, .. } => folder.clone(),
+            _ => String::new(),
         }
     }
 
-    fn page_of(&self, rel: &str) -> usize {
-        self.rows_cache.iter().position(|r| r == rel).unwrap_or(0) / LIB_ROWS_PER_PAGE
-    }
-
-    fn show_library(&mut self, page: usize, message: Option<String>) {
-        self.refresh_rows();
+    /// Show the library at `folder`, page `page`. Falls back to Home if the
+    /// folder has gone, and drops a selection that is no longer listed.
+    fn go_library(
+        &mut self,
+        folder: String,
+        page: usize,
+        selected: Option<String>,
+        message: Option<String>,
+    ) {
+        let (folder, message) = if self.refresh_listing(&folder) {
+            (folder, message)
+        } else {
+            self.refresh_listing("");
+            (String::new(), Some("That folder is gone.".to_string()))
+        };
+        let selected = selected.filter(|rel| self.listing.iter().any(|i| i.rel() == rel));
         let page = page.min(self.page_count() - 1);
         self.screen = Screen::Library {
+            folder,
             page,
+            selected,
             message,
-            confirm: None,
+            modal: None,
         };
         self.present();
     }
 
-    fn set_confirm(&mut self, value: Option<String>) {
-        if let Screen::Library { confirm, .. } = &mut self.screen {
-            *confirm = value;
+    /// Replace the open modal on the library screen. Does nothing elsewhere.
+    fn set_modal(&mut self, modal: Option<Modal>) {
+        if let Screen::Library { modal: m, .. } = &mut self.screen {
+            *m = modal;
         }
         self.present();
     }
 
-    fn remove_book(&mut self, rel: &str) {
-        let title = self.book_metadata(rel).title;
-        let message = match storage::delete_book(&self.paths, &mut self.lib, rel) {
-            Ok(()) => format!("Removed {title}"),
-            Err(e) => format!("Remove failed: {e}"),
-        };
+    /// Stores the library after a change and rebuilds the metadata cache.
+    fn after_change(&mut self) {
         self.save_library();
         if let Err(e) = self.lib.scan(&self.paths.books) {
             self.log(&format!("scan: {e}"));
         }
         self.refresh_metadata();
-        let page = self.library_page();
-        self.show_library(page, Some(message));
+    }
+
+    /// Delete the item at `rel` and its reading positions. Shows the result.
+    fn delete_item(&mut self, rel: &str, folder: &str, page: usize) {
+        let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
+        let message = match storage::delete_book(&self.paths, &mut self.lib, rel) {
+            Ok(()) => format!("Deleted {name}"),
+            Err(e) => format!("Delete failed: {e}"),
+        };
+        self.after_change();
+        self.go_library(folder.to_string(), page, None, Some(message));
+    }
+
+    /// Move the item at `rel` into `dest` and show where it went.
+    fn move_item(&mut self, rel: &str, dest: &str, folder: &str) {
+        let message = match storage::move_item(&self.paths, &mut self.lib, rel, dest) {
+            Ok(new_rel) => {
+                self.after_change();
+                let label = folder_title(dest);
+                let name = new_rel.rsplit('/').next().unwrap_or(&new_rel);
+                format!("Moved {name} to {label}")
+            }
+            Err(e) => format!("Move failed: {e}"),
+        };
+        self.go_library(folder.to_string(), 0, None, Some(message));
     }
 
     // ----- Opening and leaving books -----
@@ -464,8 +677,8 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
                 self.present();
             }
             Err(msg) => {
-                let page = self.library_page();
-                self.show_library(page, Some(msg));
+                let folder = self.library_folder();
+                self.go_library(folder, 0, None, Some(msg));
             }
         }
     }
@@ -473,13 +686,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
     fn load_book(&mut self, rel: &str) -> Result<ReaderState, String> {
         let mut book = Book::open(&self.paths.books, rel).map_err(|e| e.to_string())?;
         self.lib.record_open(rel);
-        let Some(pos) = self
-            .lib
-            .sorted()
-            .into_iter()
-            .find(|(r, _)| r == rel)
-            .map(|(_, e)| e.pos)
-        else {
+        let Some(pos) = self.lib.books.get(rel).map(|e| e.pos) else {
             return Err("Book not in library".to_string());
         };
         let spine_len = book.spine_len().max(1);
@@ -505,13 +712,16 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         })
     }
 
+    /// Back to the library, in the folder the book is in, with the book selected.
     fn return_to_library(&mut self) {
-        self.refresh_rows();
-        let page = match self.reader.as_ref() {
-            Some(r) => self.page_of(&r.rel),
-            None => 0,
+        let Some(rel) = self.reader.as_ref().map(|r| r.rel.clone()) else {
+            self.go_library(String::new(), 0, None, None);
+            return;
         };
-        self.show_library(page, None);
+        let folder = rel.rsplit_once('/').map_or(String::new(), |(f, _)| f.to_string());
+        self.refresh_listing(&folder);
+        let index = self.listing.iter().position(|i| i.rel() == rel).unwrap_or(0);
+        self.go_library(folder, index / LIB_ROWS_PER_PAGE, Some(rel), None);
     }
 
     fn save_position(&mut self) {
@@ -590,11 +800,13 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             // Wake up on the Library, not on a dead Upload screen.
             self.scan_books();
             self.screen = Screen::Library {
+                folder: String::new(),
                 page: 0,
+                selected: None,
                 message: None,
-                confirm: None,
+                modal: None,
             };
-            self.refresh_rows();
+            self.refresh_listing("");
         }
         let title = if reading {
             Some(self.reader_title())
@@ -712,7 +924,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
     fn leave_upload(&mut self) {
         self.stop_upload();
         self.scan_books();
-        self.show_library(0, None);
+        self.go_library(String::new(), 0, None, None);
     }
 
     // ----- Gesture dispatch per screen -----
@@ -722,24 +934,19 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         x: i32,
         y: i32,
         long: bool,
+        folder: &str,
         page: usize,
-        confirm: Option<String>,
+        selected: Option<String>,
     ) -> Outcome {
-        if let Some(rel) = confirm {
-            match zones::dialog_hit(x, y) {
-                Hit::DialogRemove => self.remove_book(&rel),
-                Hit::DialogCancel => self.set_confirm(None),
-                _ => {}
-            }
-            return Outcome::Continue;
-        }
-        let total = self.rows_cache.len();
+        let total = self.listing.len();
         let page = page.min(self.page_count() - 1);
         let start = page * LIB_ROWS_PER_PAGE;
         let on_page = total.saturating_sub(start).min(LIB_ROWS_PER_PAGE);
         let has_prev = page > 0;
         let has_next = start + on_page < total;
-        match zones::library_hit(x, y, on_page, has_prev, has_next) {
+        let hit = zones::library_hit(x, y, on_page, has_prev, has_next);
+        let rel_at = |i: usize| self.listing.get(start + i).map(|it| it.rel().to_string());
+        match hit {
             Hit::Sleep => self.do_sleep(),
             Hit::BarButton(0) => self.enter_upload(),
             Hit::BarButton(1) => {
@@ -747,21 +954,151 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
                 self.save_library();
                 return Outcome::Exit;
             }
-            Hit::LibraryRow(i) => {
-                let Some(rel) = self.rows_cache.get(start + i).cloned() else {
+            Hit::LibAction(0) => {
+                if let Some((parent, _)) = folder.rsplit_once('/') {
+                    self.go_library(parent.to_string(), 0, None, None);
+                } else if !folder.is_empty() {
+                    self.go_library(String::new(), 0, None, None);
+                }
+            }
+            Hit::LibAction(1) => {
+                self.set_modal(Some(Modal::NewFolder {
+                    name: DEFAULT_FOLDER_NAME.to_string(),
+                    numeric: false,
+                    error: None,
+                }));
+            }
+            Hit::LibAction(2) => {
+                if let Some(rel) = selected {
+                    self.set_modal(Some(Modal::Move { rel, page: 0 }));
+                }
+            }
+            Hit::LibAction(3) => {
+                if let Some(rel) = selected {
+                    self.set_modal(Some(Modal::Delete { rel }));
+                }
+            }
+            Hit::LibSelect(i) => {
+                if let Some(rel) = rel_at(i) {
+                    self.toggle_selection(folder, page, selected, rel);
+                }
+            }
+            Hit::LibRowBody(i) => {
+                let Some(rel) = rel_at(i) else {
                     return Outcome::Continue;
                 };
                 if long {
-                    self.set_confirm(Some(rel));
+                    self.toggle_selection(folder, page, selected, rel);
+                } else if self.listing.get(start + i).is_some_and(|it| it.is_folder()) {
+                    self.go_library(rel, 0, None, None);
                 } else {
                     self.open_book(&rel);
                 }
             }
-            Hit::LibraryPrevPage => self.show_library(page.saturating_sub(1), None),
-            Hit::LibraryNextPage => self.show_library(page + 1, None),
+            Hit::LibraryPrevPage => self.go_library(folder.to_string(), page - 1, selected, None),
+            Hit::LibraryNextPage => self.go_library(folder.to_string(), page + 1, selected, None),
             _ => {}
         }
         Outcome::Continue
+    }
+
+    /// Select `rel`, or clear the selection if it was already selected.
+    fn toggle_selection(&mut self, folder: &str, page: usize, selected: Option<String>, rel: String) {
+        let next = if selected.as_deref() == Some(rel.as_str()) {
+            None
+        } else {
+            Some(rel)
+        };
+        self.go_library(folder.to_string(), page, next, None);
+    }
+
+    /// Taps on a modal. A tap outside the dialog cancels it.
+    fn on_modal(&mut self, x: i32, y: i32, modal: Modal) -> Outcome {
+        let folder = self.library_folder();
+        let page = match &self.screen {
+            Screen::Library { page, .. } => *page,
+            _ => 0,
+        };
+        match modal {
+            Modal::Delete { rel } => match zones::dialog_hit(x, y) {
+                Hit::DialogOk => self.delete_item(&rel, &folder, page),
+                Hit::DialogCancel => self.set_modal(None),
+                Hit::Sleep => self.do_sleep(),
+                _ => {}
+            },
+            Modal::Move { rel, page: mpage } => {
+                let dests = self.move_targets(&folder, &rel);
+                let mpages = dests.len().div_ceil(zones::MOVE_ROWS_PER_PAGE).max(1);
+                let mpage = mpage.min(mpages - 1);
+                let start = mpage * zones::MOVE_ROWS_PER_PAGE;
+                let on_page = dests.len().saturating_sub(start).min(zones::MOVE_ROWS_PER_PAGE);
+                let has_prev = mpage > 0;
+                let has_next = mpage + 1 < mpages;
+                match zones::move_hit(x, y, on_page, has_prev, has_next) {
+                    Hit::MoveRow(i) => {
+                        if let Some(dest) = dests.get(start + i) {
+                            self.move_item(&rel, dest, &folder);
+                        }
+                    }
+                    Hit::MovePrev => self.set_move_page(rel, mpage - 1),
+                    Hit::MoveNext => self.set_move_page(rel, mpage + 1),
+                    Hit::DialogCancel => self.set_modal(None),
+                    Hit::Sleep => self.do_sleep(),
+                    _ => {}
+                }
+            }
+            Modal::NewFolder {
+                mut name,
+                mut numeric,
+                error,
+            } => match zones::newfolder_hit(x, y, numeric) {
+                Hit::Key(key) => match key {
+                    Key::Char(ch) => {
+                        if name.len() + ch.len_utf8() <= TYPED_NAME_MAX {
+                            name.push(ch);
+                        }
+                        self.set_modal(Some(Modal::NewFolder { name, numeric, error: None }));
+                    }
+                    Key::Space => {
+                        if name.len() < TYPED_NAME_MAX {
+                            name.push(' ');
+                        }
+                        self.set_modal(Some(Modal::NewFolder { name, numeric, error: None }));
+                    }
+                    Key::Back => {
+                        name.pop();
+                        self.set_modal(Some(Modal::NewFolder { name, numeric, error: None }));
+                    }
+                    Key::Toggle => {
+                        numeric = !numeric;
+                        self.set_modal(Some(Modal::NewFolder { name, numeric, error }));
+                    }
+                    Key::Cancel => self.set_modal(None),
+                    Key::Create => match storage::create_folder(&self.paths, &folder, &name) {
+                        Ok(rel) => {
+                            let leaf = rel.rsplit('/').next().unwrap_or(&rel).to_string();
+                            self.go_library(folder, page, None, Some(format!("Created {leaf}")));
+                        }
+                        Err(e) => self.set_modal(Some(Modal::NewFolder {
+                            name,
+                            numeric,
+                            error: Some(e.to_string()),
+                        })),
+                    },
+                },
+                Hit::Sleep => self.do_sleep(),
+                _ => {}
+            },
+        }
+        Outcome::Continue
+    }
+
+    /// Move-picker page change: the selected item and modal stay the same.
+    fn set_move_page(&mut self, rel: String, page: usize) {
+        if let Screen::Library { modal, .. } = &mut self.screen {
+            *modal = Some(Modal::Move { rel, page });
+        }
+        self.present();
     }
 
     fn on_reader(&mut self, x: i32, y: i32, bar: bool) -> Outcome {
@@ -800,8 +1137,9 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::zones::{LIB_ROWS_TOP, LIB_ROW_H};
+    use crate::zones::{LIB_ACTION_W, LIB_LIST_TOP, LIB_ROW_H};
     use folio_hal::mock::{MockDisplay, MockInput, MockPower, MockWifi};
+    use crate::zones::Key;
     use folio_hal::Input;
     use std::cell::Cell;
     use std::fs;
@@ -876,17 +1214,33 @@ mod tests {
     }
 
     fn row_index(app: &TestApp, rel: &str) -> i32 {
-        app.rows_cache.iter().position(|r| r == rel).unwrap() as i32
+        app.listing.iter().position(|i| i.rel() == rel).unwrap() as i32
+    }
+
+    /// Centre of a row's body (x 300), a little below its top edge.
+    fn row_y(app: &TestApp, rel: &str) -> i32 {
+        LIB_LIST_TOP + row_index(app, rel) * LIB_ROW_H + 10
     }
 
     fn tap_row(app: &TestApp, rel: &str) -> Gesture {
-        let y = LIB_ROWS_TOP + row_index(app, rel) * LIB_ROW_H + 10;
-        Gesture::Tap { x: 300, y }
+        Gesture::Tap {
+            x: 300,
+            y: row_y(app, rel),
+        }
     }
 
     fn long_press_row(app: &TestApp, rel: &str) -> Gesture {
-        let y = LIB_ROWS_TOP + row_index(app, rel) * LIB_ROW_H + 10;
-        Gesture::LongPress { x: 300, y }
+        Gesture::LongPress {
+            x: 300,
+            y: row_y(app, rel),
+        }
+    }
+
+    fn select_box(app: &TestApp, rel: &str) -> Gesture {
+        Gesture::Tap {
+            x: 50,
+            y: row_y(app, rel),
+        }
     }
 
     fn next() -> Gesture {
@@ -897,6 +1251,14 @@ mod tests {
         Gesture::Tap { x: 50, y: 400 }
     }
 
+    /// Tap on the library action row: 0 Back, 1 + Folder, 2 Move, 3 Delete.
+    fn action(i: i32) -> Gesture {
+        Gesture::Tap {
+            x: i * LIB_ACTION_W + 75,
+            y: 140,
+        }
+    }
+
     fn library_message(app: &TestApp) -> Option<String> {
         match app.screen() {
             Screen::Library { message, .. } => message.clone(),
@@ -904,9 +1266,23 @@ mod tests {
         }
     }
 
-    fn library_confirm(app: &TestApp) -> Option<String> {
+    fn library_modal(app: &TestApp) -> Option<Modal> {
         match app.screen() {
-            Screen::Library { confirm, .. } => confirm.clone(),
+            Screen::Library { modal, .. } => modal.clone(),
+            _ => None,
+        }
+    }
+
+    fn library_folder(app: &TestApp) -> String {
+        match app.screen() {
+            Screen::Library { folder, .. } => folder.clone(),
+            _ => panic!("not in the library"),
+        }
+    }
+
+    fn library_selected(app: &TestApp) -> Option<String> {
+        match app.screen() {
+            Screen::Library { selected, .. } => selected.clone(),
             _ => None,
         }
     }
@@ -924,10 +1300,10 @@ mod tests {
         app.start().unwrap();
 
         fail.set(true);
-        app.show_library(0, None);
-        app.show_library(0, None);
+        app.go_library(String::new(), 0, None, None);
+        app.go_library(String::new(), 0, None, None);
         assert!(app.check_display().is_ok(), "two failures are tolerated");
-        app.show_library(0, None);
+        app.go_library(String::new(), 0, None, None);
         assert!(
             app.check_display().is_err(),
             "third failure in a row is fatal"
@@ -941,13 +1317,13 @@ mod tests {
         app.start().unwrap();
 
         fail.set(true);
-        app.show_library(0, None);
-        app.show_library(0, None);
+        app.go_library(String::new(), 0, None, None);
+        app.go_library(String::new(), 0, None, None);
         fail.set(false);
-        app.show_library(0, None);
+        app.go_library(String::new(), 0, None, None);
         fail.set(true);
-        app.show_library(0, None);
-        app.show_library(0, None);
+        app.go_library(String::new(), 0, None, None);
+        app.go_library(String::new(), 0, None, None);
         assert!(
             app.check_display().is_ok(),
             "count restarted after a success"
@@ -974,12 +1350,7 @@ mod tests {
             app.on_gesture(next());
         }
         let (lib, _) = Library::load(&app.paths.library);
-        let entry = lib
-            .sorted()
-            .into_iter()
-            .find(|(r, _)| r == "long.txt")
-            .unwrap()
-            .1;
+        let entry = lib.books["long.txt"].clone();
         assert!(entry.pos.block > 0 || entry.pos.char > 0);
 
         let before = app.reader.as_ref().unwrap().page;
@@ -1017,24 +1388,207 @@ mod tests {
     }
 
     #[test]
-    fn long_press_remove_and_cancel() {
+    fn long_press_selects_then_delete_confirm_removes() {
         let (_dir, mut app) = setup();
         app.start().unwrap();
 
         let g = long_press_row(&app, "long.txt");
         app.on_gesture(g);
-        assert_eq!(library_confirm(&app).as_deref(), Some("long.txt"));
-        app.on_gesture(Gesture::Tap { x: 440, y: 480 });
+        assert_eq!(library_selected(&app).as_deref(), Some("long.txt"));
+        // Delete is enabled now; tap it, then confirm.
+        app.on_gesture(action(3));
+        assert_eq!(
+            library_modal(&app),
+            Some(Modal::Delete {
+                rel: "long.txt".into()
+            })
+        );
+        app.on_gesture(Gesture::Tap { x: 450, y: 470 });
         assert!(!app.paths.books.join("long.txt").exists());
         let msg = library_message(&app).unwrap();
-        assert!(msg.starts_with("Removed"), "message was {msg}");
+        assert!(msg.starts_with("Deleted"), "message was {msg}");
+    }
 
-        let g = long_press_row(&app, "short.txt");
-        app.on_gesture(g);
-        assert_eq!(library_confirm(&app).as_deref(), Some("short.txt"));
-        app.on_gesture(Gesture::Tap { x: 160, y: 480 });
-        assert_eq!(library_confirm(&app), None);
+    #[test]
+    fn delete_cancel_keeps_the_book() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(select_box(&app, "short.txt"));
+        app.on_gesture(action(3));
+        app.on_gesture(Gesture::Tap { x: 150, y: 470 });
+        assert_eq!(library_modal(&app), None);
         assert!(app.paths.books.join("short.txt").exists());
+    }
+
+    #[test]
+    fn disabled_actions_do_nothing_without_selection() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(action(2));
+        app.on_gesture(action(3));
+        assert_eq!(library_modal(&app), None);
+        app.on_gesture(action(0));
+        assert_eq!(library_folder(&app), "");
+    }
+
+    /// Tap on a keyboard key, found from the layout (so the test follows the zones).
+    fn key_tap(key: Key, numeric: bool) -> Gesture {
+        for (r, row) in zones::keyboard(numeric).iter().enumerate() {
+            if let Some(spec) = row.iter().find(|k| k.key == key) {
+                return Gesture::Tap {
+                    x: spec.x + spec.w / 2,
+                    y: zones::KB_TOP + r as i32 * zones::KB_ROW_H + 40,
+                };
+            }
+        }
+        panic!("no key {key:?}");
+    }
+
+    fn type_text(app: &mut TestApp, text: &str) {
+        for ch in text.chars() {
+            let key = if ch == ' ' {
+                Key::Space
+            } else {
+                Key::Char(ch.to_ascii_uppercase())
+            };
+            app.on_gesture(key_tap(key, false));
+        }
+    }
+
+    fn folder_modal_name(app: &TestApp) -> String {
+        match library_modal(app) {
+            Some(Modal::NewFolder { name, .. }) => name,
+            other => panic!("expected New folder, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn new_folder_typed_on_keyboard_is_created() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(action(1));
+        assert_eq!(folder_modal_name(&app), "New folder");
+        for _ in 0.."New folder".len() {
+            app.on_gesture(key_tap(Key::Back, false));
+        }
+        type_text(&mut app, "fiction");
+        assert_eq!(folder_modal_name(&app), "FICTION");
+        app.on_gesture(key_tap(Key::Create, false));
+        assert_eq!(library_modal(&app), None);
+        assert!(app.paths.books.join("FICTION").is_dir());
+        assert_eq!(library_message(&app).as_deref(), Some("Created FICTION"));
+        assert!(app.listing.iter().any(|i| i.rel() == "FICTION" && i.is_folder()));
+    }
+
+    #[test]
+    fn new_folder_duplicate_gets_a_number_and_bad_name_is_refused() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        fs::create_dir(app.paths.books.join("NOTES")).unwrap();
+        app.go_library(String::new(), 0, None, None);
+        app.on_gesture(action(1));
+        for _ in 0.."New folder".len() {
+            app.on_gesture(key_tap(Key::Back, false));
+        }
+        app.on_gesture(key_tap(Key::Create, false));
+        assert!(matches!(
+            library_modal(&app),
+            Some(Modal::NewFolder { error: Some(_), .. })
+        ));
+        type_text(&mut app, "notes");
+        app.on_gesture(key_tap(Key::Create, false));
+        assert!(app.paths.books.join("NOTES 2").is_dir());
+        assert!(app.paths.books.join("NOTES").is_dir());
+    }
+
+    #[test]
+    fn keyboard_only_types_safe_characters() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(action(1));
+        app.on_gesture(key_tap(Key::Toggle, false));
+        assert!(matches!(
+            library_modal(&app),
+            Some(Modal::NewFolder { numeric: true, .. })
+        ));
+        // The 123 page has no slash or colon key at all.
+        for row in zones::keyboard(true) {
+            for spec in row {
+                assert!(!matches!(spec.key, Key::Char('/' | '\\' | ':')));
+            }
+        }
+    }
+
+    #[test]
+    fn folder_opens_and_back_returns_to_parent() {
+        let (_dir, mut app) = setup();
+        fs::create_dir_all(app.paths.books.join("Fiction/Classics")).unwrap();
+        fs::write(app.paths.books.join("Fiction/Classics/Dune.txt"), words(5)).unwrap();
+        app.start().unwrap();
+        app.on_gesture(tap_row(&app, "Fiction"));
+        assert_eq!(library_folder(&app), "Fiction");
+        app.on_gesture(tap_row(&app, "Fiction/Classics"));
+        assert_eq!(library_folder(&app), "Fiction/Classics");
+        app.on_gesture(action(0));
+        assert_eq!(library_folder(&app), "Fiction");
+        app.on_gesture(action(0));
+        assert_eq!(library_folder(&app), "");
+    }
+
+    #[test]
+    fn move_book_into_folder_keeps_its_position() {
+        let (_dir, mut app) = setup();
+        fs::create_dir(app.paths.books.join("Books")).unwrap();
+        app.start().unwrap();
+        app.lib.set_position(
+            "short.txt",
+            Position {
+                spine: 0,
+                block: 3,
+                char: 7,
+                byte: 40,
+            },
+        );
+        app.on_gesture(select_box(&app, "short.txt"));
+        app.on_gesture(action(2));
+        assert_eq!(
+            library_modal(&app),
+            Some(Modal::Move {
+                rel: "short.txt".into(),
+                page: 0
+            })
+        );
+        // Home is not offered (it is the current folder), so "Books" is row 0.
+        app.on_gesture(Gesture::Tap { x: 300, y: 150 });
+        assert!(app.paths.books.join("Books/short.txt").is_file());
+        assert_eq!(app.lib.books["Books/short.txt"].pos.block, 3);
+        assert!(!app.lib.books.contains_key("short.txt"));
+        assert!(matches!(library_message(&app), Some(m) if m.starts_with("Moved")));
+    }
+
+    #[test]
+    fn move_picker_never_offers_a_folder_into_itself() {
+        let (_dir, mut app) = setup();
+        fs::create_dir_all(app.paths.books.join("A/B")).unwrap();
+        fs::create_dir(app.paths.books.join("C")).unwrap();
+        app.start().unwrap();
+        app.on_gesture(select_box(&app, "A"));
+        app.on_gesture(action(2));
+        let dests = app.move_targets("", "A");
+        assert_eq!(dests, vec!["C".to_string()]);
+        // Tapping the first picker row moves C, never A into itself.
+        app.on_gesture(Gesture::Tap { x: 300, y: 150 });
+        assert!(app.paths.books.join("C/A").is_dir());
+    }
+
+    #[test]
+    fn long_press_body_toggles_selection() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(long_press_row(&app, "short.txt"));
+        assert_eq!(library_selected(&app).as_deref(), Some("short.txt"));
+        app.on_gesture(long_press_row(&app, "short.txt"));
+        assert_eq!(library_selected(&app), None);
     }
 
     #[test]
@@ -1056,7 +1610,7 @@ mod tests {
     fn exit_button_quits() {
         let (_dir, mut app) = setup();
         app.start().unwrap();
-        let outcome = app.on_gesture(Gesture::Tap { x: 475, y: 40 });
+        let outcome = app.on_gesture(Gesture::Tap { x: 550, y: 40 });
         assert_eq!(outcome, Outcome::Exit);
     }
 
@@ -1118,7 +1672,7 @@ mod tests {
         app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
         app.start().unwrap();
 
-        app.on_gesture(Gesture::Tap { x: 225, y: 40 });
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 });
         assert_eq!(*app.screen(), Screen::Upload);
         let url = match &app.upload_view {
             UploadView::Ready { url, .. } => url.clone(),
@@ -1137,11 +1691,11 @@ mod tests {
         }
         assert_eq!(upload_received(&app), vec!["new.txt".to_string()]);
 
-        app.on_gesture(Gesture::Tap { x: 225, y: 40 });
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 });
         assert!(matches!(app.screen(), Screen::Library { .. }));
         assert!(!app.wifi.enabled);
         assert!(app.upload.is_none());
-        assert!(app.rows_cache.iter().any(|r| r == "new.txt"));
+        assert!(app.listing.iter().any(|i| i.rel() == "new.txt"));
     }
 
     #[test]
@@ -1151,7 +1705,7 @@ mod tests {
         app.wifi_timeout = Duration::ZERO;
         app.start().unwrap();
 
-        app.on_gesture(Gesture::Tap { x: 225, y: 40 });
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 });
         app.on_tick();
         assert_eq!(*app.screen(), Screen::Upload);
         assert!(matches!(app.upload_view, UploadView::NoWifi));
