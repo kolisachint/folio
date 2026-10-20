@@ -132,20 +132,33 @@ pub enum Dir {
     Right,
 }
 
-/// Arrow centred on (cx, cy), `size` long, with a head of half that size.
+/// Arrow centred on (cx, cy), `size` long, with two head strokes at the tip.
 pub fn arrow(c: &mut Canvas, cx: i32, cy: i32, size: i32, dir: Dir, v: u8) {
-    let h = size / 2;
-    let (tx, ty, bx, by) = match dir {
-        Dir::Up => (cx, cy - h, cx, cy + h),
-        Dir::Down => (cx, cy + h, cx, cy - h),
-        Dir::Left => (cx - h, cy, cx + h, cy),
-        Dir::Right => (cx + h, cy, cx - h, cy),
+    let (dx, dy) = match dir {
+        Dir::Up => (0.0f32, -1.0f32),
+        Dir::Down => (0.0, 1.0),
+        Dir::Left => (-1.0, 0.0),
+        Dir::Right => (1.0, 0.0),
     };
-    line(c, bx, by, tx, ty, STROKE, v);
-    // Two head strokes from the tip, back at 45 degrees.
-    let (hx, hy) = (tx - bx, ty - by);
-    let s = size / 3;
-    let (ax, ay) = if hx == 0 { (s, -hy.signum() * s) } else { (-hx.signum() * s, s) };
-    line(c, tx, ty, tx + ax - hx.signum() * s / 2, ty + ay - hy.signum() * s / 2, STROKE, v);
-    line(c, tx, ty, tx - ax - hx.signum() * s / 2, ty - ay - hy.signum() * s / 2, STROKE, v);
+    let h = size as f32 / 2.0;
+    let (tx, ty) = (cx as f32 + dx * h, cy as f32 + dy * h);
+    let (bx, by) = (cx as f32 - dx * h, cy as f32 - dy * h);
+    line(c, bx.round() as i32, by.round() as i32, tx.round() as i32, ty.round() as i32, STROKE, v);
+    // Head strokes start at the tip and go back at 45 degrees either side.
+    let head = size as f32 / 3.0;
+    let (ux, uy) = (-dx, -dy); // back along the shaft
+    let s = std::f32::consts::FRAC_1_SQRT_2;
+    for sign in [1.0f32, -1.0] {
+        let rx = (ux * s - uy * s * sign) * head;
+        let ry = (ux * s * sign + uy * s) * head;
+        line(
+            c,
+            tx.round() as i32,
+            ty.round() as i32,
+            (tx + rx).round() as i32,
+            (ty + ry).round() as i32,
+            STROKE,
+            v,
+        );
+    }
 }

@@ -14,6 +14,7 @@ use folio_hal::Gesture;
 use crate::app::{App, Screen};
 use crate::config::Config;
 use crate::storage::Paths;
+use crate::book::sample_pdf;
 use crate::library;
 use crate::zones::{LIB_ACTION_W, LIB_LIST_TOP, LIB_ROW_H};
 
@@ -47,6 +48,8 @@ fn seed(root: &Path) -> Result<Paths, String> {
     fs::create_dir_all(b.join("Fiction")).map_err(|e| e.to_string())?;
     fs::write(b.join("Fiction/Dune.txt"), lorem("Dune", 8)).map_err(|e| e.to_string())?;
     fs::write(b.join("Fiction/Emma.txt"), lorem("Emma", 5)).map_err(|e| e.to_string())?;
+    fs::write(b.join("Manual.pdf"), sample_pdf("Manual", &["First page of the manual", "Second page"]))
+        .map_err(|e| e.to_string())?;
     fs::create_dir_all(b.join("Reference")).map_err(|e| e.to_string())?;
     fs::write(b.join("Reference/Ten Notes.txt"), lorem("Ten Notes", 2)).map_err(|e| e.to_string())?;
     Ok(paths)
@@ -175,5 +178,13 @@ pub fn render_all(out: &Path) -> Result<Vec<PathBuf>, String> {
         app.on_gesture(Gesture::Tap { x: 550, y: 400 });
     }
     snap(&app, out, "end", &mut made)?;
+
+    // A PDF zoomed to 150%, with the pan pad in the menu.
+    app.on_gesture(Gesture::Tap { x: 300, y: 560 }); // End screen: Library
+    open_book(&mut app, &root, "Manual.pdf")?;
+    app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // menu
+    app.on_gesture(Gesture::Tap { x: 550, y: 40 }); // Zoom+
+    app.on_gesture(Gesture::Tap { x: 550, y: 40 }); // Zoom+
+    snap(&app, out, "pdf-zoom", &mut made)?;
     Ok(made)
 }

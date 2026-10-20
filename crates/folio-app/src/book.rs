@@ -582,6 +582,61 @@ fn extension_of(p: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// A small valid PDF with one line of text per page, for tests and
+/// the `folio render --screens` seed.
+pub fn sample_pdf(title: &str, page_texts: &[&str]) -> Vec<u8> {
+    let mut objs: Vec<Vec<u8>> = Vec::new();
+    objs.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+    let kids: String = (0..page_texts.len())
+        .map(|i| format!("{} 0 R ", 4 + i * 2))
+        .collect();
+    objs.push(
+        format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", page_texts.len())
+            .into_bytes(),
+    );
+    objs.push(format!("<< /Title ({title}) /Author (Folio Test) >>").into_bytes());
+    for (i, text) in page_texts.iter().enumerate() {
+        let cont = 5 + i * 2;
+        objs.push(
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+                 /Resources << /Font << /F1 {} 0 R >> >> /Contents {cont} 0 R >>",
+                4 + page_texts.len() * 2
+            )
+            .into_bytes(),
+        );
+        let stream = format!("BT /F1 24 Tf 72 720 Td ({text}) Tj ET");
+        objs.push(
+            format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len())
+                .into_bytes(),
+        );
+    }
+    objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = vec![0usize];
+    for (i, body) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref_at = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n", objs.len() + 1).as_bytes());
+    out.extend_from_slice(b"0000000000 65535 f \n");
+    for off in offsets.iter().skip(1) {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R /Info 3 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -596,57 +651,6 @@ mod tests {
     }
 
     /// Minimal valid PDF: Helvetica text, one stream per page, Info dict.
-    fn sample_pdf(title: &str, page_texts: &[&str]) -> Vec<u8> {
-        let mut objs: Vec<Vec<u8>> = Vec::new();
-        objs.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
-        let kids: String = (0..page_texts.len())
-            .map(|i| format!("{} 0 R ", 4 + i * 2))
-            .collect();
-        objs.push(
-            format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", page_texts.len())
-                .into_bytes(),
-        );
-        objs.push(format!("<< /Title ({title}) /Author (Folio Test) >>").into_bytes());
-        for (i, text) in page_texts.iter().enumerate() {
-            let cont = 5 + i * 2;
-            objs.push(
-                format!(
-                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
-                     /Resources << /Font << /F1 {} 0 R >> >> /Contents {cont} 0 R >>",
-                    4 + page_texts.len() * 2
-                )
-                .into_bytes(),
-            );
-            let stream = format!("BT /F1 24 Tf 72 720 Td ({text}) Tj ET");
-            objs.push(
-                format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len())
-                    .into_bytes(),
-            );
-        }
-        objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
-        let mut out = b"%PDF-1.4\n".to_vec();
-        let mut offsets = vec![0usize];
-        for (i, body) in objs.iter().enumerate() {
-            offsets.push(out.len());
-            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-            out.extend_from_slice(body);
-            out.extend_from_slice(b"\nendobj\n");
-        }
-        let xref_at = out.len();
-        out.extend_from_slice(format!("xref\n0 {}\n", objs.len() + 1).as_bytes());
-        out.extend_from_slice(b"0000000000 65535 f \n");
-        for off in offsets.iter().skip(1) {
-            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
-        }
-        out.extend_from_slice(
-            format!(
-                "trailer\n<< /Size {} /Root 1 0 R /Info 3 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
-                objs.len() + 1
-            )
-            .as_bytes(),
-        );
-        out
-    }
 
     fn write_pdf(dir: &Path, name: &str, title: &str, pages: &[&str]) {
         write(dir, name, &sample_pdf(title, pages));

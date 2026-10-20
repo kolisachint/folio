@@ -234,9 +234,21 @@ const GREY: u8 = 136;
 fn chrome_btn(
     fonts: &mut Fonts,
     c: &mut Canvas,
+    rect: (i32, i32, i32, i32),
+    label: &str,
+    style: Style,
+) {
+    chrome_btn_px(fonts, c, rect, label, style, BUTTON_PX);
+}
+
+/// [`chrome_btn`] with a label size, for narrow cells such as the reader's bar.
+fn chrome_btn_px(
+    fonts: &mut Fonts,
+    c: &mut Canvas,
     (x0, y0, x1, y1): (i32, i32, i32, i32),
     label: &str,
     style: Style,
+    px: f32,
 ) {
     let w = x1 - x0;
     let h = y1 - y0;
@@ -253,17 +265,17 @@ fn chrome_btn(
             icons::dashed_outline(c, (x0, y0, w, h), 2, 8, GREY);
         }
     }
-    let label = fit(fonts, Face::Sans, BUTTON_PX, label, (w - 16) as f32);
-    let tw = fonts.measure_text(Face::Sans, BUTTON_PX, &label);
+    let label = fit(fonts, Face::Sans, px, label, (w - 8) as f32);
+    let tw = fonts.measure_text(Face::Sans, px, &label);
     let x = x0 as f32 + (w as f32 - tw) / 2.0;
-    let baseline = y0 as f32 + (h as f32 + BUTTON_PX * 0.72) / 2.0;
+    let baseline = y0 as f32 + (h as f32 + px * 0.72) / 2.0;
     match style {
-        Style::Inverted => ink_text(fonts, c, Face::Sans, BUTTON_PX, x, baseline, &label),
+        Style::Inverted => ink_text(fonts, c, Face::Sans, px, x, baseline, &label),
         Style::Normal => {
-            fonts.draw_text(c, Face::Sans, BUTTON_PX, x, baseline, &label);
+            fonts.draw_text(c, Face::Sans, px, x, baseline, &label);
         }
         Style::Disabled => {
-            fonts.draw_text(c, Face::Sans, BUTTON_PX, x, baseline, &label);
+            fonts.draw_text(c, Face::Sans, px, x, baseline, &label);
         }
     }
 }
@@ -551,8 +563,8 @@ pub fn draw_reader_menu(fonts: &mut Fonts, c: &mut Canvas, m: &ReaderMenu) {
     icons::chevron(c, 132, 50, 24, true, BLACK);
     icons::wifi(c, 350, 70, 48, BLACK);
     let (minus, plus) = if m.pdf { ("Zoom-", "Zoom+") } else { ("Aa-", "Aa+") };
-    chrome_btn(fonts, c, (404, 4, 496, 96), minus, Style::Normal);
-    chrome_btn(fonts, c, (504, 4, 596, 96), plus, Style::Normal);
+    chrome_btn_px(fonts, c, (404, 4, 496, 96), minus, Style::Normal, 22.0);
+    chrome_btn_px(fonts, c, (504, 4, 596, 96), plus, Style::Normal, 22.0);
     fill(c, 0, READER_BAR_H - 4, w, 4, BLACK);
 
     // Title strip: book title on the left, size or zoom on the right.
