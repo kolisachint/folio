@@ -633,9 +633,10 @@ pub fn page_index_for(starts: &[Pos], p: Pos) -> usize {
     starts.partition_point(|&s| s <= p).saturating_sub(1)
 }
 
-/// The reader footer (spec: Reader). `left` is the chapter or title in grey
-/// on the left, `right` the page count in grey on the right, and `fraction`
-/// (0 to 1) fills a 2 px progress bar across the full width at y 756.
+/// The reader footer (demo `.foot` and `.fbar`). `left` is the chapter or
+/// title in grey on the left, `right` the page count in grey on the right, and
+/// `fraction` (0 to 1) fills a 2 px progress bar across the full width at
+/// y 756, over a grey track.
 pub fn draw_footer(
     fonts: &mut Fonts,
     canvas: &mut Canvas,
@@ -645,26 +646,26 @@ pub fn draw_footer(
     fraction: f32,
 ) {
     const GREY: u8 = 136;
-    const TRACK: u8 = 221;
     let (w, h) = (s.width as f32, s.height as f32);
     let size = 20.0;
     let margin = s.margin_px as f32;
-    // The page label on the right is UI chrome, so Sans Bold; the title is Sans.
-    let right_w = fonts.measure_text(Face::SansBold, size, right);
+    // Both labels are plain 20 px grey text; the baseline sits at y 788.
+    let baseline = h - 12.0;
+    let right_w = fonts.measure_text(Face::Sans, size, right);
     let room = (w - 2.0 * margin - right_w - 24.0).max(0.0);
     let left = fit(fonts, Face::Sans, size, left, room);
-    fonts.draw_text_ink(canvas, Face::Sans, size, margin, h - 22.0, &left, GREY);
+    fonts.draw_text_ink(canvas, Face::Sans, size, margin, baseline, &left, GREY);
     fonts.draw_text_ink(
         canvas,
-        Face::SansBold,
+        Face::Sans,
         size,
         w - margin - right_w,
-        h - 22.0,
+        baseline,
         right,
         GREY,
     );
     let bar_y = 756;
-    canvas.fill_rect(0, bar_y, s.width, 2, TRACK);
+    canvas.fill_rect(0, bar_y, s.width, 2, GREY);
     let fill = (fraction.clamp(0.0, 1.0) * w).round() as u32;
     canvas.fill_rect(0, bar_y, fill, 2, 0);
 }
