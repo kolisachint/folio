@@ -14,6 +14,7 @@ pub mod icons;
 pub mod library;
 pub mod limits;
 pub mod naming;
+pub mod shots;
 pub mod storage;
 pub mod ui;
 pub mod upload;

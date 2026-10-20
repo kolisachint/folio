@@ -33,6 +33,7 @@ fn print_usage() {
     println!("  folio run [--root DIR]                   run the app (default root /mnt/us/folio)");
     println!("  folio render <file> [--out DIR] [--pages N] [--size PT]");
     println!("                                           render pages to DIR as .pgm files");
+    println!("  folio render --screens DIR               write PNG shots of every screen to DIR");
 }
 
 /// M1 check (RUNBOOK §5): draw a test frame and show it on the panel.
@@ -185,6 +186,15 @@ struct RenderOpts {
 }
 
 fn render_cmd(args: &[String]) -> i32 {
+    if let Some(i) = args.iter().position(|a| a == "--screens") {
+        return match args.get(i + 1) {
+            Some(dir) => render_screens(Path::new(dir)),
+            None => {
+                eprintln!("folio render: --screens needs a directory");
+                2
+            }
+        };
+    }
     let opts = match parse_render(args) {
         Ok(o) => o,
         Err(msg) => {
@@ -195,6 +205,22 @@ fn render_cmd(args: &[String]) -> i32 {
     };
     match run_render(&opts) {
         Ok(()) => 0,
+        Err(msg) => {
+            eprintln!("folio render: {msg}");
+            1
+        }
+    }
+}
+
+/// `folio render --screens DIR`: the dev screenshot set (mock HAL, sample library).
+fn render_screens(out: &Path) -> i32 {
+    match folio_app::shots::render_all(out) {
+        Ok(files) => {
+            for f in &files {
+                println!("{}", f.display());
+            }
+            0
+        }
         Err(msg) => {
             eprintln!("folio render: {msg}");
             1

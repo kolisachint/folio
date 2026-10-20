@@ -1,0 +1,180 @@
+//! Screenshot driver for `folio render --screens` (spec: dev tool).
+//!
+//! Seeds a throwaway library, then drives the real app with the mock HAL
+//! and taps, and writes what the display showed to one PNG per screen.
+
+use std::fs;
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use folio_hal::mock::{MockDisplay, MockPower, MockWifi};
+use folio_hal::Gesture;
+
+use crate::app::{App, Screen};
+use crate::config::Config;
+use crate::storage::Paths;
+use crate::library;
+use crate::zones::{LIB_ACTION_W, LIB_LIST_TOP, LIB_ROW_H};
+
+/// Sample text used for the seeded `.txt` books.
+fn lorem(title: &str, paragraphs: usize) -> String {
+    let mut out = format!("{title}\n\n");
+    let base = "The quick brown fox jumps over the lazy dog while the library keeps its \
+                 folders in order. Every book keeps its place when it is moved, and every \
+                 page turn is a full refresh on the panel.";
+    for i in 0..paragraphs {
+        out.push_str(&format!("{base} Paragraph {}.\n\n", i + 1));
+    }
+    out
+}
+
+/// Creates the throwaway library under `root/books` and returns the paths.
+fn seed(root: &Path) -> Result<Paths, String> {
+    if root.exists() {
+        fs::remove_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    }
+    let paths = Paths::new(root);
+    paths.prepare().map_err(|e| e.to_string())?;
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sample-book/README.md");
+    let md = fs::read_to_string(&sample).map_err(|e| format!("{}: {e}", sample.display()))?;
+    let b = &paths.books;
+    fs::write(b.join("sample.md"), md).map_err(|e| e.to_string())?;
+    fs::write(b.join("notes.txt"), lorem("Notes", 6)).map_err(|e| e.to_string())?;
+    fs::write(b.join("poems.txt"), lorem("Poems", 4)).map_err(|e| e.to_string())?;
+    fs::write(b.join("letters.txt"), lorem("Letters", 3)).map_err(|e| e.to_string())?;
+    fs::write(b.join("short.txt"), lorem("A short story", 2)).map_err(|e| e.to_string())?;
+    fs::create_dir_all(b.join("Fiction")).map_err(|e| e.to_string())?;
+    fs::write(b.join("Fiction/Dune.txt"), lorem("Dune", 8)).map_err(|e| e.to_string())?;
+    fs::write(b.join("Fiction/Emma.txt"), lorem("Emma", 5)).map_err(|e| e.to_string())?;
+    fs::create_dir_all(b.join("Reference")).map_err(|e| e.to_string())?;
+    fs::write(b.join("Reference/Ten Notes.txt"), lorem("Ten Notes", 2)).map_err(|e| e.to_string())?;
+    Ok(paths)
+}
+
+/// Writes the display's last frame as a grey PNG.
+fn snap(app: &App<MockDisplay, MockPower, MockWifi>, out: &Path, name: &str, made: &mut Vec<PathBuf>) -> Result<(), String> {
+    let frame = app.display.last_frame().to_vec();
+    let img = image::GrayImage::from_raw(600, 800, frame).ok_or("frame size")?;
+    let path = out.join(format!("{name}.png"));
+    img.save(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    made.push(path);
+    Ok(())
+}
+
+/// Tap centre of library row `i` on the list (body, x 300).
+fn row(i: i32) -> Gesture {
+    Gesture::Tap {
+        x: 300,
+        y: LIB_LIST_TOP + i * LIB_ROW_H + 50,
+    }
+}
+
+/// Tap the select box of row `i`.
+fn select(i: i32) -> Gesture {
+    Gesture::Tap {
+        x: 50,
+        y: LIB_LIST_TOP + i * LIB_ROW_H + 50,
+    }
+}
+
+/// Tap an action cell (0 Back, 1 + Folder, 2 Move, 3 Delete).
+fn action(i: i32) -> Gesture {
+    Gesture::Tap {
+        x: i * LIB_ACTION_W + 75,
+        y: 140,
+    }
+}
+
+/// Opens a root-level book by file name: pages to its page, then taps its row.
+fn open_book(app: &mut App<MockDisplay, MockPower, MockWifi>, root: &Path, name: &str) -> Result<(), String> {
+    let items = library::list_folder(&root.join("books"), "").map_err(|e| e.to_string())?;
+    let index = items
+        .iter()
+        .position(|i| i.rel() == name)
+        .ok_or_else(|| format!("{name} not in the library"))?;
+    let want = index / crate::zones::LIB_ROWS_PER_PAGE;
+    let cur = match app.screen() {
+        Screen::Library { page, .. } => *page,
+        _ => 0,
+    };
+    for _ in cur..want {
+        app.on_gesture(Gesture::Tap { x: 550, y: 750 }); // Next page
+    }
+    for _ in want..cur {
+        app.on_gesture(Gesture::Tap { x: 50, y: 750 }); // Prev page
+    }
+    let on_page = index % crate::zones::LIB_ROWS_PER_PAGE;
+    app.on_gesture(row(on_page as i32));
+    Ok(())
+}
+
+/// Render every screen into `out` and return the PNG paths written.
+pub fn render_all(out: &Path) -> Result<Vec<PathBuf>, String> {
+    fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let root = out.join("lib-root");
+    let paths = seed(&root)?;
+    let mut made = Vec::new();
+
+    let mut app = App::new(
+        MockDisplay::new(600, 800),
+        MockPower::default(),
+        MockWifi::default(),
+        paths,
+        Config::default(),
+    );
+    app.upload_addr = "127.0.0.1:0".to_string();
+    app.start().map_err(|e| format!("start: {e:?}"))?;
+    snap(&app, out, "library", &mut made)?;
+
+    // Home: Fiction and Reference come first, then the files A to Z.
+    app.on_gesture(select(3)); // notes.txt
+    snap(&app, out, "library-selected", &mut made)?;
+
+    app.on_gesture(action(2)); // Move
+    snap(&app, out, "move", &mut made)?;
+    app.on_gesture(Gesture::Tap { x: 10, y: 400 }); // tap outside: cancel
+
+    app.on_gesture(action(3)); // Delete
+    snap(&app, out, "delete", &mut made)?;
+    app.on_gesture(Gesture::Tap { x: 150, y: 470 }); // Cancel
+
+    app.on_gesture(action(1)); // + Folder
+    snap(&app, out, "newfolder", &mut made)?;
+    app.on_gesture(Gesture::Tap { x: 250, y: 760 }); // Cancel
+
+    // Open the sample book, turn two pages, then the reader menu.
+    open_book(&mut app, &root, "sample.md")?;
+    app.on_gesture(Gesture::Tap { x: 550, y: 400 });
+    app.on_gesture(Gesture::Tap { x: 550, y: 400 });
+    snap(&app, out, "reader", &mut made)?;
+    app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // centre tap: menu
+    snap(&app, out, "reader-menu", &mut made)?;
+    app.on_gesture(Gesture::Tap { x: 150, y: 40 }); // Library
+
+    // Upload: Wi-Fi from the library bar.
+    app.wifi.address = Some(Ipv4Addr::new(192, 168, 1, 50));
+    app.on_gesture(Gesture::Tap { x: 450, y: 40 });
+    for _ in 0..5 {
+        app.on_tick();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    snap(&app, out, "upload", &mut made)?;
+    app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done
+
+    // Sleep, then wake.
+    app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+    snap(&app, out, "sleep", &mut made)?;
+    app.on_gesture(Gesture::Tap { x: 300, y: 400 });
+
+    // The end of a short book.
+    open_book(&mut app, &root, "short.txt")?;
+    for _ in 0..400 {
+        if matches!(app.screen(), Screen::EndOfBook) {
+            break;
+        }
+        app.on_gesture(Gesture::Tap { x: 550, y: 400 });
+    }
+    snap(&app, out, "end", &mut made)?;
+    Ok(made)
+}

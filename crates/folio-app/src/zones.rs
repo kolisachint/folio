@@ -111,7 +111,7 @@ const _: () = assert!(DIALOG_BTN_Y1 - DIALOG_BTN_Y0 >= 80);
 //   title:     y 60..140 (black bar)
 //   rows:      y 140..540, 5 rows of 80 px. MoveRow(i)
 //   nav row:   y 540..620, only when paged: [Prev] x 44..300, [Next] x 300..556
-//   [Cancel]:  y 620..720, x 44..556
+//   [Cancel]:  y 620..732, x 44..556
 //   outside the card: Cancel
 
 /// Move picker card top.
@@ -129,7 +129,7 @@ pub const MOVE_NAV_TOP: i32 = 540;
 /// Top of [Cancel].
 pub const MOVE_CANCEL_TOP: i32 = 620;
 /// Bottom of [Cancel].
-pub const MOVE_CANCEL_BOTTOM: i32 = 720;
+pub const MOVE_CANCEL_BOTTOM: i32 = 732;
 
 // ---- New folder (spec: New folder with on-screen keyboard) -----------------
 //
