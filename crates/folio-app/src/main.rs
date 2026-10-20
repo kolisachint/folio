@@ -153,10 +153,19 @@ fn run_device(root: &Path) -> i32 {
             2
         }
         Ok(()) => {
+            // Optional diagnostics: powerd's events, if lipc-wait-event exists.
+            let powerd = folio_hal::lipc::PowerdEvents::start();
+            app.note(if powerd.is_some() {
+                "powerd events: lipc-wait-event running (diagnostics)"
+            } else {
+                "powerd events: lipc-wait-event not found (diagnostics off)"
+            });
             // A panic is logged by the panic hook. Catch it here so the app
             // still saves and turns Wi-Fi off before the process ends.
-            std::panic::catch_unwind(AssertUnwindSafe(|| run_loop(&mut app, &mut input)))
-                .unwrap_or(1)
+            std::panic::catch_unwind(AssertUnwindSafe(|| {
+                run_loop(&mut app, &mut input, powerd.as_ref())
+            }))
+            .unwrap_or(1)
         }
     };
     // Every exit path ends here (AGENTS.md): save, Wi-Fi off, upload stopped.
@@ -198,6 +207,7 @@ fn run_loop(
         folio_hal::lipc::KindleWifi,
     >,
     input: &mut folio_hal::evdev::EvdevInput,
+    powerd: Option<&folio_hal::lipc::PowerdEvents>,
 ) -> i32 {
     use folio_app::app::Outcome;
     use folio_hal::Input as _;
@@ -207,9 +217,15 @@ fn run_loop(
             app.note("stop signal: saving and exiting");
             return 0;
         }
-        // Asleep: block until a tap, with no timer (AGENTS.md: minimal activity).
+        if let Some(p) = powerd {
+            while let Some(line) = p.try_next() {
+                app.on_powerd_line(&line);
+            }
+        }
+        // Asleep: wait for a tap, with a long timeout (AGENTS.md: minimal
+        // activity). The timeout only lets powerd events and resume checks run.
         // Awake: wake every 500 ms for upload events and the idle check.
-        let timeout = if app.is_sleeping() { None } else { Some(500) };
+        let timeout = if app.is_sleeping() { Some(60_000) } else { Some(500) };
         match input.next_event(timeout) {
             Ok(Some(g)) => {
                 if app.on_gesture(g) == Outcome::Exit {

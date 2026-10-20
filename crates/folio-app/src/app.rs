@@ -990,6 +990,25 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         self.present();
     }
 
+    /// One line from powerd's event listener. Diagnostics only (AGENTS.md): every
+    /// line is logged. On `goingToScreenSaver` it re-asserts keep-awake. It never
+    /// sleeps or exits the app, because the power button is broken.
+    pub fn on_powerd_line(&mut self, line: &str) {
+        self.log(&format!("powerd event: {line}"));
+        if !line.contains("goingToScreenSaver") {
+            return;
+        }
+        self.log("WARNING: powerd went to its screensaver; re-asserting keep awake");
+        if self.config.power.keep_awake {
+            if let Err(e) = self.power.block_screensaver(true) {
+                self.log(&format!("keep awake: {e:?}"));
+            }
+            if let Err(e) = self.power.wake_up() {
+                self.log(&format!("wake: {e:?}"));
+            }
+        }
+    }
+
     /// Samples the clocks. True if the device was suspended since the last sample
     /// (DESIGN §7.9), which only happens if something other than Folio suspended it.
     fn resume_check(&mut self) -> bool {
@@ -2177,6 +2196,24 @@ mod tests {
         app.on_tick();
         assert_eq!(app.display.present_count(), presents + 1);
         assert!(app.sleeping);
+    }
+
+    #[test]
+    fn powerd_screensaver_event_reasserts_keep_awake_only() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let screen_before = app.screen().clone();
+
+        app.on_powerd_line("resuming");
+        assert_eq!(app.power.screensaver_calls, vec![true]);
+        assert_eq!(app.power.wake_count, 0);
+
+        app.on_powerd_line("goingToScreenSaver");
+        assert_eq!(app.power.screensaver_calls, vec![true, true]);
+        assert_eq!(app.power.wake_count, 1);
+        assert_eq!(app.power.suspend_count, 0);
+        assert!(!app.sleeping);
+        assert_eq!(*app.screen(), screen_before);
     }
 
     #[test]
