@@ -650,8 +650,6 @@ mod tests {
         fs::write(p, data).unwrap();
     }
 
-    /// Minimal valid PDF: Helvetica text, one stream per page, Info dict.
-
     fn write_pdf(dir: &Path, name: &str, title: &str, pages: &[&str]) {
         write(dir, name, &sample_pdf(title, pages));
     }

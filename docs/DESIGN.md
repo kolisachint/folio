@@ -13,6 +13,7 @@
 | v4 | Owner answered §11 questions; MIT licensing constraints added; Dropbox moved to v1.1. |
 | v5 | Languages set (English, Hindi, Marathi); Devanagari text pipeline; .txt support added. |
 | v6 | Complexity cut: English-only v1; v1 ends with Amazon disabled (not deleted); 5 crates; full refresh per page; corner-tap sleep. Devanagari, Dropbox, own Wi-Fi/power and strip move to v1.1. |
+| v8 | v1 UI update: folders and Move, reader menu with font steps and PDF zoom, Upload with a folder picker, restyled sleep and end screens (§7.7). Landscape is deferred. |
 | v7 | Screens and interaction (§7.7), storage and data (§7.8), runtime rules (§7.9). Owner decisions: centre-tap bar, Wi-Fi only while Upload is open, long-press delete, " (2)" on name clash, sleep frame, Exit to Kindle, sleep corner moved to top-left, positions keyed by path (known limit). Fixed: airplane mode vs Upload, fonts embedded (not mmap), lipc via CLI tools, M3/M4 open a debug path. Runbook split out (docs/RUNBOOK.md); pre-jailbreak USB copy, wipe risk accepted. |
 
 "Folio" is a working name.
@@ -314,7 +315,7 @@ ssid = "HomeNetwork"
 psk  = "changeme"
 
 [reader]
-size = 18
+size = 26
 margins = 40                # pixels
 
 # [debug]
@@ -382,57 +383,48 @@ Screen is 600x800 px. All sizes below are in pixels. Every screen change is a fu
 - **Buttons:** at least 80 px tall, text labels in Noto Sans, no icons only.
 - Taps are acted on at finger-up, so a long-press never also counts as a tap.
 
-**Library**
+**Library (file manager)**
 
-```
- +-----+--------------------------------------+
- | zz  | Folio     [Upload]  [Exit to Kindle] |   bar, always shown
- +-----+--------------------------------------+
- | Title of book one                          |
- | Author                         Ch 3/12     |   one row per book
- +--------------------------------------------+
- | Title of book two                          |
- | Author                         Not started |
- +--------------------------------------------+
- |  ...                                       |
- +--------------------------------------------+
- | message line (errors, "Removed X")         |
- | < Prev page          1/3        Next page >|
- +--------------------------------------------+
-```
+The library lists one folder at a time. Folders are real subdirectories of `books/`, up to 3 levels deep (`Home › A › B › C`).
 
-- Rows are 100 px tall, so 5 books per page (bar 80 px, nav row 80 px, message line 40 px). Prev/Next page buttons when there are more.
-- Tap a row: open the book at its saved position. Show "Opening…" first.
-- Long-press a row: confirm dialog "Remove <title>?" with [Cancel] and [Remove] buttons, far apart.
-- Sort: last opened first, then never-opened books by upload order (§7.8).
-- Empty state: "No books yet. Tap Upload to add files from your phone."
-- The message line shows the last error or result until the next tap.
+- Top bar: moon (sleep corner), path, Wi-Fi Upload icon, Exit to Kindle.
+- Action row: [‹ Back] [+ Folder] [Move] [Delete]. Back is disabled at Home. Move and Delete are disabled when nothing is selected. A disabled button keeps its place and is drawn with a dashed border.
+- 5 rows of 100 px. Each has a select box (tap to select). Tapping a folder opens it; tapping a book opens it at its saved position. Long-press a row to select it. One item can be selected at a time, and a selected row is shown inverted.
+- Folders come first, then books, each A to Z.
+- Meta line: "EPUB · 1.8 MB · 42%" (or "Not started"), and "Folder · 3 items".
+- Bottom nav: [‹ Prev] page label [Next ›]. A message (for example "Moved X to Fiction") replaces the page label until the next tap.
+
+**Modals** (centred card, 4 px border; a tap outside cancels):
+
+- *Delete*: "Delete “Moby Dick”?" or "Delete folder “Fiction” and its 3 books?". [Cancel] [Delete].
+- *Move to*: Home and every folder except the current one, the item itself and its subfolders. Tap a row to move. Paged when there are more than 5.
+- *New folder*: a name field and an on-screen keyboard (letters on one page, digits and `- _ ( ) .` on the 123 page). Names may use letters, digits, spaces and `. - _ ( )`. `/ \ :` and leading dots are refused. A clash gets " 2", " 3" and so on. Letters are typed in capitals; there is no shift key in v1.
+
+Moving a folder is refused if it would go into itself or below itself, or past the 3-level limit. Moving or deleting a book also moves or drops its reading position (positions are keyed by path, §7.8).
 
 **Reader**
 
-| Zone | Action |
-|------|--------|
-| Left third (below the sleep corner) | Previous page |
-| Right third | Next page |
-| Centre third | Show the bar: [Library] [Upload] [Sleep] |
-
-- Footer, always shown in Noto Sans, small: EPUB "Ch 3/12 · 42%"; `.md` and `.txt` "42%" (byte offset of the page start / file size).
-- No clock and no battery level in v1.
-- Last page: an "End of book" page follows it. A next-page tap there returns to Library.
-- First page: a previous-page tap does nothing.
+- Tap zones with the menu hidden: left third previous page, right third next page, centre third shows the menu. The top-left sleep corner has no moon drawn over the text.
+- Footer (menu hidden): title in grey on the left, "12 / 240" on the right, and a 2 px progress bar at y 756.
+- Margins: 40 px left and right, 48 px top, 64 px bottom.
+- Menu (centre tap): top bar [Moon][‹ Library][Wi-Fi][Aa-][Aa+]. For PDF the last two are [Zoom-][Zoom+]. Then a title strip with "Size 4/8" or "Zoom 150%", and a bottom panel with "Page 12 of 240 · 5%" and [‹ Prev chapter] [Next chapter ›] (EPUB), or [Prev page] [Next page] (PDF). A tap outside the bars hides the menu.
+- Font size: steps of 18, 20, 23, 26, 30, 34, 40 and 48 px, default 26. A step re-lays out the chapter at the same position and saves `[reader] size` to `config.toml`.
+- PDF zoom: 100, 125, 150, 200 and 300%, done on the raster page. Above 100% the bottom panel starts at y 480 and a 3x3 pan pad (90 px cells) sits below the progress line. Each cell pans by a third of the view, clamped to the page edges. The centre cell is Fit.
 
 **Upload**
 
-- Shows `http://<wlan0 address>:8080`, in large text.
-- States: "Turning on Wi-Fi…", "Ready" with the address, "No Wi-Fi" after 30 s with a hint to check `[wifi]` in `config.toml`.
-- After each upload, shows "Received <file name>".
-- Bar: [Library]. Leaving the screen stops the server and turns Wi-Fi off.
-- The phone sees one HTML page: a file picker and a submit button. The reply page shows the saved name, or the error, and a link back.
+- Top bar: moon, "Wi-Fi Upload", [Done].
+- Ready: QR code (300 px), two numbered steps, the URL in a dashed box, "Received this session: N books", and the last three names.
+- Turning on: Wi-Fi icon. No Wi-Fi: "No Wi-Fi connection" with [Retry]. Error: the message with [Retry].
+- The phone page (GET /) has a Folder picker (Home plus every folder). POST /upload saves into the chosen folder. A folder that has gone is refused with a message.
 
 **Sleep frame**
 
-- Book title (or "Folio"), then "Sleeping. Plug in cable to wake." In the fallback build (§7.9) it reads "Sleeping. Tap to continue." instead.
-- On wake, the previous screen is drawn again.
+- White, "Folio", a moon, and "Tap anywhere to wake". The book title is not shown (v1 sleep frame).
+
+**End of book**
+
+- "The End", the book title, and [‹ Library].
 
 **Errors shown to the user**
 
@@ -526,7 +518,7 @@ If cable wake fails in M2, step 4 is dropped: the sleep frame stays up with Wi-F
 - S4: `folio.conf` uses `normal exit 0` so a clean exit is not respawned. Its `post-stop` runs `start lab126_gui` on a clean exit or once the respawn limit is hit (verify upstart stanzas).
 - A panic hook writes the message to `log.txt` and exits non-zero.
 
-**Config:** read at start and after USB eject. A missing key uses the built-in default. A broken file uses all defaults and logs the error. `size` is in points (167 ppi). `[touch]` holds calibration from M2 (keys decided in M2).
+**Config:** read at start and after USB eject. A missing key uses the built-in default. A broken file uses all defaults and logs the error. `size` is in pixels, the saved reader step (18 to 48, default 26). Aa buttons write it back; comments in the file are not kept when it is rewritten. `[touch]` holds calibration from M2 (keys decided in M2).
 
 **Memory budget (512 MB total, shared with Amazon's kernel and daemons):**
 
