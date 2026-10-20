@@ -2,7 +2,7 @@
 
 Own Rust software for a jailbroken Kindle 8th gen (2016, KT3).
 
-It reads EPUB, PDF, Markdown and plain text. It receives files from an iPhone over Wi-Fi. It sleeps and wakes without the power button.
+It reads EPUB, PDF, Markdown and plain text. It receives files from an iPhone over Wi-Fi. Its power button is broken, so Folio never suspends the device: it soft-sleeps and any tap wakes it (AGENTS.md).
 
 ## Status
 
