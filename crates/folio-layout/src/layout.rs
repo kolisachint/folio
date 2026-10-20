@@ -650,11 +650,12 @@ pub fn draw_footer(
     let (w, h) = (s.width as f32, s.height as f32);
     let size = 20.0;
     let margin = s.margin_px as f32;
-    let right_w = fonts.measure_text(Face::Sans, size, right);
+    // The page label on the right is UI chrome, so Sans Bold; the title is Sans.
+    let right_w = fonts.measure_text(Face::SansBold, size, right);
     let room = (w - 2.0 * margin - right_w - 24.0).max(0.0);
     let left = fit(fonts, Face::Sans, size, left, room);
     fonts.draw_text_ink(canvas, Face::Sans, size, margin, h - 22.0, &left, GREY);
-    fonts.draw_text_ink(canvas, Face::Sans, size, w - margin - right_w, h - 22.0, right, GREY);
+    fonts.draw_text_ink(canvas, Face::SansBold, size, w - margin - right_w, h - 22.0, right, GREY);
     let bar_y = 756;
     canvas.fill_rect(0, bar_y, s.width, 2, TRACK);
     let fill = (fraction.clamp(0.0, 1.0) * w).round() as u32;
