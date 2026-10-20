@@ -257,6 +257,18 @@ fn import(book: &str, fx: &str) -> (TempDir, TestApp) {
     (dir, app)
 }
 
+/// Every PDF page rasterizes with dark pixels (text or shapes), not a blank white box.
+fn assert_pages_have_ink(app: &mut TestApp, pages: usize) {
+    let book = &mut app.reader.as_mut().expect("a book is open").book;
+    for i in 0..pages {
+        let img = book
+            .pdf_image(i)
+            .unwrap_or_else(|| panic!("page {} does not render", i + 1));
+        let dark = img.pixels.iter().filter(|&&v| v < 128).count();
+        assert!(dark > 200, "page {} is blank ({dark} dark pixels)", i + 1);
+    }
+}
+
 /// The steps every reflowable book (EPUB, TXT, Markdown) must pass.
 fn check_reflowable(book: &str, fx: &str, epub: bool) {
     let (dir, mut app) = import(book, fx);
@@ -384,6 +396,54 @@ fn check_epub_label(app: &mut TestApp) {
 #[test]
 fn epub2_alice_imports_opens_and_reads_to_the_end() {
     check_reflowable(EPUB2, EPUB2, true);
+    // The illustration in chapter II is found and decodes, through the
+    // relative path "../images/tea.png" from text/ch2.xhtml.
+    let (_dir, mut app) = library_with(&[(EPUB2, EPUB2)]);
+    tap_book(&mut app, EPUB2);
+    for _ in 0..2000 {
+        if reader(&app).chapter_idx == 1 {
+            break;
+        }
+        next(&mut app);
+    }
+    let image = reader(&app).chapter.blocks.iter().find_map(|b| match b {
+        Block::Image { src, .. } => Some(src.clone()),
+        _ => None,
+    });
+    let image = image.expect("chapter II has its illustration");
+    let img = app
+        .reader
+        .as_mut()
+        .unwrap()
+        .book
+        .images()
+        .load(&image)
+        .unwrap_or_else(|| panic!("{image} does not decode"));
+    assert_eq!((img.w, img.h), (160, 100));
+}
+
+#[test]
+fn epub_position_in_a_later_chapter_survives_a_restart() {
+    // Next chapter from the menu's bottom row, then close and reopen: the
+    // book opens at the chapter it was left in.
+    let (dir, mut app) = library_with(&[(EPUB3, EPUB3)]);
+    tap_book(&mut app, EPUB3);
+    show_bar(&mut app);
+    tap(&mut app, 550, 740); // Next chapter
+    hide_bar(&mut app);
+    assert_eq!(at(&app), (1, 0));
+    next(&mut app);
+    assert_eq!(at(&app).0, 1, "still reading chapter two");
+    let here = at(&app);
+    bar_back(&mut app);
+    let mut app = fresh(&dir);
+    app.start().unwrap();
+    tap_book(&mut app, EPUB3);
+    assert_eq!(at(&app), here, "the saved chapter and page come back");
+    show_bar(&mut app);
+    tap(&mut app, 150, 740); // Previous chapter
+    hide_bar(&mut app);
+    assert_eq!(at(&app).0, 0);
 }
 
 #[test]
@@ -462,6 +522,7 @@ fn pdf_imports_opens_and_pages_zooms_pans_and_fits() {
     tap_book(&mut app, PDF3);
     assert_eq!(*app.screen(), Screen::Reader { bar: false });
     assert_eq!(at(&app), (0, 0));
+    assert_pages_have_ink(&mut app, 3);
     let i = info(&app);
     assert_eq!(i.footer_right, "1 / 3");
     assert!(i.panel.starts_with("Page 1 of 3 · "), "{}", i.panel);
@@ -549,11 +610,13 @@ fn damaged_zips_say_so_in_the_library() {
 #[test]
 fn broken_pdf_xref_opens_and_reads_to_the_end() {
     // The xref table is wrong, but the objects are intact: the renderer finds
-    // them by scanning, so the book opens with its three pages.
+    // them by scanning, so the book opens with its three pages, and each
+    // page has ink on it.
     let (_dir, mut app) = library_with(&[(PDF_XREF, PDF_XREF)]);
     tap_book(&mut app, PDF_XREF);
     assert_eq!(*app.screen(), Screen::Reader { bar: false });
     assert_eq!(info(&app).footer_right, "1 / 3");
+    assert_pages_have_ink(&mut app, 3);
     assert!(read_to_end(&mut app));
 }
 
