@@ -6,7 +6,16 @@ KINDLE_IP = USBNetwork address (set up in Step 2.5).
 KINDLE_USER = SSH user (verify, probably root).
 Mac = your MacBook. Kindle = the device.
 
-## Status (2026-10-11)
+## Status (2026-10-20)
+
+Session 2026-10-20 (code and docs, on the Mac):
+
+- Merged `claude/folio-formats` (format fixtures, end-to-end tests, parser fixes, `folio render --formats`) into `claude/folio-v1-prod`. One conflict, in `shots.rs`, kept both sides.
+- Fixed the reader menu: the title strip no longer leaves a half-cut line below its rule.
+- `cargo test --workspace`: 405 passed, 1 ignored. fmt and clippy clean.
+- The ARM binary is not on the device yet. The owner's next steps are in "Next session / next steps" below.
+
+## Status (2026-10-11, earlier)
 
 Done:
 
@@ -97,7 +106,7 @@ Session 2026-10-12 (evening):
   book opener agree per format.
 - Added in-memory metadata cache so the Library does not reopen every
   PDF on every redraw.
-- 274 host tests pass; clippy clean host + ARM; `cargo deny` ok;
+- 274 host tests passed on that date (now 405); clippy clean host + ARM; `cargo deny` ok;
   ARM release rebuilt:
   8,705,828 bytes, static, soft-float (`e_flags` 0x05000200),
   SHA-256 `f444872b17b70bfacad4d932bf4e25349f19ee0c933aed9f3d2e599dd18bd706…`. **Not yet copied to the device.**
@@ -112,15 +121,21 @@ Power problem (2026-10-12 incident, analysed 2026-10-20):
 - Recovery when the device is dark: leave it unplugged until the battery
   drains, then plug it into a charger or Mac USB and wait for it to boot.
 
-Next session, in order:
+## Next session / next steps (owner, in order)
 
-1. [x] Test Upload screen (Wi-Fi on/off, IP address shown, web upload works).
-2. [ ] Copy the new binary over USB, then test reading: sample book
-   page turns, back, sleep corner, bar — plus one EPUB and one PDF
-   (turns, `Pg n/m`, encrypted-PDF note).
-3. [ ] Step 2.5: decide whether to install SSH (UsbNetLite) or stay with scriptlets.
-4. [ ] Steps 2.7–2.9, then §3 (eMMC backup, hard gate).
-5. [ ] Calibrate touch if taps land in wrong place (M2).
+Updated 2026-10-20 for the v1 candidate on `claude/folio-v1-prod`. Do them in order. Record each result in §6 or the session notes.
+
+1. **Build or download the ARM binary and check its SHA-256.** Either build it locally with `cargo build --release --locked --target armv7-unknown-linux-musleabi -p folio-app` (§4.4), or take the `folio-armv7` artifact from CI once CI runs on the branch (see README "CI"). Check the file is ARM and static (§4.6) and that `sha256sum` matches the build record for the commit.
+2. **Copy it to the Kindle** over USB, as in §5.2.
+3. **Run the read-only power probe** (`scriptlets/folio-power-probe.sh`, §7.3). Copy `/mnt/us/folio/power-probe.txt` to the Mac and send it back.
+4. **Run the on-device power acceptance checklist** (§7.4, tests 1 to 9). Charge to at least 50% first. If the device goes dark, follow §7.5.
+5. **Reading tests** for EPUB, PDF, TXT and Markdown, with the fixtures in `crates/folio-app/tests/fixtures`. Copy into the Folio books folder: `alice-epub2.epub`, `moby-epub3.epub`, `three-page.pdf`, `utf8-long.txt`, `latin1.txt`, `crlf.txt`, `sample.md`. Check page turns, the footer counts, PDF zoom and pan (Fit recentres), the reader menu, and that an empty file shows its message.
+6. **Wi-Fi upload from the phone**, including folder select: open Upload, pick a folder, send a file, and check it lands in that folder. Send one more with the root selected.
+7. **Device-gated items still open:**
+   - Touch calibration and long-press timing (M2).
+   - UART TX pad voltage (Step 2.9). Required before S2.
+   - eMMC backup (§3). This is the hard gate before M6.
+   - The upstart job for M6, only after the eMMC backup gate has passed.
 
 Files on the Mac:
 
@@ -729,7 +744,6 @@ Write each fact here when you learn it.
 
 - UART TX pad voltage (Step 2.9)
 - `preventScreenSaver` "on" value is set to 1 by convention; the device must confirm it (§7, test 6)
-- Which Wi-Fi property to use (M5)
 - Cable wake: not used. Folio never suspends the device (§7, AGENTS.md)
 
 | Fact | Value | Date (YYYY-MM-DD) | Source |
@@ -762,7 +776,7 @@ Write each fact here when you learn it.
 | Touch device | `/dev/input/event0`, "zforce2", Type B multitouch; 16-byte events | 2026-10-11 | `/proc/bus/input/devices` |
 | upstart version | 0.6.6 | 2026-10-11 | `initctl version` |
 | powerd props | `preventScreenSaver` (rw Int), `rtcWakeup` (w), `deferSuspend` (w), `powerButton` (w), `wakeUp` (w); no suspend event seen | 2026-10-11 | `lipc-probe -v com.lab126.powerd` |
-| Wi-Fi props | `com.lab126.wifid enable` and `com.lab126.cmd wirelessEnable` (both rw Int, 0) | 2026-10-11 | `lipc-probe -v` |
+| Wi-Fi props | `com.lab126.wifid enable` and `com.lab126.cmd wirelessEnable` (both rw Int, 0). Folio uses `wifid enable` (1 on, 0 off), as decided in `device_facts.rs` | 2026-10-11 | `lipc-probe -v` |
 | fbink -e | Segfaults (FBInk 1.25.0 from WinterBreak). Not needed | 2026-10-11 | folio-facts |
 | /mnt/us or /tmp exec allowed | `/tmp` yes. `/mnt/us` is fuse with nosuid only (exec not tested) | 2026-10-11 | folio-facts |
 

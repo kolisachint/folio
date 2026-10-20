@@ -1,7 +1,7 @@
 # Folio: Own Software on a Kindle 8th Gen — Design Doc
 
-**Status:** Draft v7
-**Date:** 2026-10-11
+**Status:** Draft v9
+**Date:** 2026-10-20
 
 **Revision history:**
 
@@ -13,8 +13,9 @@
 | v4 | Owner answered §11 questions; MIT licensing constraints added; Dropbox moved to v1.1. |
 | v5 | Languages set (English, Hindi, Marathi); Devanagari text pipeline; .txt support added. |
 | v6 | Complexity cut: English-only v1; v1 ends with Amazon disabled (not deleted); 5 crates; full refresh per page; corner-tap sleep. Devanagari, Dropbox, own Wi-Fi/power and strip move to v1.1. |
-| v8 | v1 UI update: folders and Move, reader menu with font steps and PDF zoom, Upload with a folder picker, restyled sleep and end screens (§7.7). Landscape is deferred. |
 | v7 | Screens and interaction (§7.7), storage and data (§7.8), runtime rules (§7.9). Owner decisions: centre-tap bar, Wi-Fi only while Upload is open, long-press delete, " (2)" on name clash, sleep frame, Exit to Kindle, sleep corner moved to top-left, positions keyed by path (known limit). Fixed: airplane mode vs Upload, fonts embedded (not mmap), lipc via CLI tools, M3/M4 open a debug path. Runbook split out (docs/RUNBOOK.md); pre-jailbreak USB copy, wipe risk accepted. |
+| v8 | v1 UI update: folders and Move, reader menu with font steps and PDF zoom, Upload with a folder picker, restyled sleep and end screens (§7.7). Landscape is deferred. |
+| v9 | v1 candidate update (2026-10-20): format fixtures and end-to-end tests for EPUB, PDF, TXT and Markdown; EPUB whole-book page counts; the reader menu blanks the band under its title strip, so no half-cut line shows (§7.7); `folio render --formats`; soft sleep and keep-awake, as the power button is broken (§7.9); CI workflow described in README (its file is on `claude/folio-ci`, not yet on this branch). Touch confirmed as zforce2 on the device. Cable wake is no longer relied on. |
 
 "Folio" is a working name.
 
@@ -30,7 +31,7 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 
 - Read EPUB, Markdown (`.md`) and plain text (`.txt`) files in English.
 - Receive files over Wi-Fi from an iPhone (upload page).
-- Sleep via a corner tap and wake via the charger cable (verify).
+- Soft sleep via a corner tap or idle time. The power button is broken, so it does not start sleep. Any tap wakes. The charger cable is not relied on (AGENTS.md).
 
 **Non-goals for v1:**
 
@@ -114,7 +115,7 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 | Storage | 4 GB eMMC | Owner's device |
 | Display | 6", 600x800, 167 ppi, e-ink | Owner's device |
 | Framebuffer | `/dev/fb0` via the mxcfb driver | Bit depth (verify) |
-| Touch | Infrared. Possibly zforce. | (verify) |
+| Touch | Infrared. zforce2 (`/dev/input/event0`, Type B multitouch, 16-byte events). | Read on the device 2026-10-11 (RUNBOOK §6). Calibration is still to check (RUNBOOK, "Next session / next steps", item 7). |
 | Input device | `/dev/input/eventN` | Check `/proc/bus/input/devices` on device |
 | Wi-Fi | 802.11n. Chip unknown. Interface `wlan0`. | Chip (verify) |
 | Bluetooth | 4.2, audio only. Not used. | Owner's device |
@@ -146,7 +147,7 @@ The powerd and wifid rows have candidate properties, still to test.
 | Power button and powerd events | Broken button (known). Optional `lipc-wait-event` log and read-only probe (`folio-power-probe.sh`) | Diagnostics only |
 | Long-press on IR touch | Log down/up times and movement; tune 800 ms / 20 px | M2 |
 | wifid reconnects to saved network without the framework UI | Stop the framework UI; check whether wifid reconnects on its own (verify) | S3 |
-| wifid on/off by lipc | Find the property that turns Wi-Fi on and off (verify) | M5 |
+| wifid on/off by lipc | Resolved 2026-10-12: `com.lab126.wifid enable` (rw Int, 1 on, 0 off). See RUNBOOK §6 | M5 (done) |
 | lipc property for setting the Wi-Fi network from `[wifi]` (verify) | Find the wifid property that sets the saved network (verify) | S3 |
 | USB drive mode | What volumd does to `/mnt/us` while the Mac has it mounted (verify) | M5 |
 | upstart `normal exit` and `post-stop` | Check the device's upstart version supports them (verify) | M6 |
@@ -647,7 +648,7 @@ v1.1 work is listed in Section 14.
 | 10 | Does v1 delete Amazon software? | No. v1 ends with Amazon UI and services disabled (override files), not deleted. |
 | 11 | Does v1 boot into Folio? | Yes, through one upstart job, enabled after about a week of running Folio from KUAL. |
 | 12 | Refresh strategy | Full GC16 refresh on every page turn. Partial refresh in v1.1. |
-| 13 | Sleep gesture | Fixed corner tap (top-left) on any screen. Wake by plugging in the cable (verify). |
+| 13 | Sleep gesture | Fixed corner tap (top-left) on any screen. Any tap wakes (soft sleep). Cable wake is not relied on (AGENTS.md). |
 | 14 | Navigation between screens | Centre tap in Reader shows a top bar; Library has its own bar (§7.7). |
 | 15 | Airplane mode vs Upload | Folio turns Wi-Fi on only while Upload is open (verify). OTA stays blocked by `renameotabin`. |
 | 16 | Removing books | Long-press in Library, then confirm. |
