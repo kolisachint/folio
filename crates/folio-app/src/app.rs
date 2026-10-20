@@ -17,6 +17,7 @@ use crate::book::{self, Book, Format};
 use crate::config::Config;
 use crate::library::{self, Item, Library, Position};
 use crate::pdf_view;
+use crate::resume::{self, ClockSample};
 use crate::storage::{self, Paths};
 use crate::ui::{self, LibraryRow, LibraryView, UploadView};
 use crate::upload::{UploadEvent, UploadServer};
@@ -117,6 +118,10 @@ pub struct App<D: Display, P: Power, W: Wifi> {
     sleeping: bool,
     /// When touch or upload activity last happened. Drives the idle soft sleep.
     last_input: Instant,
+    /// Where the clocks are read from. Tests replace it to simulate a suspend.
+    clock_source: fn() -> Option<ClockSample>,
+    /// The last clock reading, for resume detection (DESIGN §7.9).
+    clock_last: Option<ClockSample>,
     /// Items in the folder on screen, in listing order.
     listing: Vec<Item>,
     metadata_cache: BTreeMap<String, CachedMetadata>,
@@ -276,6 +281,8 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             reader: None,
             sleeping: false,
             last_input: Instant::now(),
+            clock_source: resume::sample,
+            clock_last: None,
             listing: Vec::new(),
             metadata_cache: BTreeMap::new(),
             upload: None,
@@ -314,6 +321,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         if let Err(e) = self.wifi.set_enabled(false) {
             self.log(&format!("wifi off: {e:?}"));
         }
+        self.clock_last = (self.clock_source)();
         self.refresh_listing("");
         match self.config.debug.open.clone() {
             Some(rel) => self.open_book(&rel),
@@ -958,17 +966,49 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             };
             self.refresh_listing("");
         }
+        self.sleeping = true;
+        self.show_sleep_frame();
+    }
+
+    fn show_sleep_frame(&mut self) {
         let mut canvas = Canvas::new(600, 800);
         ui::draw_sleep(&mut self.fonts, &mut canvas);
         self.push(&canvas);
-        self.sleeping = true;
     }
 
     /// Leaves soft sleep. Redraws the screen that was up, with a full refresh.
     fn wake(&mut self) {
         self.sleeping = false;
         self.last_input = Instant::now();
+        // Resume detection is not needed here: the redraw happens either way.
+        self.clock_last = (self.clock_source)();
         self.present();
+    }
+
+    /// Samples the clocks. True if the device was suspended since the last sample
+    /// (DESIGN §7.9), which only happens if something other than Folio suspended it.
+    fn resume_check(&mut self) -> bool {
+        let Some(now) = (self.clock_source)() else {
+            return false;
+        };
+        let gap = self.clock_last.map(|prev| resume::suspend_gap(prev, now));
+        self.clock_last = Some(now);
+        match gap {
+            Some(g) if resume::is_suspend(g, resume::SUSPEND_THRESHOLD) => {
+                self.log(&format!("resumed after {} s suspended: redrawing", g.as_secs()));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Full redraw of what is on screen: the sleep frame while asleep, else the screen.
+    fn redraw(&mut self) {
+        if self.sleeping {
+            self.show_sleep_frame();
+        } else {
+            self.present();
+        }
     }
 
     /// True while the sleep frame is up. The main loop then waits without a timeout.
@@ -1044,6 +1084,9 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
     /// Called about every 500 ms by the main loop while awake. Does nothing
     /// while asleep: the loop blocks on input then, so there are no redraws.
     pub fn on_tick(&mut self) {
+        if self.resume_check() {
+            self.redraw();
+        }
         if self.sleeping {
             return;
         }
@@ -2029,6 +2072,67 @@ mod tests {
         assert!(!app.wifi.enabled, "Wi-Fi must be off while asleep");
         assert!(app.upload.is_none());
         assert!(app.paths.library.exists(), "library is saved on sleep");
+    }
+
+    thread_local! {
+        static FAKE_CLOCK: Cell<ClockSample> = Cell::new(ClockSample::default());
+    }
+
+    fn fake_clock() -> Option<ClockSample> {
+        Some(FAKE_CLOCK.with(|c| c.get()))
+    }
+
+    /// Sets both fake clocks, in whole seconds.
+    fn set_clock(boot_s: u64, mono_s: u64) {
+        FAKE_CLOCK.with(|c| {
+            c.set(ClockSample {
+                boottime: Duration::from_secs(boot_s),
+                monotonic: Duration::from_secs(mono_s),
+            })
+        });
+    }
+
+    #[test]
+    fn resume_after_a_suspend_redraws_with_full_refresh() {
+        let (_dir, mut app) = setup();
+        app.clock_source = fake_clock;
+        set_clock(100, 100);
+        app.start().unwrap();
+        let presents = app.display.present_count();
+
+        set_clock(3700, 101); // boottime ran an hour ahead of monotonic
+        app.on_tick();
+        assert_eq!(app.display.present_count(), presents + 1);
+        assert_eq!(app.display.last_mode(), Some(RefreshMode::Gc16Full));
+    }
+
+    #[test]
+    fn steady_ticks_do_not_redraw() {
+        let (_dir, mut app) = setup();
+        app.clock_source = fake_clock;
+        set_clock(100, 100);
+        app.start().unwrap();
+        let presents = app.display.present_count();
+        set_clock(101, 101);
+        app.on_tick();
+        set_clock(102, 102);
+        app.on_tick();
+        assert_eq!(app.display.present_count(), presents);
+    }
+
+    #[test]
+    fn resume_while_asleep_redraws_the_sleep_frame_and_stays_asleep() {
+        let (_dir, mut app) = setup();
+        app.clock_source = fake_clock;
+        set_clock(100, 100);
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        let presents = app.display.present_count();
+
+        set_clock(3700, 101);
+        app.on_tick();
+        assert_eq!(app.display.present_count(), presents + 1);
+        assert!(app.sleeping);
     }
 
     #[test]

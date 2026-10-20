@@ -15,6 +15,7 @@ pub mod library;
 pub mod limits;
 pub mod naming;
 pub mod pdf_view;
+pub mod resume;
 pub mod shots;
 pub mod storage;
 pub mod ui;
