@@ -1,6 +1,7 @@
 //! Embedded fonts, shaping and glyph rasterization with swash (DESIGN §7.6).
 //!
-//! Four static Noto instances are embedded with `include_bytes!`.
+//! Five static Noto instances are embedded with `include_bytes!`: serif in
+//! four styles for book text, and sans regular and bold for the UI chrome.
 //! Bold italic is not shipped; it uses Bold.
 
 use std::collections::HashMap;
@@ -16,6 +17,7 @@ static SERIF: &[u8] = include_bytes!("../../../assets/fonts/NotoSerif-Regular.tt
 static SERIF_ITALIC: &[u8] = include_bytes!("../../../assets/fonts/NotoSerif-Italic.ttf");
 static SERIF_BOLD: &[u8] = include_bytes!("../../../assets/fonts/NotoSerif-Bold.ttf");
 static SANS: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf");
+static SANS_BOLD: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Bold.ttf");
 
 /// Screen density of the Kindle 8th gen (DESIGN §7.9, "size is in points").
 pub const PPI: f32 = 167.0;
@@ -31,6 +33,8 @@ pub enum Face {
     SerifItalic,
     SerifBold,
     Sans,
+    /// UI chrome: titles, row names, button labels, page label.
+    SansBold,
 }
 
 impl Face {
@@ -49,6 +53,7 @@ impl Face {
             Face::SerifItalic => SERIF_ITALIC,
             Face::SerifBold => SERIF_BOLD,
             Face::Sans => SANS,
+            Face::SansBold => SANS_BOLD,
         }
     }
 
