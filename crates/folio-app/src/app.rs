@@ -677,6 +677,11 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         log_line(&self.paths.log, msg);
     }
 
+    /// Writes a line to the app log (`log.txt`). For the run loop's own events.
+    pub fn note(&self, msg: &str) {
+        self.log(msg);
+    }
+
     fn save_library(&self) {
         if let Err(e) = self.lib.save(&self.paths.library) {
             self.log(&format!("save library: {e}"));
@@ -1125,6 +1130,17 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         self.present();
     }
 
+    /// Saves the reading position and the library, stops the upload server and
+    /// turns Wi-Fi off. `folio run` calls this on every exit: the Exit button,
+    /// a stop signal, a display or input error, and a panic (DESIGN §7.9).
+    pub fn shutdown(&mut self) {
+        if matches!(self.screen, Screen::Reader { .. } | Screen::EndOfBook) {
+            self.save_position();
+        }
+        self.stop_upload();
+        self.save_library();
+    }
+
     /// Stops the upload server and turns Wi-Fi off.
     fn stop_upload(&mut self) {
         if let Some(server) = self.upload.take() {
@@ -1173,8 +1189,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             Hit::Sleep => self.do_sleep(),
             Hit::BarButton(0) => self.enter_upload(),
             Hit::BarButton(1) => {
-                self.stop_upload();
-                self.save_library();
+                self.shutdown();
                 return Outcome::Exit;
             }
             Hit::LibAction(0) => {
@@ -2072,6 +2087,35 @@ mod tests {
         assert!(!app.wifi.enabled, "Wi-Fi must be off while asleep");
         assert!(app.upload.is_none());
         assert!(app.paths.library.exists(), "library is saved on sleep");
+    }
+
+    #[test]
+    fn shutdown_stops_upload_turns_wifi_off_and_saves_library() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 });
+        assert!(app.wifi.enabled);
+        let _ = fs::remove_file(&app.paths.library);
+
+        app.shutdown();
+        assert!(!app.wifi.enabled);
+        assert!(app.upload.is_none());
+        assert!(app.paths.library.exists());
+    }
+
+    #[test]
+    fn shutdown_saves_the_reading_position() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.open_book("long.txt");
+        assert!(matches!(app.screen(), Screen::Reader { .. }));
+        let _ = fs::remove_file(&app.paths.library);
+
+        app.shutdown();
+        assert!(app.paths.library.exists());
     }
 
     thread_local! {

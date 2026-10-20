@@ -117,13 +117,14 @@ fn install_panic_hook(root: &Path) {
 
 #[cfg(target_os = "linux")]
 fn run_device(root: &Path) -> i32 {
-    use folio_app::app::{App, Outcome};
+    use folio_app::app::App;
     use folio_app::config::Config;
     use folio_app::storage::Paths;
     use folio_hal::evdev::EvdevInput;
     use folio_hal::fb::KindleFb;
     use folio_hal::lipc::{KindlePower, KindleWifi};
-    use folio_hal::{Calibration, GestureConfig, Input as _};
+    use folio_hal::{Calibration, GestureConfig};
+    use std::panic::AssertUnwindSafe;
 
     let display = match KindleFb::open() {
         Ok(d) => d,
@@ -145,19 +146,74 @@ fn run_device(root: &Path) -> i32 {
         eprintln!("folio run: config: {w}");
     }
     let mut app = App::new(display, KindlePower, KindleWifi, paths, config);
-    if let Err(e) = app.start() {
-        eprintln!("folio run: start: {e}");
-        return 2;
+    install_stop_signals();
+    let code = match app.start() {
+        Err(e) => {
+            eprintln!("folio run: start: {e}");
+            2
+        }
+        Ok(()) => {
+            // A panic is logged by the panic hook. Catch it here so the app
+            // still saves and turns Wi-Fi off before the process ends.
+            std::panic::catch_unwind(AssertUnwindSafe(|| run_loop(&mut app, &mut input)))
+                .unwrap_or(1)
+        }
+    };
+    // Every exit path ends here (AGENTS.md): save, Wi-Fi off, upload stopped.
+    app.shutdown();
+    code
+}
+
+/// Set by SIGHUP, SIGINT or SIGTERM. The loop checks it and returns, so the
+/// launcher can restore the stock UI.
+#[cfg(target_os = "linux")]
+static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+extern "C" fn on_stop_signal(_sig: libc::c_int) {
+    // Only an atomic store here: it is async-signal-safe.
+    STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Installs the stop-flag handler. Signals only set a flag, so the app exits
+/// through its normal shutdown path.
+#[cfg(target_os = "linux")]
+fn install_stop_signals() {
+    let handler = on_stop_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    for sig in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+        // SAFETY: `handler` is an `extern "C"` function that only stores to an
+        // atomic, so it is safe to run in a signal context.
+        unsafe {
+            libc::signal(sig, handler);
+        }
     }
+}
+
+/// The event loop. Returns the exit code. `shutdown` is the caller's job.
+#[cfg(target_os = "linux")]
+fn run_loop(
+    app: &mut folio_app::app::App<
+        folio_hal::fb::KindleFb,
+        folio_hal::lipc::KindlePower,
+        folio_hal::lipc::KindleWifi,
+    >,
+    input: &mut folio_hal::evdev::EvdevInput,
+) -> i32 {
+    use folio_app::app::Outcome;
+    use folio_hal::Input as _;
 
     loop {
+        if STOP.load(std::sync::atomic::Ordering::SeqCst) {
+            app.note("stop signal: saving and exiting");
+            return 0;
+        }
         // Asleep: block until a tap, with no timer (AGENTS.md: minimal activity).
         // Awake: wake every 500 ms for upload events and the idle check.
         let timeout = if app.is_sleeping() { None } else { Some(500) };
         match input.next_event(timeout) {
             Ok(Some(g)) => {
                 if app.on_gesture(g) == Outcome::Exit {
-                    break;
+                    return 0;
                 }
             }
             Ok(None) => {}
@@ -172,7 +228,6 @@ fn run_device(root: &Path) -> i32 {
             return 2;
         }
     }
-    0
 }
 
 #[cfg(not(target_os = "linux"))]
