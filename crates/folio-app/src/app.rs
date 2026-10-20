@@ -15,6 +15,7 @@ use folio_layout::{Canvas, Fonts};
 
 use crate::book::{self, Book, Format};
 use crate::keyboard;
+use crate::pagecount::{self, Counts};
 use crate::config::Config;
 use crate::library::{self, Item, Library, Position};
 use crate::pdf_view;
@@ -96,6 +97,8 @@ struct ReaderState {
     zoom: usize,
     /// PDF only: where the page's top-left corner sits in the view. `None` is centred.
     pan: Option<(i32, i32)>,
+    /// EPUB only: pages per chapter, counted one chapter per tick. See `pagecount`.
+    counts: Option<Counts>,
 }
 
 /// Consecutive failed presents the event loop tolerates before `folio run` gives up.
@@ -165,6 +168,9 @@ fn reader_info(r: &ReaderState, font_step: usize) -> ReaderInfo {
     let txt = matches!(r.book.format, Format::Md | Format::Txt);
     let pages = r.starts.len().max(1);
     let page = r.page.min(pages - 1);
+    let chapters = r.book.spine_len();
+    // The book's page number, once every chapter of an EPUB is counted.
+    let known = r.counts.as_ref().and_then(|c| c.position(r.chapter_idx, page));
     let (fraction, place, footer_right) = if txt {
         let len = r.book.file_size().max(1);
         let byte = r.chapter.byte_of(r.starts[page].0 as usize).unwrap_or(0) as u64;
@@ -175,16 +181,14 @@ fn reader_info(r: &ReaderState, font_step: usize) -> ReaderInfo {
         let frac = (r.chapter_idx + 1) as f32 / n as f32;
         (frac, format!("Page {} of {n}", r.chapter_idx + 1), format!("{} / {n}", r.chapter_idx + 1))
     } else {
-        let n = r.book.spine_len().max(1);
-        let frac = (r.chapter_idx as f32 + page as f32 / pages as f32) / n as f32;
+        let n = chapters.max(1);
         (
-            frac.clamp(0.0, 1.0),
-            format!("Chapter {} of {n}", r.chapter_idx + 1),
-            format!("Ch {}/{n}", r.chapter_idx + 1),
+            pagecount::fraction(known, r.chapter_idx, n, page, pages),
+            pagecount::panel_text(known, r.chapter_idx, n, page, pages),
+            pagecount::footer_text(known, r.chapter_idx, n, page, pages),
         )
     };
     let pct = (fraction * 100.0).round() as u32;
-    let chapters = r.book.spine_len();
     let (prev_on, next_on) = if txt {
         (false, false)
     } else {
@@ -836,6 +840,24 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             starts.push((0, 0));
         }
         let page = page_index_for(&starts, (pos.block, pos.char));
+        let counts = (book.format == Format::Epub).then(|| {
+            let key = pagecount::Key::new(
+                self.settings.size_px,
+                self.settings.margin_px,
+                book.spine_len(),
+                book.file_size(),
+            );
+            self.lib
+                .books
+                .get(rel)
+                .and_then(|e| e.pages.as_ref())
+                .and_then(|cached| Counts::from_cache(cached, key))
+                .unwrap_or_else(|| {
+                    let mut c = Counts::new(key);
+                    c.set(idx, starts.len() as u32);
+                    c
+                })
+        });
         Ok(ReaderState {
             rel: rel.to_string(),
             book,
@@ -845,6 +867,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             page,
             zoom: 0,
             pan: None,
+            counts,
         })
     }
 
@@ -1006,6 +1029,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
 
     /// Called about every 500 ms by the main loop.
     pub fn on_tick(&mut self) {
+        self.count_next_chapter();
         if matches!(self.screen, Screen::Upload)
             && self.upload.is_none()
             && matches!(self.upload_view, UploadView::TurningOn)
@@ -1033,6 +1057,41 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             }
         }
         self.present();
+    }
+
+    /// Lays out one more EPUB chapter to count its pages (spec: Reader footer).
+    /// One chapter per tick keeps input responsive. When the whole book is
+    /// counted, the counts are cached in `library.json`.
+    fn count_next_chapter(&mut self) {
+        if !matches!(self.screen, Screen::Reader { .. } | Screen::EndOfBook) {
+            return;
+        }
+        let Some(r) = self.reader.as_mut() else {
+            return;
+        };
+        let Some(counts) = r.counts.as_mut() else {
+            return;
+        };
+        let Some(idx) = counts.next_unknown() else {
+            return;
+        };
+        let (pages, failed) = match r.book.chapter(idx) {
+            Ok(ch) => (
+                page_starts(&mut self.fonts, &self.settings, &ch, &mut r.book.images()).len() as u32,
+                false,
+            ),
+            Err(_) => (1, true),
+        };
+        counts.set(idx, pages);
+        let done = counts.to_cached();
+        let rel = r.rel.clone();
+        if failed {
+            self.log(&format!("page count: chapter {idx} of {rel} cannot be read"));
+        }
+        if let Some(cached) = done {
+            self.lib.books.entry(rel).or_default().pages = Some(cached);
+            self.save_library();
+        }
     }
 
     /// Stops the upload server and turns Wi-Fi off.
@@ -1294,6 +1353,21 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             }
             r.page = page_index_for(&starts, old).min(starts.len() - 1);
             r.starts = starts;
+            // Page counts are for the old size: count again, lazily, and drop the cache.
+            if r.counts.is_some() {
+                let key = pagecount::Key::new(
+                    self.settings.size_px,
+                    self.settings.margin_px,
+                    r.book.spine_len(),
+                    r.book.file_size(),
+                );
+                let mut counts = Counts::new(key);
+                counts.set(r.chapter_idx, r.starts.len() as u32);
+                r.counts = Some(counts);
+                if let Some(entry) = self.lib.books.get_mut(&r.rel) {
+                    entry.pages = None;
+                }
+            }
         }
         self.config.reader.size = FONT_STEPS[step];
         if let Err(e) = Config::save_reader_size(&self.paths.config, FONT_STEPS[step]) {
@@ -1425,6 +1499,43 @@ mod tests {
             Config::default(),
         );
         (dir, app)
+    }
+
+    /// Writes a small EPUB with `chapters` chapters, each longer than the last.
+    fn write_epub(path: &std::path::Path, chapters: usize) {
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        let mut put = |name: &str, data: String| {
+            w.start_file(name, o).unwrap();
+            w.write_all(data.as_bytes()).unwrap();
+        };
+        put("mimetype", "application/epub+zip".to_string());
+        put(
+            "META-INF/container.xml",
+            r#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#
+                .to_string(),
+        );
+        let items: String = (0..chapters)
+            .map(|i| format!(r#"<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>"#))
+            .collect();
+        let refs: String = (0..chapters).map(|i| format!(r#"<itemref idref="c{i}"/>"#)).collect();
+        put(
+            "OEBPS/content.opf",
+            format!(
+                r#"<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">n1</dc:identifier><dc:title>Novel</dc:title><dc:language>en</dc:language></metadata><manifest>{items}</manifest><spine>{refs}</spine></package>"#
+            ),
+        );
+        for i in 0..chapters {
+            let body = "lorem ipsum dolor sit amet ".repeat(120 * (i + 1));
+            put(
+                &format!("OEBPS/c{i}.xhtml"),
+                format!(
+                    r#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>c</title></head><body><p>{body}</p></body></html>"#
+                ),
+            );
+        }
+        let bytes = w.finish().unwrap().into_inner();
+        fs::write(path, bytes).unwrap();
     }
 
     fn words(n: usize) -> String {
@@ -1598,6 +1709,58 @@ mod tests {
         let before = app.reader.as_ref().unwrap().page;
         app.on_gesture(prev());
         assert_eq!(app.reader.as_ref().unwrap().page, before - 1);
+    }
+
+    #[test]
+    fn epub_page_counts_fill_in_then_are_cached() {
+        let (_dir, mut app) = setup();
+        write_epub(&app.paths.books.join("novel.epub"), 3);
+        app.start().unwrap();
+        app.open_book("novel.epub");
+        let r = app.reader.as_ref().unwrap();
+        assert!(!r.counts.as_ref().unwrap().is_complete());
+        // Until every chapter is counted, the footer shows the chapter and the page in it.
+        let info = reader_info(r, app.font_step);
+        assert!(info.footer_right.starts_with("Ch 1/3 · 1/"), "{}", info.footer_right);
+        for _ in 0..3 {
+            app.on_tick();
+        }
+        let r = app.reader.as_ref().unwrap();
+        assert!(r.counts.as_ref().unwrap().is_complete());
+        let cached = app.lib.books["novel.epub"].pages.clone().unwrap();
+        assert_eq!(cached.pages.len(), 3);
+        assert!(cached.pages[0] < cached.pages[2], "later chapters are longer");
+        let total: u32 = cached.pages.iter().sum();
+        let info = reader_info(r, app.font_step);
+        assert_eq!(info.footer_right, format!("1 / {total}"));
+        assert!(info.panel.starts_with(&format!("Page 1 of {total} · ")), "{}", info.panel);
+        // Reopening at the same size uses the cached counts at once.
+        app.reader = None;
+        app.open_book("novel.epub");
+        assert!(app.reader.as_ref().unwrap().counts.as_ref().unwrap().is_complete());
+    }
+
+    #[test]
+    fn epub_font_size_change_counts_again() {
+        let (_dir, mut app) = setup();
+        write_epub(&app.paths.books.join("novel.epub"), 2);
+        app.start().unwrap();
+        app.open_book("novel.epub");
+        for _ in 0..3 {
+            app.on_tick();
+        }
+        let before = app.reader.as_ref().unwrap().counts.as_ref().unwrap().key();
+        let step = app.font_step;
+        app.set_font_step(if step > 0 { step - 1 } else { step + 1 });
+        let r = app.reader.as_ref().unwrap();
+        assert!(!r.counts.as_ref().unwrap().is_complete(), "counts are made again, lazily");
+        assert_ne!(r.counts.as_ref().unwrap().key(), before);
+        assert!(app.lib.books["novel.epub"].pages.is_none(), "the old cache is dropped");
+        for _ in 0..3 {
+            app.on_tick();
+        }
+        assert!(app.reader.as_ref().unwrap().counts.as_ref().unwrap().is_complete());
+        assert!(app.lib.books["novel.epub"].pages.is_some());
     }
 
     #[test]

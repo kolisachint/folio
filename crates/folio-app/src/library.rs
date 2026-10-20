@@ -42,6 +42,9 @@ pub struct Entry {
     /// `seq` value when the book was first seen (upload or scan).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub added: Option<u64>,
+    /// EPUB whole-book page counts, once every chapter has been counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pages: Option<crate::pagecount::Cached>,
 }
 
 /// In-memory `library.json`.
@@ -504,6 +507,27 @@ mod tests {
         let (lib, err) = Library::load(&path);
         assert!(err.is_some());
         assert_eq!(lib, Library::default());
+    }
+
+    #[test]
+    fn page_counts_are_saved_and_older_entries_still_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.json");
+        // An entry written before page counts existed still loads, without counts.
+        fs::write(&path, r#"{"v":1,"seq":2,"books":{"a.epub":{"spine":1,"opened":2}}}"#).unwrap();
+        let (mut lib, err) = Library::load(&path);
+        assert!(err.is_none());
+        assert_eq!(lib.books["a.epub"].pages, None);
+        let key = crate::pagecount::Key::new(26.0, 40, 2, 1000);
+        lib.books.get_mut("a.epub").unwrap().pages = Some(crate::pagecount::Cached {
+            key,
+            pages: vec![3, 4],
+        });
+        lib.save(&path).unwrap();
+        let (back, err) = Library::load(&path);
+        assert!(err.is_none());
+        assert_eq!(back, lib);
+        assert_eq!(back.books["a.epub"].pos.spine, 1);
     }
 
     #[test]

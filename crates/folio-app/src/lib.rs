@@ -3,6 +3,7 @@
 //! - `config`: `config.toml` parsing (§7.3)
 //! - `naming`: file-name rules and sanitizing (§7.8)
 //! - `keyboard`: what the New folder keys do to the typed name
+//! - `pagecount`: whole-book page counts for EPUB, cached per font size
 //! - `library`: `state/library.json`, scan and sort (§7.8)
 //! - `zipcheck`: safe extraction of `.zip` uploads (§7.8)
 //! - `storage`: paths, free space and deletion (§7.8)
@@ -16,6 +17,7 @@ pub mod keyboard;
 pub mod library;
 pub mod limits;
 pub mod naming;
+pub mod pagecount;
 pub mod pdf_view;
 pub mod shots;
 pub mod storage;
