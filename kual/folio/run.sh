@@ -26,6 +26,10 @@ restore_ui() {
     # to this script (see the traps below).
     code=$?
     trap - EXIT
+    # AGENTS.md: the power button is broken, so the stock UI must never
+    # auto-suspend. Set preventScreenSaver 1 before it starts. Ignore failure.
+    lipc-set-prop com.lab126.powerd preventScreenSaver 1 >> "$LOG" 2>&1 \
+        || log "preventScreenSaver 1 failed (ignored)"
     log "restoring UI: start lab126_gui (verify)"
     start lab126_gui >> "$LOG" 2>&1 # (verify)
     log "UI restored, exit code $code"

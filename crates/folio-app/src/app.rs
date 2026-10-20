@@ -19,6 +19,7 @@ use crate::pagecount::{self, Counts};
 use crate::config::Config;
 use crate::library::{self, Item, Library, Position};
 use crate::pdf_view;
+use crate::resume::{self, ClockSample};
 use crate::storage::{self, Paths};
 use crate::ui::{self, LibraryRow, LibraryView, UploadView};
 use crate::upload::{UploadEvent, UploadServer};
@@ -117,7 +118,14 @@ pub struct App<D: Display, P: Power, W: Wifi> {
     settings: Settings,
     screen: Screen,
     reader: Option<ReaderState>,
+    /// Soft sleep (DESIGN §7.9): the sleep frame is up and the loop only waits for input.
     sleeping: bool,
+    /// When touch or upload activity last happened. Drives the idle soft sleep.
+    last_input: Instant,
+    /// Where the clocks are read from. Tests replace it to simulate a suspend.
+    clock_source: fn() -> Option<ClockSample>,
+    /// The last clock reading, for resume detection (DESIGN §7.9).
+    clock_last: Option<ClockSample>,
     /// Items in the folder on screen, in listing order.
     listing: Vec<Item>,
     metadata_cache: BTreeMap<String, CachedMetadata>,
@@ -277,6 +285,9 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             },
             reader: None,
             sleeping: false,
+            last_input: Instant::now(),
+            clock_source: resume::sample,
+            clock_last: None,
             listing: Vec::new(),
             metadata_cache: BTreeMap::new(),
             upload: None,
@@ -305,12 +316,17 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             self.log(&format!("scan: {e}"));
         }
         self.refresh_metadata();
-        if let Err(e) = self.power.block_screensaver(true) {
-            self.log(&format!("block_screensaver: {e:?}"));
+        // AGENTS.md: the device must stay wakeable by touch. This value is
+        // never reset to 0 at runtime, not even on exit.
+        if self.config.power.keep_awake {
+            if let Err(e) = self.power.block_screensaver(true) {
+                self.log(&format!("keep awake (preventScreenSaver 1): {e:?}"));
+            }
         }
         if let Err(e) = self.wifi.set_enabled(false) {
             self.log(&format!("wifi off: {e:?}"));
         }
+        self.clock_last = (self.clock_source)();
         self.refresh_listing("");
         match self.config.debug.open.clone() {
             Some(rel) => self.open_book(&rel),
@@ -319,19 +335,22 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         self.check_display()
     }
 
+    /// Handles one gesture. While asleep, any gesture (tap or power press) wakes.
+    /// The power button is broken on this device, so a press while awake soft-sleeps
+    /// (AGENTS.md). It never exits.
     pub fn on_gesture(&mut self, g: Gesture) -> Outcome {
         if self.sleeping {
-            self.sleeping = false;
-            self.present();
+            self.wake();
             return Outcome::Continue;
         }
-        if g == Gesture::Power {
-            return Outcome::Exit;
-        }
+        self.last_input = Instant::now();
         let (x, y, long) = match g {
+            Gesture::Power => {
+                self.do_sleep();
+                return Outcome::Continue;
+            }
             Gesture::Tap { x, y } => (x, y, false),
             Gesture::LongPress { x, y } => (x, y, true),
-            Gesture::Power => unreachable!("handled above"),
         };
         match self.screen.clone() {
             Screen::Library {
@@ -664,6 +683,11 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         log_line(&self.paths.log, msg);
     }
 
+    /// Writes a line to the app log (`log.txt`). For the run loop's own events.
+    pub fn note(&self, msg: &str) {
+        self.log(msg);
+    }
+
     fn save_library(&self) {
         if let Err(e) = self.lib.save(&self.paths.library) {
             self.log(&format!("save library: {e}"));
@@ -947,14 +971,19 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
 
     // ----- Sleep -----
 
-    /// DESIGN §7.9: save, radios off, show the sleep screen, then suspend.
-    /// The next gesture wakes the device either way.
+    /// DESIGN §7.9 soft sleep: save, Wi-Fi off, show the sleep frame, then wait.
+    ///
+    /// Folio never calls `power.suspend()`. The power button is broken, so a
+    /// suspended device can only be woken by a drained battery and the charger
+    /// (AGENTS.md). While sleeping, the loop makes no redraws and blocks on input.
+    /// The next gesture wakes Folio and redraws the screen that was up.
     fn do_sleep(&mut self) {
         let reading = matches!(self.screen, Screen::Reader { .. } | Screen::EndOfBook);
         if reading {
             self.save_position();
         }
         self.stop_upload();
+        self.save_library();
         if matches!(self.screen, Screen::Upload) {
             // Wake up on the Library, not on a dead Upload screen.
             self.scan_books();
@@ -967,12 +996,86 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             };
             self.refresh_listing("");
         }
+        self.sleeping = true;
+        self.show_sleep_frame();
+    }
+
+    fn show_sleep_frame(&mut self) {
         let mut canvas = Canvas::new(600, 800);
         ui::draw_sleep(&mut self.fonts, &mut canvas);
         self.push(&canvas);
-        self.sleeping = true;
-        if let Err(e) = self.power.suspend() {
-            self.log(&format!("suspend: {e:?}"));
+    }
+
+    /// Leaves soft sleep. Redraws the screen that was up, with a full refresh.
+    fn wake(&mut self) {
+        self.sleeping = false;
+        self.last_input = Instant::now();
+        // Resume detection is not needed here: the redraw happens either way.
+        self.clock_last = (self.clock_source)();
+        self.present();
+    }
+
+    /// One line from powerd's event listener. Diagnostics only (AGENTS.md): every
+    /// line is logged. On `goingToScreenSaver` it re-asserts keep-awake. It never
+    /// sleeps or exits the app, because the power button is broken.
+    pub fn on_powerd_line(&mut self, line: &str) {
+        self.log(&format!("powerd event: {line}"));
+        if !line.contains("goingToScreenSaver") {
+            return;
+        }
+        self.log("WARNING: powerd went to its screensaver; re-asserting keep awake");
+        if self.config.power.keep_awake {
+            if let Err(e) = self.power.block_screensaver(true) {
+                self.log(&format!("keep awake: {e:?}"));
+            }
+            if let Err(e) = self.power.wake_up() {
+                self.log(&format!("wake: {e:?}"));
+            }
+        }
+    }
+
+    /// Samples the clocks. True if the device was suspended since the last sample
+    /// (DESIGN §7.9), which only happens if something other than Folio suspended it.
+    fn resume_check(&mut self) -> bool {
+        let Some(now) = (self.clock_source)() else {
+            return false;
+        };
+        let gap = self.clock_last.map(|prev| resume::suspend_gap(prev, now));
+        self.clock_last = Some(now);
+        match gap {
+            Some(g) if resume::is_suspend(g, resume::SUSPEND_THRESHOLD) => {
+                self.log(&format!("resumed after {} s suspended: redrawing", g.as_secs()));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Full redraw of what is on screen: the sleep frame while asleep, else the screen.
+    fn redraw(&mut self) {
+        if self.sleeping {
+            self.show_sleep_frame();
+        } else {
+            self.present();
+        }
+    }
+
+    /// True while the sleep frame is up. The main loop then waits without a timeout.
+    pub fn is_sleeping(&self) -> bool {
+        self.sleeping
+    }
+
+    /// Soft-sleeps once `sleep_after_minutes` have passed since `last_input`
+    /// (0 = never). `now` is a parameter so tests can move the clock.
+    pub fn check_idle_at(&mut self, now: Instant) {
+        let minutes = self.config.power.sleep_after_minutes;
+        if self.sleeping || minutes == 0 {
+            return;
+        }
+        let limit = Duration::from_secs(u64::from(minutes) * 60);
+        if now.saturating_duration_since(self.last_input) >= limit {
+            self.log(&format!("idle for {minutes} min: soft sleep"));
+            self.do_sleep();
         }
     }
 
@@ -1027,8 +1130,20 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         self.present();
     }
 
-    /// Called about every 500 ms by the main loop.
+    /// Called about every 500 ms by the main loop while awake. Does nothing
+    /// while asleep: the loop blocks on input then, so there are no redraws.
     pub fn on_tick(&mut self) {
+        if self.resume_check() {
+            self.redraw();
+        }
+        if self.sleeping {
+            return;
+        }
+        self.check_idle_at(Instant::now());
+        if self.sleeping {
+            return;
+        }
+        // Page counting only runs while awake: a sleeping device does no work.
         self.count_next_chapter();
         if matches!(self.screen, Screen::Upload)
             && self.upload.is_none()
@@ -1047,6 +1162,8 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         if names.is_empty() {
             return;
         }
+        // An upload is activity: it keeps the idle soft sleep away.
+        self.last_input = Instant::now();
         for name in names {
             self.log(&format!("uploaded: {name}"));
             if let UploadView::Ready { received, total, .. } = &mut self.upload_view {
@@ -1092,6 +1209,17 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             self.lib.books.entry(rel).or_default().pages = Some(cached);
             self.save_library();
         }
+    }
+
+    /// Saves the reading position and the library, stops the upload server and
+    /// turns Wi-Fi off. `folio run` calls this on every exit: the Exit button,
+    /// a stop signal, a display or input error, and a panic (DESIGN §7.9).
+    pub fn shutdown(&mut self) {
+        if matches!(self.screen, Screen::Reader { .. } | Screen::EndOfBook) {
+            self.save_position();
+        }
+        self.stop_upload();
+        self.save_library();
     }
 
     /// Stops the upload server and turns Wi-Fi off.
@@ -1142,8 +1270,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             Hit::Sleep => self.do_sleep(),
             Hit::BarButton(0) => self.enter_upload(),
             Hit::BarButton(1) => {
-                self.stop_upload();
-                self.save_library();
+                self.shutdown();
                 return Outcome::Exit;
             }
             Hit::LibAction(0) => {
@@ -2025,41 +2152,47 @@ mod tests {
     }
 
     #[test]
-    fn sleep_suspends_and_next_tap_only_wakes() {
+    fn corner_sleep_is_soft_and_next_tap_only_wakes() {
         let (_dir, mut app) = setup();
         app.start().unwrap();
         app.on_gesture(Gesture::Tap { x: 10, y: 10 });
-        assert_eq!(app.power.suspend_count, 1);
         assert!(app.sleeping);
+        assert_eq!(app.power.suspend_count, 0, "sleep must not suspend");
 
         let g = tap_row(&app, "long.txt");
         app.on_gesture(g);
         assert!(matches!(app.screen(), Screen::Library { .. }));
         assert!(app.reader.is_none());
         assert!(!app.sleeping);
+        assert_eq!(app.power.suspend_count, 0);
     }
 
     #[test]
-    fn exit_button_quits() {
+    fn wake_redraws_the_previous_screen_with_full_refresh() {
         let (_dir, mut app) = setup();
         app.start().unwrap();
-        let outcome = app.on_gesture(Gesture::Tap { x: 550, y: 40 });
-        assert_eq!(outcome, Outcome::Exit);
+        let before = app.display.last_frame().to_vec();
+
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        assert_ne!(app.display.last_frame(), &before[..], "sleep frame is up");
+
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        assert_eq!(app.display.last_frame(), &before[..], "previous screen is back");
+        assert_eq!(app.display.last_mode(), Some(RefreshMode::Gc16Full));
     }
 
     #[test]
-    fn power_button_exits() {
+    fn power_press_soft_sleeps_when_awake() {
         let (_dir, mut app) = setup();
         app.start().unwrap();
-        let mut input = MockInput::new();
-        input.push(Gesture::Power);
-        let g = input.next_event(None).unwrap().unwrap();
-        let outcome = app.on_gesture(g);
-        assert_eq!(outcome, Outcome::Exit);
+        let outcome = app.on_gesture(Gesture::Power);
+        assert_eq!(outcome, Outcome::Continue);
+        assert!(app.sleeping);
+        assert_eq!(app.power.suspend_count, 0);
     }
 
     #[test]
-    fn power_button_while_sleeping_only_wakes() {
+    fn power_press_wakes_when_asleep() {
         let (_dir, mut app) = setup();
         app.start().unwrap();
         app.on_gesture(Gesture::Tap { x: 10, y: 10 });
@@ -2068,6 +2201,273 @@ mod tests {
         let outcome = app.on_gesture(Gesture::Power);
         assert_eq!(outcome, Outcome::Continue);
         assert!(!app.sleeping);
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn power_press_never_exits() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let mut input = MockInput::new();
+        for _ in 0..3 {
+            input.push(Gesture::Power);
+            let g = input.next_event(None).unwrap().unwrap();
+            assert_eq!(app.on_gesture(g), Outcome::Continue);
+        }
+    }
+
+    #[test]
+    fn idle_soft_sleeps_after_the_configured_minutes() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let t0 = app.last_input;
+        app.check_idle_at(t0 + Duration::from_secs(9 * 60));
+        assert!(!app.sleeping);
+        app.check_idle_at(t0 + Duration::from_secs(10 * 60));
+        assert!(app.sleeping);
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn gesture_resets_the_idle_timer() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.last_input = Instant::now() - Duration::from_secs(20 * 60);
+        app.on_gesture(Gesture::Tap { x: 300, y: 700 });
+        app.check_idle_at(Instant::now());
+        assert!(!app.sleeping);
+    }
+
+    #[test]
+    fn idle_zero_means_never() {
+        let (_dir, mut app) = setup();
+        app.config.power.sleep_after_minutes = 0;
+        app.start().unwrap();
+        app.check_idle_at(app.last_input + Duration::from_secs(100 * 3600));
+        assert!(!app.sleeping);
+    }
+
+    #[test]
+    fn asleep_app_makes_no_redraws_on_tick_or_idle() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        let presents = app.display.present_count();
+        app.check_idle_at(app.last_input + Duration::from_secs(100 * 3600));
+        app.on_tick();
+        assert!(app.sleeping);
+        assert_eq!(app.display.present_count(), presents);
+    }
+
+    #[test]
+    fn failing_power_backend_still_soft_sleeps() {
+        // An unverified power fact must not change what the user sees.
+        let (_dir, mut app) = setup();
+        app.power.fail = true;
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        assert!(app.sleeping);
+        assert_eq!(app.power.suspend_count, 0);
+        app.on_gesture(Gesture::Power);
+        assert!(!app.sleeping);
+    }
+
+    #[test]
+    fn power_press_on_upload_stops_wifi_and_saves_library() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 });
+        assert!(app.wifi.enabled);
+        assert!(app.upload.is_some());
+        let _ = fs::remove_file(&app.paths.library);
+
+        app.on_gesture(Gesture::Power);
+        assert!(app.sleeping);
+        assert!(!app.wifi.enabled, "Wi-Fi must be off while asleep");
+        assert!(app.upload.is_none());
+        assert!(app.paths.library.exists(), "library is saved on sleep");
+    }
+
+    #[test]
+    fn shutdown_stops_upload_turns_wifi_off_and_saves_library() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 });
+        assert!(app.wifi.enabled);
+        let _ = fs::remove_file(&app.paths.library);
+
+        app.shutdown();
+        assert!(!app.wifi.enabled);
+        assert!(app.upload.is_none());
+        assert!(app.paths.library.exists());
+    }
+
+    #[test]
+    fn shutdown_saves_the_reading_position() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.open_book("long.txt");
+        assert!(matches!(app.screen(), Screen::Reader { .. }));
+        let _ = fs::remove_file(&app.paths.library);
+
+        app.shutdown();
+        assert!(app.paths.library.exists());
+    }
+
+    thread_local! {
+        static FAKE_CLOCK: Cell<ClockSample> = Cell::new(ClockSample::default());
+    }
+
+    fn fake_clock() -> Option<ClockSample> {
+        Some(FAKE_CLOCK.with(|c| c.get()))
+    }
+
+    /// Sets both fake clocks, in whole seconds.
+    fn set_clock(boot_s: u64, mono_s: u64) {
+        FAKE_CLOCK.with(|c| {
+            c.set(ClockSample {
+                boottime: Duration::from_secs(boot_s),
+                monotonic: Duration::from_secs(mono_s),
+            })
+        });
+    }
+
+    #[test]
+    fn resume_after_a_suspend_redraws_with_full_refresh() {
+        let (_dir, mut app) = setup();
+        app.clock_source = fake_clock;
+        set_clock(100, 100);
+        app.start().unwrap();
+        let presents = app.display.present_count();
+
+        set_clock(3700, 101); // boottime ran an hour ahead of monotonic
+        app.on_tick();
+        assert_eq!(app.display.present_count(), presents + 1);
+        assert_eq!(app.display.last_mode(), Some(RefreshMode::Gc16Full));
+    }
+
+    #[test]
+    fn steady_ticks_do_not_redraw() {
+        let (_dir, mut app) = setup();
+        app.clock_source = fake_clock;
+        set_clock(100, 100);
+        app.start().unwrap();
+        let presents = app.display.present_count();
+        set_clock(101, 101);
+        app.on_tick();
+        set_clock(102, 102);
+        app.on_tick();
+        assert_eq!(app.display.present_count(), presents);
+    }
+
+    #[test]
+    fn resume_while_asleep_redraws_the_sleep_frame_and_stays_asleep() {
+        let (_dir, mut app) = setup();
+        app.clock_source = fake_clock;
+        set_clock(100, 100);
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        let presents = app.display.present_count();
+
+        set_clock(3700, 101);
+        app.on_tick();
+        assert_eq!(app.display.present_count(), presents + 1);
+        assert!(app.sleeping);
+    }
+
+    #[test]
+    fn powerd_screensaver_event_reasserts_keep_awake_only() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let screen_before = app.screen().clone();
+
+        app.on_powerd_line("resuming");
+        assert_eq!(app.power.screensaver_calls, vec![true]);
+        assert_eq!(app.power.wake_count, 0);
+
+        app.on_powerd_line("goingToScreenSaver");
+        assert_eq!(app.power.screensaver_calls, vec![true, true]);
+        assert_eq!(app.power.wake_count, 1);
+        assert_eq!(app.power.suspend_count, 0);
+        assert!(!app.sleeping);
+        assert_eq!(*app.screen(), screen_before);
+    }
+
+    #[test]
+    fn runtime_never_calls_suspend() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        app.on_gesture(Gesture::Power);
+        app.on_gesture(Gesture::Power);
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        app.check_idle_at(app.last_input + Duration::from_secs(3600));
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        app.on_tick();
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn keep_awake_is_set_at_start_and_never_cleared() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        assert_eq!(app.power.screensaver_calls, vec![true]);
+        // Exit must not reset preventScreenSaver to 0 (AGENTS.md).
+        app.on_gesture(Gesture::Tap { x: 550, y: 40 });
+        assert_eq!(app.power.screensaver_calls, vec![true]);
+        assert!(app.power.screensaver_blocked);
+    }
+
+    #[test]
+    fn keep_awake_off_leaves_powerd_alone() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        fs::create_dir_all(&paths.books).unwrap();
+        let mut config = Config::default();
+        config.power.keep_awake = false;
+        let mut app = App::new(
+            MockDisplay::new(600, 800),
+            MockPower::default(),
+            MockWifi::default(),
+            paths,
+            config,
+        );
+        app.start().unwrap();
+        assert!(app.power.screensaver_calls.is_empty());
+    }
+
+    #[test]
+    fn keep_awake_failure_does_not_stop_start() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        fs::create_dir_all(&paths.books).unwrap();
+        let power = MockPower {
+            fail: true,
+            ..MockPower::default()
+        };
+        let mut app = App::new(
+            MockDisplay::new(600, 800),
+            power,
+            MockWifi::default(),
+            paths,
+            Config::default(),
+        );
+        app.start().unwrap();
+        assert!(matches!(app.screen(), Screen::Library { .. }));
+    }
+
+    #[test]
+    fn exit_button_quits() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let outcome = app.on_gesture(Gesture::Tap { x: 550, y: 40 });
+        assert_eq!(outcome, Outcome::Exit);
     }
 
     /// Sends one `.txt` file to the upload server as a multipart POST.

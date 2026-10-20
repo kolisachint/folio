@@ -95,6 +95,11 @@ pub const POWERD_PUBLISHER: Option<&str> = Some("com.lab126.powerd");
 /// suspend event was seen. Candidates to test: the `powerButton` property,
 /// `rtcWakeup` (for wake), or `/sys/power/state`.
 /// lipc event that asks powerd to suspend.
+///
+/// Keep this `None`. Folio must not suspend the device while the power button
+/// is broken, because nothing but a fully drained battery and the charger can
+/// wake it (AGENTS.md). Filling this in is not enough to re-enable suspend;
+/// the runtime never calls `Power::suspend`.
 pub const POWERD_SUSPEND_EVENT: Option<&str> = None;
 
 /// Seen 2026-10-11: `rw Int preventScreenSaver [0]` on com.lab126.powerd,
@@ -103,10 +108,35 @@ pub const POWERD_SUSPEND_EVENT: Option<&str> = None;
 /// lipc property that stops powerd's own screensaver and auto-sleep.
 pub const POWERD_PREVENT_SCREENSAVER_PROP: Option<&str> = Some("preventScreenSaver");
 
-/// (verify) in M2. Int property, read as 0 (off) on 2026-10-11. The "on"
-/// value is not seen yet, so this stays `None` and nothing is set.
 /// Values for the property above as `(on, off)`.
-pub const POWERD_PREVENT_SCREENSAVER_VALUES: Option<(&str, &str)> = None;
+///
+/// `1` (on) and `0` (off) come from widely used Kindle tooling: KOReader and
+/// KUAL extensions use `lipc-set-prop com.lab126.powerd preventScreenSaver 1|0`
+/// to keep the screen from timing out. They are NOT yet confirmed on this
+/// device. The on-device acceptance test (RUNBOOK) must show that the device
+/// stays awake with this set. This is a one-line change if the test fails.
+///
+/// Folio sets `on` at start and never sets `off` at runtime. The launchers
+/// set `on` again before they start the stock UI (AGENTS.md).
+pub const POWERD_PREVENT_SCREENSAVER_VALUES: Option<(&str, &str)> = Some(("1", "0"));
+
+/// (verify) lipc event names that powerd is expected to publish when it goes
+/// to its screensaver or changes charge state. Folio only logs them, and
+/// re-asserts `preventScreenSaver` on `goingToScreenSaver`. None of these
+/// names has been seen on the device yet.
+pub const POWERD_EVENTS_TO_LOG: &[&str] = &[
+    "goingToScreenSaver",
+    "outOfScreenSaver",
+    "resuming",
+    "charging",
+    "notCharging",
+];
+
+/// lipc property that asks powerd to wake the device. Seen 2026-10-11 as a
+/// write-only property (`wakeUp (w)`) in `lipc-probe -v com.lab126.powerd`.
+/// What value it expects, and whether it wakes anything, is still (verify).
+/// Folio only sends it after `goingToScreenSaver`.
+pub const POWERD_WAKE_PROP: Option<&str> = Some("wakeUp");
 
 // ---------------------------------------------------------------------------
 // wifid (Wi-Fi on and off)
