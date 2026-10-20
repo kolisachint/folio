@@ -16,21 +16,44 @@ pub const SLEEP_CORNER: i32 = 100;
 /// Height of the top bar (library and reader).
 pub const BAR_H: i32 = 80;
 
-// ---- Reader (§7.7) -------------------------------------------------------
+// ---- Reader (spec: Reader) ------------------------------------------------
 //
-//   bar shown:        y 0..80 holds 3 equal buttons, each 200 px wide:
-//                     [Library] x 0..200 | [Upload] x 200..400 | [Sleep] x 400..600
-//                     any other tap is OutsideBar (hides the bar)
-//   bar hidden:       x 0..200   ReaderPrev
-//                     x 200..400 ReaderCentre (shows the bar)
-//                     x 400..600 ReaderNext
-//
-// The bar buttons are BarButton(0), BarButton(1) and BarButton(2).
+//   menu hidden:  x 0..200    ReaderPrev   (below the sleep corner)
+//                 x 200..400  ReaderCentre (shows the menu)
+//                 x 400..600  ReaderNext
+//   menu shown:
+//     y 0..100    top bar: sleep corner 0..100 (wins), then
+//                 BarButton(0) Library 100..300, BarButton(1) Wi-Fi 300..400,
+//                 BarButton(2) Aa- / Zoom- 400..500, BarButton(3) Aa+ / Zoom+ 500..600
+//     y 100..150  title strip: nothing
+//     y 150..620  OutsideBar (hides the menu); zoomed PDF: y 150..480
+//     y 620..800  bottom panel: BarButton(4) prev chapter (or page) 0..300,
+//                 BarButton(5) next chapter (or page) 300..600, both in y 692..788;
+//                 the progress text above them is nothing.
+//     PDF zoomed: the panel starts at y 480 (progress at its top), and the 3x3 pan
+//                 pad replaces the chapter buttons. It is 270 px square, centred at
+//                 x 165..435, y 524..794 (cells of 90 px). Cells are PdfPan(dx, dy); the centre is PdfFit.
 
 /// Left edge of the middle third in the reader.
 pub const READER_THIRD_1: i32 = SCREEN_W / 3;
 /// Left edge of the right third in the reader.
 pub const READER_THIRD_2: i32 = 2 * SCREEN_W / 3;
+/// Height of the reader's menu top bar.
+pub const READER_BAR_H: i32 = 100;
+/// Top of the reader's bottom panel.
+pub const READER_PANEL_TOP: i32 = 620;
+/// Top of the bottom panel when the PDF pan pad is shown.
+pub const READER_PAD_PANEL_TOP: i32 = 480;
+/// Left edge of the 3x3 pan pad.
+pub const PAD_X0: i32 = 165;
+/// Top edge of the 3x3 pan pad.
+pub const PAD_Y0: i32 = 524;
+/// Side of one pan pad cell.
+pub const PAD_CELL: i32 = 90;
+/// Top of the chapter/page buttons in the bottom panel.
+pub const READER_BTN_TOP: i32 = 692;
+/// Bottom of the chapter/page buttons in the bottom panel.
+pub const READER_BTN_BOTTOM: i32 = 788;
 
 // ---- Library (spec: Library / file manager) ------------------------------
 //
@@ -253,6 +276,10 @@ pub enum Hit {
     ReaderCentre,
     /// Reader: next page (right third).
     ReaderNext,
+    /// PDF pan pad: a cell other than the centre. `(dx, dy)` is -1, 0 or 1.
+    PdfPan(i32, i32),
+    /// PDF pan pad: the centre cell, which resets zoom to Fit.
+    PdfFit,
     /// Library: the select box of row `i` on this page.
     LibSelect(usize),
     /// Library: the body of row `i` on this page.
@@ -286,32 +313,60 @@ fn in_sleep_corner(x: i32, y: i32) -> bool {
 }
 
 /// Hit test for the reader.
-pub fn reader_hit(x: i32, y: i32, bar_shown: bool) -> Hit {
+///
+/// `menu` is true while the menu is shown. `pdf_zoomed` is true for a PDF
+/// zoomed past 100%, which shows the pan pad in the bottom panel.
+pub fn reader_hit(x: i32, y: i32, menu: bool, pdf_zoomed: bool) -> Hit {
     if !on_screen(x, y) {
         return Hit::Nothing;
     }
     if in_sleep_corner(x, y) {
         return Hit::Sleep;
     }
-    if bar_shown {
-        if y >= BAR_H {
-            return Hit::OutsideBar;
-        }
+    if !menu {
         return if x < READER_THIRD_1 {
-            Hit::BarButton(0)
+            Hit::ReaderPrev
         } else if x < READER_THIRD_2 {
-            Hit::BarButton(1)
+            Hit::ReaderCentre
         } else {
-            Hit::BarButton(2)
+            Hit::ReaderNext
         };
     }
-    if x < READER_THIRD_1 {
-        Hit::ReaderPrev
-    } else if x < READER_THIRD_2 {
-        Hit::ReaderCentre
-    } else {
-        Hit::ReaderNext
+    if y < READER_BAR_H {
+        return if x < 300 {
+            Hit::BarButton(0)
+        } else if x < 400 {
+            Hit::BarButton(1)
+        } else if x < 500 {
+            Hit::BarButton(2)
+        } else {
+            Hit::BarButton(3)
+        };
     }
+    let panel_top = if pdf_zoomed { READER_PAD_PANEL_TOP } else { READER_PANEL_TOP };
+    if y < panel_top {
+        return if (100..150).contains(&y) {
+            Hit::Nothing
+        } else {
+            Hit::OutsideBar
+        };
+    }
+    if pdf_zoomed && y >= READER_PAD_PANEL_TOP {
+        if (PAD_X0..PAD_X0 + 3 * PAD_CELL).contains(&x) && (PAD_Y0..PAD_Y0 + 3 * PAD_CELL).contains(&y) {
+            let col = (x - PAD_X0) / PAD_CELL;
+            let row = (y - PAD_Y0) / PAD_CELL;
+            return if col == 1 && row == 1 {
+                Hit::PdfFit
+            } else {
+                Hit::PdfPan(col - 1, row - 1)
+            };
+        }
+        return Hit::Nothing;
+    }
+    if (READER_BTN_TOP..READER_BTN_BOTTOM).contains(&y) {
+        return Hit::BarButton(if x < 300 { 4 } else { 5 });
+    }
+    Hit::Nothing
 }
 
 /// Hit test for the library.
@@ -464,48 +519,65 @@ mod tests {
 
     #[test]
     fn sleep_corner_wins_on_every_screen() {
-        assert_eq!(reader_hit(0, 0, false), Hit::Sleep);
-        assert_eq!(reader_hit(99, 99, true), Hit::Sleep);
+        assert_eq!(reader_hit(0, 0, false, false), Hit::Sleep);
+        assert_eq!(reader_hit(99, 99, true, false), Hit::Sleep);
         assert_eq!(library_hit(50, 50, 5, true, true), Hit::Sleep);
         assert_eq!(dialog_hit(10, 10), Hit::Sleep);
+        assert_eq!(move_hit(10, 10, 5, true, true), Hit::Sleep);
     }
 
     #[test]
     fn corner_edges() {
         // Just outside the 100x100 box is not the sleep corner.
-        assert_eq!(reader_hit(100, 0, false), Hit::ReaderPrev);
-        assert_eq!(reader_hit(0, 100, false), Hit::ReaderPrev);
-        assert_eq!(reader_hit(100, 0, true), Hit::BarButton(0));
+        assert_eq!(reader_hit(100, 0, false, false), Hit::ReaderPrev);
+        assert_eq!(reader_hit(0, 100, false, false), Hit::ReaderPrev);
+        assert_eq!(reader_hit(100, 0, true, false), Hit::BarButton(0));
         assert_eq!(library_hit(100, 0, 0, false, false), Hit::Nothing);
     }
 
     #[test]
-    fn reader_without_bar_uses_thirds() {
-        assert_eq!(reader_hit(150, 400, false), Hit::ReaderPrev);
-        assert_eq!(reader_hit(199, 400, false), Hit::ReaderPrev);
-        assert_eq!(reader_hit(200, 400, false), Hit::ReaderCentre);
-        assert_eq!(reader_hit(399, 400, false), Hit::ReaderCentre);
-        assert_eq!(reader_hit(400, 400, false), Hit::ReaderNext);
-        assert_eq!(reader_hit(599, 799, false), Hit::ReaderNext);
+    fn reader_without_menu_uses_thirds() {
+        assert_eq!(reader_hit(150, 400, false, false), Hit::ReaderPrev);
+        assert_eq!(reader_hit(199, 400, false, false), Hit::ReaderPrev);
+        assert_eq!(reader_hit(200, 400, false, false), Hit::ReaderCentre);
+        assert_eq!(reader_hit(399, 400, false, false), Hit::ReaderCentre);
+        assert_eq!(reader_hit(400, 400, false, false), Hit::ReaderNext);
+        assert_eq!(reader_hit(599, 799, false, false), Hit::ReaderNext);
     }
 
     #[test]
-    fn reader_with_bar_has_three_buttons_and_outside() {
-        assert_eq!(reader_hit(150, 40, true), Hit::BarButton(0));
-        assert_eq!(reader_hit(250, 40, true), Hit::BarButton(1));
-        assert_eq!(reader_hit(500, 40, true), Hit::BarButton(2));
-        assert_eq!(reader_hit(500, 79, true), Hit::BarButton(2));
-        assert_eq!(reader_hit(500, 80, true), Hit::OutsideBar);
-        assert_eq!(reader_hit(300, 500, true), Hit::OutsideBar);
-        // A tap on the left third below the bar hides the bar, not a page turn.
-        assert_eq!(reader_hit(50, 500, true), Hit::OutsideBar);
+    fn reader_menu_top_bar_buttons() {
+        assert_eq!(reader_hit(150, 40, true, false), Hit::BarButton(0), "Library");
+        assert_eq!(reader_hit(350, 40, true, false), Hit::BarButton(1), "Wi-Fi");
+        assert_eq!(reader_hit(450, 40, true, false), Hit::BarButton(2), "Aa-");
+        assert_eq!(reader_hit(550, 40, true, false), Hit::BarButton(3), "Aa+");
+        assert_eq!(reader_hit(550, 99, true, false), Hit::BarButton(3));
     }
 
     #[test]
-    fn reader_off_screen_is_nothing() {
-        assert_eq!(reader_hit(-5, 10, false), Hit::Nothing);
-        assert_eq!(reader_hit(600, 10, false), Hit::Nothing);
-        assert_eq!(reader_hit(10, 800, true), Hit::Nothing);
+    fn reader_menu_outside_hides_and_title_is_nothing() {
+        assert_eq!(reader_hit(300, 125, true, false), Hit::Nothing, "title strip");
+        assert_eq!(reader_hit(300, 300, true, false), Hit::OutsideBar);
+        assert_eq!(reader_hit(50, 500, true, false), Hit::OutsideBar);
+    }
+
+    #[test]
+    fn reader_menu_bottom_panel_buttons() {
+        assert_eq!(reader_hit(100, 740, true, false), Hit::BarButton(4), "prev chapter");
+        assert_eq!(reader_hit(500, 740, true, false), Hit::BarButton(5), "next chapter");
+        assert_eq!(reader_hit(300, 650, true, false), Hit::Nothing, "progress text");
+    }
+
+    #[test]
+    fn pdf_pan_pad_cells() {
+        // Pad is x 165..435, y 524..794. Top-left cell is up and left; centre is Fit.
+        assert_eq!(reader_hit(200, 560, true, true), Hit::PdfPan(-1, -1));
+        assert_eq!(reader_hit(300, 660, true, true), Hit::PdfFit);
+        assert_eq!(reader_hit(420, 770, true, true), Hit::PdfPan(1, 1));
+        assert_eq!(reader_hit(450, 300, true, true), Hit::OutsideBar);
+        assert_eq!(reader_hit(300, 500, true, true), Hit::Nothing, "panel text, above the pad");
+        // Chapter buttons are not there when the pad is shown.
+        assert_eq!(reader_hit(100, 740, true, true), Hit::Nothing);
     }
 
     #[test]

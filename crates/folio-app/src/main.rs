@@ -31,7 +31,7 @@ fn print_usage() {
     println!("usage:");
     println!("  folio m1                                 draw a test frame on the Kindle");
     println!("  folio run [--root DIR]                   run the app (default root /mnt/us/folio)");
-    println!("  folio render <file> [--out DIR] [--pages N] [--size PT]");
+    println!("  folio render <file> [--out DIR] [--pages N] [--size PX]");
     println!("                                           render pages to DIR as .pgm files");
     println!("  folio render --screens DIR               write PNG shots of every screen to DIR");
 }
@@ -247,7 +247,7 @@ fn parse_render(args: &[String]) -> Result<RenderOpts, String> {
                 size = Some(
                     value(&mut it, "--size")?
                         .parse()
-                        .map_err(|_| "--size needs a number".to_string())?,
+                        .map_err(|_| "--size needs a number of pixels".to_string())?,
                 )
             }
             flag if flag.starts_with("--") => return Err(format!("unknown option `{flag}`")),
@@ -291,7 +291,7 @@ fn run_render(opts: &RenderOpts) -> Result<(), String> {
 
     let mut settings = Settings::default();
     if let Some(pt) = opts.size {
-        settings.size_pt = pt;
+        settings.size_px = pt;
     }
     let mut fonts = Fonts::new();
 
@@ -315,7 +315,7 @@ fn run_render(opts: &RenderOpts) -> Result<(), String> {
 
             let mut canvas = Canvas::new(settings.width, settings.height);
             render(&mut fonts, &page, &mut canvas);
-            draw_footer(&mut fonts, &mut canvas, &settings, &label);
+            draw_footer(&mut fonts, &mut canvas, &settings, &label, "", 0.0);
 
             written += 1;
             let path = opts.out.join(format!("p{written:03}.pgm"));

@@ -122,3 +122,30 @@ pub fn check(c: &mut Canvas, cx: i32, cy: i32, size: i32, v: u8) {
     line(c, cx - h, cy, cx - h / 3, cy + h, STROKE, v);
     line(c, cx - h / 3, cy + h, cx + h, cy - h, STROKE, v);
 }
+
+/// Direction of an arrow icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// Arrow centred on (cx, cy), `size` long, with a head of half that size.
+pub fn arrow(c: &mut Canvas, cx: i32, cy: i32, size: i32, dir: Dir, v: u8) {
+    let h = size / 2;
+    let (tx, ty, bx, by) = match dir {
+        Dir::Up => (cx, cy - h, cx, cy + h),
+        Dir::Down => (cx, cy + h, cx, cy - h),
+        Dir::Left => (cx - h, cy, cx + h, cy),
+        Dir::Right => (cx + h, cy, cx - h, cy),
+    };
+    line(c, bx, by, tx, ty, STROKE, v);
+    // Two head strokes from the tip, back at 45 degrees.
+    let (hx, hy) = (tx - bx, ty - by);
+    let s = size / 3;
+    let (ax, ay) = if hx == 0 { (s, -hy.signum() * s) } else { (-hx.signum() * s, s) };
+    line(c, tx, ty, tx + ax - hx.signum() * s / 2, ty + ay - hy.signum() * s / 2, STROKE, v);
+    line(c, tx, ty, tx - ax - hx.signum() * s / 2, ty - ay - hy.signum() * s / 2, STROKE, v);
+}

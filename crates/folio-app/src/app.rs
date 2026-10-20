@@ -13,9 +13,10 @@ use folio_layout::layout::{
 };
 use folio_layout::{Canvas, Fonts};
 
-use crate::book::{self, Book};
+use crate::book::{self, Book, Format};
 use crate::config::Config;
 use crate::library::{self, Item, Library, Position};
+use crate::pdf_view;
 use crate::storage::{self, Paths};
 use crate::ui::{self, LibraryRow, LibraryView, UploadView};
 use crate::upload::{UploadEvent, UploadServer};
@@ -73,6 +74,14 @@ pub enum Modal {
 const TYPED_NAME_MAX: usize = crate::naming::MAX_NAME_BYTES;
 /// Default name in the New folder field.
 const DEFAULT_FOLDER_NAME: &str = "New folder";
+/// Font sizes the reader's Aa buttons step through, in pixels (spec).
+pub const FONT_STEPS: [f32; 8] = [18.0, 20.0, 23.0, 26.0, 30.0, 34.0, 40.0, 48.0];
+/// Default font step: 26 px.
+const DEFAULT_FONT_STEP: usize = 3;
+/// Reader view for a PDF page: the content area between the margins.
+const PDF_VIEW_W: u32 = 600;
+const PDF_VIEW_H: u32 = 688;
+const PDF_VIEW_TOP: u32 = 48;
 
 struct ReaderState {
     /// Library-relative path of the open book.
@@ -82,6 +91,10 @@ struct ReaderState {
     chapter: Chapter,
     starts: Vec<Pos>,
     page: usize,
+    /// PDF only: index into `pdf_view::ZOOMS`. 0 is Fit (100%).
+    zoom: usize,
+    /// PDF only: where the page's top-left corner sits in the view. `None` is centred.
+    pan: Option<(i32, i32)>,
 }
 
 /// Consecutive failed presents the event loop tolerates before `folio run` gives up.
@@ -113,12 +126,85 @@ pub struct App<D: Display, P: Power, W: Wifi> {
     pub wifi_iface: String,
     /// How long to wait for an address before the Upload screen shows NoWifi.
     pub wifi_timeout: Duration,
+    /// Index into `FONT_STEPS` for the reader's text size.
+    font_step: usize,
     /// Presents that failed in a row, reset by a successful present.
     present_failures: u32,
     /// True once any frame has been shown.
     shown: bool,
     /// Set when a display failure must stop the app. Taken by `check_display`.
     display_fault: Option<HalError>,
+}
+
+/// The font step nearest to a configured size in pixels.
+fn nearest_step(px: f32) -> usize {
+    (0..FONT_STEPS.len())
+        .min_by(|&a, &b| (FONT_STEPS[a] - px).abs().total_cmp(&(FONT_STEPS[b] - px).abs()))
+        .unwrap_or(DEFAULT_FONT_STEP)
+}
+
+/// Strings and state the reader menu and footer need.
+struct ReaderInfo {
+    title: String,
+    /// "Size 4/8" or "Zoom 150%".
+    status: String,
+    pdf: bool,
+    zoom: usize,
+    /// "Page 12 of 240 · 5%", for the menu's bottom panel.
+    panel: String,
+    /// "12 / 240" or "Ch 3/12", for the footer.
+    footer_right: String,
+    fraction: f32,
+    prev_on: bool,
+    next_on: bool,
+}
+
+fn reader_info(r: &ReaderState, font_step: usize) -> ReaderInfo {
+    let pdf = r.book.format == Format::Pdf;
+    let txt = matches!(r.book.format, Format::Md | Format::Txt);
+    let pages = r.starts.len().max(1);
+    let page = r.page.min(pages - 1);
+    let (fraction, place, footer_right) = if txt {
+        let len = r.book.file_size().max(1);
+        let byte = r.chapter.byte_of(r.starts[page].0 as usize).unwrap_or(0) as u64;
+        let frac = (byte as f32 / len as f32).clamp(0.0, 1.0);
+        (frac, format!("Page {} of {pages}", page + 1), format!("{} / {pages}", page + 1))
+    } else if pdf {
+        let n = r.book.spine_len().max(1);
+        let frac = (r.chapter_idx + 1) as f32 / n as f32;
+        (frac, format!("Page {} of {n}", r.chapter_idx + 1), format!("{} / {n}", r.chapter_idx + 1))
+    } else {
+        let n = r.book.spine_len().max(1);
+        let frac = (r.chapter_idx as f32 + page as f32 / pages as f32) / n as f32;
+        (
+            frac.clamp(0.0, 1.0),
+            format!("Chapter {} of {n}", r.chapter_idx + 1),
+            format!("Ch {}/{n}", r.chapter_idx + 1),
+        )
+    };
+    let pct = (fraction * 100.0).round() as u32;
+    let chapters = r.book.spine_len();
+    let (prev_on, next_on) = if txt {
+        (false, false)
+    } else {
+        (r.chapter_idx > 0, r.chapter_idx + 1 < chapters)
+    };
+    let status = if pdf {
+        format!("Zoom {}%", pdf_view::ZOOMS[r.zoom])
+    } else {
+        format!("Size {}/{}", font_step + 1, FONT_STEPS.len())
+    };
+    ReaderInfo {
+        title: r.book.title.clone(),
+        status,
+        pdf,
+        zoom: r.zoom,
+        panel: format!("{place} · {pct}%"),
+        footer_right,
+        fraction,
+        prev_on,
+        next_on,
+    }
 }
 
 /// "Home", or the folder path with " › " between levels ("Fiction › Classics").
@@ -162,8 +248,9 @@ fn load_chapter(fonts: &mut Fonts, settings: &Settings, r: &mut ReaderState, idx
 
 impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
     pub fn new(display: D, power: P, wifi: W, paths: Paths, config: Config) -> Self {
+        let font_step = nearest_step(config.reader.size);
         let settings = Settings {
-            size_pt: config.reader.size,
+            size_px: FONT_STEPS[font_step],
             margin_px: config.reader.margins,
             ..Default::default()
         };
@@ -193,6 +280,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             upload_addr: "0.0.0.0:8080".to_string(),
             wifi_iface: "wlan0".to_string(),
             wifi_timeout: Duration::from_secs(30),
+            font_step,
             present_failures: 0,
             shown: false,
             display_fault: None,
@@ -300,7 +388,10 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         let mut canvas = Canvas::new(600, 800);
         let screen = self.screen.clone();
         self.draw_screen(&screen, &mut canvas);
-        ui::draw_sleep_mark(&mut self.fonts, &mut canvas);
+        // Reader text has an invisible sleep corner; the moon is in the menu bar.
+        if !matches!(screen, Screen::Reader { bar: false }) {
+            ui::draw_sleep_mark(&mut self.fonts, &mut canvas);
+        }
         self.push(&canvas);
     }
 
@@ -313,25 +404,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
                 message,
                 modal,
             } => self.draw_library_screen(c, folder, *page, selected.as_deref(), message.as_deref(), modal.as_ref()),
-            Screen::Reader { bar } => {
-                if let Some(r) = self.reader.as_mut() {
-                    let start = r.starts[r.page];
-                    let page = paginate_from(
-                        &mut self.fonts,
-                        &self.settings,
-                        &r.chapter,
-                        start,
-                        &mut r.book.images(),
-                    );
-                    render(&mut self.fonts, &page, c);
-                    let byte = r.chapter.byte_of(start.0 as usize).unwrap_or(0) as u64;
-                    let label = r.book.progress_label(r.chapter_idx as u32, byte);
-                    draw_footer(&mut self.fonts, c, &self.settings, &label);
-                    if *bar {
-                        ui::draw_reader_bar(&mut self.fonts, c);
-                    }
-                }
-            }
+            Screen::Reader { bar } => self.draw_reader(c, *bar),
             Screen::EndOfBook => {
                 let title = self.reader_title();
                 ui::draw_end_of_book(&mut self.fonts, c, &title);
@@ -511,6 +584,63 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         }
         out.retain(|d| d != folder);
         out
+    }
+
+    /// The reader: the page, then the menu or the footer over it.
+    fn draw_reader(&mut self, c: &mut Canvas, menu: bool) {
+        let Some(r) = self.reader.as_ref() else {
+            return;
+        };
+        let info = reader_info(r, self.font_step);
+        if r.book.format == Format::Pdf {
+            self.draw_pdf_page(c);
+        } else if let Some(r) = self.reader.as_mut() {
+            let start = r.starts[r.page];
+            let page = paginate_from(
+                &mut self.fonts,
+                &self.settings,
+                &r.chapter,
+                start,
+                &mut r.book.images(),
+            );
+            render(&mut self.fonts, &page, c);
+        }
+        if menu {
+            let m = ui::ReaderMenu {
+                title: &info.title,
+                status: &info.status,
+                pdf: info.pdf,
+                pad: info.pdf && info.zoom > 0,
+                progress: &info.panel,
+                fraction: info.fraction,
+                prev_on: info.prev_on,
+                next_on: info.next_on,
+            };
+            ui::draw_reader_menu(&mut self.fonts, c, &m);
+        } else {
+            draw_footer(
+                &mut self.fonts,
+                c,
+                &self.settings,
+                &info.title,
+                &info.footer_right,
+                info.fraction,
+            );
+        }
+    }
+
+    /// The PDF page at the current zoom and pan, in the content area.
+    fn draw_pdf_page(&mut self, c: &mut Canvas) {
+        let Some(r) = self.reader.as_mut() else {
+            return;
+        };
+        let idx = r.chapter_idx;
+        let Some(img) = r.book.pdf_image(idx) else {
+            return;
+        };
+        let f = pdf_view::fit(img.w, img.h, PDF_VIEW_W, PDF_VIEW_H, pdf_view::ZOOMS[r.zoom]);
+        let off = pdf_view::offset(f, PDF_VIEW_W, PDF_VIEW_H, r.pan);
+        pdf_view::draw(&img, f, off, PDF_VIEW_W, PDF_VIEW_H, PDF_VIEW_TOP, c);
     }
 
     fn reader_title(&self) -> String {
@@ -709,6 +839,8 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             chapter,
             starts,
             page,
+            zoom: 0,
+            pan: None,
         })
     }
 
@@ -1101,23 +1233,139 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         self.present();
     }
 
-    fn on_reader(&mut self, x: i32, y: i32, bar: bool) -> Outcome {
-        match zones::reader_hit(x, y, bar) {
+    fn on_reader(&mut self, x: i32, y: i32, menu: bool) -> Outcome {
+        let zoomed = self.pdf_zoomed();
+        match zones::reader_hit(x, y, menu, zoomed) {
             Hit::Sleep => self.do_sleep(),
             Hit::ReaderNext => self.page_next(),
             Hit::ReaderPrev => self.page_prev(),
             Hit::ReaderCentre => self.set_bar(true),
-            Hit::BarButton(0) if bar => self.return_to_library(),
-            Hit::BarButton(1) if bar => self.enter_upload(),
-            Hit::BarButton(2) if bar => self.do_sleep(),
-            Hit::OutsideBar if bar => self.set_bar(false),
+            Hit::BarButton(0) if menu => self.return_to_library(),
+            Hit::BarButton(1) if menu => self.enter_upload(),
+            Hit::BarButton(2) if menu => self.reader_smaller(),
+            Hit::BarButton(3) if menu => self.reader_larger(),
+            Hit::BarButton(4) if menu => self.chapter_step(-1),
+            Hit::BarButton(5) if menu => self.chapter_step(1),
+            Hit::PdfPan(dx, dy) if menu => self.pdf_pan(dx, dy),
+            Hit::PdfFit if menu => self.pdf_fit(),
+            Hit::OutsideBar if menu => self.set_bar(false),
             _ => {}
         }
         Outcome::Continue
     }
 
+    /// True while a PDF is open at more than 100% zoom.
+    fn pdf_zoomed(&self) -> bool {
+        self.reader
+            .as_ref()
+            .is_some_and(|r| r.book.format == Format::Pdf && r.zoom > 0)
+    }
+
+    /// Aa-: the next smaller font step. Reflows and keeps the position.
+    fn reader_smaller(&mut self) {
+        if self.is_pdf() {
+            self.pdf_zoom_by(-1);
+        } else {
+            self.set_font_step(self.font_step.saturating_sub(1));
+        }
+    }
+
+    /// Aa+: the next larger font step. Reflows and keeps the position.
+    fn reader_larger(&mut self) {
+        if self.is_pdf() {
+            self.pdf_zoom_by(1);
+        } else {
+            self.set_font_step((self.font_step + 1).min(FONT_STEPS.len() - 1));
+        }
+    }
+
+    fn is_pdf(&self) -> bool {
+        self.reader.as_ref().is_some_and(|r| r.book.format == Format::Pdf)
+    }
+
+    /// Change the font size, re-lay out the chapter so the same text stays
+    /// on screen, and save the size to config.toml.
+    fn set_font_step(&mut self, step: usize) {
+        if step == self.font_step {
+            return;
+        }
+        self.font_step = step;
+        self.settings.size_px = FONT_STEPS[step];
+        if let Some(r) = self.reader.as_mut() {
+            let old = r.starts[r.page];
+            let mut starts = page_starts(
+                &mut self.fonts,
+                &self.settings,
+                &r.chapter,
+                &mut r.book.images(),
+            );
+            if starts.is_empty() {
+                starts.push((0, 0));
+            }
+            r.page = page_index_for(&starts, old).min(starts.len() - 1);
+            r.starts = starts;
+        }
+        self.config.reader.size = FONT_STEPS[step];
+        if let Err(e) = Config::save_reader_size(&self.paths.config, FONT_STEPS[step]) {
+            self.log(&format!("save font size: {e}"));
+        }
+        self.save_position();
+        self.present();
+    }
+
+    /// Zoom- or Zoom+ on a PDF. The view is re-centred on each change.
+    fn pdf_zoom_by(&mut self, delta: i32) {
+        if let Some(r) = self.reader.as_mut() {
+            let next = (r.zoom as i32 + delta).clamp(0, pdf_view::ZOOMS.len() as i32 - 1);
+            r.zoom = next as usize;
+            r.pan = None;
+        }
+        self.present();
+    }
+
+    /// The centre pad cell: back to Fit (100%).
+    fn pdf_fit(&mut self) {
+        if let Some(r) = self.reader.as_mut() {
+            r.zoom = 0;
+            r.pan = None;
+        }
+        self.present();
+    }
+
+    /// One pad cell: move the view by a third of its size in that direction.
+    fn pdf_pan(&mut self, dx: i32, dy: i32) {
+        let Some(r) = self.reader.as_mut() else {
+            return;
+        };
+        let Some(img) = r.book.pdf_image(r.chapter_idx) else {
+            return;
+        };
+        let f = pdf_view::fit(img.w, img.h, PDF_VIEW_W, PDF_VIEW_H, pdf_view::ZOOMS[r.zoom]);
+        r.pan = Some(pdf_view::panned(f, PDF_VIEW_W, PDF_VIEW_H, r.pan, dx, dy));
+        self.present();
+    }
+
+    /// Previous or next chapter (EPUB) or page (PDF). Text files have one chapter.
+    fn chapter_step(&mut self, delta: i32) {
+        let Some(r) = self.reader.as_mut() else {
+            return;
+        };
+        let n = r.book.spine_len() as i64;
+        let next = r.chapter_idx as i64 + delta as i64;
+        if !(0..n).contains(&next) || r.book.format == Format::Md || r.book.format == Format::Txt {
+            return;
+        }
+        if !load_chapter(&mut self.fonts, &self.settings, r, next as usize) {
+            return;
+        }
+        r.page = 0;
+        r.pan = None;
+        self.save_position();
+        self.present();
+    }
+
     fn on_end_of_book(&mut self, x: i32, y: i32) -> Outcome {
-        match zones::reader_hit(x, y, false) {
+        match zones::reader_hit(x, y, false, false) {
             Hit::Sleep => self.do_sleep(),
             Hit::ReaderNext => self.return_to_library(),
             Hit::ReaderPrev => {

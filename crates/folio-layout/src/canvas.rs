@@ -34,6 +34,30 @@ impl Canvas {
         }
     }
 
+    /// Blend a coverage mask (0 = none, 255 = full) toward `ink`, clipped.
+    /// `ink` 0 is the same as the black blend. `ink` 255 gives white text on black.
+    pub fn blend_ink(&mut self, x: i32, y: i32, w: u32, h: u32, mask: &[u8], ink: u8) {
+        for my in 0..h as i32 {
+            let cy = y + my;
+            if cy < 0 || cy >= self.height as i32 {
+                continue;
+            }
+            for mx in 0..w as i32 {
+                let cx = x + mx;
+                if cx < 0 || cx >= self.width as i32 {
+                    continue;
+                }
+                let a = mask[(my as u32 * w + mx as u32) as usize] as i32;
+                if a == 0 {
+                    continue;
+                }
+                let i = (cy as u32 * self.width + cx as u32) as usize;
+                let p = self.pixels[i] as i32;
+                self.pixels[i] = (p - a * (p - ink as i32) / 255).clamp(0, 255) as u8;
+            }
+        }
+    }
+
     /// Blend a coverage mask (0 = none, 255 = full) toward black, clipped.
     pub fn blend_mask(&mut self, x: i32, y: i32, w: u32, h: u32, mask: &[u8]) {
         for my in 0..h as i32 {

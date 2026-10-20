@@ -2,17 +2,18 @@
 //! All geometry comes from `zones`, so drawings and taps agree.
 //!
 //! Full-screen draws clear the canvas to white and draw the sleep mark.
-//! Overlays (`draw_reader_bar`, the modals) draw on top of what is there.
+//! Overlays (the reader menu, the modals) draw on top of what is there.
 
 use folio_layout::{Canvas, Face, Fonts};
 
 use crate::icons;
 use crate::zones::{
-    keyboard, Key, BAR_H, DIALOG_BTN_Y0, DIALOG_BTN_Y1, DIALOG_CANCEL_X0, DIALOG_CANCEL_X1,
+    keyboard, Key, DIALOG_BTN_Y0, DIALOG_BTN_Y1, DIALOG_CANCEL_X0, DIALOG_CANCEL_X1,
     DIALOG_OK_X0, DIALOG_OK_X1, DIALOG_X0, DIALOG_X1, DIALOG_Y0, DIALOG_Y1, KB_ROW_H,
     KB_TOP, LIB_ACTION_W, LIB_LIST_TOP, LIB_ROWS_PER_PAGE, LIB_ROW_H, LIB_TOP_H, MOVE_CANCEL_BOTTOM,
     MOVE_CANCEL_TOP, MOVE_NAV_TOP, MOVE_ROWS_TOP, MOVE_ROW_H, MOVE_Y0, MOVE_Y1, NEWFOLDER_Y0,
-    NEWFOLDER_Y1, READER_THIRD_1, READER_THIRD_2, SCREEN_W, SLEEP_CORNER, UPLOAD_DONE_X,
+    NEWFOLDER_Y1, PAD_CELL, PAD_X0, PAD_Y0, READER_BAR_H, READER_BTN_BOTTOM, READER_BTN_TOP,
+    READER_PANEL_TOP, READER_PAD_PANEL_TOP, SCREEN_W, SLEEP_CORNER, UPLOAD_DONE_X,
 };
 
 const BLACK: u8 = 0;
@@ -533,14 +534,117 @@ pub fn draw_new_folder(fonts: &mut Fonts, c: &mut Canvas, name: &str, numeric: b
     }
 }
 
-pub fn draw_reader_bar(fonts: &mut Fonts, c: &mut Canvas) {
+/// What the reader menu shows.
+pub struct ReaderMenu<'a> {
+    /// Book title for the title strip.
+    pub title: &'a str,
+    /// "Size 4/8" or "Zoom 150%".
+    pub status: &'a str,
+    /// PDF: the right buttons say Zoom- and Zoom+, and the panel buttons
+    /// say Prev page and Next page.
+    pub pdf: bool,
+    /// Shows the 3x3 pan pad (PDF zoomed past 100%).
+    pub pad: bool,
+    /// "Page 12 of 240 · 5%".
+    pub progress: &'a str,
+    /// Progress bar fill, 0 to 1.
+    pub fraction: f32,
+    /// Previous and next chapter (or page) are available.
+    pub prev_on: bool,
+    pub next_on: bool,
+}
+
+/// The reader's menu (spec: Reader, menu shown). Drawn over the page.
+pub fn draw_reader_menu(fonts: &mut Fonts, c: &mut Canvas, m: &ReaderMenu) {
     let w = c.width as i32;
-    fill(c, 0, 0, w, BAR_H, WHITE);
-    button(fonts, c, 0, 0, READER_THIRD_1, BAR_H, "Library");
-    button(fonts, c, READER_THIRD_1, 0, READER_THIRD_2, BAR_H, "Upload");
-    button(fonts, c, READER_THIRD_2, 0, w, BAR_H, "Sleep");
-    fill(c, 0, BAR_H - 2, w, 2, BLACK);
+    // Top bar: Moon, Library, Wi-Fi, Aa- / Zoom-, Aa+ / Zoom+.
+    fill(c, 0, 0, w, READER_BAR_H, WHITE);
     draw_sleep_mark(fonts, c);
+    chrome_btn(fonts, c, (104, 4, 296, 96), "Library", Style::Normal);
+    icons::chevron(c, 132, 50, 24, true, BLACK);
+    icons::wifi(c, 350, 70, 48, BLACK);
+    let (minus, plus) = if m.pdf { ("Zoom-", "Zoom+") } else { ("Aa-", "Aa+") };
+    chrome_btn(fonts, c, (404, 4, 496, 96), minus, Style::Normal);
+    chrome_btn(fonts, c, (504, 4, 596, 96), plus, Style::Normal);
+    fill(c, 0, READER_BAR_H - 4, w, 4, BLACK);
+
+    // Title strip: book title on the left, size or zoom on the right.
+    fill(c, 0, READER_BAR_H, w, 50, WHITE);
+    let status_w = fonts.measure_text(Face::Sans, 22.0, m.status);
+    let title = fit(fonts, Face::SerifBold, 26.0, m.title, 560.0 - 40.0 - status_w - 20.0);
+    fonts.draw_text(c, Face::SerifBold, 26.0, 40.0, 138.0, &title);
+    fonts.draw_text(c, Face::Sans, 22.0, 560.0 - status_w, 138.0, m.status);
+    fill(c, 0, 150, w, 4, BLACK);
+
+    // Bottom panel: progress and chapter (or page) buttons, or the pan pad.
+    let panel_top = if m.pad { READER_PAD_PANEL_TOP } else { READER_PANEL_TOP };
+    fill(c, 0, panel_top, w, 800 - panel_top, WHITE);
+    fill(c, 0, panel_top, w, 4, BLACK);
+    let progress = fit(fonts, Face::Sans, 22.0, m.progress, 520.0);
+    fonts.draw_text(c, Face::Sans, 22.0, 40.0, panel_top as f32 + 26.0, &progress);
+    // Progress bar: under the text, above the pad when the pad is shown.
+    let bar_top = if m.pad { panel_top + 32 } else { panel_top + 46 };
+    let (bx0, bx1, by0, by1) = (40, 560, bar_top, bar_top + 12);
+    icons::outline(c, bx0, by0, bx1 - bx0, by1 - by0, 2, BLACK);
+    let fill_w = ((bx1 - bx0 - 4) as f32 * m.fraction.clamp(0.0, 1.0)).round() as i32;
+    fill(c, bx0 + 2, by0 + 2, fill_w, by1 - by0 - 4, BLACK);
+
+    if m.pad {
+        draw_pan_pad(fonts, c);
+    } else {
+        let (prev, next) = if m.pdf {
+            ("Prev page", "Next page")
+        } else {
+            ("Prev chapter", "Next chapter")
+        };
+        chrome_btn(
+            fonts,
+            c,
+            (8, READER_BTN_TOP, 292, READER_BTN_BOTTOM),
+            prev,
+            if m.prev_on { Style::Normal } else { Style::Disabled },
+        );
+        chrome_btn(
+            fonts,
+            c,
+            (308, READER_BTN_TOP, 592, READER_BTN_BOTTOM),
+            next,
+            if m.next_on { Style::Normal } else { Style::Disabled },
+        );
+    }
+}
+
+/// The 3x3 pan pad: eight arrows and a centre "Fit" cell.
+fn draw_pan_pad(fonts: &mut Fonts, c: &mut Canvas) {
+    use crate::icons::Dir;
+    let (x0, y0, cell) = (PAD_X0, PAD_Y0, PAD_CELL);
+    // (column, row, arrow) for each outer cell.
+    let arrows = [
+        (0, 0, Dir::Left),
+        (1, 0, Dir::Up),
+        (2, 0, Dir::Up),
+        (0, 1, Dir::Left),
+        (2, 1, Dir::Right),
+        (0, 2, Dir::Down),
+        (1, 2, Dir::Down),
+        (2, 2, Dir::Right),
+    ];
+    icons::outline(c, x0, y0, 3 * cell, 3 * cell, 4, BLACK);
+    for col in 1..3 {
+        fill(c, x0 + col * cell - 2, y0, 4, 3 * cell, BLACK);
+    }
+    for row in 1..3 {
+        fill(c, x0, y0 + row * cell - 2, 3 * cell, 4, BLACK);
+    }
+    for (col, row, dir) in arrows {
+        let cx = x0 + col * cell + cell / 2;
+        let cy = y0 + row * cell + cell / 2;
+        icons::arrow(c, cx, cy, 36, dir, BLACK);
+    }
+    let cx = x0 + cell + cell / 2;
+    let cy = y0 + cell + cell / 2;
+    let fit_w = fonts.measure_text(Face::Sans, 22.0, "Fit");
+    fonts.draw_text(c, Face::Sans, 22.0, cx as f32 - fit_w / 2.0, cy as f32 + 8.0, "Fit");
 }
 
 pub fn draw_upload(fonts: &mut Fonts, c: &mut Canvas, state: &UploadView) {
@@ -736,11 +840,23 @@ mod tests {
     }
 
     #[test]
-    fn reader_bar_has_ink() {
+    fn reader_menu_has_ink_in_all_modes() {
         let mut fonts = Fonts::new();
-        let mut c = blank();
-        draw_reader_bar(&mut fonts, &mut c);
-        assert!(has_ink(&c));
+        for (pdf, pad) in [(false, false), (true, false), (true, true)] {
+            let mut c = blank();
+            let m = ReaderMenu {
+                title: "A very long title that keeps going and going and going",
+                status: "Zoom 150%",
+                pdf,
+                pad,
+                progress: "Page 12 of 240 · 5%",
+                fraction: 0.05,
+                prev_on: true,
+                next_on: false,
+            };
+            draw_reader_menu(&mut fonts, &mut c, &m);
+            assert!(has_ink(&c));
+        }
     }
 
     #[test]
@@ -889,14 +1005,23 @@ mod tests {
     }
 
     #[test]
-    fn reader_bar_borders_match_zones() {
+    fn reader_menu_top_bar_borders_match_zones() {
         let mut fonts = Fonts::new();
         let mut c = blank();
-        draw_reader_bar(&mut fonts, &mut c);
-        assert_eq!(px(&c, READER_THIRD_1, 40), BLACK);
-        assert_eq!(px(&c, READER_THIRD_1 - 1, 40), BLACK);
-        assert_eq!(px(&c, READER_THIRD_2, 40), BLACK);
-        assert_eq!(px(&c, READER_THIRD_2 - 1, 40), BLACK);
+        let m = ReaderMenu {
+            title: "Dune",
+            status: "Size 4/8",
+            pdf: false,
+            pad: false,
+            progress: "",
+            fraction: 0.0,
+            prev_on: false,
+            next_on: false,
+        };
+        draw_reader_menu(&mut fonts, &mut c, &m);
+        // Rule under the top bar, and the Library button's left edge at x 104.
+        assert_eq!(px(&c, 300, 98), BLACK);
+        assert_eq!(px(&c, 104, 50), BLACK);
     }
 
     /// Writes every screen as a PGM to /tmp/folio-ui/. Run with `--ignored`.
@@ -931,9 +1056,18 @@ mod tests {
                 line,
             );
         }
-        draw_reader_bar(&mut fonts, &mut c);
-        draw_sleep_mark(&mut fonts, &mut c);
-        shots.push(("reader_bar", c));
+        let m = ReaderMenu {
+            title: "Dune",
+            status: "Size 4/8",
+            pdf: false,
+            pad: false,
+            progress: "Page 12 of 240 · 5%",
+            fraction: 0.05,
+            prev_on: true,
+            next_on: true,
+        };
+        draw_reader_menu(&mut fonts, &mut c, &m);
+        shots.push(("reader_menu", c));
 
         let mut c = blank();
         draw_library(&mut fonts, &mut c, &view(&rows(5), 0, 1, None));

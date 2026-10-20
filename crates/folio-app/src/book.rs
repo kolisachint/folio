@@ -209,6 +209,11 @@ impl Book {
     }
 
     /// Renders PDF page `i` into the page box, caching its neighbours.
+    /// Rasterised PDF page `i` (see `pdf_page`). `None` for other formats.
+    pub fn pdf_image(&mut self, i: usize) -> Option<GrayImage> {
+        self.pdf_page(i)
+    }
+
     fn pdf_page(&mut self, i: usize) -> Option<GrayImage> {
         let pages = match &self.store {
             Store::Pdf { pages, .. } => *pages,

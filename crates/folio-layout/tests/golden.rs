@@ -37,7 +37,7 @@ fn check(name: &str, ch: Chapter, images: &mut dyn ImageSource) {
     let page = paginate_from(&mut fonts, &s, &ch, (0, 0), images);
     let mut canvas = Canvas::new(s.width, s.height);
     render(&mut fonts, &page, &mut canvas);
-    draw_footer(&mut fonts, &mut canvas, &s, "Ch 1/1 · 0%");
+    draw_footer(&mut fonts, &mut canvas, &s, "Ch 1/1", "1 / 1", 0.0);
 
     let path: PathBuf = [
         env!("CARGO_MANIFEST_DIR"),

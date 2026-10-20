@@ -146,7 +146,6 @@ pub fn render_all(out: &Path) -> Result<Vec<PathBuf>, String> {
     // Open the sample book, turn two pages, then the reader menu.
     open_book(&mut app, &root, "sample.md")?;
     app.on_gesture(Gesture::Tap { x: 550, y: 400 });
-    app.on_gesture(Gesture::Tap { x: 550, y: 400 });
     snap(&app, out, "reader", &mut made)?;
     app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // centre tap: menu
     snap(&app, out, "reader-menu", &mut made)?;

@@ -30,7 +30,8 @@ pub struct Wifi {
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Reader {
-    /// Font size in points.
+    /// Font size in pixels. The reader's Aa buttons step through
+    /// `app::FONT_STEPS`, and this is the saved step.
     pub size: f32,
     /// Side margins in pixels.
     pub margins: u32,
@@ -58,7 +59,7 @@ impl Default for Config {
 impl Default for Reader {
     fn default() -> Self {
         Reader {
-            size: 18.0,
+            size: 26.0,
             margins: 40,
         }
     }
@@ -71,6 +72,38 @@ impl Config {
             Ok(config) => (config, None),
             Err(e) => (Config::default(), Some(e.to_string())),
         }
+    }
+
+    /// Save the reader font size (in pixels) to `[reader] size` in the file.
+    ///
+    /// Other keys are kept, but comments in the file are not, because the file
+    /// is rewritten from its parsed form. A file that does not parse is left
+    /// alone, and an error is returned. The write goes through a temp file.
+    pub fn save_reader_size(path: &Path, px: f32) -> Result<(), String> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        };
+        let mut table: toml::Table = if text.trim().is_empty() {
+            toml::Table::new()
+        } else {
+            text.parse()
+                .map_err(|e| format!("config not saved, it does not parse: {e}"))?
+        };
+        let reader = table
+            .entry("reader")
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        let Some(reader) = reader.as_table_mut() else {
+            return Err("config not saved: [reader] is not a table".to_string());
+        };
+        reader.insert("size".to_string(), toml::Value::Integer(px.round() as i64));
+        let out = toml::to_string(&table).map_err(|e| e.to_string())?;
+        let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+        tmp_name.push(".tmp");
+        let tmp = path.with_file_name(tmp_name);
+        std::fs::write(&tmp, out).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
     }
 
     /// Load the config file. A missing file gives defaults and no error.
@@ -94,7 +127,7 @@ mod tests {
     fn empty_text_gives_defaults() {
         let (c, err) = Config::parse("");
         assert!(err.is_none());
-        assert_eq!(c.reader.size, 18.0);
+        assert_eq!(c.reader.size, 26.0);
         assert_eq!(c.reader.margins, 40);
         assert!(c.wifi.is_none());
         assert!(c.debug.open.is_none());
@@ -141,7 +174,7 @@ left = "prev"
     fn partial_tables_keep_other_defaults() {
         let (c, err) = Config::parse("[reader]\nmargins = 12\n");
         assert!(err.is_none());
-        assert_eq!(c.reader.size, 18.0);
+        assert_eq!(c.reader.size, 26.0);
         assert_eq!(c.reader.margins, 12);
     }
 

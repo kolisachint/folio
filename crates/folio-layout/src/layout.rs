@@ -11,7 +11,7 @@
 use folio_doc::{Block, Chapter, Run, Style};
 
 use crate::canvas::{quantize16, Canvas};
-use crate::fonts::{pt_to_px, Face, Fonts};
+use crate::fonts::{Face, Fonts};
 use crate::linebreak::break_lines;
 
 /// `(top-level block index, char offset in that block)`.
@@ -19,36 +19,41 @@ pub type Pos = (u32, u32);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
-    pub size_pt: f32,
+    /// Body font size in pixels (spec: steps of 18 to 48 px, default 26).
+    pub size_px: f32,
+    /// Left and right margin in pixels.
     pub margin_px: u32,
+    /// Top margin in pixels (spec: 48).
+    pub top_px: u32,
+    /// Band at the bottom for the footer, in pixels (spec: 64).
+    pub bottom_px: u32,
     pub width: u32,
     pub height: u32,
-    /// Band at the bottom kept free for the footer (DESIGN §7.7).
-    pub footer_px: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            size_pt: 18.0,
+            size_px: 26.0,
             margin_px: 40,
+            top_px: 48,
+            bottom_px: 64,
             width: 600,
             height: 800,
-            footer_px: 40,
         }
     }
 }
 
 impl Settings {
     fn body_px(&self) -> f32 {
-        pt_to_px(self.size_pt)
+        self.size_px
     }
     fn content_w(&self) -> f32 {
         self.width.saturating_sub(2 * self.margin_px) as f32
     }
     fn content_h(&self) -> f32 {
         self.height
-            .saturating_sub(2 * self.margin_px + self.footer_px) as f32
+            .saturating_sub(self.top_px + self.bottom_px) as f32
     }
 }
 
@@ -519,7 +524,7 @@ pub fn paginate_from(
     let content_h = ctx.content_h;
     let mut placed: Vec<(f32, Line)> = Vec::new();
     let mut y = 0.0f32;
-    let origin = (0.0, s.margin_px as f32);
+    let origin = (0.0, s.top_px as f32);
     let mut b = start.0 as usize;
     while b < ch.blocks.len() {
         let lines = block_lines(&mut ctx, &ch.blocks[b], s);
@@ -629,13 +634,46 @@ pub fn page_index_for(starts: &[Pos], p: Pos) -> usize {
     starts.partition_point(|&s| s <= p).saturating_sub(1)
 }
 
-/// Small Sans text centred in the footer band (DESIGN §7.7).
-pub fn draw_footer(fonts: &mut Fonts, canvas: &mut Canvas, s: &Settings, text: &str) {
-    let size = s.body_px() * 0.7;
-    let w = fonts.measure_text(Face::Sans, size, text);
-    let x = ((s.width as f32 - w) / 2.0).max(0.0);
-    let baseline = s.height as f32 - 12.0;
-    fonts.draw_text(canvas, Face::Sans, size, x, baseline, text);
+/// The reader footer (spec: Reader). `left` is the chapter or title in grey
+/// on the left, `right` the page count in grey on the right, and `fraction`
+/// (0 to 1) fills a 2 px progress bar across the full width at y 756.
+pub fn draw_footer(
+    fonts: &mut Fonts,
+    canvas: &mut Canvas,
+    s: &Settings,
+    left: &str,
+    right: &str,
+    fraction: f32,
+) {
+    const GREY: u8 = 136;
+    const TRACK: u8 = 221;
+    let (w, h) = (s.width as f32, s.height as f32);
+    let size = 20.0;
+    let margin = s.margin_px as f32;
+    let right_w = fonts.measure_text(Face::Sans, size, right);
+    let room = (w - 2.0 * margin - right_w - 24.0).max(0.0);
+    let left = fit(fonts, Face::Sans, size, left, room);
+    fonts.draw_text_ink(canvas, Face::Sans, size, margin, h - 22.0, &left, GREY);
+    fonts.draw_text_ink(canvas, Face::Sans, size, w - margin - right_w, h - 22.0, right, GREY);
+    let bar_y = 756;
+    canvas.fill_rect(0, bar_y, s.width, 2, TRACK);
+    let fill = (fraction.clamp(0.0, 1.0) * w).round() as u32;
+    canvas.fill_rect(0, bar_y, fill, 2, 0);
+}
+
+/// Cut `text` with an ellipsis so it fits `max_w` pixels.
+fn fit(fonts: &mut Fonts, face: Face, px: f32, text: &str, max_w: f32) -> String {
+    if fonts.measure_text(face, px, text) <= max_w {
+        return text.to_string();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while chars.pop().is_some() {
+        let cand: String = format!("{}…", chars.iter().collect::<String>().trim_end());
+        if fonts.measure_text(face, px, &cand) <= max_w {
+            return cand;
+        }
+    }
+    "…".to_string()
 }
 
 #[cfg(test)]

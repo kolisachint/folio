@@ -171,6 +171,32 @@ impl Fonts {
         pen - x
     }
 
+    /// Like [`Fonts::draw_text`], but the ink is `ink` (0 black, 136 grey,
+    /// 255 white). Use it for grey meta text and for text on black.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_ink(
+        &mut self,
+        canvas: &mut Canvas,
+        face: Face,
+        size_px: f32,
+        x: f32,
+        baseline_y: f32,
+        text: &str,
+        ink: u8,
+    ) -> f32 {
+        let glyphs = self.shaped(face, size_px, text);
+        let mut pen = x;
+        for (id, gx, gy, adv) in glyphs {
+            if let Some(g) = self.glyph(face, size_px, id) {
+                let px = (pen + gx).round() as i32 + g.left;
+                let py = (baseline_y - gy).round() as i32 - g.top;
+                canvas.blend_ink(px, py, g.width, g.height, &g.mask, ink);
+            }
+            pen += adv;
+        }
+        pen - x
+    }
+
     fn glyph(&mut self, face: Face, size_px: f32, id: u16) -> Option<&Glyph> {
         let key = (face, (size_px * 4.0).round() as u32, id);
         if !self.cache.contains_key(&key) {
