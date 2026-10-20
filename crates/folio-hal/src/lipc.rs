@@ -341,12 +341,12 @@ mod tests {
     }
 
     #[test]
-    fn wake_prop_is_unverified() {
+    fn wake_prop_is_set_but_unverified_in_value() {
+        // The property name is known; the value is not. The call builds argv and
+        // runs lipc-set-prop, which is missing on the Mac, so the error is Io.
+        assert_eq!(POWERD_WAKE_PROP, Some("wakeUp"));
         let mut p = KindlePower;
-        assert!(matches!(
-            p.wake_up(),
-            Err(HalError::Unverified("POWERD_WAKE_PROP"))
-        ));
+        assert!(matches!(p.wake_up(), Err(HalError::Io(_))));
     }
 
     #[test]

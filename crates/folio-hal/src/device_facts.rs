@@ -132,10 +132,11 @@ pub const POWERD_EVENTS_TO_LOG: &[&str] = &[
     "notCharging",
 ];
 
-/// (verify) lipc property that asks powerd to wake the device. Not seen on
-/// the device, so it is `None` and nothing is set. Only a verified name may
-/// be filled in here.
-pub const POWERD_WAKE_PROP: Option<&str> = None;
+/// lipc property that asks powerd to wake the device. Seen 2026-10-11 as a
+/// write-only property (`wakeUp (w)`) in `lipc-probe -v com.lab126.powerd`.
+/// What value it expects, and whether it wakes anything, is still (verify).
+/// Folio only sends it after `goingToScreenSaver`.
+pub const POWERD_WAKE_PROP: Option<&str> = Some("wakeUp");
 
 // ---------------------------------------------------------------------------
 // wifid (Wi-Fi on and off)
