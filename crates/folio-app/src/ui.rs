@@ -1575,6 +1575,9 @@ fn centre_x(w: i32) -> f32 {
     w as f32 / 2.0
 }
 
+/// Shown while the Mac has the drive (DESIGN §7.9, USB drive mode).
+pub const USB_CONNECTED_TEXT: &str = "USB connected. Eject on the Mac to continue.";
+
 pub fn draw_message(fonts: &mut Fonts, c: &mut Canvas, text_in: &str) {
     let w = c.width as i32;
     let h = c.height as i32;

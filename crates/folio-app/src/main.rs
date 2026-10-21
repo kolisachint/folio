@@ -109,7 +109,10 @@ fn install_panic_hook(root: &Path) {
     let log = root.join("log.txt");
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&log) {
+        // While the Mac has the drive, the panic goes to stderr only (DESIGN §7.9).
+        if folio_app::app::drive_exported() {
+            eprintln!("panic: {info}");
+        } else if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&log) {
             let _ = writeln!(f, "panic: {info}");
         }
         default(info);
@@ -124,6 +127,7 @@ fn run_device(root: &Path) -> i32 {
     use folio_hal::evdev::EvdevInput;
     use folio_hal::fb::KindleFb;
     use folio_hal::lipc::{KindlePower, KindleWifi};
+    use folio_hal::usb::KindleUsb;
     use folio_hal::{Calibration, GestureConfig};
     use std::panic::AssertUnwindSafe;
 
@@ -146,7 +150,7 @@ fn run_device(root: &Path) -> i32 {
     if let Some(w) = warning {
         eprintln!("folio run: config: {w}");
     }
-    let mut app = App::new(display, KindlePower, KindleWifi, paths, config);
+    let mut app = App::new(display, KindlePower, KindleWifi, KindleUsb, paths, config);
     install_stop_signals();
     let code = match app.start() {
         Err(e) => {
@@ -199,6 +203,23 @@ fn install_stop_signals() {
     }
 }
 
+/// Input wait while awake: 500 ms, for upload events and the idle check.
+const AWAKE_POLL_MS: u32 = 500;
+
+/// Input wait while soft-asleep. A tap still ends it at once. The wait is
+/// bounded so the loop can see the USB cable (DESIGN §7.9): a plug-in wakes
+/// the device within this time. Nothing is redrawn on each wait.
+const SLEEP_POLL_MS: u32 = 2_000;
+
+/// How long the input wait may block: the sleep wait is bounded so USB is seen.
+fn poll_timeout_ms(asleep: bool) -> u32 {
+    if asleep {
+        SLEEP_POLL_MS
+    } else {
+        AWAKE_POLL_MS
+    }
+}
+
 /// The event loop. Returns the exit code. `shutdown` is the caller's job.
 #[cfg(target_os = "linux")]
 fn run_loop(
@@ -206,6 +227,7 @@ fn run_loop(
         folio_hal::fb::KindleFb,
         folio_hal::lipc::KindlePower,
         folio_hal::lipc::KindleWifi,
+        folio_hal::usb::KindleUsb,
     >,
     input: &mut folio_hal::evdev::EvdevInput,
     powerd: Option<&folio_hal::lipc::PowerdEvents>,
@@ -223,14 +245,7 @@ fn run_loop(
                 app.on_powerd_line(&line);
             }
         }
-        // Asleep: wait for a tap, with a long timeout (AGENTS.md: minimal
-        // activity). The timeout only lets powerd events and resume checks run.
-        // Awake: wake every 500 ms for upload events and the idle check.
-        let timeout = if app.is_sleeping() {
-            Some(60_000)
-        } else {
-            Some(500)
-        };
+        let timeout = Some(poll_timeout_ms(app.is_sleeping()));
         match input.next_event(timeout) {
             Ok(Some(g)) => {
                 if app.on_gesture(g) == Outcome::Exit {
@@ -427,4 +442,17 @@ fn run_render(opts: &RenderOpts) -> Result<(), String> {
     println!("chapters: {chapters}");
     println!("pages written: {written} to {}", opts.out.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sleep_wait_is_bounded_so_a_usb_plug_in_is_seen() {
+        // A tap still ends the wait at once; the bound only lets USB be polled.
+        assert!(poll_timeout_ms(true) <= 2_000);
+        assert!(poll_timeout_ms(true) > 0);
+        assert_eq!(poll_timeout_ms(false), 500);
+    }
 }

@@ -1,13 +1,15 @@
 //! Screen state machine: Library, Reader, EndOfBook, Upload, sleep and exit.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use folio_doc::Chapter;
-use folio_hal::{Display, Gesture, HalError, Power, RefreshMode, Wifi};
+use folio_hal::{Display, Gesture, HalError, Power, RefreshMode, Usb, Wifi};
 use folio_layout::layout::{
     draw_footer, first_line_top_below, page_index_for, page_starts, paginate_from, render, Pos,
     Settings,
@@ -57,6 +59,8 @@ pub enum Screen {
     },
     Upload,
     EndOfBook,
+    /// USB drive mode: the Mac has `/mnt/us`. Taps only redraw this screen.
+    Usb,
 }
 
 /// A dialog drawn over the library.
@@ -108,10 +112,24 @@ struct ReaderState {
 /// panel is gone, so the process exits and the launcher restores the stock UI.
 const MAX_PRESENT_FAILURES: u32 = 3;
 
-pub struct App<D: Display, P: Power, W: Wifi> {
+/// Log lines kept in memory while the Mac has the drive. The oldest go first.
+const LOG_HELD_LINES: usize = 200;
+
+/// True while the Mac has `/mnt/us` exported. Read by the panic hook, which
+/// must not write to the drive then (DESIGN §7.9, USB drive mode).
+static DRIVE_EXPORTED: AtomicBool = AtomicBool::new(false);
+
+/// True while the Mac has `/mnt/us` exported (DESIGN §7.9, USB drive mode).
+pub fn drive_exported() -> bool {
+    DRIVE_EXPORTED.load(Ordering::SeqCst)
+}
+
+pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     pub display: D,
     pub power: P,
     pub wifi: W,
+    /// USB gadget state (DESIGN §7.9, USB drive mode).
+    pub usb: U,
     pub paths: Paths,
     config: Config,
     lib: Library,
@@ -147,6 +165,12 @@ pub struct App<D: Display, P: Power, W: Wifi> {
     shown: bool,
     /// Set when a display failure must stop the app. Taken by `check_display`.
     display_fault: Option<HalError>,
+    /// True while the Mac has the drive. No writes to `/mnt/us` until eject.
+    usb_exported: bool,
+    /// True once an unreadable USB state has been logged, so it is logged once.
+    usb_error_logged: bool,
+    /// Log lines held back while the drive is exported. Written on eject.
+    log_held: RefCell<Vec<String>>,
 }
 
 /// The font step nearest to a configured size in pixels.
@@ -285,8 +309,8 @@ fn load_chapter(fonts: &mut Fonts, settings: &Settings, r: &mut ReaderState, idx
     true
 }
 
-impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
-    pub fn new(display: D, power: P, wifi: W, paths: Paths, config: Config) -> Self {
+impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
+    pub fn new(display: D, power: P, wifi: W, usb: U, paths: Paths, config: Config) -> Self {
         let font_step = nearest_step(config.reader.size);
         let settings = Settings {
             size_px: FONT_STEPS[font_step],
@@ -297,6 +321,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             display,
             power,
             wifi,
+            usb,
             paths,
             config,
             lib: Library::default(),
@@ -326,11 +351,19 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             present_failures: 0,
             shown: false,
             display_fault: None,
+            usb_exported: false,
+            usb_error_logged: false,
+            log_held: RefCell::new(Vec::new()),
         }
     }
 
     pub fn start(&mut self) -> Result<(), HalError> {
-        if let Err(e) = self.paths.prepare() {
+        // Ask about USB first. While the Mac has the drive, nothing may be
+        // written, and `prepare` creates folders and may rotate the log.
+        self.usb_poll();
+        if self.usb_exported {
+            self.log("start: the Mac has the drive; skipping folder setup");
+        } else if let Err(e) = self.paths.prepare() {
             self.log(&format!("prepare: {e}"));
         }
         let (lib, msg) = Library::load(&self.paths.library);
@@ -354,9 +387,12 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         }
         self.clock_last = (self.clock_source)();
         self.refresh_listing("");
-        match self.config.debug.open.clone() {
-            Some(rel) => self.open_book(&rel),
-            None => self.present(),
+        // The USB screen is already up if the Mac had the drive at start.
+        if !self.usb_exported {
+            match self.config.debug.open.clone() {
+                Some(rel) => self.open_book(&rel),
+                None => self.present(),
+            }
         }
         self.check_display()
     }
@@ -401,6 +437,11 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
                 Outcome::Continue
             }
             Screen::EndOfBook => self.on_end_of_book(x, y),
+            // The drive belongs to the Mac: taps only redraw this screen.
+            Screen::Usb => {
+                self.present();
+                Outcome::Continue
+            }
         }
     }
 
@@ -469,6 +510,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
                 ui::draw_end_of_book(&mut self.fonts, c, &title);
             }
             Screen::Upload => ui::draw_upload(&mut self.fonts, c, &self.upload_view),
+            Screen::Usb => ui::draw_message(&mut self.fonts, c, ui::USB_CONNECTED_TEXT),
         }
     }
 
@@ -730,7 +772,17 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
 
     // ----- Library state helpers -----
 
+    /// Appends a line to `log.txt`. While the Mac has the drive, the line is
+    /// held in memory instead and written on eject (DESIGN §7.9).
     fn log(&self, msg: &str) {
+        if self.usb_exported {
+            let mut held = self.log_held.borrow_mut();
+            if held.len() >= LOG_HELD_LINES {
+                held.remove(0);
+            }
+            held.push(msg.to_string());
+            return;
+        }
         log_line(&self.paths.log, msg);
     }
 
@@ -739,7 +791,15 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         self.log(msg);
     }
 
+    /// False while the Mac has the drive. Every write to `/mnt/us` checks this.
+    fn writes_allowed(&self) -> bool {
+        !self.usb_exported
+    }
+
     fn save_library(&self) {
+        if !self.writes_allowed() {
+            return;
+        }
         if let Err(e) = self.lib.save(&self.paths.library) {
             self.log(&format!("save library: {e}"));
         }
@@ -968,6 +1028,9 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         let Some(r) = self.reader.as_ref() else {
             return;
         };
+        if !self.writes_allowed() {
+            return;
+        }
         let (block, ch) = r.starts[r.page];
         let pos = Position {
             spine: r.chapter_idx as u32,
@@ -1035,6 +1098,10 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
     /// (AGENTS.md). While sleeping, the loop makes no redraws and blocks on input.
     /// The next gesture wakes Folio and redraws the screen that was up.
     fn do_sleep(&mut self) {
+        // The drive belongs to the Mac while it is exported: no soft sleep then.
+        if self.usb_exported {
+            return;
+        }
         let reading = matches!(self.screen, Screen::Reader { .. } | Screen::EndOfBook);
         if reading {
             self.save_position();
@@ -1129,7 +1196,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
     /// (0 = never). `now` is a parameter so tests can move the clock.
     pub fn check_idle_at(&mut self, now: Instant) {
         let minutes = self.config.power.sleep_after_minutes;
-        if self.sleeping || minutes == 0 {
+        if self.sleeping || minutes == 0 || self.usb_exported {
             return;
         }
         let limit = Duration::from_secs(u64::from(minutes) * 60);
@@ -1143,6 +1210,10 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
 
     /// Shows the Upload screen and turns Wi-Fi on. The address is found by `try_ready`.
     fn enter_upload(&mut self) {
+        // Uploads are refused while the Mac has the drive (DESIGN §7.9).
+        if self.usb_exported {
+            return;
+        }
         self.screen = Screen::Upload;
         self.upload_view = UploadView::TurningOn;
         self.present();
@@ -1193,10 +1264,12 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
     /// Called about every 500 ms by the main loop while awake. Does nothing
     /// while asleep: the loop blocks on input then, so there are no redraws.
     pub fn on_tick(&mut self) {
+        // First, so a plug-in wakes a soft sleep before anything else runs.
+        self.usb_poll();
         if self.resume_check() {
             self.redraw();
         }
-        if self.sleeping {
+        if self.usb_exported || self.sleeping {
             return;
         }
         self.check_idle_at(Instant::now());
@@ -1274,6 +1347,91 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         if let Some(cached) = done {
             self.lib.books.entry(rel).or_default().pages = Some(cached);
             self.save_library();
+        }
+    }
+
+    // ----- USB drive mode (DESIGN §7.9) -----
+
+    /// Reads the USB state and acts on a change. Returns true when the drive was
+    /// just exported or just ejected. An unreadable state counts as not exported.
+    fn usb_poll(&mut self) -> bool {
+        let exported = match self.usb.state() {
+            Ok(state) => state.host_has_drive(),
+            Err(e) => {
+                if !self.usb_error_logged {
+                    self.usb_error_logged = true;
+                    self.log(&format!("USB state unknown, treated as not connected: {e}"));
+                }
+                false
+            }
+        };
+        match (self.usb_exported, exported) {
+            (false, true) => {
+                self.usb_connect();
+                true
+            }
+            (true, false) => {
+                self.usb_eject();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The Mac has the drive. Wake, drop the open book, stop the upload server
+    /// and show the USB screen. Nothing is written from here until eject.
+    fn usb_connect(&mut self) {
+        self.usb_exported = true;
+        DRIVE_EXPORTED.store(true, Ordering::SeqCst);
+        // Logged after the flag is set, so the line is held, not written.
+        self.log("USB: the Mac has the drive; writes stop until eject");
+        self.reader = None;
+        self.stop_upload();
+        self.sleeping = false;
+        self.screen = Screen::Usb;
+        self.present();
+    }
+
+    /// The Mac released the drive. Rescan books, re-read config, return to the
+    /// Library. The upload server stays off: it runs only on the Upload screen.
+    fn usb_eject(&mut self) {
+        self.usb_exported = false;
+        DRIVE_EXPORTED.store(false, Ordering::SeqCst);
+        if let Err(e) = self.paths.prepare() {
+            self.log(&format!("prepare: {e}"));
+        }
+        // Writes are allowed again: the held lines go to log.txt now.
+        let held = std::mem::take(&mut *self.log_held.borrow_mut());
+        for line in &held {
+            log_line(&self.paths.log, line);
+        }
+        self.log("USB: ejected; rescanning books and config");
+        self.reload_config();
+        self.last_input = Instant::now();
+        self.scan_books();
+        self.go_library(
+            String::new(),
+            0,
+            None,
+            Some("USB ejected. Library updated.".to_string()),
+        );
+    }
+
+    /// Re-reads `config.toml` and applies it. A broken file gives defaults, as at start.
+    fn reload_config(&mut self) {
+        let (config, warning) = Config::load(&self.paths.config);
+        if let Some(w) = warning {
+            self.log(&format!("config: {w}"));
+        }
+        self.config = config;
+        self.font_step = nearest_step(self.config.reader.size);
+        self.settings.size_px = FONT_STEPS[self.font_step];
+        self.settings.margin_px = self.config.reader.margins;
+        // Keep-awake is only ever set to 1 (AGENTS.md), so re-assert it.
+        if self.config.power.keep_awake {
+            if let Err(e) = self.power.block_screensaver(true) {
+                self.log(&format!("keep awake (preventScreenSaver 1): {e:?}"));
+            }
         }
     }
 
@@ -1591,8 +1749,10 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             }
         }
         self.config.reader.size = FONT_STEPS[step];
-        if let Err(e) = Config::save_reader_size(&self.paths.config, FONT_STEPS[step]) {
-            self.log(&format!("save font size: {e}"));
+        if self.writes_allowed() {
+            if let Err(e) = Config::save_reader_size(&self.paths.config, FONT_STEPS[step]) {
+                self.log(&format!("save font size: {e}"));
+            }
         }
         self.save_position();
         self.present();
@@ -1684,14 +1844,15 @@ mod tests {
     use super::*;
     use crate::zones::Key;
     use crate::zones::{LIB_ACTION_W, LIB_LIST_TOP, LIB_ROW_H};
-    use folio_hal::mock::{MockDisplay, MockInput, MockPower, MockWifi};
+    use folio_hal::mock::{MockDisplay, MockInput, MockPower, MockUsb, MockWifi};
+    use folio_hal::usb::UsbState;
     use folio_hal::Input;
     use std::cell::Cell;
     use std::fs;
     use std::rc::Rc;
     use tempfile::{tempdir, TempDir};
 
-    type TestApp = App<MockDisplay, MockPower, MockWifi>;
+    type TestApp = App<MockDisplay, MockPower, MockWifi, MockUsb>;
 
     /// A display that wraps `MockDisplay`. While `fail` is set, every present errors.
     struct FlakyDisplay {
@@ -1712,7 +1873,9 @@ mod tests {
         }
     }
 
-    fn flaky_app(fail: Rc<Cell<bool>>) -> (TempDir, App<FlakyDisplay, MockPower, MockWifi>) {
+    fn flaky_app(
+        fail: Rc<Cell<bool>>,
+    ) -> (TempDir, App<FlakyDisplay, MockPower, MockWifi, MockUsb>) {
         let dir = tempdir().unwrap();
         let paths = Paths::new(dir.path());
         fs::create_dir_all(&paths.books).unwrap();
@@ -1724,6 +1887,7 @@ mod tests {
             display,
             MockPower::default(),
             MockWifi::default(),
+            MockUsb::default(),
             paths,
             Config::default(),
         );
@@ -1793,6 +1957,7 @@ mod tests {
             MockDisplay::new(600, 800),
             MockPower::default(),
             MockWifi::default(),
+            MockUsb::default(),
             paths,
             Config::default(),
         );
@@ -2585,6 +2750,7 @@ mod tests {
             MockDisplay::new(600, 800),
             MockPower::default(),
             MockWifi::default(),
+            MockUsb::default(),
             paths,
             config,
         );
@@ -2605,6 +2771,7 @@ mod tests {
             MockDisplay::new(600, 800),
             power,
             MockWifi::default(),
+            MockUsb::default(),
             paths,
             Config::default(),
         );
@@ -2693,6 +2860,222 @@ mod tests {
         assert_eq!(*app.screen(), Screen::Upload);
         assert!(matches!(app.upload_view, UploadView::NoWifi));
         assert!(app.upload.is_none());
+    }
+
+    // ----- USB drive mode (DESIGN §7.9) -----
+
+    /// The Mac mounts the drive: the gadget reports CONFIGURED.
+    fn plug_in(app: &mut TestApp) {
+        app.usb.state = UsbState::Configured;
+        app.on_tick();
+    }
+
+    /// The Mac ejects the drive: the gadget leaves CONFIGURED.
+    fn unplug(app: &mut TestApp) {
+        app.usb.state = UsbState::Disconnected;
+        app.on_tick();
+    }
+
+    fn file_bytes(path: &Path) -> Option<Vec<u8>> {
+        fs::read(path).ok()
+    }
+
+    #[test]
+    fn usb_plug_in_while_soft_asleep_wakes_to_the_usb_screen() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        assert!(app.sleeping);
+
+        plug_in(&mut app);
+        assert!(!app.sleeping, "plug-in wakes the device");
+        assert_eq!(*app.screen(), Screen::Usb);
+        assert_eq!(
+            ui::USB_CONNECTED_TEXT,
+            "USB connected. Eject on the Mac to continue."
+        );
+        assert_eq!(app.power.suspend_count, 0, "waking never suspends");
+    }
+
+    #[test]
+    fn usb_connected_refuses_uploads_and_stops_the_server() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 });
+        let url = match &app.upload_view {
+            UploadView::Ready { url, .. } => url.clone(),
+            _ => panic!("expected Ready"),
+        };
+        let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
+
+        plug_in(&mut app);
+        assert!(app.upload.is_none());
+        assert!(!app.wifi.enabled);
+        assert!(
+            std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
+            "the upload server is stopped while connected"
+        );
+
+        // The Upload button is no longer a way in while connected.
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 });
+        assert_eq!(*app.screen(), Screen::Usb);
+        assert!(app.upload.is_none());
+        assert!(!app.wifi.enabled, "Wi-Fi stays off");
+    }
+
+    #[test]
+    fn usb_connected_writes_nothing_and_idle_does_not_sleep() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        // Baselines on disk, made before the cable goes in.
+        app.save_library();
+        app.note("before the cable");
+        let lib_before = file_bytes(&app.paths.library);
+        let log_before = file_bytes(&app.paths.log);
+        assert!(lib_before.is_some() && log_before.is_some());
+
+        plug_in(&mut app);
+        // A change that would normally be saved, then every write path called directly.
+        app.lib.record_open("short.txt");
+        app.save_library();
+        app.save_position();
+        app.scan_books();
+        app.note("note while connected");
+        app.on_gesture(Gesture::Tap { x: 300, y: 400 });
+        app.last_input = Instant::now() - Duration::from_secs(3600);
+        app.on_tick();
+        app.check_idle_at(Instant::now());
+
+        assert!(
+            !app.sleeping,
+            "the idle timer does not sleep while connected"
+        );
+        assert_eq!(*app.screen(), Screen::Usb);
+        assert_eq!(
+            file_bytes(&app.paths.library),
+            lib_before,
+            "library.json untouched"
+        );
+        assert_eq!(file_bytes(&app.paths.log), log_before, "log.txt untouched");
+    }
+
+    #[test]
+    fn usb_connected_power_press_and_taps_do_not_sleep_or_navigate() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        plug_in(&mut app);
+
+        app.on_gesture(Gesture::Power);
+        assert!(!app.sleeping);
+        assert_eq!(app.power.suspend_count, 0);
+
+        // A tap on a book row does not open it.
+        let g = tap_row(&app, "long.txt");
+        app.on_gesture(g);
+        assert_eq!(*app.screen(), Screen::Usb);
+        assert!(app.reader.is_none());
+    }
+
+    #[test]
+    fn usb_eject_rescans_books_applies_config_and_returns_to_library() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        plug_in(&mut app);
+
+        // The Mac copies a book and edits config.toml while the drive is exported.
+        fs::write(app.paths.books.join("from-mac.txt"), words(50)).unwrap();
+        fs::write(&app.paths.config, "[reader]\nsize = 30\nmargins = 60\n").unwrap();
+        assert_eq!(*app.screen(), Screen::Usb);
+        assert_eq!(app.settings.size_px, FONT_STEPS[DEFAULT_FONT_STEP]);
+
+        unplug(&mut app);
+        assert!(matches!(app.screen(), Screen::Library { .. }));
+        assert!(app.listing.iter().any(|i| i.rel() == "from-mac.txt"));
+        assert!(app.lib.books.contains_key("from-mac.txt"));
+        assert_eq!(app.settings.size_px, 30.0, "config size applied");
+        assert_eq!(app.settings.margin_px, 60, "config margins applied");
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("USB ejected. Library updated.")
+        );
+        let saved = fs::read_to_string(&app.paths.library).unwrap();
+        assert!(saved.contains("from-mac.txt"), "library saved after eject");
+    }
+
+    #[test]
+    fn usb_eject_leaves_the_upload_server_off_and_uploads_work_again() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 });
+        plug_in(&mut app);
+        unplug(&mut app);
+
+        assert!(matches!(app.screen(), Screen::Library { .. }));
+        assert!(app.upload.is_none());
+        assert!(!app.wifi.enabled);
+
+        // Opening the Upload screen again starts the server.
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 });
+        assert_eq!(*app.screen(), Screen::Upload);
+        assert!(app.upload.is_some());
+        assert!(app.wifi.enabled);
+    }
+
+    #[test]
+    fn usb_log_lines_are_held_while_connected_and_written_on_eject() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.note("before the cable");
+        plug_in(&mut app);
+        app.note("while connected");
+
+        let log = fs::read_to_string(&app.paths.log).unwrap();
+        assert!(!log.contains("while connected"));
+
+        unplug(&mut app);
+        let log = fs::read_to_string(&app.paths.log).unwrap();
+        assert!(log.contains("before the cable"));
+        assert!(
+            log.contains("while connected"),
+            "held lines are written on eject"
+        );
+    }
+
+    #[test]
+    fn usb_connected_at_start_writes_nothing_until_eject() {
+        let (_dir, mut app) = setup();
+        app.usb.state = UsbState::Configured;
+        app.start().unwrap();
+        assert_eq!(*app.screen(), Screen::Usb);
+        assert!(!app.paths.log.exists());
+        assert!(!app.paths.library.exists());
+        assert!(!app.paths.tmp.exists(), "folder setup waits for eject");
+
+        unplug(&mut app);
+        assert!(matches!(app.screen(), Screen::Library { .. }));
+        assert!(app.paths.tmp.exists());
+        assert!(app.paths.library.exists());
+    }
+
+    #[test]
+    fn usb_state_that_cannot_be_read_never_blocks_the_device() {
+        let (_dir, mut app) = setup();
+        app.usb.fail = true;
+        app.start().unwrap();
+        app.on_tick();
+        app.on_tick();
+        assert!(matches!(app.screen(), Screen::Library { .. }));
+
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        assert!(app.sleeping, "soft sleep still works");
+        let log = fs::read_to_string(&app.paths.log).unwrap();
+        assert_eq!(log.matches("USB state unknown").count(), 1, "logged once");
     }
 }
 

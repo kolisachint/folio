@@ -6,8 +6,10 @@ It reads EPUB, PDF, Markdown and plain text. It receives files from an iPhone ov
 
 Its power button is broken, so Folio never suspends the device. Instead:
 
-- **Soft sleep.** Folio shows a sleep frame, turns Wi-Fi off, stops the upload server and waits for input. The corner tap, a power press and idle time (`[power] sleep_after_minutes`, default 10) start it. Any tap wakes it.
+- **Soft sleep.** Folio shows a sleep frame, turns Wi-Fi off, stops the upload server and waits for input. The corner tap, a power press and idle time (`[power] sleep_after_minutes`, default 10) start it. Any tap wakes it, and so does a USB plug-in.
 - **Keep-awake.** Folio sets powerd's `preventScreenSaver` to 1 at start and never resets it. The launchers set it to 1 again before they start the stock UI, so the stock UI does not auto-suspend either (`[power] keep_awake`, default true).
+
+- **USB.** Plug the Mac in and Folio shows "USB connected. Eject on the Mac to continue." It stops writing to the drive, and it wakes from soft sleep. Eject, and Folio rescans `books/` and re-reads `config.toml`. Uploads are refused while the drive is out. This needs the USB state node filled in on the Kindle (`USB_STATE_PATH`, verify).
 
 The rules are in AGENTS.md. Do not weaken them.
 
@@ -31,7 +33,7 @@ Test status (`cargo test --workspace` on this branch): **405 passed, 0 failed, 1
 On the device:
 
 - The last binary run on the Kindle was from 2026-10-12. It covered the library, Upload, Wi-Fi, reading and PDF. The owner confirmed Upload and exit to the stock UI.
-- Folders, Move, zoom and pan, the menu changes, soft sleep and keep-awake are host-tested and screenshot-checked only. They need the device acceptance steps in RUNBOOK §7.4 and "Next steps" below.
+- Folders, Move, zoom and pan, the menu changes, soft sleep, keep-awake and USB drive mode are host-tested and screenshot-checked only. They need the device acceptance steps in RUNBOOK §7.4 and "Next steps" below.
 - The ARM build must be made from this commit. Its size and SHA-256 are recorded in the build record for the commit, not in this file.
 
 The facts live in `crates/folio-hal/src/device_facts.rs`. Screen, touch and Wi-Fi facts are filled from the device. The remaining `None`s fail closed by design.
