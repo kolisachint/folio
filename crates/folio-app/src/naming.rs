@@ -92,6 +92,61 @@ fn unique_with(dir: &Path, name: &str, split: bool) -> String {
     unreachable!("u64 counter cannot run out")
 }
 
+/// Why a folder name was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameError {
+    Empty,
+    /// A character outside the safe set, a leading dot or `__MACOSX`.
+    Invalid,
+    TooLong,
+}
+
+impl std::fmt::Display for NameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NameError::Empty => write!(f, "Type a name first."),
+            NameError::Invalid => write!(f, "Use letters, digits, spaces and . - _ ( )"),
+            NameError::TooLong => write!(f, "That name is too long."),
+        }
+    }
+}
+
+/// Check a name typed for a new folder. Returns the trimmed name.
+///
+/// Only the sanitize set is allowed, so `/`, `\` and `:` are refused, not
+/// replaced. Names starting with a dot are refused too, because the scan
+/// skips them and the folder would vanish.
+pub fn check_folder_name(name: &str) -> Result<String, NameError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(NameError::Empty);
+    }
+    if name.len() > MAX_NAME_BYTES {
+        return Err(NameError::TooLong);
+    }
+    if name.starts_with('.') || name == "__MACOSX" || sanitize(name) != name {
+        return Err(NameError::Invalid);
+    }
+    Ok(name.to_string())
+}
+
+/// A name for a new or moved folder that does not clash inside `dir`.
+///
+/// Adds ` 2`, ` 3` and so on (space and number, no brackets), so `Fiction`
+/// becomes `Fiction 2`. Books keep the ` (2)` form from [`unique_name`].
+pub fn unique_new_folder_name(dir: &Path, name: &str) -> String {
+    if !dir.join(name).exists() {
+        return name.to_string();
+    }
+    for n in 2u64.. {
+        let candidate = compose_with_suffix(name, &format!(" {n}"), "", MAX_NAME_BYTES);
+        if !dir.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    unreachable!("u64 counter cannot run out")
+}
+
 /// Split `name` into (stem, ext) where ext keeps its dot.
 /// A leading dot alone (`.gitignore`) is not an extension.
 fn split_ext(name: &str) -> (&str, &str) {
@@ -239,6 +294,41 @@ mod tests {
         let out = unique_name(dir.path(), &name);
         assert!(out.len() <= MAX_NAME_BYTES, "len {}", out.len());
         assert!(out.ends_with(" (2).epub"));
+    }
+
+    #[test]
+    fn check_folder_name_accepts_plain_names() {
+        assert_eq!(check_folder_name("  Fiction  ").unwrap(), "Fiction");
+        assert_eq!(check_folder_name("Sci-Fi (2024)").unwrap(), "Sci-Fi (2024)");
+        assert_eq!(check_folder_name("Ünïcode café").unwrap(), "Ünïcode café");
+    }
+
+    #[test]
+    fn check_folder_name_refuses_empty_and_separators() {
+        assert_eq!(check_folder_name(""), Err(NameError::Empty));
+        assert_eq!(check_folder_name("   "), Err(NameError::Empty));
+        for bad in ["a/b", "a\\b", "a:b", ".hidden", "__MACOSX", "what?"] {
+            assert_eq!(check_folder_name(bad), Err(NameError::Invalid), "{bad}");
+        }
+    }
+
+    #[test]
+    fn check_folder_name_caps_length() {
+        assert!(check_folder_name(&"x".repeat(MAX_NAME_BYTES)).is_ok());
+        assert_eq!(
+            check_folder_name(&"x".repeat(MAX_NAME_BYTES + 1)),
+            Err(NameError::TooLong)
+        );
+    }
+
+    #[test]
+    fn unique_new_folder_name_counts_with_a_space() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(unique_new_folder_name(dir.path(), "Fiction"), "Fiction");
+        std::fs::create_dir(dir.path().join("Fiction")).unwrap();
+        assert_eq!(unique_new_folder_name(dir.path(), "Fiction"), "Fiction 2");
+        std::fs::create_dir(dir.path().join("Fiction 2")).unwrap();
+        assert_eq!(unique_new_folder_name(dir.path(), "Fiction"), "Fiction 3");
     }
 
     #[test]

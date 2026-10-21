@@ -2,7 +2,8 @@
 //!
 //! Everything lives under one root, `/mnt/us/folio` on the device.
 
-use crate::library::Library;
+use crate::library::{self, Library};
+use crate::naming::{self, NameError};
 use std::ffi::CString;
 use std::fmt;
 use std::fs;
@@ -114,21 +115,161 @@ pub fn check_space(needed: u64, free: u64) -> Result<(), StorageFull> {
     }
 }
 
-/// Delete a book (file or folder under `books/`) and its library entry.
+/// Why a folder operation was refused.
+#[derive(Debug)]
+pub enum OpError {
+    /// The typed folder name is not usable.
+    Name(NameError),
+    /// The new folder would be nested deeper than `library::MAX_DEPTH`.
+    TooDeep,
+    /// A folder cannot be moved into itself or into one of its subfolders.
+    IntoItself,
+    /// The item or destination does not exist, or is not a folder.
+    NotFound,
+    /// The path is not a plain path under `books/`.
+    Unsafe,
+    Io(io::Error),
+}
+
+impl fmt::Display for OpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OpError::Name(e) => write!(f, "{e}"),
+            OpError::TooDeep => write!(f, "Folders can nest 3 levels deep."),
+            OpError::IntoItself => write!(f, "A folder cannot go inside itself."),
+            OpError::NotFound => write!(f, "That item is gone."),
+            OpError::Unsafe => write!(f, "Bad path."),
+            OpError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl From<io::Error> for OpError {
+    fn from(e: io::Error) -> Self {
+        match e.kind() {
+            io::ErrorKind::NotFound => OpError::NotFound,
+            io::ErrorKind::InvalidInput => OpError::Unsafe,
+            _ => OpError::Io(e),
+        }
+    }
+}
+
+/// Create a folder called `name` inside the folder `parent` (`""` is Home).
+///
+/// The name is checked with [`naming::check_folder_name`]. A clash gets
+/// ` 2`, ` 3` and so on. Returns the new folder's path relative to `books/`.
+pub fn create_folder(paths: &Paths, parent: &str, name: &str) -> Result<String, OpError> {
+    let name = naming::check_folder_name(name).map_err(OpError::Name)?;
+    let parent_dir = real_dir(&paths.books, parent)?;
+    if library::depth_of(parent) + 1 > library::MAX_DEPTH {
+        return Err(OpError::TooDeep);
+    }
+    let unique = naming::unique_new_folder_name(&parent_dir, &name);
+    fs::create_dir(parent_dir.join(&unique))?;
+    Ok(library::join_rel(parent, &unique))
+}
+
+/// Move a book or folder into the folder `dest` (`""` is Home).
+///
+/// Refused if `dest` is the item itself or inside it, or if a moved folder
+/// would be nested deeper than `library::MAX_DEPTH`. A name clash in `dest`
+/// is resolved the same way as an upload. Every library entry under the old
+/// path is re-keyed, so reading positions move with the book. The library is
+/// changed in memory; the caller saves it. Returns the new path.
+pub fn move_item(
+    paths: &Paths,
+    lib: &mut Library,
+    rel: &str,
+    dest: &str,
+) -> Result<String, OpError> {
+    let src = safe_join(&paths.books, rel)?;
+    let parent = rel.rsplit_once('/').map_or("", |(p, _)| p);
+    real_dir(&paths.books, parent)?;
+    let meta = fs::symlink_metadata(&src)?;
+    if meta.file_type().is_symlink() {
+        return Err(OpError::Unsafe);
+    }
+    let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
+    let parent = rel.rsplit_once('/').map_or("", |(p, _)| p);
+    if parent == dest {
+        return Ok(rel.to_string());
+    }
+    if dest == rel || dest.starts_with(&format!("{rel}/")) {
+        return Err(OpError::IntoItself);
+    }
+    let dest_dir = real_dir(&paths.books, dest)?;
+    if !dest.is_empty() && !library::is_plain_folder(&dest_dir) {
+        return Err(OpError::NotFound);
+    }
+    let is_plain_folder = library::is_plain_folder(&src);
+    if is_plain_folder {
+        let height = library::subtree_height(&paths.books, rel);
+        if library::depth_of(dest) + 1 + height > library::MAX_DEPTH {
+            return Err(OpError::TooDeep);
+        }
+    }
+
+    let unique = if is_plain_folder {
+        naming::unique_new_folder_name(&dest_dir, &name)
+    } else if meta.is_dir() {
+        naming::unique_folder_name(&dest_dir, &name)
+    } else {
+        naming::unique_name(&dest_dir, &name)
+    };
+    let new_rel = library::join_rel(dest, &unique);
+    fs::rename(&src, dest_dir.join(&unique))?;
+    lib.rekey(rel, &new_rel);
+    Ok(new_rel)
+}
+
+/// Delete a book or folder under `books/`, with its library entries.
 ///
 /// `rel` is the path relative to `books/`. Absolute paths, `..`, `.` and
-/// empty paths are refused. A file that is already gone still has its entry
-/// removed. The library is changed in memory. The caller saves it.
+/// empty paths are refused. A folder is removed with everything in it. A
+/// symlink is removed as a link and never followed. A file that is already
+/// gone still has its entries removed. The library is changed in memory.
+/// The caller saves it.
 pub fn delete_book(paths: &Paths, lib: &mut Library, rel: &str) -> io::Result<()> {
     let path = safe_join(&paths.books, rel)?;
+    let parent = rel.rsplit_once('/').map_or("", |(p, _)| p);
+    match real_dir(&paths.books, parent) {
+        Ok(_) => {}
+        // The folder is gone, or is not a real folder. Nothing outside
+        // `books/` is touched; only the stale entries go.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            lib.remove_tree(rel);
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    }
     match fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(&path)?,
         Ok(_) => fs::remove_file(&path)?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    lib.remove(rel);
+    lib.remove_tree(rel);
     Ok(())
+}
+
+/// Resolve a folder path (`""` is `books/` itself) and check that every
+/// level is a real directory: no symlinks, no `..`.
+pub fn real_dir(books: &Path, rel: &str) -> io::Result<PathBuf> {
+    if rel.is_empty() {
+        return Ok(books.to_path_buf());
+    }
+    let path = safe_join(books, rel)?;
+    let mut so_far = PathBuf::new();
+    for seg in Path::new(rel).components() {
+        if let Component::Normal(part) = seg {
+            so_far.push(part);
+            let meta = fs::symlink_metadata(books.join(&so_far))?;
+            if !meta.is_dir() {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "not a folder"));
+            }
+        }
+    }
+    Ok(path)
 }
 
 /// Join `rel` onto `base`, accepting only plain names (no `..`, no root, no `.`).
@@ -312,5 +453,221 @@ mod tests {
         }
         assert!(dir.path().join("secret.txt").exists());
         assert!(lib.books.contains_key("Dune.epub"));
+    }
+
+    fn setup_books() -> (tempfile::TempDir, Paths) {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Paths::new(dir.path());
+        fs::create_dir_all(&p.books).unwrap();
+        (dir, p)
+    }
+
+    #[test]
+    fn create_folder_makes_directory_and_dedupes() {
+        let (_d, p) = setup_books();
+        assert_eq!(create_folder(&p, "", "Fiction").unwrap(), "Fiction");
+        assert_eq!(create_folder(&p, "", "Fiction").unwrap(), "Fiction 2");
+        assert_eq!(create_folder(&p, "", "Fiction").unwrap(), "Fiction 3");
+        assert!(p.books.join("Fiction 3").is_dir());
+    }
+
+    #[test]
+    fn create_folder_nests_up_to_max_depth() {
+        let (_d, p) = setup_books();
+        let a = create_folder(&p, "", "A").unwrap();
+        let b = create_folder(&p, &a, "B").unwrap();
+        let c = create_folder(&p, &b, "C").unwrap();
+        assert_eq!(c, "A/B/C");
+        assert!(matches!(create_folder(&p, &c, "D"), Err(OpError::TooDeep)));
+    }
+
+    #[test]
+    fn create_folder_rejects_bad_names_and_missing_parent() {
+        let (_d, p) = setup_books();
+        for bad in ["", "  ", "a/b", "a\\b", "a:b", ".x"] {
+            assert!(
+                matches!(create_folder(&p, "", bad), Err(OpError::Name(_))),
+                "{bad}"
+            );
+        }
+        assert!(matches!(
+            create_folder(&p, "nope", "X"),
+            Err(OpError::NotFound)
+        ));
+        assert!(matches!(
+            create_folder(&p, "../x", "X"),
+            Err(OpError::Unsafe)
+        ));
+    }
+
+    #[test]
+    fn move_book_into_folder_keeps_position() {
+        let (_d, p) = setup_books();
+        fs::write(p.books.join("Dune.epub"), b"x").unwrap();
+        create_folder(&p, "", "Fiction").unwrap();
+        let mut lib = Library::default();
+        lib.record_open("Dune.epub");
+        lib.set_position(
+            "Dune.epub",
+            Position {
+                spine: 7,
+                ..Position::default()
+            },
+        );
+        let new = move_item(&p, &mut lib, "Dune.epub", "Fiction").unwrap();
+        assert_eq!(new, "Fiction/Dune.epub");
+        assert!(p.books.join("Fiction/Dune.epub").is_file());
+        assert!(!p.books.join("Dune.epub").exists());
+        assert_eq!(lib.books["Fiction/Dune.epub"].pos.spine, 7);
+        assert!(lib.books["Fiction/Dune.epub"].opened.is_some());
+        assert!(!lib.books.contains_key("Dune.epub"));
+    }
+
+    #[test]
+    fn move_folder_rekeys_its_books_and_clash_gets_a_number() {
+        let (_d, p) = setup_books();
+        fs::create_dir_all(p.books.join("Fiction/Classics")).unwrap();
+        fs::write(p.books.join("Fiction/Classics/Dune.epub"), b"x").unwrap();
+        create_folder(&p, "", "Shelf").unwrap();
+        fs::create_dir(p.books.join("Shelf/Fiction")).unwrap();
+        let mut lib = Library::default();
+        lib.set_position(
+            "Fiction/Classics/Dune.epub",
+            Position {
+                spine: 2,
+                ..Position::default()
+            },
+        );
+        let new = move_item(&p, &mut lib, "Fiction", "Shelf").unwrap();
+        assert_eq!(new, "Shelf/Fiction 2");
+        assert!(p.books.join("Shelf/Fiction 2/Classics/Dune.epub").is_file());
+        assert_eq!(lib.books["Shelf/Fiction 2/Classics/Dune.epub"].pos.spine, 2);
+    }
+
+    #[test]
+    fn move_folder_into_itself_or_descendant_is_refused() {
+        let (_d, p) = setup_books();
+        fs::create_dir_all(p.books.join("A/B")).unwrap();
+        let mut lib = Library::default();
+        assert!(matches!(
+            move_item(&p, &mut lib, "A", "A"),
+            Err(OpError::IntoItself)
+        ));
+        assert!(matches!(
+            move_item(&p, &mut lib, "A", "A/B"),
+            Err(OpError::IntoItself)
+        ));
+        assert!(p.books.join("A/B").is_dir());
+    }
+
+    #[test]
+    fn move_refuses_to_exceed_max_depth() {
+        let (_d, p) = setup_books();
+        fs::create_dir_all(p.books.join("X/Y/Z")).unwrap(); // X has 2 levels under it
+        fs::create_dir_all(p.books.join("A/B/C")).unwrap(); // C is at depth 3
+        let mut lib = Library::default();
+        // Moving X (height 2) under A/B (depth 2) would reach level 5.
+        assert!(matches!(
+            move_item(&p, &mut lib, "X", "A/B"),
+            Err(OpError::TooDeep)
+        ));
+        // Moving X under A (depth 1) reaches level 4 (A/X/Y/Z): still too deep.
+        assert!(matches!(
+            move_item(&p, &mut lib, "X", "A"),
+            Err(OpError::TooDeep)
+        ));
+        // Moving X to Home is fine.
+        fs::create_dir_all(p.books.join("Q")).unwrap();
+        assert!(move_item(&p, &mut lib, "A/B", "Q").is_ok());
+    }
+
+    #[test]
+    fn move_to_same_folder_is_a_no_op() {
+        let (_d, p) = setup_books();
+        fs::create_dir_all(p.books.join("A")).unwrap();
+        fs::write(p.books.join("A/x.epub"), b"x").unwrap();
+        let mut lib = Library::default();
+        assert_eq!(
+            move_item(&p, &mut lib, "A/x.epub", "A").unwrap(),
+            "A/x.epub"
+        );
+        assert!(p.books.join("A/x.epub").is_file());
+    }
+
+    #[test]
+    fn move_refuses_a_file_as_destination() {
+        let (_d, p) = setup_books();
+        fs::write(p.books.join("file.txt"), b"x").unwrap();
+        fs::write(p.books.join("a.epub"), b"x").unwrap();
+        let mut lib = Library::default();
+        assert!(matches!(
+            move_item(&p, &mut lib, "a.epub", "file.txt"),
+            Err(OpError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn move_into_a_folder_book_is_refused() {
+        let (_d, p) = setup_books();
+        fs::create_dir_all(p.books.join("Book")).unwrap();
+        fs::write(p.books.join("Book/book.md"), b"x").unwrap();
+        fs::write(p.books.join("a.epub"), b"x").unwrap();
+        let mut lib = Library::default();
+        assert!(matches!(
+            move_item(&p, &mut lib, "a.epub", "Book"),
+            Err(OpError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn move_keeps_a_clashing_book_name() {
+        let (_d, p) = setup_books();
+        fs::create_dir_all(p.books.join("F")).unwrap();
+        fs::write(p.books.join("F/Dune.epub"), b"x").unwrap();
+        fs::write(p.books.join("Dune.epub"), b"y").unwrap();
+        let mut lib = Library::default();
+        assert_eq!(
+            move_item(&p, &mut lib, "Dune.epub", "F").unwrap(),
+            "F/Dune (2).epub"
+        );
+    }
+
+    #[test]
+    fn move_refuses_a_symlink_source_and_never_follows_it() {
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("keep.epub"), b"x").unwrap();
+        let (_d, p) = setup_books();
+        std::os::unix::fs::symlink(outside.path().join("keep.epub"), p.books.join("link.epub"))
+            .unwrap();
+        fs::create_dir(p.books.join("F")).unwrap();
+        let mut lib = Library::default();
+        assert!(move_item(&p, &mut lib, "link.epub", "F").is_err());
+        assert!(outside.path().join("keep.epub").exists());
+    }
+
+    #[test]
+    fn delete_folder_refuses_symlinked_parent() {
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("keep.epub"), b"x").unwrap();
+        let (_d, p) = setup_books();
+        std::os::unix::fs::symlink(outside.path(), p.books.join("out")).unwrap();
+        let mut lib = Library::default();
+        // The symlinked folder is not a real folder, so nothing is removed.
+        let _ = delete_book(&p, &mut lib, "out/keep.epub");
+        assert!(outside.path().join("keep.epub").exists());
+    }
+
+    #[test]
+    fn delete_folder_removes_entries_below_it_only() {
+        let (_d, p) = setup_books();
+        fs::create_dir_all(p.books.join("Fiction/Sub")).unwrap();
+        fs::write(p.books.join("Fiction/Sub/x.md"), b"x").unwrap();
+        fs::write(p.books.join("Fictional.epub"), b"x").unwrap();
+        let mut lib = Library::default();
+        lib.set_position("Fiction/Sub/x.md", Position::default());
+        lib.set_position("Fictional.epub", Position::default());
+        delete_book(&p, &mut lib, "Fiction").unwrap();
+        assert!(!p.books.join("Fiction").exists());
+        assert_eq!(lib.books.keys().collect::<Vec<_>>(), vec!["Fictional.epub"]);
     }
 }

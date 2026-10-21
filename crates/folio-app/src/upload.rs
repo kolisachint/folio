@@ -1,7 +1,8 @@
 //! Browser upload: a small HTTP server that takes one book per request.
 //!
-//! `GET /` shows a plain form. `POST /upload` streams the first file part
-//! to a temp file, checks it, and moves it into the books folder.
+//! `GET /` shows a plain form with a folder picker. `POST /upload` reads an
+//! optional `folder` field, then streams the `file` part to a temp file,
+//! checks it, and moves it into that folder under `books/`.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -14,9 +15,10 @@ use std::time::{Duration, Instant};
 
 use tiny_http::{Header, Method, Request, Response, Server};
 
+use crate::library;
 use crate::limits::{max_bytes_for, MAX_UPLOAD_BYTES};
 use crate::naming::{kind_of, sanitize, unique_folder_name, unique_name, Kind};
-use crate::storage::{check_space, RESERVE_BYTES};
+use crate::storage::{self, check_space, RESERVE_BYTES};
 use crate::zipcheck;
 const CHUNK: usize = 64 * 1024;
 /// Most bytes read and thrown away after a reply, so a slow or endless
@@ -29,11 +31,25 @@ const POLL: Duration = Duration::from_millis(200);
 /// How long `stop` waits for the server thread before it detaches it.
 const STOP_WAIT: Duration = Duration::from_secs(2);
 
-const INDEX_BODY: &str = r#"<h1>Send a book to Folio</h1>
-<form method="post" action="/upload" enctype="multipart/form-data">
-<p><input type="file" name="file" accept=".epub,.md,.txt,.pdf,.zip"></p>
-<p><button type="submit">Send book</button></p>
-</form>"#;
+/// Largest `folder` field value, in bytes.
+const MAX_FOLDER_FIELD: u64 = 512;
+
+/// The upload form. The folder picker comes before the file input, because
+/// the browser sends fields in form order and the file is read last.
+fn index_body(folders: &[String]) -> String {
+    let mut options = String::from("<option value=\"\">Home</option>");
+    for rel in folders {
+        options.push_str(&format!("<option value=\"{0}\">{0}</option>", escape(rel)));
+    }
+    format!(
+        "<h1>Send a book to Folio</h1>\n\
+<form method=\"post\" action=\"/upload\" enctype=\"multipart/form-data\">\n\
+<p><label>Folder <select name=\"folder\">{options}</select></label></p>\n\
+<p><input type=\"file\" name=\"file\" accept=\".epub,.md,.txt,.pdf,.zip\"></p>\n\
+<p><button type=\"submit\">Send book</button></p>\n\
+</form>"
+    )
+}
 
 /// Something the app should know about after an upload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,7 +197,14 @@ fn handle(req: Request, ctx: &Ctx, n: u64) {
     let path = req.url().split('?').next().unwrap_or("").to_string();
     let method = req.method().clone();
     match (method, path.as_str()) {
-        (Method::Get, "/") => reply(req, 200, &page("Send a book to Folio", INDEX_BODY)),
+        (Method::Get, "/") => {
+            let folders = library::all_folders(&ctx.books);
+            reply(
+                req,
+                200,
+                &page("Send a book to Folio", &index_body(&folders)),
+            )
+        }
         (Method::Post, "/upload") => upload(req, ctx, n),
         (_, "/") | (_, "/upload") => reply(req, 405, &error_page("Method not allowed.")),
         _ => reply(req, 404, &error_page("Not found.")),
@@ -206,7 +229,10 @@ fn upload(mut req: Request, ctx: &Ctx, n: u64) {
 }
 
 fn receive(req: &mut Request, ctx: &Ctx, n: u64) -> Result<String, Fail> {
-    if req.body_length().is_some_and(|len| len as u64 > MAX_UPLOAD_BYTES) {
+    if req
+        .body_length()
+        .is_some_and(|len| len as u64 > MAX_UPLOAD_BYTES)
+    {
         return Err(too_large());
     }
     // Check the whole body against free space before reading any of it.
@@ -219,8 +245,32 @@ fn receive(req: &mut Request, ctx: &Ctx, n: u64) -> Result<String, Fail> {
     let boundary = boundary_of(req).ok_or_else(|| Fail::new(400, "Not a file upload."))?;
     let mut mp = Multipart::new(req.as_reader(), &boundary);
 
-    let headers = match mp.part_headers() {
+    let mut headers = match mp.part_headers() {
         Ok(headers) => headers,
+        Err(fail) => {
+            let _ = mp.drain();
+            return Err(fail);
+        }
+    };
+    // An optional `folder` field comes first; it names the destination.
+    let mut folder = String::new();
+    while field_name(&headers).as_deref() == Some("folder") {
+        let mut value = Vec::new();
+        if let Err(fail) = mp.copy_body(&mut value, MAX_FOLDER_FIELD) {
+            let _ = mp.drain();
+            return Err(fail);
+        }
+        folder = String::from_utf8_lossy(&value).trim().to_string();
+        headers = match mp.header_block() {
+            Ok(headers) => headers,
+            Err(fail) => {
+                let _ = mp.drain();
+                return Err(fail);
+            }
+        };
+    }
+    let dest = match destination(&ctx.books, &folder) {
+        Ok(dest) => dest,
         Err(fail) => {
             let _ = mp.drain();
             return Err(fail);
@@ -250,7 +300,7 @@ fn receive(req: &mut Request, ctx: &Ctx, n: u64) -> Result<String, Fail> {
     let size = match copied {
         Ok(0) => {
             let _ = fs::remove_file(&part);
-            return Err(Fail::new(400, "No file chosen."));
+            return Err(Fail::new(400, "That file is empty."));
         }
         Ok(size) => size,
         Err(fail) => {
@@ -259,11 +309,37 @@ fn receive(req: &mut Request, ctx: &Ctx, n: u64) -> Result<String, Fail> {
         }
     };
 
-    let result = store(&part, &name, kind, size, ctx, n, free);
+    let result = store(&part, &name, kind, size, ctx, n, free, &dest);
     let _ = fs::remove_file(&part);
     result
 }
 
+/// The folder an upload goes into: `books/` for "", otherwise an existing
+/// plain folder inside `books/`, no deeper than the library allows.
+fn destination(books: &Path, folder: &str) -> Result<PathBuf, Fail> {
+    if folder.is_empty() {
+        return Ok(books.to_path_buf());
+    }
+    let dir = storage::real_dir(books, folder)
+        .map_err(|_| Fail::new(400, "That folder is gone. Pick another."))?;
+    if !library::is_plain_folder(&dir) || library::depth_of(folder) > library::MAX_DEPTH {
+        return Err(Fail::new(400, "That folder is gone. Pick another."));
+    }
+    Ok(dir)
+}
+
+/// The `name="..."` value of a part's headers. Not `filename`.
+fn field_name(headers: &str) -> Option<String> {
+    headers
+        .lines()
+        .find(|l| l.to_ascii_lowercase().starts_with("content-disposition"))?
+        .split(';')
+        .map(str::trim)
+        .find_map(|p| p.strip_prefix("name="))
+        .map(|v| v.trim_matches('"').to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn store(
     part: &Path,
     name: &str,
@@ -272,16 +348,17 @@ fn store(
     ctx: &Ctx,
     n: u64,
     free: u64,
+    dest: &Path,
 ) -> Result<String, Fail> {
     if size > max_bytes_for(kind) {
         return Err(too_large());
     }
     match kind {
-        Kind::Zip => unzip(part, name, ctx, n, free),
+        Kind::Zip => unzip(part, name, ctx, n, free, dest),
         _ => {
             check_space(size, free).map_err(|e| Fail::new(507, e.to_string()))?;
-            let saved = unique_name(&ctx.books, name);
-            fs::rename(part, ctx.books.join(&saved)).map_err(server_err)?;
+            let saved = unique_name(dest, name);
+            fs::rename(part, dest.join(&saved)).map_err(server_err)?;
             Ok(saved)
         }
     }
@@ -291,12 +368,19 @@ fn store(
 ///
 /// `zipcheck::extract` strips the single top folder (if any), so the book
 /// (its `.md` and any images) sits at the root of `dest`.
-fn unzip(part: &Path, name: &str, ctx: &Ctx, n: u64, free: u64) -> Result<String, Fail> {
-    let dest = ctx.tmp.join(format!("x-{n}"));
-    fs::create_dir(&dest).map_err(server_err)?;
-    let result = extract_into(part, name, ctx, &dest, unpack_limit(free));
+fn unzip(
+    part: &Path,
+    name: &str,
+    ctx: &Ctx,
+    n: u64,
+    free: u64,
+    into: &Path,
+) -> Result<String, Fail> {
+    let tmp_dest = ctx.tmp.join(format!("x-{n}"));
+    fs::create_dir(&tmp_dest).map_err(server_err)?;
+    let result = extract_into(part, name, &tmp_dest, into, unpack_limit(free));
     if result.is_err() {
-        let _ = fs::remove_dir_all(&dest);
+        let _ = fs::remove_dir_all(&tmp_dest);
     }
     result
 }
@@ -310,18 +394,18 @@ fn unpack_limit(free: u64) -> u64 {
 fn extract_into(
     part: &Path,
     name: &str,
-    ctx: &Ctx,
-    dest: &Path,
+    tmp_dest: &Path,
+    into: &Path,
     max_unpacked: u64,
 ) -> Result<String, Fail> {
-    zipcheck::extract_with_limit(part, dest, max_unpacked)
+    zipcheck::extract_with_limit(part, tmp_dest, max_unpacked)
         .map_err(|e| Fail::new(400, e.to_string()))?;
     let stem = Path::new(name)
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or(name);
-    let saved = unique_folder_name(&ctx.books, stem);
-    fs::rename(dest, ctx.books.join(&saved)).map_err(server_err)?;
+    let saved = unique_folder_name(into, stem);
+    fs::rename(tmp_dest, into.join(&saved)).map_err(server_err)?;
     Ok(saved)
 }
 
@@ -368,6 +452,12 @@ impl<'a> Multipart<'a> {
                 return Err(malformed());
             }
         }
+        self.header_block()
+    }
+
+    /// Reads a part's header block, up to the blank line after it. Used
+    /// after a boundary has already been consumed by `copy_body`.
+    fn header_block(&mut self) -> Result<String, Fail> {
         // Only search bytes not yet looked at. A "\r\n\r\n" may straddle
         // the last read, so start three bytes back.
         let mut from = 0;
@@ -391,7 +481,7 @@ impl<'a> Multipart<'a> {
     }
 
     /// Writes the part body to `out` up to the next boundary.
-    fn copy_body(&mut self, out: &mut File, max: u64) -> Result<u64, Fail> {
+    fn copy_body(&mut self, out: &mut dyn Write, max: u64) -> Result<u64, Fail> {
         let keep = self.sep.len() - 1;
         let mut total = 0u64;
         loop {
@@ -670,7 +760,10 @@ Content-Type: application/octet-stream\r\n\r\n"
         let fx = fixture(free_10g);
         let resp = post(fx.server.local_port(), &part("virus.exe", b"MZ"));
         assert!(status_line(&resp).contains("400"), "{resp}");
-        assert!(resp.contains("Only .epub, .md, .txt, .pdf and .zip."), "{resp}");
+        assert!(
+            resp.contains("Only .epub, .md, .txt, .pdf and .zip."),
+            "{resp}"
+        );
         assert!(is_empty(&fx.books));
         assert!(fx.server.events().try_recv().is_err());
     }
@@ -894,5 +987,84 @@ Content-Length: 1000\r\n\r\n"
         assert_eq!(unpack_limit(RESERVE_BYTES + 1024), 1024);
         assert_eq!(unpack_limit(RESERVE_BYTES / 2), 0);
         assert_eq!(unpack_limit(u64::MAX), zipcheck::MAX_UNPACKED);
+    }
+
+    /// A plain text field part, as the browser sends the folder picker.
+    fn field(name: &str, value: &str) -> Vec<u8> {
+        format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        )
+        .into_bytes()
+    }
+
+    fn with_folder(folder: &str, filename: &str, content: &[u8]) -> Vec<u8> {
+        let mut body = field("folder", folder);
+        body.extend(part(filename, content));
+        body
+    }
+
+    #[test]
+    fn form_lists_home_and_folders_with_the_picker_before_the_file() {
+        let fx = fixture(free_10g);
+        fs::create_dir_all(fx.books.join("Fiction")).unwrap();
+        let resp = get(fx.server.local_port(), "/");
+        assert!(resp.contains("<option value=\"\">Home</option>"), "{resp}");
+        assert!(
+            resp.contains("<option value=\"Fiction\">Fiction</option>"),
+            "{resp}"
+        );
+        let select = resp.find("name=\"folder\"").unwrap();
+        let file = resp.find("name=\"file\"").unwrap();
+        assert!(select < file, "folder must come before the file");
+    }
+
+    #[test]
+    fn upload_into_a_folder_lands_there() {
+        let fx = fixture(free_10g);
+        fs::create_dir_all(fx.books.join("Fiction")).unwrap();
+        let body = with_folder("Fiction", "dune.txt", b"hello");
+        let resp = post(fx.server.local_port(), &body);
+        assert!(status_line(&resp).contains("200"), "{resp}");
+        assert_eq!(
+            fs::read(fx.books.join("Fiction/dune.txt")).unwrap(),
+            b"hello"
+        );
+        assert!(!fx.books.join("dune.txt").exists());
+        assert_eq!(
+            next_event(&fx.server),
+            UploadEvent::Received("dune.txt".into())
+        );
+    }
+
+    #[test]
+    fn upload_without_folder_field_goes_home() {
+        let fx = fixture(free_10g);
+        let resp = post(fx.server.local_port(), &part("home.txt", b"x"));
+        assert!(status_line(&resp).contains("200"), "{resp}");
+        assert!(fx.books.join("home.txt").is_file());
+    }
+
+    #[test]
+    fn upload_to_a_missing_or_unsafe_folder_is_refused() {
+        let fx = fixture(free_10g);
+        for folder in ["Nope", "../etc", "/abs"] {
+            let resp = post(fx.server.local_port(), &with_folder(folder, "x.txt", b"x"));
+            assert!(status_line(&resp).contains("400"), "{folder}: {resp}");
+        }
+        assert!(is_empty(&fx.books));
+        assert!(fx.server.events().try_recv().is_err());
+    }
+
+    #[test]
+    fn upload_into_a_folder_book_is_refused() {
+        let fx = fixture(free_10g);
+        fs::create_dir_all(fx.books.join("Exploded")).unwrap();
+        fs::write(fx.books.join("Exploded/book.md"), b"# T").unwrap();
+        let resp = post(
+            fx.server.local_port(),
+            &with_folder("Exploded", "x.txt", b"x"),
+        );
+        assert!(status_line(&resp).contains("400"), "{resp}");
+        assert!(!fx.books.join("Exploded/x.txt").exists());
     }
 }

@@ -45,6 +45,8 @@ pub enum BookError {
     Damaged(String),
     /// Holds the file name. The file is encrypted; v1 has no password UI.
     Password(String),
+    /// Holds the file name. A zero-byte file has nothing to read.
+    Empty(String),
     Unsupported,
     Io(io::Error),
 }
@@ -55,6 +57,7 @@ impl fmt::Display for BookError {
             BookError::Drm => write!(f, "Can't open: this book has DRM."),
             BookError::Damaged(name) => write!(f, "Can't open {name}: file is damaged."),
             BookError::Password(name) => write!(f, "Can't open {name}: it needs a password."),
+            BookError::Empty(name) => write!(f, "Can't open {name}: the file is empty."),
             BookError::Unsupported => write!(f, "Only .epub, .md, .txt, .pdf and .zip."),
             BookError::Io(e) => write!(f, "Can't read the file: {e}."),
         }
@@ -124,8 +127,12 @@ impl Book {
     pub fn open(books_dir: &Path, rel: &str) -> Result<Book, BookError> {
         let path = books_dir.join(rel);
         let name = display_name(rel);
-        if fs::metadata(&path)?.is_dir() {
+        let meta = fs::metadata(&path)?;
+        if meta.is_dir() {
             return open_folder(books_dir, rel, &name);
+        }
+        if meta.len() == 0 && matches!(extension(rel).as_str(), "epub" | "md" | "txt" | "pdf") {
+            return Err(BookError::Empty(name));
         }
         match extension(rel).as_str() {
             "epub" => open_epub(&path, rel, &name),
@@ -209,6 +216,11 @@ impl Book {
     }
 
     /// Renders PDF page `i` into the page box, caching its neighbours.
+    /// Rasterised PDF page `i` (see `pdf_page`). `None` for other formats.
+    pub fn pdf_image(&mut self, i: usize) -> Option<GrayImage> {
+        self.pdf_page(i)
+    }
+
     fn pdf_page(&mut self, i: usize) -> Option<GrayImage> {
         let pages = match &self.store {
             Store::Pdf { pages, .. } => *pages,
@@ -261,6 +273,8 @@ pub struct BookMetadata {
     pub author: Option<String>,
     /// PDF page count; `None` for other formats or on any error.
     pub pages: Option<usize>,
+    /// Chapters (EPUB spine) or pages (PDF); 1 for Markdown and text.
+    pub chapters: usize,
 }
 
 /// Title, author and PDF page count for the Library list.
@@ -269,16 +283,19 @@ pub fn metadata(books_dir: &Path, rel: &str) -> BookMetadata {
     match Book::open(books_dir, rel) {
         Ok(b) => {
             let pages = (b.format == Format::Pdf).then(|| b.spine_len());
+            let chapters = b.spine_len();
             BookMetadata {
                 title: b.title,
                 author: b.author,
                 pages,
+                chapters,
             }
         }
         Err(_) => BookMetadata {
             title: stem_or_name(rel),
             author: None,
             pages: None,
+            chapters: 1,
         },
     }
 }
@@ -379,8 +396,12 @@ fn md_book(
     fallback: String,
 ) -> Result<Book, BookError> {
     let bytes = read_capped(md_path, name)?;
-    let text = String::from_utf8_lossy(&bytes);
-    let (meta, chapter) = markdown::parse(&text);
+    let (text, replaced) = folio_doc::decode_utf8(&bytes);
+    let (meta, mut chapter) = markdown::parse(&text);
+    // Offsets are in decoded-text terms; the footer and saved position use file bytes.
+    for at in &mut chapter.byte_offsets {
+        *at = folio_doc::source_offset(&replaced, *at);
+    }
     Ok(Book {
         rel: rel.to_string(),
         format: Format::Md,
@@ -572,6 +593,66 @@ fn extension_of(p: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// A small valid PDF with one line of text per page, for tests and
+/// the `folio render --screens` seed.
+pub fn sample_pdf(title: &str, page_texts: &[&str]) -> Vec<u8> {
+    let mut objs: Vec<Vec<u8>> = Vec::new();
+    objs.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+    let kids: String = (0..page_texts.len())
+        .map(|i| format!("{} 0 R ", 4 + i * 2))
+        .collect();
+    objs.push(
+        format!(
+            "<< /Type /Pages /Kids [{kids}] /Count {} >>",
+            page_texts.len()
+        )
+        .into_bytes(),
+    );
+    objs.push(format!("<< /Title ({title}) /Author (Folio Test) >>").into_bytes());
+    for (i, text) in page_texts.iter().enumerate() {
+        let cont = 5 + i * 2;
+        objs.push(
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+                 /Resources << /Font << /F1 {} 0 R >> >> /Contents {cont} 0 R >>",
+                4 + page_texts.len() * 2
+            )
+            .into_bytes(),
+        );
+        let stream = format!("BT /F1 24 Tf 72 720 Td ({text}) Tj ET");
+        objs.push(
+            format!(
+                "<< /Length {} >>\nstream\n{stream}\nendstream",
+                stream.len()
+            )
+            .into_bytes(),
+        );
+    }
+    objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = vec![0usize];
+    for (i, body) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref_at = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n", objs.len() + 1).as_bytes());
+    out.extend_from_slice(b"0000000000 65535 f \n");
+    for off in offsets.iter().skip(1) {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R /Info 3 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -583,59 +664,6 @@ mod tests {
             fs::create_dir_all(parent).unwrap();
         }
         fs::write(p, data).unwrap();
-    }
-
-    /// Minimal valid PDF: Helvetica text, one stream per page, Info dict.
-    fn sample_pdf(title: &str, page_texts: &[&str]) -> Vec<u8> {
-        let mut objs: Vec<Vec<u8>> = Vec::new();
-        objs.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
-        let kids: String = (0..page_texts.len())
-            .map(|i| format!("{} 0 R ", 4 + i * 2))
-            .collect();
-        objs.push(
-            format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", page_texts.len())
-                .into_bytes(),
-        );
-        objs.push(format!("<< /Title ({title}) /Author (Folio Test) >>").into_bytes());
-        for (i, text) in page_texts.iter().enumerate() {
-            let cont = 5 + i * 2;
-            objs.push(
-                format!(
-                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
-                     /Resources << /Font << /F1 {} 0 R >> >> /Contents {cont} 0 R >>",
-                    4 + page_texts.len() * 2
-                )
-                .into_bytes(),
-            );
-            let stream = format!("BT /F1 24 Tf 72 720 Td ({text}) Tj ET");
-            objs.push(
-                format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len())
-                    .into_bytes(),
-            );
-        }
-        objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
-        let mut out = b"%PDF-1.4\n".to_vec();
-        let mut offsets = vec![0usize];
-        for (i, body) in objs.iter().enumerate() {
-            offsets.push(out.len());
-            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-            out.extend_from_slice(body);
-            out.extend_from_slice(b"\nendobj\n");
-        }
-        let xref_at = out.len();
-        out.extend_from_slice(format!("xref\n0 {}\n", objs.len() + 1).as_bytes());
-        out.extend_from_slice(b"0000000000 65535 f \n");
-        for off in offsets.iter().skip(1) {
-            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
-        }
-        out.extend_from_slice(
-            format!(
-                "trailer\n<< /Size {} /Root 1 0 R /Info 3 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
-                objs.len() + 1
-            )
-            .as_bytes(),
-        );
-        out
     }
 
     fn write_pdf(dir: &Path, name: &str, title: &str, pages: &[&str]) {

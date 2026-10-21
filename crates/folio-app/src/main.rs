@@ -31,8 +31,10 @@ fn print_usage() {
     println!("usage:");
     println!("  folio m1                                 draw a test frame on the Kindle");
     println!("  folio run [--root DIR]                   run the app (default root /mnt/us/folio)");
-    println!("  folio render <file> [--out DIR] [--pages N] [--size PT]");
+    println!("  folio render <file> [--out DIR] [--pages N] [--size PX]");
     println!("                                           render pages to DIR as .pgm files");
+    println!("  folio render --screens DIR               write PNG shots of every screen to DIR");
+    println!("  folio render --formats DIR               write PNG shots of each format to DIR");
 }
 
 /// M1 check (RUNBOOK §5): draw a test frame and show it on the panel.
@@ -116,13 +118,14 @@ fn install_panic_hook(root: &Path) {
 
 #[cfg(target_os = "linux")]
 fn run_device(root: &Path) -> i32 {
-    use folio_app::app::{App, Outcome};
+    use folio_app::app::App;
     use folio_app::config::Config;
     use folio_app::storage::Paths;
     use folio_hal::evdev::EvdevInput;
     use folio_hal::fb::KindleFb;
     use folio_hal::lipc::{KindlePower, KindleWifi};
-    use folio_hal::{Calibration, GestureConfig, Input as _};
+    use folio_hal::{Calibration, GestureConfig};
+    use std::panic::AssertUnwindSafe;
 
     let display = match KindleFb::open() {
         Ok(d) => d,
@@ -144,16 +147,94 @@ fn run_device(root: &Path) -> i32 {
         eprintln!("folio run: config: {w}");
     }
     let mut app = App::new(display, KindlePower, KindleWifi, paths, config);
-    if let Err(e) = app.start() {
-        eprintln!("folio run: start: {e}");
-        return 2;
+    install_stop_signals();
+    let code = match app.start() {
+        Err(e) => {
+            eprintln!("folio run: start: {e}");
+            2
+        }
+        Ok(()) => {
+            // Optional diagnostics: powerd's events, if lipc-wait-event exists.
+            let powerd = folio_hal::lipc::PowerdEvents::start();
+            app.note(if powerd.is_some() {
+                "powerd events: lipc-wait-event running (diagnostics)"
+            } else {
+                "powerd events: lipc-wait-event not found (diagnostics off)"
+            });
+            // A panic is logged by the panic hook. Catch it here so the app
+            // still saves and turns Wi-Fi off before the process ends.
+            std::panic::catch_unwind(AssertUnwindSafe(|| {
+                run_loop(&mut app, &mut input, powerd.as_ref())
+            }))
+            .unwrap_or(1)
+        }
+    };
+    // Every exit path ends here (AGENTS.md): save, Wi-Fi off, upload stopped.
+    app.shutdown();
+    code
+}
+
+/// Set by SIGHUP, SIGINT or SIGTERM. The loop checks it and returns, so the
+/// launcher can restore the stock UI.
+#[cfg(target_os = "linux")]
+static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+extern "C" fn on_stop_signal(_sig: libc::c_int) {
+    // Only an atomic store here: it is async-signal-safe.
+    STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Installs the stop-flag handler. Signals only set a flag, so the app exits
+/// through its normal shutdown path.
+#[cfg(target_os = "linux")]
+fn install_stop_signals() {
+    let handler = on_stop_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    for sig in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+        // SAFETY: `handler` is an `extern "C"` function that only stores to an
+        // atomic, so it is safe to run in a signal context.
+        unsafe {
+            libc::signal(sig, handler);
+        }
     }
+}
+
+/// The event loop. Returns the exit code. `shutdown` is the caller's job.
+#[cfg(target_os = "linux")]
+fn run_loop(
+    app: &mut folio_app::app::App<
+        folio_hal::fb::KindleFb,
+        folio_hal::lipc::KindlePower,
+        folio_hal::lipc::KindleWifi,
+    >,
+    input: &mut folio_hal::evdev::EvdevInput,
+    powerd: Option<&folio_hal::lipc::PowerdEvents>,
+) -> i32 {
+    use folio_app::app::Outcome;
+    use folio_hal::Input as _;
 
     loop {
-        match input.next_event(Some(500)) {
+        if STOP.load(std::sync::atomic::Ordering::SeqCst) {
+            app.note("stop signal: saving and exiting");
+            return 0;
+        }
+        if let Some(p) = powerd {
+            while let Some(line) = p.try_next() {
+                app.on_powerd_line(&line);
+            }
+        }
+        // Asleep: wait for a tap, with a long timeout (AGENTS.md: minimal
+        // activity). The timeout only lets powerd events and resume checks run.
+        // Awake: wake every 500 ms for upload events and the idle check.
+        let timeout = if app.is_sleeping() {
+            Some(60_000)
+        } else {
+            Some(500)
+        };
+        match input.next_event(timeout) {
             Ok(Some(g)) => {
                 if app.on_gesture(g) == Outcome::Exit {
-                    break;
+                    return 0;
                 }
             }
             Ok(None) => {}
@@ -168,7 +249,6 @@ fn run_device(root: &Path) -> i32 {
             return 2;
         }
     }
-    0
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -185,6 +265,24 @@ struct RenderOpts {
 }
 
 fn render_cmd(args: &[String]) -> i32 {
+    if let Some(i) = args.iter().position(|a| a == "--screens") {
+        return match args.get(i + 1) {
+            Some(dir) => render_screens(Path::new(dir)),
+            None => {
+                eprintln!("folio render: --screens needs a directory");
+                2
+            }
+        };
+    }
+    if let Some(i) = args.iter().position(|a| a == "--formats") {
+        return match args.get(i + 1) {
+            Some(dir) => render_formats(Path::new(dir)),
+            None => {
+                eprintln!("folio render: --formats needs a directory");
+                2
+            }
+        };
+    }
     let opts = match parse_render(args) {
         Ok(o) => o,
         Err(msg) => {
@@ -195,6 +293,31 @@ fn render_cmd(args: &[String]) -> i32 {
     };
     match run_render(&opts) {
         Ok(()) => 0,
+        Err(msg) => {
+            eprintln!("folio render: {msg}");
+            1
+        }
+    }
+}
+
+/// `folio render --screens DIR`: the dev screenshot set (mock HAL, sample library).
+fn render_screens(out: &Path) -> i32 {
+    print_shots(folio_app::shots::render_all(out))
+}
+
+/// `folio render --formats DIR`: page and menu shots for each format in tests/fixtures.
+fn render_formats(out: &Path) -> i32 {
+    print_shots(folio_app::shots::render_formats(out))
+}
+
+fn print_shots(result: Result<Vec<std::path::PathBuf>, String>) -> i32 {
+    match result {
+        Ok(files) => {
+            for f in &files {
+                println!("{}", f.display());
+            }
+            0
+        }
         Err(msg) => {
             eprintln!("folio render: {msg}");
             1
@@ -221,7 +344,7 @@ fn parse_render(args: &[String]) -> Result<RenderOpts, String> {
                 size = Some(
                     value(&mut it, "--size")?
                         .parse()
-                        .map_err(|_| "--size needs a number".to_string())?,
+                        .map_err(|_| "--size needs a number of pixels".to_string())?,
                 )
             }
             flag if flag.starts_with("--") => return Err(format!("unknown option `{flag}`")),
@@ -265,7 +388,7 @@ fn run_render(opts: &RenderOpts) -> Result<(), String> {
 
     let mut settings = Settings::default();
     if let Some(pt) = opts.size {
-        settings.size_pt = pt;
+        settings.size_px = pt;
     }
     let mut fonts = Fonts::new();
 
@@ -289,7 +412,7 @@ fn run_render(opts: &RenderOpts) -> Result<(), String> {
 
             let mut canvas = Canvas::new(settings.width, settings.height);
             render(&mut fonts, &page, &mut canvas);
-            draw_footer(&mut fonts, &mut canvas, &settings, &label);
+            draw_footer(&mut fonts, &mut canvas, &settings, &label, "", 0.0);
 
             written += 1;
             let path = opts.out.join(format!("p{written:03}.pgm"));

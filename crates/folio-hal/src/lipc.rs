@@ -12,8 +12,9 @@ use std::net::Ipv4Addr;
 use std::process::Command;
 
 use crate::device_facts::{
-    POWERD_PREVENT_SCREENSAVER_PROP, POWERD_PREVENT_SCREENSAVER_VALUES, POWERD_PUBLISHER,
-    POWERD_SUSPEND_EVENT, WIFI_ENABLE_PROP, WIFI_ENABLE_VALUES, WIFI_PUBLISHER,
+    POWERD_EVENTS_TO_LOG, POWERD_PREVENT_SCREENSAVER_PROP, POWERD_PREVENT_SCREENSAVER_VALUES,
+    POWERD_PUBLISHER, POWERD_SUSPEND_EVENT, POWERD_WAKE_PROP, WIFI_ENABLE_PROP, WIFI_ENABLE_VALUES,
+    WIFI_PUBLISHER,
 };
 use crate::{require, HalError, Power, Wifi};
 
@@ -102,6 +103,77 @@ pub fn send_event(publisher: &str, event: &str) -> Result<(), HalError> {
     run_tool(SEND_EVENT_TOOL, &args).map(|_| ())
 }
 
+/// Tool that waits for lipc events and prints them, one per line.
+/// Unverified on the Kindle: the output format is not known yet.
+pub const WAIT_EVENT_TOOL: &str = "lipc-wait-event";
+
+/// Finds `name` in the first of `dirs` that holds it.
+pub fn find_in_dirs(dirs: &[std::path::PathBuf], name: &str) -> Option<std::path::PathBuf> {
+    dirs.iter().map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+/// Copies each line from `reader` into `tx` until EOF, a read error, or the receiver is gone.
+pub fn pump_lines<R: std::io::BufRead>(reader: R, tx: std::sync::mpsc::Sender<String>) {
+    for line in reader.lines() {
+        match line {
+            Ok(l) => {
+                if tx.send(l).is_err() {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+/// A `lipc-wait-event` child that reports powerd's events. Diagnostics only
+/// (AGENTS.md): the lines are logged, and the app re-asserts keep-awake on
+/// `goingToScreenSaver`. Nothing here may sleep or exit the device.
+///
+/// Optional. `start` returns `None` if the tool is missing or will not start.
+/// The child is killed on drop.
+pub struct PowerdEvents {
+    child: std::process::Child,
+    rx: std::sync::mpsc::Receiver<String>,
+}
+
+impl PowerdEvents {
+    /// Starts the listener, or returns `None` if it cannot run. Never fails the app.
+    pub fn start() -> Option<Self> {
+        use std::process::{Command, Stdio};
+        let publisher = POWERD_PUBLISHER?;
+        let dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).collect())
+            .unwrap_or_default();
+        let tool = find_in_dirs(&dirs, WAIT_EVENT_TOOL)?;
+        let events = POWERD_EVENTS_TO_LOG.join(",");
+        // Argv only, never a shell. The `-m` flag is (verify) on the device.
+        let mut child = Command::new(tool)
+            .args(["-m", publisher, &events])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let stdout = child.stdout.take()?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || pump_lines(std::io::BufReader::new(stdout), tx));
+        Some(PowerdEvents { child, rx })
+    }
+
+    /// The next event line, if one has arrived. Never blocks.
+    pub fn try_next(&self) -> Option<String> {
+        self.rx.try_recv().ok()
+    }
+}
+
+impl Drop for PowerdEvents {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// Power control through powerd. Needs the `POWERD_*` facts.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct KindlePower;
@@ -124,6 +196,12 @@ impl Power for KindlePower {
             "POWERD_PREVENT_SCREENSAVER_VALUES",
         )?;
         set_prop(publisher, prop, if on { on_value } else { off_value })
+    }
+
+    fn wake_up(&mut self) -> Result<(), HalError> {
+        let publisher = require(POWERD_PUBLISHER, "POWERD_PUBLISHER")?;
+        let prop = require(POWERD_WAKE_PROP, "POWERD_WAKE_PROP")?;
+        set_prop(publisher, prop, "1")
     }
 }
 
@@ -213,18 +291,62 @@ mod tests {
     }
 
     #[test]
-    fn kindle_power_is_unverified_until_facts_are_set() {
-        // The publisher is known, but the event and the values are not, so
-        // nothing is spawned.
+    fn find_in_dirs_finds_a_file_in_a_later_dir() {
+        let dirs = vec![
+            std::path::PathBuf::from("/nonexistent/folio-dir"),
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+        ];
+        assert_eq!(
+            find_in_dirs(&dirs, "Cargo.toml"),
+            Some(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+        );
+        assert_eq!(find_in_dirs(&dirs, "no-such-lipc-tool"), None);
+    }
+
+    #[test]
+    fn pump_lines_forwards_every_line_then_stops() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        pump_lines(std::io::Cursor::new("goingToScreenSaver\nresuming\n"), tx);
+        let got: Vec<String> = rx.try_iter().collect();
+        assert_eq!(got, vec!["goingToScreenSaver", "resuming"]);
+    }
+
+    #[test]
+    fn pump_lines_stops_when_the_receiver_is_gone() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        drop(rx);
+        // Must return rather than loop or panic.
+        pump_lines(std::io::Cursor::new("a\nb\n"), tx);
+    }
+
+    #[test]
+    fn kindle_power_suspend_stays_unverified() {
+        // Suspend is kept for future use only. Its event is `None`, so nothing
+        // is spawned, and the runtime never calls it (AGENTS.md).
         let mut p = KindlePower;
         assert!(matches!(
             p.suspend(),
             Err(HalError::Unverified("POWERD_SUSPEND_EVENT"))
         ));
-        assert!(matches!(
-            p.block_screensaver(true),
-            Err(HalError::Unverified("POWERD_PREVENT_SCREENSAVER_VALUES"))
-        ));
+    }
+
+    #[test]
+    fn kindle_power_keep_awake_facts_are_set() {
+        // preventScreenSaver has its values now, so block_screensaver builds
+        // argv and runs lipc-set-prop. That tool is missing on the Mac, so the
+        // error is Io, not Unverified.
+        assert_eq!(POWERD_PREVENT_SCREENSAVER_VALUES, Some(("1", "0")));
+        let mut p = KindlePower;
+        assert!(matches!(p.block_screensaver(true), Err(HalError::Io(_))));
+    }
+
+    #[test]
+    fn wake_prop_is_set_but_unverified_in_value() {
+        // The property name is known; the value is not. The call builds argv and
+        // runs lipc-set-prop, which is missing on the Mac, so the error is Io.
+        assert_eq!(POWERD_WAKE_PROP, Some("wakeUp"));
+        let mut p = KindlePower;
+        assert!(matches!(p.wake_up(), Err(HalError::Io(_))));
     }
 
     #[test]

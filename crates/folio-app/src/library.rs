@@ -5,8 +5,8 @@
 //! use `seq`, a counter bumped on each open or upload, so no clock is needed.
 
 use crate::naming::{self, Kind};
+use crate::storage;
 use serde::{Deserialize, Serialize};
-use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
@@ -42,6 +42,9 @@ pub struct Entry {
     /// `seq` value when the book was first seen (upload or scan).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub added: Option<u64>,
+    /// EPUB whole-book page counts, once every chapter has been counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pages: Option<crate::pagecount::Cached>,
 }
 
 /// In-memory `library.json`.
@@ -144,38 +147,44 @@ impl Library {
         self.books.remove(rel)
     }
 
+    /// Remove the entry for `rel` and every entry under it (a folder's books).
+    pub fn remove_tree(&mut self, rel: &str) {
+        let prefix = format!("{rel}/");
+        self.books
+            .retain(|k, _| k != rel && !k.starts_with(&prefix));
+    }
+
+    /// Re-key the entry for `old` and every entry under it to `new`, so
+    /// positions survive a move. Entries keep their data.
+    pub fn rekey(&mut self, old: &str, new: &str) {
+        let prefix = format!("{old}/");
+        let moved: Vec<String> = self
+            .books
+            .keys()
+            .filter(|k| *k == old || k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for key in moved {
+            if let Some(entry) = self.books.remove(&key) {
+                let tail = &key[old.len()..];
+                self.books.insert(format!("{new}{tail}"), entry);
+            }
+        }
+    }
+
     /// Scan `books_dir` and update the entries.
     ///
-    /// - Books are files ending in `.epub`, `.md` or `.txt`, and folders that
-    ///   hold exactly one `.md` at their root, or inside one top folder.
-    /// - Names starting with `.` and `__MACOSX` are skipped.
+    /// - Books are files ending in `.epub`, `.md`, `.txt` or `.pdf`, and
+    ///   folders that hold one `.md` (see [`list_folder`]). Books are found
+    ///   in every real folder up to [`MAX_DEPTH`] levels down.
+    /// - Names starting with `.` and `__MACOSX` are skipped. Symlinks are
+    ///   never followed.
     /// - New books get `added` = `seq`. `seq` is bumped once per scan, and
     ///   only when something is new.
     /// - Entries whose path no longer exists are dropped.
     pub fn scan(&mut self, books_dir: &Path) -> io::Result<()> {
         let mut found: Vec<String> = Vec::new();
-        for entry in fs::read_dir(books_dir)? {
-            let entry = entry?;
-            let file_name = entry.file_name();
-            let Some(name) = file_name.to_str() else {
-                continue;
-            };
-            if naming::is_skipped(name) {
-                continue;
-            }
-            let path = entry.path();
-            let is_book = if path.is_dir() {
-                is_folder_book(&path)?
-            } else {
-                matches!(
-                    naming::kind_of(name),
-                    Some(Kind::Epub | Kind::Md | Kind::Txt | Kind::Pdf)
-                )
-            };
-            if is_book {
-                found.push(name.to_string());
-            }
-        }
+        collect_books(books_dir, "", &mut found)?;
 
         let new: Vec<String> = found
             .into_iter()
@@ -197,30 +206,6 @@ impl Library {
         self.books.retain(|rel, _| books_dir.join(rel).exists());
         Ok(())
     }
-
-    /// Entries in display order.
-    ///
-    /// Opened books come first, by `opened` descending. Then never-opened
-    /// books, by `added` ascending (upload order). Ties go by path.
-    pub fn sorted(&self) -> Vec<(String, Entry)> {
-        let mut out: Vec<(String, Entry)> = self
-            .books
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        out.sort_by(|a, b| match (a.1.opened, b.1.opened) {
-            (Some(x), Some(y)) => y.cmp(&x).then_with(|| a.0.cmp(&b.0)),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => {
-                a.1.added
-                    .unwrap_or(u64::MAX)
-                    .cmp(&b.1.added.unwrap_or(u64::MAX))
-                    .then_with(|| a.0.cmp(&b.0))
-            }
-        });
-        out
-    }
 }
 
 fn tmp_path(path: &Path) -> PathBuf {
@@ -229,8 +214,203 @@ fn tmp_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// Most folder levels under `books/`. `Home/A/B/C` is three (DESIGN §7.8).
+pub const MAX_DEPTH: usize = 3;
+
+/// One row of a folder listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Item {
+    /// A real subfolder.
+    Folder { name: String, rel: String },
+    /// A book: a supported file, or a folder that holds one Markdown book.
+    Book { name: String, rel: String },
+}
+
+impl Item {
+    /// Path relative to `books/`, with `/` between levels.
+    pub fn rel(&self) -> &str {
+        match self {
+            Item::Folder { rel, .. } | Item::Book { rel, .. } => rel,
+        }
+    }
+
+    /// Last path segment.
+    pub fn name(&self) -> &str {
+        match self {
+            Item::Folder { name, .. } | Item::Book { name, .. } => name,
+        }
+    }
+
+    pub fn is_folder(&self) -> bool {
+        matches!(self, Item::Folder { .. })
+    }
+}
+
+/// Folder levels in `rel`: `""` (Home) is 0, `"A"` is 1, `"A/B"` is 2.
+pub fn depth_of(rel: &str) -> usize {
+    if rel.is_empty() {
+        0
+    } else {
+        rel.split('/').count()
+    }
+}
+
+/// `folder` and `name` joined with `/`. `folder` may be empty (Home).
+pub fn join_rel(folder: &str, name: &str) -> String {
+    if folder.is_empty() {
+        name.to_string()
+    } else {
+        format!("{folder}/{name}")
+    }
+}
+
+/// What a directory entry is, without following symlinks. Symlinks and
+/// other special files give `None`, so they are never listed or scanned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryKind {
+    Dir,
+    File,
+}
+
+fn entry_kind(path: &Path) -> Option<EntryKind> {
+    let ft = fs::symlink_metadata(path).ok()?.file_type();
+    if ft.is_dir() {
+        Some(EntryKind::Dir)
+    } else if ft.is_file() {
+        Some(EntryKind::File)
+    } else {
+        None
+    }
+}
+
+/// True for a real directory that is a plain folder, not a folder-book.
+pub fn is_plain_folder(dir: &Path) -> bool {
+    matches!(entry_kind(dir), Some(EntryKind::Dir)) && !is_folder_book(dir).unwrap_or(false)
+}
+
+/// Listing order: folders before books, each group A to Z ignoring case,
+/// then by exact name so the order is total.
+fn sort_items(items: &mut [Item]) {
+    items.sort_by(|a, b| {
+        a.is_folder()
+            .cmp(&b.is_folder())
+            .reverse()
+            .then_with(|| a.name().to_lowercase().cmp(&b.name().to_lowercase()))
+            .then_with(|| a.name().cmp(b.name()))
+    });
+}
+
+/// The entries of `folder` (relative to `books/`, `""` for Home).
+///
+/// Folders come first, then books. Folder-books (a folder that holds one
+/// `.md` at its root, or in one top folder) are books, not folders.
+/// Folders below [`MAX_DEPTH`] are left out. Hidden names, `__MACOSX`,
+/// symlinks and unknown file types are skipped.
+pub fn list_folder(books_dir: &Path, folder: &str) -> io::Result<Vec<Item>> {
+    let dir = storage::real_dir(books_dir, folder)?;
+    let child_depth = depth_of(folder) + 1;
+    let mut items = Vec::new();
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if naming::is_skipped(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let rel = join_rel(folder, &name);
+        match entry_kind(&path) {
+            Some(EntryKind::Dir) => {
+                if is_folder_book(&path).unwrap_or(false) {
+                    items.push(Item::Book { name, rel });
+                } else if child_depth <= MAX_DEPTH {
+                    items.push(Item::Folder { name, rel });
+                }
+            }
+            Some(EntryKind::File)
+                if matches!(
+                    naming::kind_of(&name),
+                    Some(Kind::Epub | Kind::Md | Kind::Txt | Kind::Pdf)
+                ) =>
+            {
+                items.push(Item::Book { name, rel });
+            }
+            _ => {}
+        }
+    }
+    sort_items(&mut items);
+    Ok(items)
+}
+
+/// Every folder under `books/`, depth first, in listing order. Used by the
+/// Move picker and the upload folder list.
+pub fn all_folders(books_dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    collect_folders(books_dir, "", &mut out);
+    out
+}
+
+fn collect_folders(books_dir: &Path, folder: &str, out: &mut Vec<String>) {
+    let Ok(items) = list_folder(books_dir, folder) else {
+        return;
+    };
+    for item in items {
+        if let Item::Folder { rel, .. } = item {
+            out.push(rel.clone());
+            collect_folders(books_dir, &rel, out);
+        }
+    }
+}
+
+/// Number of folder levels below `rel` (0 if it has no subfolders).
+pub fn subtree_height(books_dir: &Path, rel: &str) -> usize {
+    let Ok(items) = list_folder(books_dir, rel) else {
+        return 0;
+    };
+    items
+        .iter()
+        .filter(|i| i.is_folder())
+        .map(|i| 1 + subtree_height(books_dir, i.rel()))
+        .max()
+        .unwrap_or(0)
+}
+
+/// Number of books under `rel`, at any depth. Used for the delete prompt.
+pub fn count_books(books_dir: &Path, rel: &str) -> usize {
+    let Ok(items) = list_folder(books_dir, rel) else {
+        return 0;
+    };
+    items
+        .iter()
+        .map(|i| match i {
+            Item::Book { .. } => 1,
+            Item::Folder { rel, .. } => count_books(books_dir, rel),
+        })
+        .sum()
+}
+
+/// Books and folders directly inside `rel`. Used for "Folder · 3 items".
+pub fn direct_count(books_dir: &Path, rel: &str) -> usize {
+    list_folder(books_dir, rel).map_or(0, |items| items.len())
+}
+
+fn collect_books(books_dir: &Path, folder: &str, out: &mut Vec<String>) -> io::Result<()> {
+    for item in list_folder(books_dir, folder)? {
+        match item {
+            Item::Book { rel, .. } => out.push(rel),
+            // An unreadable subfolder is skipped; the rest of the library is still found.
+            Item::Folder { rel, .. } => {
+                let _ = collect_books(books_dir, &rel, out);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// True if `dir` holds exactly one `.md` at its root, or none at its root
-/// and exactly one `.md` inside its single top folder.
+/// and exactly one `.md` inside its single top folder. These are the
+/// exploded Markdown books from zip uploads.
 fn is_folder_book(dir: &Path) -> io::Result<bool> {
     let root = visible_entries(dir)?;
     let root_md = root.iter().filter(|e| !e.is_dir && is_md(&e.name)).count();
@@ -259,20 +439,19 @@ fn visible_entries(dir: &Path) -> io::Result<Vec<Child>> {
     let mut out = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        let file_name = entry.file_name();
-        let Some(name) = file_name.to_str() else {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        if naming::is_skipped(name) {
+        if naming::is_skipped(&name) {
             continue;
         }
         let path = entry.path();
-        let is_dir = path.is_dir();
-        out.push(Child {
-            name: name.to_string(),
-            path,
-            is_dir,
-        });
+        let is_dir = match entry_kind(&path) {
+            Some(EntryKind::Dir) => true,
+            Some(EntryKind::File) => false,
+            None => continue,
+        };
+        out.push(Child { name, path, is_dir });
     }
     Ok(out)
 }
@@ -328,6 +507,31 @@ mod tests {
         let (lib, err) = Library::load(&path);
         assert!(err.is_some());
         assert_eq!(lib, Library::default());
+    }
+
+    #[test]
+    fn page_counts_are_saved_and_older_entries_still_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.json");
+        // An entry written before page counts existed still loads, without counts.
+        fs::write(
+            &path,
+            r#"{"v":1,"seq":2,"books":{"a.epub":{"spine":1,"opened":2}}}"#,
+        )
+        .unwrap();
+        let (mut lib, err) = Library::load(&path);
+        assert!(err.is_none());
+        assert_eq!(lib.books["a.epub"].pages, None);
+        let key = crate::pagecount::Key::new(26.0, 40, 2, 1000);
+        lib.books.get_mut("a.epub").unwrap().pages = Some(crate::pagecount::Cached {
+            key,
+            pages: vec![3, 4],
+        });
+        lib.save(&path).unwrap();
+        let (back, err) = Library::load(&path);
+        assert!(err.is_none());
+        assert_eq!(back, lib);
+        assert_eq!(back.books["a.epub"].pos.spine, 1);
     }
 
     #[test]
@@ -474,7 +678,20 @@ mod tests {
         let keys: Vec<&String> = lib.books.keys().collect();
         assert_eq!(
             keys,
-            vec!["F", "G", "K", "a.epub", "b.md", "c.TXT", "d.pdf"]
+            vec![
+                "F",
+                "G",
+                "H/a.md",
+                "H/b.md",
+                "I/readme.txt",
+                "J/A",
+                "J/B",
+                "K",
+                "a.epub",
+                "b.md",
+                "c.TXT",
+                "d.pdf",
+            ]
         );
         assert_eq!(lib.seq, 1);
         assert!(lib.books.values().all(|e| e.added == Some(1)));
@@ -548,82 +765,5 @@ mod tests {
         lib.record_open("a.epub");
         assert!(lib.scan(&dir.path().join("nope")).is_err());
         assert!(lib.books.contains_key("a.epub"));
-    }
-
-    #[test]
-    fn sorted_puts_opened_first_then_upload_order() {
-        let mut lib = Library::default();
-        lib.books.insert(
-            "new-late.epub".into(),
-            Entry {
-                added: Some(9),
-                ..Entry::default()
-            },
-        );
-        lib.books.insert(
-            "new-early.epub".into(),
-            Entry {
-                added: Some(2),
-                ..Entry::default()
-            },
-        );
-        lib.books.insert(
-            "tie-b.epub".into(),
-            Entry {
-                added: Some(5),
-                ..Entry::default()
-            },
-        );
-        lib.books.insert(
-            "tie-a.epub".into(),
-            Entry {
-                added: Some(5),
-                ..Entry::default()
-            },
-        );
-        lib.books.insert(
-            "old-open.epub".into(),
-            Entry {
-                opened: Some(4),
-                added: Some(8),
-                ..Entry::default()
-            },
-        );
-        lib.books.insert(
-            "recent.epub".into(),
-            Entry {
-                opened: Some(20),
-                ..Entry::default()
-            },
-        );
-        lib.books.insert(
-            "tie-open-b.epub".into(),
-            Entry {
-                opened: Some(10),
-                ..Entry::default()
-            },
-        );
-        lib.books.insert(
-            "tie-open-a.epub".into(),
-            Entry {
-                opened: Some(10),
-                ..Entry::default()
-            },
-        );
-
-        let names: Vec<String> = lib.sorted().into_iter().map(|(k, _)| k).collect();
-        assert_eq!(
-            names,
-            vec![
-                "recent.epub",
-                "tie-open-a.epub",
-                "tie-open-b.epub",
-                "old-open.epub",
-                "new-early.epub",
-                "tie-a.epub",
-                "tie-b.epub",
-                "new-late.epub",
-            ]
-        );
     }
 }

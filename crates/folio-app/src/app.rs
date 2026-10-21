@@ -9,17 +9,22 @@ use std::time::{Duration, Instant, SystemTime};
 use folio_doc::Chapter;
 use folio_hal::{Display, Gesture, HalError, Power, RefreshMode, Wifi};
 use folio_layout::layout::{
-    draw_footer, page_index_for, page_starts, paginate_from, render, Pos, Settings,
+    draw_footer, first_line_top_below, page_index_for, page_starts, paginate_from, render, Pos,
+    Settings,
 };
 use folio_layout::{Canvas, Fonts};
 
-use crate::book::{self, Book};
+use crate::book::{self, Book, Format};
 use crate::config::Config;
-use crate::library::{Entry, Library, Position};
+use crate::keyboard;
+use crate::library::{self, Item, Library, Position};
+use crate::pagecount::{self, Counts};
+use crate::pdf_view;
+use crate::resume::{self, ClockSample};
 use crate::storage::{self, Paths};
-use crate::ui::{self, LibraryRow, UploadView};
+use crate::ui::{self, LibraryRow, LibraryView, UploadView};
 use crate::upload::{UploadEvent, UploadServer};
-use crate::zones::{self, Hit, LIB_ROWS_PER_PAGE};
+use crate::zones::{self, Hit, Key, LIB_ROWS_PER_PAGE};
 
 /// Cached library metadata, keyed by path relative to `books/`.
 #[derive(Debug, Clone)]
@@ -38,9 +43,14 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
     Library {
+        /// Folder shown, relative to `books/`. `""` is Home.
+        folder: String,
         page: usize,
+        /// The selected item's path, if any. Only one item is selected.
+        selected: Option<String>,
+        /// A transient message, shown in place of the page label.
         message: Option<String>,
-        confirm: Option<String>,
+        modal: Option<Modal>,
     },
     Reader {
         bar: bool,
@@ -48,6 +58,34 @@ pub enum Screen {
     Upload,
     EndOfBook,
 }
+
+/// A dialog drawn over the library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Modal {
+    /// Confirm delete of the item at `rel`.
+    Delete { rel: String },
+    /// Pick a destination for the item at `rel`. `page` is the picker page.
+    Move { rel: String, page: usize },
+    /// Type a name for a new folder.
+    NewFolder {
+        name: String,
+        numeric: bool,
+        /// One-shot Shift: the next letter is a capital.
+        shift: bool,
+        error: Option<String>,
+    },
+}
+
+/// Default name in the New folder field.
+const DEFAULT_FOLDER_NAME: &str = "New folder";
+/// Font sizes the reader's Aa buttons step through, in pixels (spec).
+pub const FONT_STEPS: [f32; 8] = [18.0, 20.0, 23.0, 26.0, 30.0, 34.0, 40.0, 48.0];
+/// Default font step: 26 px.
+const DEFAULT_FONT_STEP: usize = 3;
+/// Reader view for a PDF page: the content area between the margins.
+const PDF_VIEW_W: u32 = 600;
+const PDF_VIEW_H: u32 = 688;
+const PDF_VIEW_TOP: u32 = 48;
 
 struct ReaderState {
     /// Library-relative path of the open book.
@@ -57,6 +95,12 @@ struct ReaderState {
     chapter: Chapter,
     starts: Vec<Pos>,
     page: usize,
+    /// PDF only: index into `pdf_view::ZOOMS`. 0 is Fit (100%).
+    zoom: usize,
+    /// PDF only: where the page's top-left corner sits in the view. `None` is centred.
+    pan: Option<(i32, i32)>,
+    /// EPUB only: pages per chapter, counted one chapter per tick. See `pagecount`.
+    counts: Option<Counts>,
 }
 
 /// Consecutive failed presents the event loop tolerates before `folio run` gives up.
@@ -75,8 +119,16 @@ pub struct App<D: Display, P: Power, W: Wifi> {
     settings: Settings,
     screen: Screen,
     reader: Option<ReaderState>,
+    /// Soft sleep (DESIGN §7.9): the sleep frame is up and the loop only waits for input.
     sleeping: bool,
-    rows_cache: Vec<String /*rel*/>,
+    /// When touch or upload activity last happened. Drives the idle soft sleep.
+    last_input: Instant,
+    /// Where the clocks are read from. Tests replace it to simulate a suspend.
+    clock_source: fn() -> Option<ClockSample>,
+    /// The last clock reading, for resume detection (DESIGN §7.9).
+    clock_last: Option<ClockSample>,
+    /// Items in the folder on screen, in listing order.
+    listing: Vec<Item>,
     metadata_cache: BTreeMap<String, CachedMetadata>,
     upload: Option<UploadServer>,
     upload_view: UploadView,
@@ -87,12 +139,129 @@ pub struct App<D: Display, P: Power, W: Wifi> {
     pub wifi_iface: String,
     /// How long to wait for an address before the Upload screen shows NoWifi.
     pub wifi_timeout: Duration,
+    /// Index into `FONT_STEPS` for the reader's text size.
+    font_step: usize,
     /// Presents that failed in a row, reset by a successful present.
     present_failures: u32,
     /// True once any frame has been shown.
     shown: bool,
     /// Set when a display failure must stop the app. Taken by `check_display`.
     display_fault: Option<HalError>,
+}
+
+/// The font step nearest to a configured size in pixels.
+fn nearest_step(px: f32) -> usize {
+    (0..FONT_STEPS.len())
+        .min_by(|&a, &b| {
+            (FONT_STEPS[a] - px)
+                .abs()
+                .total_cmp(&(FONT_STEPS[b] - px).abs())
+        })
+        .unwrap_or(DEFAULT_FONT_STEP)
+}
+
+/// Strings and state the reader menu and footer need.
+struct ReaderInfo {
+    title: String,
+    /// "Size 4/8" or "Zoom 150%".
+    status: String,
+    pdf: bool,
+    zoom: usize,
+    /// "Page 12 of 240 · 5%", for the menu's bottom panel.
+    panel: String,
+    /// "12 / 240", or "Ch 3/12 · 2/18" until the EPUB counts are known, for the footer.
+    footer_right: String,
+    fraction: f32,
+    prev_on: bool,
+    next_on: bool,
+    /// Aa- or Zoom- is available.
+    minus_on: bool,
+    /// Aa+ or Zoom+ is available.
+    plus_on: bool,
+}
+
+fn reader_info(r: &ReaderState, font_step: usize) -> ReaderInfo {
+    let pdf = r.book.format == Format::Pdf;
+    let txt = matches!(r.book.format, Format::Md | Format::Txt);
+    let pages = r.starts.len().max(1);
+    let page = r.page.min(pages - 1);
+    let chapters = r.book.spine_len();
+    // The book's page number, once every chapter of an EPUB is counted.
+    let known = r
+        .counts
+        .as_ref()
+        .and_then(|c| c.position(r.chapter_idx, page));
+    let (fraction, place, footer_right) = if txt {
+        let len = r.book.file_size().max(1);
+        let byte = r.chapter.byte_of(r.starts[page].0 as usize).unwrap_or(0) as u64;
+        let frac = (byte as f32 / len as f32).clamp(0.0, 1.0);
+        (
+            frac,
+            format!("Page {} of {pages}", page + 1),
+            format!("{} / {pages}", page + 1),
+        )
+    } else if pdf {
+        let n = r.book.spine_len().max(1);
+        let frac = (r.chapter_idx + 1) as f32 / n as f32;
+        (
+            frac,
+            format!("Page {} of {n}", r.chapter_idx + 1),
+            format!("{} / {n}", r.chapter_idx + 1),
+        )
+    } else {
+        let n = chapters.max(1);
+        (
+            pagecount::fraction(known, r.chapter_idx, n, page, pages),
+            pagecount::panel_text(known, r.chapter_idx, n, page, pages),
+            pagecount::footer_text(known, r.chapter_idx, n, page, pages),
+        )
+    };
+    let pct = (fraction * 100.0).round() as u32;
+    let (prev_on, next_on) = if txt {
+        (false, false)
+    } else {
+        (r.chapter_idx > 0, r.chapter_idx + 1 < chapters)
+    };
+    let status = if pdf {
+        format!("Zoom {}%", pdf_view::ZOOMS[r.zoom])
+    } else {
+        format!("Size {}/{}", font_step + 1, FONT_STEPS.len())
+    };
+    ReaderInfo {
+        title: r.book.title.clone(),
+        status,
+        pdf,
+        zoom: r.zoom,
+        panel: format!("{place} · {pct}%"),
+        footer_right,
+        fraction,
+        prev_on,
+        next_on,
+        minus_on: if pdf { r.zoom > 0 } else { font_step > 0 },
+        plus_on: if pdf {
+            r.zoom + 1 < pdf_view::ZOOMS.len()
+        } else {
+            font_step + 1 < FONT_STEPS.len()
+        },
+    }
+}
+
+/// "Home", or the folder path with " › " between levels ("Fiction › Classics").
+fn folder_title(folder: &str) -> String {
+    if folder.is_empty() {
+        "Home".to_string()
+    } else {
+        format!("Home › {}", folder.replace('/', " › "))
+    }
+}
+
+/// Size for the meta line: "320 KB", "1.8 MB".
+fn human_size(bytes: u64) -> String {
+    if bytes < 1024 * 1024 {
+        format!("{} KB", (bytes / 1024).max(1))
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
 }
 
 fn log_line(path: &Path, msg: &str) {
@@ -118,8 +287,9 @@ fn load_chapter(fonts: &mut Fonts, settings: &Settings, r: &mut ReaderState, idx
 
 impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
     pub fn new(display: D, power: P, wifi: W, paths: Paths, config: Config) -> Self {
+        let font_step = nearest_step(config.reader.size);
         let settings = Settings {
-            size_pt: config.reader.size,
+            size_px: FONT_STEPS[font_step],
             margin_px: config.reader.margins,
             ..Default::default()
         };
@@ -133,13 +303,18 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             fonts: Fonts::new(),
             settings,
             screen: Screen::Library {
+                folder: String::new(),
                 page: 0,
+                selected: None,
                 message: None,
-                confirm: None,
+                modal: None,
             },
             reader: None,
             sleeping: false,
-            rows_cache: Vec::new(),
+            last_input: Instant::now(),
+            clock_source: resume::sample,
+            clock_last: None,
+            listing: Vec::new(),
             metadata_cache: BTreeMap::new(),
             upload: None,
             upload_view: UploadView::TurningOn,
@@ -147,6 +322,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             upload_addr: "0.0.0.0:8080".to_string(),
             wifi_iface: "wlan0".to_string(),
             wifi_timeout: Duration::from_secs(30),
+            font_step,
             present_failures: 0,
             shown: false,
             display_fault: None,
@@ -166,13 +342,18 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             self.log(&format!("scan: {e}"));
         }
         self.refresh_metadata();
-        if let Err(e) = self.power.block_screensaver(true) {
-            self.log(&format!("block_screensaver: {e:?}"));
+        // AGENTS.md: the device must stay wakeable by touch. This value is
+        // never reset to 0 at runtime, not even on exit.
+        if self.config.power.keep_awake {
+            if let Err(e) = self.power.block_screensaver(true) {
+                self.log(&format!("keep awake (preventScreenSaver 1): {e:?}"));
+            }
         }
         if let Err(e) = self.wifi.set_enabled(false) {
             self.log(&format!("wifi off: {e:?}"));
         }
-        self.refresh_rows();
+        self.clock_last = (self.clock_source)();
+        self.refresh_listing("");
         match self.config.debug.open.clone() {
             Some(rel) => self.open_book(&rel),
             None => self.present(),
@@ -180,26 +361,40 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         self.check_display()
     }
 
+    /// Handles one gesture. While asleep, any gesture (tap or power press) wakes.
+    /// The power button is broken on this device, so a press while awake soft-sleeps
+    /// (AGENTS.md). It never exits.
     pub fn on_gesture(&mut self, g: Gesture) -> Outcome {
         if self.sleeping {
-            self.sleeping = false;
-            self.present();
+            self.wake();
             return Outcome::Continue;
         }
-        if g == Gesture::Power {
-            return Outcome::Exit;
-        }
+        self.last_input = Instant::now();
         let (x, y, long) = match g {
+            Gesture::Power => {
+                self.do_sleep();
+                return Outcome::Continue;
+            }
             Gesture::Tap { x, y } => (x, y, false),
             Gesture::LongPress { x, y } => (x, y, true),
-            Gesture::Power => unreachable!("handled above"),
         };
         match self.screen.clone() {
-            Screen::Library { page, confirm, .. } => self.on_library(x, y, long, page, confirm),
+            Screen::Library {
+                folder,
+                page,
+                selected,
+                modal,
+                ..
+            } => match modal {
+                Some(m) => self.on_modal(x, y, m),
+                None => self.on_library(x, y, long, &folder, page, selected),
+            },
             Screen::Reader { bar } => self.on_reader(x, y, bar),
             Screen::Upload => {
-                match zones::library_hit(x, y, 0, false, false) {
+                let retry = matches!(self.upload_view, UploadView::NoWifi | UploadView::Error(_));
+                match zones::upload_hit(x, y, retry) {
                     Hit::BarButton(0) => self.leave_upload(),
+                    Hit::UploadRetry => self.enter_upload(),
                     Hit::Sleep => self.do_sleep(),
                     _ => {}
                 }
@@ -245,45 +440,30 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         let mut canvas = Canvas::new(600, 800);
         let screen = self.screen.clone();
         self.draw_screen(&screen, &mut canvas);
-        ui::draw_sleep_mark(&mut self.fonts, &mut canvas);
+        // Reader text has an invisible sleep corner; the moon is in the menu bar.
+        if !matches!(screen, Screen::Reader { bar: false }) {
+            ui::draw_sleep_mark(&mut self.fonts, &mut canvas);
+        }
         self.push(&canvas);
     }
 
     fn draw_screen(&mut self, screen: &Screen, c: &mut Canvas) {
         match screen {
             Screen::Library {
+                folder,
                 page,
+                selected,
                 message,
-                confirm,
-            } => {
-                let pages = self.page_count();
-                let page = (*page).min(pages - 1);
-                let rows = self.library_rows(page);
-                ui::draw_library(&mut self.fonts, c, &rows, page, pages, message.as_deref());
-                if let Some(rel) = confirm {
-                    let (title, _) = book::title_author(&self.paths.books, rel);
-                    ui::draw_confirm(&mut self.fonts, c, &format!("Remove {title}?"));
-                }
-            }
-            Screen::Reader { bar } => {
-                if let Some(r) = self.reader.as_mut() {
-                    let start = r.starts[r.page];
-                    let page = paginate_from(
-                        &mut self.fonts,
-                        &self.settings,
-                        &r.chapter,
-                        start,
-                        &mut r.book.images(),
-                    );
-                    render(&mut self.fonts, &page, c);
-                    let byte = r.chapter.byte_of(start.0 as usize).unwrap_or(0) as u64;
-                    let label = r.book.progress_label(r.chapter_idx as u32, byte);
-                    draw_footer(&mut self.fonts, c, &self.settings, &label);
-                    if *bar {
-                        ui::draw_reader_bar(&mut self.fonts, c);
-                    }
-                }
-            }
+                modal,
+            } => self.draw_library_screen(
+                c,
+                folder,
+                *page,
+                selected.as_deref(),
+                message.as_deref(),
+                modal.as_ref(),
+            ),
+            Screen::Reader { bar } => self.draw_reader(c, *bar),
             Screen::EndOfBook => {
                 let title = self.reader_title();
                 ui::draw_end_of_book(&mut self.fonts, c, &title);
@@ -293,55 +473,252 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
     }
 
     fn page_count(&self) -> usize {
-        self.rows_cache.len().div_ceil(LIB_ROWS_PER_PAGE).max(1)
+        self.listing.len().div_ceil(LIB_ROWS_PER_PAGE).max(1)
     }
 
-    fn library_rows(&self, page: usize) -> Vec<LibraryRow> {
-        let entries: BTreeMap<String, Entry> = self.lib.sorted().into_iter().collect();
-        self.rows_cache
+    /// Draws the library, then the modal (if any) over it.
+    fn draw_library_screen(
+        &mut self,
+        c: &mut Canvas,
+        folder: &str,
+        page: usize,
+        selected: Option<&str>,
+        message: Option<&str>,
+        modal: Option<&Modal>,
+    ) {
+        let pages = self.page_count();
+        let page = page.min(pages - 1);
+        let start = page * LIB_ROWS_PER_PAGE;
+        let rows: Vec<LibraryRow> = self
+            .listing
             .iter()
-            .skip(page * LIB_ROWS_PER_PAGE)
+            .skip(start)
             .take(LIB_ROWS_PER_PAGE)
-            .map(|rel| {
-                let meta = self.book_metadata(rel);
-                let progress = match entries.get(rel) {
-                    Some(e) => self.progress_label(rel, e, &meta),
-                    None => "Not started".to_string(),
-                };
-                LibraryRow {
-                    title: meta.title,
-                    author: meta.author,
-                    progress,
-                }
-            })
-            .collect()
+            .map(|item| self.library_row(item, selected))
+            .collect();
+        let title = folder_title(folder);
+        let actions = [
+            !folder.is_empty(),
+            true,
+            selected.is_some(),
+            selected.is_some(),
+        ];
+        let view = LibraryView {
+            title: &title,
+            rows: &rows,
+            actions,
+            page,
+            pages,
+            toast: message,
+            empty: self.listing.is_empty(),
+        };
+        ui::draw_library(&mut self.fonts, c, &view);
+
+        match modal {
+            None => {}
+            Some(Modal::Delete { rel }) => {
+                let body = self.delete_question(rel);
+                ui::draw_delete_confirm(&mut self.fonts, c, &body);
+            }
+            Some(Modal::Move { rel, page }) => {
+                let dests = self.move_targets(folder, rel);
+                let mpages = dests.len().div_ceil(zones::MOVE_ROWS_PER_PAGE).max(1);
+                let mpage = (*page).min(mpages - 1);
+                let labels: Vec<String> = dests
+                    .iter()
+                    .skip(mpage * zones::MOVE_ROWS_PER_PAGE)
+                    .take(zones::MOVE_ROWS_PER_PAGE)
+                    .map(|d| folder_title(d))
+                    .collect();
+                ui::draw_move_picker(&mut self.fonts, c, &labels, mpage, mpages);
+            }
+            Some(Modal::NewFolder {
+                name,
+                numeric,
+                shift,
+                error,
+            }) => {
+                ui::draw_new_folder(&mut self.fonts, c, name, *numeric, *shift, error.as_deref());
+            }
+        }
     }
 
-    fn progress_label(&self, rel: &str, e: &Entry, meta: &book::BookMetadata) -> String {
-        if e.opened.is_none() {
-            return "Not started".to_string();
+    /// One row for the library list.
+    fn library_row(&self, item: &Item, selected: Option<&str>) -> LibraryRow {
+        let is_selected = selected == Some(item.rel());
+        match item {
+            Item::Folder { name, rel } => {
+                let n = library::direct_count(&self.paths.books, rel);
+                LibraryRow {
+                    name: name.clone(),
+                    meta: format!("Folder · {n} {}", if n == 1 { "item" } else { "items" }),
+                    is_folder: true,
+                    selected: is_selected,
+                }
+            }
+            Item::Book { rel, .. } => {
+                let meta = self.book_metadata(rel);
+                LibraryRow {
+                    name: meta.title.clone(),
+                    meta: self.book_meta_line(rel, &meta),
+                    is_folder: false,
+                    selected: is_selected,
+                }
+            }
         }
-        if rel.to_ascii_lowercase().ends_with(".epub") {
-            return format!("Ch {}", e.pos.spine + 1);
-        }
-        if rel.to_ascii_lowercase().ends_with(".pdf") {
-            return match meta.pages {
-                Some(n) => format!(
-                    "Pg {}/{}",
-                    (e.pos.spine as usize + 1).min(n.max(1)),
-                    n.max(1)
-                ),
-                None => "Opened".to_string(),
-            };
-        }
-        match fs::metadata(self.paths.books.join(rel)) {
-            Ok(m) if m.is_dir() => "Opened".to_string(),
-            Ok(m) if m.len() > 0 => {
-                let pct = (e.pos.byte.saturating_mul(100) / m.len()).min(100);
+    }
+
+    /// "EPUB · 1.8 MB · 42%" for a book. "Not started" replaces the percentage
+    /// until the book is first opened.
+    fn book_meta_line(&self, rel: &str, meta: &book::BookMetadata) -> String {
+        let path = self.paths.books.join(rel);
+        let lower = rel.to_ascii_lowercase();
+        let kind = if fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
+            "MD"
+        } else if lower.ends_with(".epub") {
+            "EPUB"
+        } else if lower.ends_with(".pdf") {
+            "PDF"
+        } else if lower.ends_with(".md") {
+            "MD"
+        } else {
+            "TXT"
+        };
+        let size = match fs::metadata(&path) {
+            Ok(m) if m.is_file() => Some(human_size(m.len())),
+            _ => None,
+        };
+        let progress = match self.lib.books.get(rel).filter(|e| e.opened.is_some()) {
+            None => "Not started".to_string(),
+            Some(e) => {
+                let pct = if kind == "EPUB" || kind == "PDF" {
+                    let n = meta.chapters.max(1) as u64;
+                    (e.pos.spine as u64 * 100 / n).min(100)
+                } else {
+                    let len = fs::metadata(&path).map_or(0, |m| m.len());
+                    e.pos
+                        .byte
+                        .saturating_mul(100)
+                        .checked_div(len)
+                        .unwrap_or(0)
+                        .min(100)
+                };
                 format!("{pct}%")
             }
-            _ => "Opened".to_string(),
+        };
+        match size {
+            Some(size) => format!("{kind} · {size} · {progress}"),
+            None => format!("{kind} · {progress}"),
         }
+    }
+
+    /// Question for the delete dialog.
+    fn delete_question(&self, rel: &str) -> String {
+        let path = self.paths.books.join(rel);
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        if fs::metadata(&path).is_ok_and(|m| m.is_dir()) && library::is_plain_folder(&path) {
+            let n = library::count_books(&self.paths.books, rel);
+            format!(
+                "Delete folder “{name}” and its {n} {}?",
+                if n == 1 { "book" } else { "books" }
+            )
+        } else {
+            let title = self.book_metadata(rel).title;
+            format!("Delete “{title}”?")
+        }
+    }
+
+    /// Folders a selected item can move to, Home first. Excludes the folder
+    /// the item is in, and for a folder, itself and everything inside it.
+    fn move_targets(&self, folder: &str, rel: &str) -> Vec<String> {
+        let mut out = vec![String::new()];
+        let is_folder = library::is_plain_folder(&self.paths.books.join(rel));
+        let height = if is_folder {
+            library::subtree_height(&self.paths.books, rel)
+        } else {
+            0
+        };
+        for dir in library::all_folders(&self.paths.books) {
+            if dir == folder || dir == rel || dir.starts_with(&format!("{rel}/")) {
+                continue;
+            }
+            if is_folder && library::depth_of(&dir) + 1 + height > library::MAX_DEPTH {
+                continue;
+            }
+            out.push(dir);
+        }
+        out.retain(|d| d != folder);
+        out
+    }
+
+    /// The reader: the page, then the menu or the footer over it.
+    fn draw_reader(&mut self, c: &mut Canvas, menu: bool) {
+        let Some(r) = self.reader.as_ref() else {
+            return;
+        };
+        let info = reader_info(r, self.font_step);
+        // The first page line that the menu's title strip does not cut.
+        let mut text_top = 0;
+        if r.book.format == Format::Pdf {
+            self.draw_pdf_page(c);
+        } else if let Some(r) = self.reader.as_mut() {
+            let start = r.starts[r.page];
+            let page = paginate_from(
+                &mut self.fonts,
+                &self.settings,
+                &r.chapter,
+                start,
+                &mut r.book.images(),
+            );
+            render(&mut self.fonts, &page, c);
+            // No line starts below the strip: the rest of the band is empty.
+            text_top = first_line_top_below(&page, ui::MENU_BAR_BOTTOM).unwrap_or(c.height);
+        }
+        if menu {
+            let m = ui::ReaderMenu {
+                title: &info.title,
+                status: &info.status,
+                pdf: info.pdf,
+                pad: info.pdf && info.zoom > 0,
+                progress: &info.panel,
+                fraction: info.fraction,
+                prev_on: info.prev_on,
+                next_on: info.next_on,
+                minus_on: info.minus_on,
+                plus_on: info.plus_on,
+                text_top,
+            };
+            ui::draw_reader_menu(&mut self.fonts, c, &m);
+        } else {
+            draw_footer(
+                &mut self.fonts,
+                c,
+                &self.settings,
+                &info.title,
+                &info.footer_right,
+                info.fraction,
+            );
+        }
+    }
+
+    /// The PDF page at the current zoom and pan, in the content area.
+    fn draw_pdf_page(&mut self, c: &mut Canvas) {
+        let Some(r) = self.reader.as_mut() else {
+            return;
+        };
+        let idx = r.chapter_idx;
+        let Some(img) = r.book.pdf_image(idx) else {
+            return;
+        };
+        let f = pdf_view::fit(
+            img.w,
+            img.h,
+            PDF_VIEW_W,
+            PDF_VIEW_H,
+            pdf_view::ZOOMS[r.zoom],
+        );
+        let off = pdf_view::offset(f, PDF_VIEW_W, PDF_VIEW_H, r.pan);
+        pdf_view::draw(&img, f, off, PDF_VIEW_W, PDF_VIEW_H, PDF_VIEW_TOP, c);
     }
 
     fn reader_title(&self) -> String {
@@ -357,14 +734,29 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         log_line(&self.paths.log, msg);
     }
 
+    /// Writes a line to the app log (`log.txt`). For the run loop's own events.
+    pub fn note(&self, msg: &str) {
+        self.log(msg);
+    }
+
     fn save_library(&self) {
         if let Err(e) = self.lib.save(&self.paths.library) {
             self.log(&format!("save library: {e}"));
         }
     }
 
-    fn refresh_rows(&mut self) {
-        self.rows_cache = self.lib.sorted().into_iter().map(|(rel, _)| rel).collect();
+    /// Reload the folder listing. Returns false if the folder is not there.
+    fn refresh_listing(&mut self, folder: &str) -> bool {
+        match library::list_folder(&self.paths.books, folder) {
+            Ok(items) => {
+                self.listing = items;
+                true
+            }
+            Err(_) => {
+                self.listing.clear();
+                false
+            }
+        }
     }
 
     /// Rebuild the in-memory metadata cache from the current library.
@@ -372,7 +764,8 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
     fn refresh_metadata(&mut self) {
         self.metadata_cache.clear();
         let books_dir = &self.paths.books;
-        for (rel, _) in self.lib.sorted() {
+        let rels: Vec<String> = self.lib.books.keys().cloned().collect();
+        for rel in rels {
             let path = books_dir.join(&rel);
             let (modified, size) = match fs::metadata(&path) {
                 Ok(m) => (m.modified().ok(), m.len()),
@@ -406,48 +799,81 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         book::metadata(&self.paths.books, rel)
     }
 
-    fn library_page(&self) -> usize {
-        match self.screen {
-            Screen::Library { page, .. } => page,
-            _ => 0,
+    /// The folder on screen, or Home when another screen is shown.
+    fn library_folder(&self) -> String {
+        match &self.screen {
+            Screen::Library { folder, .. } => folder.clone(),
+            _ => String::new(),
         }
     }
 
-    fn page_of(&self, rel: &str) -> usize {
-        self.rows_cache.iter().position(|r| r == rel).unwrap_or(0) / LIB_ROWS_PER_PAGE
-    }
-
-    fn show_library(&mut self, page: usize, message: Option<String>) {
-        self.refresh_rows();
+    /// Show the library at `folder`, page `page`. Falls back to Home if the
+    /// folder has gone, and drops a selection that is no longer listed.
+    fn go_library(
+        &mut self,
+        folder: String,
+        page: usize,
+        selected: Option<String>,
+        message: Option<String>,
+    ) {
+        let (folder, message) = if self.refresh_listing(&folder) {
+            (folder, message)
+        } else {
+            self.refresh_listing("");
+            (String::new(), Some("That folder is gone.".to_string()))
+        };
+        let selected = selected.filter(|rel| self.listing.iter().any(|i| i.rel() == rel));
         let page = page.min(self.page_count() - 1);
         self.screen = Screen::Library {
+            folder,
             page,
+            selected,
             message,
-            confirm: None,
+            modal: None,
         };
         self.present();
     }
 
-    fn set_confirm(&mut self, value: Option<String>) {
-        if let Screen::Library { confirm, .. } = &mut self.screen {
-            *confirm = value;
+    /// Replace the open modal on the library screen. Does nothing elsewhere.
+    fn set_modal(&mut self, modal: Option<Modal>) {
+        if let Screen::Library { modal: m, .. } = &mut self.screen {
+            *m = modal;
         }
         self.present();
     }
 
-    fn remove_book(&mut self, rel: &str) {
-        let title = self.book_metadata(rel).title;
-        let message = match storage::delete_book(&self.paths, &mut self.lib, rel) {
-            Ok(()) => format!("Removed {title}"),
-            Err(e) => format!("Remove failed: {e}"),
-        };
+    /// Stores the library after a change and rebuilds the metadata cache.
+    fn after_change(&mut self) {
         self.save_library();
         if let Err(e) = self.lib.scan(&self.paths.books) {
             self.log(&format!("scan: {e}"));
         }
         self.refresh_metadata();
-        let page = self.library_page();
-        self.show_library(page, Some(message));
+    }
+
+    /// Delete the item at `rel` and its reading positions. Shows the result.
+    fn delete_item(&mut self, rel: &str, folder: &str, page: usize) {
+        let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
+        let message = match storage::delete_book(&self.paths, &mut self.lib, rel) {
+            Ok(()) => format!("Deleted {name}"),
+            Err(e) => format!("Delete failed: {e}"),
+        };
+        self.after_change();
+        self.go_library(folder.to_string(), page, None, Some(message));
+    }
+
+    /// Move the item at `rel` into `dest` and show where it went.
+    fn move_item(&mut self, rel: &str, dest: &str, folder: &str) {
+        let message = match storage::move_item(&self.paths, &mut self.lib, rel, dest) {
+            Ok(new_rel) => {
+                self.after_change();
+                let label = folder_title(dest);
+                let name = new_rel.rsplit('/').next().unwrap_or(&new_rel);
+                format!("Moved {name} to {label}")
+            }
+            Err(e) => format!("Move failed: {e}"),
+        };
+        self.go_library(folder.to_string(), 0, None, Some(message));
     }
 
     // ----- Opening and leaving books -----
@@ -464,8 +890,8 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
                 self.present();
             }
             Err(msg) => {
-                let page = self.library_page();
-                self.show_library(page, Some(msg));
+                let folder = self.library_folder();
+                self.go_library(folder, 0, None, Some(msg));
             }
         }
     }
@@ -473,13 +899,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
     fn load_book(&mut self, rel: &str) -> Result<ReaderState, String> {
         let mut book = Book::open(&self.paths.books, rel).map_err(|e| e.to_string())?;
         self.lib.record_open(rel);
-        let Some(pos) = self
-            .lib
-            .sorted()
-            .into_iter()
-            .find(|(r, _)| r == rel)
-            .map(|(_, e)| e.pos)
-        else {
+        let Some(pos) = self.lib.books.get(rel).map(|e| e.pos) else {
             return Err("Book not in library".to_string());
         };
         let spine_len = book.spine_len().max(1);
@@ -495,6 +915,24 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             starts.push((0, 0));
         }
         let page = page_index_for(&starts, (pos.block, pos.char));
+        let counts = (book.format == Format::Epub).then(|| {
+            let key = pagecount::Key::new(
+                self.settings.size_px,
+                self.settings.margin_px,
+                book.spine_len(),
+                book.file_size(),
+            );
+            self.lib
+                .books
+                .get(rel)
+                .and_then(|e| e.pages.as_ref())
+                .and_then(|cached| Counts::from_cache(cached, key))
+                .unwrap_or_else(|| {
+                    let mut c = Counts::new(key);
+                    c.set(idx, starts.len() as u32);
+                    c
+                })
+        });
         Ok(ReaderState {
             rel: rel.to_string(),
             book,
@@ -502,16 +940,28 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
             chapter,
             starts,
             page,
+            zoom: 0,
+            pan: None,
+            counts,
         })
     }
 
+    /// Back to the library, in the folder the book is in, with the book selected.
     fn return_to_library(&mut self) {
-        self.refresh_rows();
-        let page = match self.reader.as_ref() {
-            Some(r) => self.page_of(&r.rel),
-            None => 0,
+        let Some(rel) = self.reader.as_ref().map(|r| r.rel.clone()) else {
+            self.go_library(String::new(), 0, None, None);
+            return;
         };
-        self.show_library(page, None);
+        let folder = rel
+            .rsplit_once('/')
+            .map_or(String::new(), |(f, _)| f.to_string());
+        self.refresh_listing(&folder);
+        let index = self
+            .listing
+            .iter()
+            .position(|i| i.rel() == rel)
+            .unwrap_or(0);
+        self.go_library(folder, index / LIB_ROWS_PER_PAGE, Some(rel), None);
     }
 
     fn save_position(&mut self) {
@@ -578,35 +1028,114 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
 
     // ----- Sleep -----
 
-    /// DESIGN §7.9: save, radios off, show the sleep screen, then suspend.
-    /// The next gesture wakes the device either way.
+    /// DESIGN §7.9 soft sleep: save, Wi-Fi off, show the sleep frame, then wait.
+    ///
+    /// Folio never calls `power.suspend()`. The power button is broken, so a
+    /// suspended device can only be woken by a drained battery and the charger
+    /// (AGENTS.md). While sleeping, the loop makes no redraws and blocks on input.
+    /// The next gesture wakes Folio and redraws the screen that was up.
     fn do_sleep(&mut self) {
         let reading = matches!(self.screen, Screen::Reader { .. } | Screen::EndOfBook);
         if reading {
             self.save_position();
         }
         self.stop_upload();
+        self.save_library();
         if matches!(self.screen, Screen::Upload) {
             // Wake up on the Library, not on a dead Upload screen.
             self.scan_books();
             self.screen = Screen::Library {
+                folder: String::new(),
                 page: 0,
+                selected: None,
                 message: None,
-                confirm: None,
+                modal: None,
             };
-            self.refresh_rows();
+            self.refresh_listing("");
         }
-        let title = if reading {
-            Some(self.reader_title())
-        } else {
-            None
-        };
-        let mut canvas = Canvas::new(600, 800);
-        ui::draw_sleep(&mut self.fonts, &mut canvas, title.as_deref(), true);
-        self.push(&canvas);
         self.sleeping = true;
-        if let Err(e) = self.power.suspend() {
-            self.log(&format!("suspend: {e:?}"));
+        self.show_sleep_frame();
+    }
+
+    fn show_sleep_frame(&mut self) {
+        let mut canvas = Canvas::new(600, 800);
+        ui::draw_sleep(&mut self.fonts, &mut canvas);
+        self.push(&canvas);
+    }
+
+    /// Leaves soft sleep. Redraws the screen that was up, with a full refresh.
+    fn wake(&mut self) {
+        self.sleeping = false;
+        self.last_input = Instant::now();
+        // Resume detection is not needed here: the redraw happens either way.
+        self.clock_last = (self.clock_source)();
+        self.present();
+    }
+
+    /// One line from powerd's event listener. Diagnostics only (AGENTS.md): every
+    /// line is logged. On `goingToScreenSaver` it re-asserts keep-awake. It never
+    /// sleeps or exits the app, because the power button is broken.
+    pub fn on_powerd_line(&mut self, line: &str) {
+        self.log(&format!("powerd event: {line}"));
+        if !line.contains("goingToScreenSaver") {
+            return;
+        }
+        self.log("WARNING: powerd went to its screensaver; re-asserting keep awake");
+        if self.config.power.keep_awake {
+            if let Err(e) = self.power.block_screensaver(true) {
+                self.log(&format!("keep awake: {e:?}"));
+            }
+            if let Err(e) = self.power.wake_up() {
+                self.log(&format!("wake: {e:?}"));
+            }
+        }
+    }
+
+    /// Samples the clocks. True if the device was suspended since the last sample
+    /// (DESIGN §7.9), which only happens if something other than Folio suspended it.
+    fn resume_check(&mut self) -> bool {
+        let Some(now) = (self.clock_source)() else {
+            return false;
+        };
+        let gap = self.clock_last.map(|prev| resume::suspend_gap(prev, now));
+        self.clock_last = Some(now);
+        match gap {
+            Some(g) if resume::is_suspend(g, resume::SUSPEND_THRESHOLD) => {
+                self.log(&format!(
+                    "resumed after {} s suspended: redrawing",
+                    g.as_secs()
+                ));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Full redraw of what is on screen: the sleep frame while asleep, else the screen.
+    fn redraw(&mut self) {
+        if self.sleeping {
+            self.show_sleep_frame();
+        } else {
+            self.present();
+        }
+    }
+
+    /// True while the sleep frame is up. The main loop then waits without a timeout.
+    pub fn is_sleeping(&self) -> bool {
+        self.sleeping
+    }
+
+    /// Soft-sleeps once `sleep_after_minutes` have passed since `last_input`
+    /// (0 = never). `now` is a parameter so tests can move the clock.
+    pub fn check_idle_at(&mut self, now: Instant) {
+        let minutes = self.config.power.sleep_after_minutes;
+        if self.sleeping || minutes == 0 {
+            return;
+        }
+        let limit = Duration::from_secs(u64::from(minutes) * 60);
+        if now.saturating_duration_since(self.last_input) >= limit {
+            self.log(&format!("idle for {minutes} min: soft sleep"));
+            self.do_sleep();
         }
     }
 
@@ -646,6 +1175,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
                     self.set_upload_view(UploadView::Ready {
                         url,
                         received: Vec::new(),
+                        total: 0,
                     });
                 }
                 Err(e) => self.set_upload_view(UploadView::Error(format!("Upload server: {e}"))),
@@ -660,8 +1190,21 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         self.present();
     }
 
-    /// Called about every 500 ms by the main loop.
+    /// Called about every 500 ms by the main loop while awake. Does nothing
+    /// while asleep: the loop blocks on input then, so there are no redraws.
     pub fn on_tick(&mut self) {
+        if self.resume_check() {
+            self.redraw();
+        }
+        if self.sleeping {
+            return;
+        }
+        self.check_idle_at(Instant::now());
+        if self.sleeping {
+            return;
+        }
+        // Page counting only runs while awake: a sleeping device does no work.
+        self.count_next_chapter();
         if matches!(self.screen, Screen::Upload)
             && self.upload.is_none()
             && matches!(self.upload_view, UploadView::TurningOn)
@@ -679,15 +1222,70 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         if names.is_empty() {
             return;
         }
+        // An upload is activity: it keeps the idle soft sleep away.
+        self.last_input = Instant::now();
         for name in names {
             self.log(&format!("uploaded: {name}"));
-            if let UploadView::Ready { received, .. } = &mut self.upload_view {
+            if let UploadView::Ready {
+                received, total, ..
+            } = &mut self.upload_view
+            {
+                *total += 1;
                 received.push(name);
                 let excess = received.len().saturating_sub(5);
                 received.drain(..excess);
             }
         }
         self.present();
+    }
+
+    /// Lays out one more EPUB chapter to count its pages (spec: Reader footer).
+    /// One chapter per tick keeps input responsive. When the whole book is
+    /// counted, the counts are cached in `library.json`.
+    fn count_next_chapter(&mut self) {
+        if !matches!(self.screen, Screen::Reader { .. } | Screen::EndOfBook) {
+            return;
+        }
+        let Some(r) = self.reader.as_mut() else {
+            return;
+        };
+        let Some(counts) = r.counts.as_mut() else {
+            return;
+        };
+        let Some(idx) = counts.next_unknown() else {
+            return;
+        };
+        let (pages, failed) = match r.book.chapter(idx) {
+            Ok(ch) => (
+                page_starts(&mut self.fonts, &self.settings, &ch, &mut r.book.images()).len()
+                    as u32,
+                false,
+            ),
+            Err(_) => (1, true),
+        };
+        counts.set(idx, pages);
+        let done = counts.to_cached();
+        let rel = r.rel.clone();
+        if failed {
+            self.log(&format!(
+                "page count: chapter {idx} of {rel} cannot be read"
+            ));
+        }
+        if let Some(cached) = done {
+            self.lib.books.entry(rel).or_default().pages = Some(cached);
+            self.save_library();
+        }
+    }
+
+    /// Saves the reading position and the library, stops the upload server and
+    /// turns Wi-Fi off. `folio run` calls this on every exit: the Exit button,
+    /// a stop signal, a display or input error, and a panic (DESIGN §7.9).
+    pub fn shutdown(&mut self) {
+        if matches!(self.screen, Screen::Reader { .. } | Screen::EndOfBook) {
+            self.save_position();
+        }
+        self.stop_upload();
+        self.save_library();
     }
 
     /// Stops the upload server and turns Wi-Fi off.
@@ -712,7 +1310,7 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
     fn leave_upload(&mut self) {
         self.stop_upload();
         self.scan_books();
-        self.show_library(0, None);
+        self.go_library(String::new(), 0, None, None);
     }
 
     // ----- Gesture dispatch per screen -----
@@ -722,76 +1320,360 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
         x: i32,
         y: i32,
         long: bool,
+        folder: &str,
         page: usize,
-        confirm: Option<String>,
+        selected: Option<String>,
     ) -> Outcome {
-        if let Some(rel) = confirm {
-            match zones::dialog_hit(x, y) {
-                Hit::DialogRemove => self.remove_book(&rel),
-                Hit::DialogCancel => self.set_confirm(None),
-                _ => {}
-            }
-            return Outcome::Continue;
-        }
-        let total = self.rows_cache.len();
+        let total = self.listing.len();
         let page = page.min(self.page_count() - 1);
         let start = page * LIB_ROWS_PER_PAGE;
         let on_page = total.saturating_sub(start).min(LIB_ROWS_PER_PAGE);
         let has_prev = page > 0;
         let has_next = start + on_page < total;
-        match zones::library_hit(x, y, on_page, has_prev, has_next) {
+        let hit = zones::library_hit(x, y, on_page, has_prev, has_next);
+        let rel_at = |i: usize| self.listing.get(start + i).map(|it| it.rel().to_string());
+        match hit {
             Hit::Sleep => self.do_sleep(),
             Hit::BarButton(0) => self.enter_upload(),
             Hit::BarButton(1) => {
-                self.stop_upload();
-                self.save_library();
+                self.shutdown();
                 return Outcome::Exit;
             }
-            Hit::LibraryRow(i) => {
-                let Some(rel) = self.rows_cache.get(start + i).cloned() else {
+            Hit::LibAction(0) => {
+                if let Some((parent, _)) = folder.rsplit_once('/') {
+                    self.go_library(parent.to_string(), 0, None, None);
+                } else if !folder.is_empty() {
+                    self.go_library(String::new(), 0, None, None);
+                }
+            }
+            Hit::LibAction(1) => {
+                self.set_modal(Some(Modal::NewFolder {
+                    name: DEFAULT_FOLDER_NAME.to_string(),
+                    numeric: false,
+                    shift: false,
+                    error: None,
+                }));
+            }
+            Hit::LibAction(2) => {
+                if let Some(rel) = selected {
+                    self.set_modal(Some(Modal::Move { rel, page: 0 }));
+                }
+            }
+            Hit::LibAction(3) => {
+                if let Some(rel) = selected {
+                    self.set_modal(Some(Modal::Delete { rel }));
+                }
+            }
+            Hit::LibSelect(i) => {
+                if let Some(rel) = rel_at(i) {
+                    self.toggle_selection(folder, page, selected, rel);
+                }
+            }
+            Hit::LibRowBody(i) => {
+                let Some(rel) = rel_at(i) else {
                     return Outcome::Continue;
                 };
                 if long {
-                    self.set_confirm(Some(rel));
+                    self.toggle_selection(folder, page, selected, rel);
+                } else if self.listing.get(start + i).is_some_and(|it| it.is_folder()) {
+                    self.go_library(rel, 0, None, None);
                 } else {
                     self.open_book(&rel);
                 }
             }
-            Hit::LibraryPrevPage => self.show_library(page.saturating_sub(1), None),
-            Hit::LibraryNextPage => self.show_library(page + 1, None),
+            Hit::LibraryPrevPage => self.go_library(folder.to_string(), page - 1, selected, None),
+            Hit::LibraryNextPage => self.go_library(folder.to_string(), page + 1, selected, None),
             _ => {}
         }
         Outcome::Continue
     }
 
-    fn on_reader(&mut self, x: i32, y: i32, bar: bool) -> Outcome {
-        match zones::reader_hit(x, y, bar) {
+    /// Select `rel`, or clear the selection if it was already selected.
+    fn toggle_selection(
+        &mut self,
+        folder: &str,
+        page: usize,
+        selected: Option<String>,
+        rel: String,
+    ) {
+        let next = if selected.as_deref() == Some(rel.as_str()) {
+            None
+        } else {
+            Some(rel)
+        };
+        self.go_library(folder.to_string(), page, next, None);
+    }
+
+    /// Taps on a modal. A tap outside the dialog cancels it.
+    fn on_modal(&mut self, x: i32, y: i32, modal: Modal) -> Outcome {
+        let folder = self.library_folder();
+        let page = match &self.screen {
+            Screen::Library { page, .. } => *page,
+            _ => 0,
+        };
+        match modal {
+            Modal::Delete { rel } => {
+                // The dialog grows with its message, so the hit boxes need its line count.
+                let body = self.delete_question(&rel);
+                let lines = ui::delete_message_lines(&mut self.fonts, &body);
+                match zones::dialog_hit(x, y, lines) {
+                    Hit::DialogOk => self.delete_item(&rel, &folder, page),
+                    Hit::DialogCancel => self.set_modal(None),
+                    Hit::Sleep => self.do_sleep(),
+                    _ => {}
+                }
+            }
+            Modal::Move { rel, page: mpage } => {
+                let dests = self.move_targets(&folder, &rel);
+                let mpages = dests.len().div_ceil(zones::MOVE_ROWS_PER_PAGE).max(1);
+                let mpage = mpage.min(mpages - 1);
+                let start = mpage * zones::MOVE_ROWS_PER_PAGE;
+                let on_page = dests
+                    .len()
+                    .saturating_sub(start)
+                    .min(zones::MOVE_ROWS_PER_PAGE);
+                let has_prev = mpage > 0;
+                let has_next = mpage + 1 < mpages;
+                match zones::move_hit(x, y, on_page, has_prev, has_next) {
+                    Hit::MoveRow(i) => {
+                        if let Some(dest) = dests.get(start + i) {
+                            self.move_item(&rel, dest, &folder);
+                        }
+                    }
+                    Hit::MovePrev => self.set_move_page(rel, mpage - 1),
+                    Hit::MoveNext => self.set_move_page(rel, mpage + 1),
+                    Hit::DialogCancel => self.set_modal(None),
+                    Hit::Sleep => self.do_sleep(),
+                    _ => {}
+                }
+            }
+            Modal::NewFolder {
+                mut name,
+                mut numeric,
+                mut shift,
+                error,
+            } => match zones::newfolder_hit(x, y, numeric) {
+                Hit::Key(Key::Toggle) => {
+                    numeric = !numeric;
+                    self.set_modal(Some(Modal::NewFolder {
+                        name,
+                        numeric,
+                        shift,
+                        error,
+                    }));
+                }
+                Hit::Key(Key::Cancel) => self.set_modal(None),
+                Hit::Key(Key::Create) => {
+                    match storage::create_folder(&self.paths, &folder, &name) {
+                        Ok(rel) => {
+                            let leaf = rel.rsplit('/').next().unwrap_or(&rel).to_string();
+                            self.go_library(folder, page, None, Some(format!("Created {leaf}")));
+                        }
+                        Err(e) => self.set_modal(Some(Modal::NewFolder {
+                            name,
+                            numeric,
+                            shift,
+                            error: Some(e.to_string()),
+                        })),
+                    }
+                }
+                Hit::Key(key) => {
+                    keyboard::press(&mut name, &mut shift, key);
+                    self.set_modal(Some(Modal::NewFolder {
+                        name,
+                        numeric,
+                        shift,
+                        error: None,
+                    }));
+                }
+                Hit::Sleep => self.do_sleep(),
+                _ => {}
+            },
+        }
+        Outcome::Continue
+    }
+
+    /// Move-picker page change: the selected item and modal stay the same.
+    fn set_move_page(&mut self, rel: String, page: usize) {
+        if let Screen::Library { modal, .. } = &mut self.screen {
+            *modal = Some(Modal::Move { rel, page });
+        }
+        self.present();
+    }
+
+    fn on_reader(&mut self, x: i32, y: i32, menu: bool) -> Outcome {
+        let zoomed = self.pdf_zoomed();
+        match zones::reader_hit(x, y, menu, zoomed) {
             Hit::Sleep => self.do_sleep(),
             Hit::ReaderNext => self.page_next(),
             Hit::ReaderPrev => self.page_prev(),
             Hit::ReaderCentre => self.set_bar(true),
-            Hit::BarButton(0) if bar => self.return_to_library(),
-            Hit::BarButton(1) if bar => self.enter_upload(),
-            Hit::BarButton(2) if bar => self.do_sleep(),
-            Hit::OutsideBar if bar => self.set_bar(false),
+            Hit::BarButton(0) if menu => self.return_to_library(),
+            Hit::BarButton(1) if menu => self.enter_upload(),
+            Hit::BarButton(2) if menu => self.reader_smaller(),
+            Hit::BarButton(3) if menu => self.reader_larger(),
+            Hit::BarButton(4) if menu => self.chapter_step(-1),
+            Hit::BarButton(5) if menu => self.chapter_step(1),
+            Hit::PdfPan(dx, dy) if menu => self.pdf_pan(dx, dy),
+            Hit::PdfFit if menu => self.pdf_fit(),
+            Hit::OutsideBar if menu => self.set_bar(false),
             _ => {}
         }
         Outcome::Continue
     }
 
-    fn on_end_of_book(&mut self, x: i32, y: i32) -> Outcome {
-        match zones::reader_hit(x, y, false) {
-            Hit::Sleep => self.do_sleep(),
-            Hit::ReaderNext => self.return_to_library(),
-            Hit::ReaderPrev => {
-                if let Some(r) = self.reader.as_mut() {
-                    r.page = r.starts.len().saturating_sub(1);
-                }
-                self.screen = Screen::Reader { bar: false };
-                self.save_position();
-                self.present();
+    /// True while a PDF is open at more than 100% zoom.
+    fn pdf_zoomed(&self) -> bool {
+        self.reader
+            .as_ref()
+            .is_some_and(|r| r.book.format == Format::Pdf && r.zoom > 0)
+    }
+
+    /// Aa-: the next smaller font step. Reflows and keeps the position.
+    fn reader_smaller(&mut self) {
+        if self.is_pdf() {
+            self.pdf_zoom_by(-1);
+        } else {
+            self.set_font_step(self.font_step.saturating_sub(1));
+        }
+    }
+
+    /// Aa+: the next larger font step. Reflows and keeps the position.
+    fn reader_larger(&mut self) {
+        if self.is_pdf() {
+            self.pdf_zoom_by(1);
+        } else {
+            self.set_font_step((self.font_step + 1).min(FONT_STEPS.len() - 1));
+        }
+    }
+
+    fn is_pdf(&self) -> bool {
+        self.reader
+            .as_ref()
+            .is_some_and(|r| r.book.format == Format::Pdf)
+    }
+
+    /// Change the font size, re-lay out the chapter so the same text stays
+    /// on screen, and save the size to config.toml.
+    fn set_font_step(&mut self, step: usize) {
+        if step == self.font_step {
+            return;
+        }
+        self.font_step = step;
+        self.settings.size_px = FONT_STEPS[step];
+        if let Some(r) = self.reader.as_mut() {
+            let old = r.starts[r.page];
+            let mut starts = page_starts(
+                &mut self.fonts,
+                &self.settings,
+                &r.chapter,
+                &mut r.book.images(),
+            );
+            if starts.is_empty() {
+                starts.push((0, 0));
             }
-            _ => {}
+            r.page = page_index_for(&starts, old).min(starts.len() - 1);
+            r.starts = starts;
+            // Page counts are for the old size: count again, lazily, and drop the cache.
+            if r.counts.is_some() {
+                let key = pagecount::Key::new(
+                    self.settings.size_px,
+                    self.settings.margin_px,
+                    r.book.spine_len(),
+                    r.book.file_size(),
+                );
+                let mut counts = Counts::new(key);
+                counts.set(r.chapter_idx, r.starts.len() as u32);
+                r.counts = Some(counts);
+                if let Some(entry) = self.lib.books.get_mut(&r.rel) {
+                    entry.pages = None;
+                }
+            }
+        }
+        self.config.reader.size = FONT_STEPS[step];
+        if let Err(e) = Config::save_reader_size(&self.paths.config, FONT_STEPS[step]) {
+            self.log(&format!("save font size: {e}"));
+        }
+        self.save_position();
+        self.present();
+    }
+
+    /// Zoom- or Zoom+ on a PDF. Zooming in starts at the top left of the page:
+    /// a centred view at 150% shows the middle of the page and cuts off the
+    /// text in the top and left margins. Fit goes back to centred.
+    fn pdf_zoom_by(&mut self, delta: i32) {
+        if let Some(r) = self.reader.as_mut() {
+            let next = (r.zoom as i32 + delta).clamp(0, pdf_view::ZOOMS.len() as i32 - 1);
+            r.zoom = next as usize;
+            r.pan = (r.zoom > 0).then_some((0, 0));
+        }
+        self.present();
+    }
+
+    /// The centre pad cell: back to Fit (100%).
+    fn pdf_fit(&mut self) {
+        if let Some(r) = self.reader.as_mut() {
+            r.zoom = 0;
+            r.pan = None;
+        }
+        self.present();
+    }
+
+    /// One pad cell: move the view by a third of its size in that direction.
+    fn pdf_pan(&mut self, dx: i32, dy: i32) {
+        let Some(r) = self.reader.as_mut() else {
+            return;
+        };
+        let Some(img) = r.book.pdf_image(r.chapter_idx) else {
+            return;
+        };
+        let f = pdf_view::fit(
+            img.w,
+            img.h,
+            PDF_VIEW_W,
+            PDF_VIEW_H,
+            pdf_view::ZOOMS[r.zoom],
+        );
+        r.pan = Some(pdf_view::panned(f, PDF_VIEW_W, PDF_VIEW_H, r.pan, dx, dy));
+        self.present();
+    }
+
+    /// Previous or next chapter (EPUB) or page (PDF). Text files have one chapter.
+    fn chapter_step(&mut self, delta: i32) {
+        let Some(r) = self.reader.as_mut() else {
+            return;
+        };
+        let n = r.book.spine_len() as i64;
+        let next = r.chapter_idx as i64 + delta as i64;
+        if !(0..n).contains(&next) || r.book.format == Format::Md || r.book.format == Format::Txt {
+            return;
+        }
+        if !load_chapter(&mut self.fonts, &self.settings, r, next as usize) {
+            return;
+        }
+        r.page = 0;
+        r.pan = None;
+        self.save_position();
+        self.present();
+    }
+
+    fn on_end_of_book(&mut self, x: i32, y: i32) -> Outcome {
+        match zones::end_hit(x, y) {
+            Hit::BarButton(0) => self.return_to_library(),
+            Hit::Sleep => self.do_sleep(),
+            _ => match zones::reader_hit(x, y, false, false) {
+                Hit::Sleep => self.do_sleep(),
+                Hit::ReaderNext => self.return_to_library(),
+                Hit::ReaderPrev => {
+                    if let Some(r) = self.reader.as_mut() {
+                        r.page = r.starts.len().saturating_sub(1);
+                    }
+                    self.screen = Screen::Reader { bar: false };
+                    self.save_position();
+                    self.present();
+                }
+                _ => {}
+            },
         }
         Outcome::Continue
     }
@@ -800,7 +1682,8 @@ impl<D: Display, P: Power, W: Wifi> App<D, P, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::zones::{LIB_ROWS_TOP, LIB_ROW_H};
+    use crate::zones::Key;
+    use crate::zones::{LIB_ACTION_W, LIB_LIST_TOP, LIB_ROW_H};
     use folio_hal::mock::{MockDisplay, MockInput, MockPower, MockWifi};
     use folio_hal::Input;
     use std::cell::Cell;
@@ -847,6 +1730,47 @@ mod tests {
         (dir, app)
     }
 
+    /// Writes a small EPUB with `chapters` chapters, each longer than the last.
+    fn write_epub(path: &std::path::Path, chapters: usize) {
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        let mut put = |name: &str, data: String| {
+            w.start_file(name, o).unwrap();
+            w.write_all(data.as_bytes()).unwrap();
+        };
+        put("mimetype", "application/epub+zip".to_string());
+        put(
+            "META-INF/container.xml",
+            r#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#
+                .to_string(),
+        );
+        let items: String = (0..chapters)
+            .map(|i| {
+                format!(r#"<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>"#)
+            })
+            .collect();
+        let refs: String = (0..chapters)
+            .map(|i| format!(r#"<itemref idref="c{i}"/>"#))
+            .collect();
+        put(
+            "OEBPS/content.opf",
+            format!(
+                r#"<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">n1</dc:identifier><dc:title>Novel</dc:title><dc:language>en</dc:language></metadata><manifest>{items}</manifest><spine>{refs}</spine></package>"#
+            ),
+        );
+        for i in 0..chapters {
+            let body = "lorem ipsum dolor sit amet ".repeat(120 * (i + 1));
+            put(
+                &format!("OEBPS/c{i}.xhtml"),
+                format!(
+                    r#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>c</title></head><body><p>{body}</p></body></html>"#
+                ),
+            );
+        }
+        let bytes = w.finish().unwrap().into_inner();
+        fs::write(path, bytes).unwrap();
+    }
+
     fn words(n: usize) -> String {
         (0..n)
             .map(|i| {
@@ -876,17 +1800,33 @@ mod tests {
     }
 
     fn row_index(app: &TestApp, rel: &str) -> i32 {
-        app.rows_cache.iter().position(|r| r == rel).unwrap() as i32
+        app.listing.iter().position(|i| i.rel() == rel).unwrap() as i32
+    }
+
+    /// Centre of a row's body (x 300), a little below its top edge.
+    fn row_y(app: &TestApp, rel: &str) -> i32 {
+        LIB_LIST_TOP + row_index(app, rel) * LIB_ROW_H + 10
     }
 
     fn tap_row(app: &TestApp, rel: &str) -> Gesture {
-        let y = LIB_ROWS_TOP + row_index(app, rel) * LIB_ROW_H + 10;
-        Gesture::Tap { x: 300, y }
+        Gesture::Tap {
+            x: 300,
+            y: row_y(app, rel),
+        }
     }
 
     fn long_press_row(app: &TestApp, rel: &str) -> Gesture {
-        let y = LIB_ROWS_TOP + row_index(app, rel) * LIB_ROW_H + 10;
-        Gesture::LongPress { x: 300, y }
+        Gesture::LongPress {
+            x: 300,
+            y: row_y(app, rel),
+        }
+    }
+
+    fn select_box(app: &TestApp, rel: &str) -> Gesture {
+        Gesture::Tap {
+            x: 50,
+            y: row_y(app, rel),
+        }
     }
 
     fn next() -> Gesture {
@@ -897,6 +1837,14 @@ mod tests {
         Gesture::Tap { x: 50, y: 400 }
     }
 
+    /// Tap on the library action row: 0 Back, 1 + Folder, 2 Move, 3 Delete.
+    fn action(i: i32) -> Gesture {
+        Gesture::Tap {
+            x: i * LIB_ACTION_W + 75,
+            y: 140,
+        }
+    }
+
     fn library_message(app: &TestApp) -> Option<String> {
         match app.screen() {
             Screen::Library { message, .. } => message.clone(),
@@ -904,9 +1852,23 @@ mod tests {
         }
     }
 
-    fn library_confirm(app: &TestApp) -> Option<String> {
+    fn library_modal(app: &TestApp) -> Option<Modal> {
         match app.screen() {
-            Screen::Library { confirm, .. } => confirm.clone(),
+            Screen::Library { modal, .. } => modal.clone(),
+            _ => None,
+        }
+    }
+
+    fn library_folder(app: &TestApp) -> String {
+        match app.screen() {
+            Screen::Library { folder, .. } => folder.clone(),
+            _ => panic!("not in the library"),
+        }
+    }
+
+    fn library_selected(app: &TestApp) -> Option<String> {
+        match app.screen() {
+            Screen::Library { selected, .. } => selected.clone(),
             _ => None,
         }
     }
@@ -924,10 +1886,10 @@ mod tests {
         app.start().unwrap();
 
         fail.set(true);
-        app.show_library(0, None);
-        app.show_library(0, None);
+        app.go_library(String::new(), 0, None, None);
+        app.go_library(String::new(), 0, None, None);
         assert!(app.check_display().is_ok(), "two failures are tolerated");
-        app.show_library(0, None);
+        app.go_library(String::new(), 0, None, None);
         assert!(
             app.check_display().is_err(),
             "third failure in a row is fatal"
@@ -941,13 +1903,13 @@ mod tests {
         app.start().unwrap();
 
         fail.set(true);
-        app.show_library(0, None);
-        app.show_library(0, None);
+        app.go_library(String::new(), 0, None, None);
+        app.go_library(String::new(), 0, None, None);
         fail.set(false);
-        app.show_library(0, None);
+        app.go_library(String::new(), 0, None, None);
         fail.set(true);
-        app.show_library(0, None);
-        app.show_library(0, None);
+        app.go_library(String::new(), 0, None, None);
+        app.go_library(String::new(), 0, None, None);
         assert!(
             app.check_display().is_ok(),
             "count restarted after a success"
@@ -974,17 +1936,95 @@ mod tests {
             app.on_gesture(next());
         }
         let (lib, _) = Library::load(&app.paths.library);
-        let entry = lib
-            .sorted()
-            .into_iter()
-            .find(|(r, _)| r == "long.txt")
-            .unwrap()
-            .1;
+        let entry = lib.books["long.txt"].clone();
         assert!(entry.pos.block > 0 || entry.pos.char > 0);
 
         let before = app.reader.as_ref().unwrap().page;
         app.on_gesture(prev());
         assert_eq!(app.reader.as_ref().unwrap().page, before - 1);
+    }
+
+    #[test]
+    fn epub_page_counts_fill_in_then_are_cached() {
+        let (_dir, mut app) = setup();
+        write_epub(&app.paths.books.join("novel.epub"), 3);
+        app.start().unwrap();
+        app.open_book("novel.epub");
+        let r = app.reader.as_ref().unwrap();
+        assert!(!r.counts.as_ref().unwrap().is_complete());
+        // Until every chapter is counted, the footer shows the chapter and the page in it.
+        let info = reader_info(r, app.font_step);
+        assert!(
+            info.footer_right.starts_with("Ch 1/3 · 1/"),
+            "{}",
+            info.footer_right
+        );
+        for _ in 0..3 {
+            app.on_tick();
+        }
+        let r = app.reader.as_ref().unwrap();
+        assert!(r.counts.as_ref().unwrap().is_complete());
+        let cached = app.lib.books["novel.epub"].pages.clone().unwrap();
+        assert_eq!(cached.pages.len(), 3);
+        assert!(
+            cached.pages[0] < cached.pages[2],
+            "later chapters are longer"
+        );
+        let total: u32 = cached.pages.iter().sum();
+        let info = reader_info(r, app.font_step);
+        assert_eq!(info.footer_right, format!("1 / {total}"));
+        assert!(
+            info.panel.starts_with(&format!("Page 1 of {total} · ")),
+            "{}",
+            info.panel
+        );
+        // Reopening at the same size uses the cached counts at once.
+        app.reader = None;
+        app.open_book("novel.epub");
+        assert!(app
+            .reader
+            .as_ref()
+            .unwrap()
+            .counts
+            .as_ref()
+            .unwrap()
+            .is_complete());
+    }
+
+    #[test]
+    fn epub_font_size_change_counts_again() {
+        let (_dir, mut app) = setup();
+        write_epub(&app.paths.books.join("novel.epub"), 2);
+        app.start().unwrap();
+        app.open_book("novel.epub");
+        for _ in 0..3 {
+            app.on_tick();
+        }
+        let before = app.reader.as_ref().unwrap().counts.as_ref().unwrap().key();
+        let step = app.font_step;
+        app.set_font_step(if step > 0 { step - 1 } else { step + 1 });
+        let r = app.reader.as_ref().unwrap();
+        assert!(
+            !r.counts.as_ref().unwrap().is_complete(),
+            "counts are made again, lazily"
+        );
+        assert_ne!(r.counts.as_ref().unwrap().key(), before);
+        assert!(
+            app.lib.books["novel.epub"].pages.is_none(),
+            "the old cache is dropped"
+        );
+        for _ in 0..3 {
+            app.on_tick();
+        }
+        assert!(app
+            .reader
+            .as_ref()
+            .unwrap()
+            .counts
+            .as_ref()
+            .unwrap()
+            .is_complete());
+        assert!(app.lib.books["novel.epub"].pages.is_some());
     }
 
     #[test]
@@ -1017,62 +2057,292 @@ mod tests {
     }
 
     #[test]
-    fn long_press_remove_and_cancel() {
+    fn long_press_selects_then_delete_confirm_removes() {
         let (_dir, mut app) = setup();
         app.start().unwrap();
 
         let g = long_press_row(&app, "long.txt");
         app.on_gesture(g);
-        assert_eq!(library_confirm(&app).as_deref(), Some("long.txt"));
-        app.on_gesture(Gesture::Tap { x: 440, y: 480 });
+        assert_eq!(library_selected(&app).as_deref(), Some("long.txt"));
+        // Delete is enabled now; tap it, then confirm.
+        app.on_gesture(action(3));
+        assert_eq!(
+            library_modal(&app),
+            Some(Modal::Delete {
+                rel: "long.txt".into()
+            })
+        );
+        app.on_gesture(Gesture::Tap { x: 450, y: 470 });
         assert!(!app.paths.books.join("long.txt").exists());
         let msg = library_message(&app).unwrap();
-        assert!(msg.starts_with("Removed"), "message was {msg}");
+        assert!(msg.starts_with("Deleted"), "message was {msg}");
+    }
 
-        let g = long_press_row(&app, "short.txt");
-        app.on_gesture(g);
-        assert_eq!(library_confirm(&app).as_deref(), Some("short.txt"));
-        app.on_gesture(Gesture::Tap { x: 160, y: 480 });
-        assert_eq!(library_confirm(&app), None);
+    #[test]
+    fn delete_cancel_keeps_the_book() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(select_box(&app, "short.txt"));
+        app.on_gesture(action(3));
+        app.on_gesture(Gesture::Tap { x: 150, y: 470 });
+        assert_eq!(library_modal(&app), None);
         assert!(app.paths.books.join("short.txt").exists());
     }
 
     #[test]
-    fn sleep_suspends_and_next_tap_only_wakes() {
+    fn disabled_actions_do_nothing_without_selection() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(action(2));
+        app.on_gesture(action(3));
+        assert_eq!(library_modal(&app), None);
+        app.on_gesture(action(0));
+        assert_eq!(library_folder(&app), "");
+    }
+
+    /// Tap on a keyboard key, found from the layout (so the test follows the zones).
+    fn key_tap(key: Key, numeric: bool) -> Gesture {
+        for (r, row) in zones::keyboard(numeric).iter().enumerate() {
+            if let Some(spec) = row.iter().find(|k| k.key == key) {
+                return Gesture::Tap {
+                    x: spec.x + spec.w / 2,
+                    y: zones::KB_TOP + r as i32 * zones::KB_ROW_H + 40,
+                };
+            }
+        }
+        panic!("no key {key:?}");
+    }
+
+    /// Types `text` on the letter page. Letters go in as the layout's capitals,
+    /// and the app sets the case (lowercase unless it is the first letter).
+    fn type_text(app: &mut TestApp, text: &str) {
+        for ch in text.chars() {
+            let key = if ch == ' ' {
+                Key::Space
+            } else {
+                Key::Char(ch.to_ascii_uppercase())
+            };
+            app.on_gesture(key_tap(key, false));
+        }
+    }
+
+    fn folder_modal_name(app: &TestApp) -> String {
+        match library_modal(app) {
+            Some(Modal::NewFolder { name, .. }) => name,
+            other => panic!("expected New folder, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn new_folder_typed_on_keyboard_is_created() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(action(1));
+        assert_eq!(folder_modal_name(&app), "New folder");
+        for _ in 0.."New folder".len() {
+            app.on_gesture(key_tap(Key::Back, false));
+        }
+        type_text(&mut app, "fiction");
+        assert_eq!(folder_modal_name(&app), "Fiction");
+        app.on_gesture(key_tap(Key::Create, false));
+        assert_eq!(library_modal(&app), None);
+        assert!(app.paths.books.join("Fiction").is_dir());
+        assert_eq!(library_message(&app).as_deref(), Some("Created Fiction"));
+        assert!(app
+            .listing
+            .iter()
+            .any(|i| i.rel() == "Fiction" && i.is_folder()));
+    }
+
+    #[test]
+    fn new_folder_duplicate_gets_a_number_and_bad_name_is_refused() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        fs::create_dir(app.paths.books.join("Notes")).unwrap();
+        app.go_library(String::new(), 0, None, None);
+        app.on_gesture(action(1));
+        for _ in 0.."New folder".len() {
+            app.on_gesture(key_tap(Key::Back, false));
+        }
+        app.on_gesture(key_tap(Key::Create, false));
+        assert!(matches!(
+            library_modal(&app),
+            Some(Modal::NewFolder { error: Some(_), .. })
+        ));
+        type_text(&mut app, "notes");
+        assert_eq!(folder_modal_name(&app), "Notes");
+        app.on_gesture(key_tap(Key::Create, false));
+        assert!(app.paths.books.join("Notes 2").is_dir());
+        assert!(app.paths.books.join("Notes").is_dir());
+    }
+
+    #[test]
+    fn new_folder_shift_key_capitalises_one_letter() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(action(1));
+        for _ in 0.."New folder".len() {
+            app.on_gesture(key_tap(Key::Back, false));
+        }
+        type_text(&mut app, "ab");
+        assert_eq!(folder_modal_name(&app), "Ab");
+        app.on_gesture(key_tap(Key::Shift, false));
+        assert!(matches!(
+            library_modal(&app),
+            Some(Modal::NewFolder { shift: true, .. })
+        ));
+        type_text(&mut app, "c");
+        assert_eq!(folder_modal_name(&app), "AbC");
+        assert!(matches!(
+            library_modal(&app),
+            Some(Modal::NewFolder { shift: false, .. })
+        ));
+        type_text(&mut app, "d");
+        assert_eq!(folder_modal_name(&app), "AbCd");
+    }
+
+    #[test]
+    fn keyboard_only_types_safe_characters() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(action(1));
+        app.on_gesture(key_tap(Key::Toggle, false));
+        assert!(matches!(
+            library_modal(&app),
+            Some(Modal::NewFolder { numeric: true, .. })
+        ));
+        // The 123 page has no slash or colon key at all.
+        for row in zones::keyboard(true) {
+            for spec in row {
+                assert!(!matches!(spec.key, Key::Char('/' | '\\' | ':')));
+            }
+        }
+    }
+
+    #[test]
+    fn folder_opens_and_back_returns_to_parent() {
+        let (_dir, mut app) = setup();
+        fs::create_dir_all(app.paths.books.join("Fiction/Classics")).unwrap();
+        fs::write(app.paths.books.join("Fiction/Classics/Dune.txt"), words(5)).unwrap();
+        app.start().unwrap();
+        app.on_gesture(tap_row(&app, "Fiction"));
+        assert_eq!(library_folder(&app), "Fiction");
+        app.on_gesture(tap_row(&app, "Fiction/Classics"));
+        assert_eq!(library_folder(&app), "Fiction/Classics");
+        app.on_gesture(action(0));
+        assert_eq!(library_folder(&app), "Fiction");
+        app.on_gesture(action(0));
+        assert_eq!(library_folder(&app), "");
+    }
+
+    #[test]
+    fn move_book_into_folder_keeps_its_position() {
+        let (_dir, mut app) = setup();
+        fs::create_dir(app.paths.books.join("Books")).unwrap();
+        app.start().unwrap();
+        app.lib.set_position(
+            "short.txt",
+            Position {
+                spine: 0,
+                block: 3,
+                char: 7,
+                byte: 40,
+            },
+        );
+        app.on_gesture(select_box(&app, "short.txt"));
+        app.on_gesture(action(2));
+        assert_eq!(
+            library_modal(&app),
+            Some(Modal::Move {
+                rel: "short.txt".into(),
+                page: 0
+            })
+        );
+        // Home is not offered (it is the current folder), so "Books" is row 0.
+        app.on_gesture(Gesture::Tap {
+            x: 300,
+            y: zones::move_geom(1, false).rows_top + 40,
+        });
+        assert!(app.paths.books.join("Books/short.txt").is_file());
+        assert_eq!(app.lib.books["Books/short.txt"].pos.block, 3);
+        assert!(!app.lib.books.contains_key("short.txt"));
+        assert!(matches!(library_message(&app), Some(m) if m.starts_with("Moved")));
+    }
+
+    #[test]
+    fn move_picker_never_offers_a_folder_into_itself() {
+        let (_dir, mut app) = setup();
+        fs::create_dir_all(app.paths.books.join("A/B")).unwrap();
+        fs::create_dir(app.paths.books.join("C")).unwrap();
+        app.start().unwrap();
+        app.on_gesture(select_box(&app, "A"));
+        app.on_gesture(action(2));
+        let dests = app.move_targets("", "A");
+        assert_eq!(dests, vec!["C".to_string()]);
+        // Tapping the first picker row moves C, never A into itself.
+        app.on_gesture(Gesture::Tap {
+            x: 300,
+            y: zones::move_geom(1, false).rows_top + 40,
+        });
+        assert!(app.paths.books.join("C/A").is_dir());
+    }
+
+    #[test]
+    fn long_press_body_toggles_selection() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(long_press_row(&app, "short.txt"));
+        assert_eq!(library_selected(&app).as_deref(), Some("short.txt"));
+        app.on_gesture(long_press_row(&app, "short.txt"));
+        assert_eq!(library_selected(&app), None);
+    }
+
+    #[test]
+    fn corner_sleep_is_soft_and_next_tap_only_wakes() {
         let (_dir, mut app) = setup();
         app.start().unwrap();
         app.on_gesture(Gesture::Tap { x: 10, y: 10 });
-        assert_eq!(app.power.suspend_count, 1);
         assert!(app.sleeping);
+        assert_eq!(app.power.suspend_count, 0, "sleep must not suspend");
 
         let g = tap_row(&app, "long.txt");
         app.on_gesture(g);
         assert!(matches!(app.screen(), Screen::Library { .. }));
         assert!(app.reader.is_none());
         assert!(!app.sleeping);
+        assert_eq!(app.power.suspend_count, 0);
     }
 
     #[test]
-    fn exit_button_quits() {
+    fn wake_redraws_the_previous_screen_with_full_refresh() {
         let (_dir, mut app) = setup();
         app.start().unwrap();
-        let outcome = app.on_gesture(Gesture::Tap { x: 475, y: 40 });
-        assert_eq!(outcome, Outcome::Exit);
+        let before = app.display.last_frame().to_vec();
+
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        assert_ne!(app.display.last_frame(), &before[..], "sleep frame is up");
+
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        assert_eq!(
+            app.display.last_frame(),
+            &before[..],
+            "previous screen is back"
+        );
+        assert_eq!(app.display.last_mode(), Some(RefreshMode::Gc16Full));
     }
 
     #[test]
-    fn power_button_exits() {
+    fn power_press_soft_sleeps_when_awake() {
         let (_dir, mut app) = setup();
         app.start().unwrap();
-        let mut input = MockInput::new();
-        input.push(Gesture::Power);
-        let g = input.next_event(None).unwrap().unwrap();
-        let outcome = app.on_gesture(g);
-        assert_eq!(outcome, Outcome::Exit);
+        let outcome = app.on_gesture(Gesture::Power);
+        assert_eq!(outcome, Outcome::Continue);
+        assert!(app.sleeping);
+        assert_eq!(app.power.suspend_count, 0);
     }
 
     #[test]
-    fn power_button_while_sleeping_only_wakes() {
+    fn power_press_wakes_when_asleep() {
         let (_dir, mut app) = setup();
         app.start().unwrap();
         app.on_gesture(Gesture::Tap { x: 10, y: 10 });
@@ -1081,6 +2351,273 @@ mod tests {
         let outcome = app.on_gesture(Gesture::Power);
         assert_eq!(outcome, Outcome::Continue);
         assert!(!app.sleeping);
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn power_press_never_exits() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let mut input = MockInput::new();
+        for _ in 0..3 {
+            input.push(Gesture::Power);
+            let g = input.next_event(None).unwrap().unwrap();
+            assert_eq!(app.on_gesture(g), Outcome::Continue);
+        }
+    }
+
+    #[test]
+    fn idle_soft_sleeps_after_the_configured_minutes() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let t0 = app.last_input;
+        app.check_idle_at(t0 + Duration::from_secs(9 * 60));
+        assert!(!app.sleeping);
+        app.check_idle_at(t0 + Duration::from_secs(10 * 60));
+        assert!(app.sleeping);
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn gesture_resets_the_idle_timer() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.last_input = Instant::now() - Duration::from_secs(20 * 60);
+        app.on_gesture(Gesture::Tap { x: 300, y: 700 });
+        app.check_idle_at(Instant::now());
+        assert!(!app.sleeping);
+    }
+
+    #[test]
+    fn idle_zero_means_never() {
+        let (_dir, mut app) = setup();
+        app.config.power.sleep_after_minutes = 0;
+        app.start().unwrap();
+        app.check_idle_at(app.last_input + Duration::from_secs(100 * 3600));
+        assert!(!app.sleeping);
+    }
+
+    #[test]
+    fn asleep_app_makes_no_redraws_on_tick_or_idle() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        let presents = app.display.present_count();
+        app.check_idle_at(app.last_input + Duration::from_secs(100 * 3600));
+        app.on_tick();
+        assert!(app.sleeping);
+        assert_eq!(app.display.present_count(), presents);
+    }
+
+    #[test]
+    fn failing_power_backend_still_soft_sleeps() {
+        // An unverified power fact must not change what the user sees.
+        let (_dir, mut app) = setup();
+        app.power.fail = true;
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        assert!(app.sleeping);
+        assert_eq!(app.power.suspend_count, 0);
+        app.on_gesture(Gesture::Power);
+        assert!(!app.sleeping);
+    }
+
+    #[test]
+    fn power_press_on_upload_stops_wifi_and_saves_library() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 });
+        assert!(app.wifi.enabled);
+        assert!(app.upload.is_some());
+        let _ = fs::remove_file(&app.paths.library);
+
+        app.on_gesture(Gesture::Power);
+        assert!(app.sleeping);
+        assert!(!app.wifi.enabled, "Wi-Fi must be off while asleep");
+        assert!(app.upload.is_none());
+        assert!(app.paths.library.exists(), "library is saved on sleep");
+    }
+
+    #[test]
+    fn shutdown_stops_upload_turns_wifi_off_and_saves_library() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 });
+        assert!(app.wifi.enabled);
+        let _ = fs::remove_file(&app.paths.library);
+
+        app.shutdown();
+        assert!(!app.wifi.enabled);
+        assert!(app.upload.is_none());
+        assert!(app.paths.library.exists());
+    }
+
+    #[test]
+    fn shutdown_saves_the_reading_position() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.open_book("long.txt");
+        assert!(matches!(app.screen(), Screen::Reader { .. }));
+        let _ = fs::remove_file(&app.paths.library);
+
+        app.shutdown();
+        assert!(app.paths.library.exists());
+    }
+
+    thread_local! {
+        static FAKE_CLOCK: Cell<ClockSample> = Cell::new(ClockSample::default());
+    }
+
+    fn fake_clock() -> Option<ClockSample> {
+        Some(FAKE_CLOCK.with(|c| c.get()))
+    }
+
+    /// Sets both fake clocks, in whole seconds.
+    fn set_clock(boot_s: u64, mono_s: u64) {
+        FAKE_CLOCK.with(|c| {
+            c.set(ClockSample {
+                boottime: Duration::from_secs(boot_s),
+                monotonic: Duration::from_secs(mono_s),
+            })
+        });
+    }
+
+    #[test]
+    fn resume_after_a_suspend_redraws_with_full_refresh() {
+        let (_dir, mut app) = setup();
+        app.clock_source = fake_clock;
+        set_clock(100, 100);
+        app.start().unwrap();
+        let presents = app.display.present_count();
+
+        set_clock(3700, 101); // boottime ran an hour ahead of monotonic
+        app.on_tick();
+        assert_eq!(app.display.present_count(), presents + 1);
+        assert_eq!(app.display.last_mode(), Some(RefreshMode::Gc16Full));
+    }
+
+    #[test]
+    fn steady_ticks_do_not_redraw() {
+        let (_dir, mut app) = setup();
+        app.clock_source = fake_clock;
+        set_clock(100, 100);
+        app.start().unwrap();
+        let presents = app.display.present_count();
+        set_clock(101, 101);
+        app.on_tick();
+        set_clock(102, 102);
+        app.on_tick();
+        assert_eq!(app.display.present_count(), presents);
+    }
+
+    #[test]
+    fn resume_while_asleep_redraws_the_sleep_frame_and_stays_asleep() {
+        let (_dir, mut app) = setup();
+        app.clock_source = fake_clock;
+        set_clock(100, 100);
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        let presents = app.display.present_count();
+
+        set_clock(3700, 101);
+        app.on_tick();
+        assert_eq!(app.display.present_count(), presents + 1);
+        assert!(app.sleeping);
+    }
+
+    #[test]
+    fn powerd_screensaver_event_reasserts_keep_awake_only() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let screen_before = app.screen().clone();
+
+        app.on_powerd_line("resuming");
+        assert_eq!(app.power.screensaver_calls, vec![true]);
+        assert_eq!(app.power.wake_count, 0);
+
+        app.on_powerd_line("goingToScreenSaver");
+        assert_eq!(app.power.screensaver_calls, vec![true, true]);
+        assert_eq!(app.power.wake_count, 1);
+        assert_eq!(app.power.suspend_count, 0);
+        assert!(!app.sleeping);
+        assert_eq!(*app.screen(), screen_before);
+    }
+
+    #[test]
+    fn runtime_never_calls_suspend() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        app.on_gesture(Gesture::Power);
+        app.on_gesture(Gesture::Power);
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        app.check_idle_at(app.last_input + Duration::from_secs(3600));
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        app.on_tick();
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn keep_awake_is_set_at_start_and_never_cleared() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        assert_eq!(app.power.screensaver_calls, vec![true]);
+        // Exit must not reset preventScreenSaver to 0 (AGENTS.md).
+        app.on_gesture(Gesture::Tap { x: 550, y: 40 });
+        assert_eq!(app.power.screensaver_calls, vec![true]);
+        assert!(app.power.screensaver_blocked);
+    }
+
+    #[test]
+    fn keep_awake_off_leaves_powerd_alone() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        fs::create_dir_all(&paths.books).unwrap();
+        let mut config = Config::default();
+        config.power.keep_awake = false;
+        let mut app = App::new(
+            MockDisplay::new(600, 800),
+            MockPower::default(),
+            MockWifi::default(),
+            paths,
+            config,
+        );
+        app.start().unwrap();
+        assert!(app.power.screensaver_calls.is_empty());
+    }
+
+    #[test]
+    fn keep_awake_failure_does_not_stop_start() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        fs::create_dir_all(&paths.books).unwrap();
+        let power = MockPower {
+            fail: true,
+            ..MockPower::default()
+        };
+        let mut app = App::new(
+            MockDisplay::new(600, 800),
+            power,
+            MockWifi::default(),
+            paths,
+            Config::default(),
+        );
+        app.start().unwrap();
+        assert!(matches!(app.screen(), Screen::Library { .. }));
+    }
+
+    #[test]
+    fn exit_button_quits() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let outcome = app.on_gesture(Gesture::Tap { x: 550, y: 40 });
+        assert_eq!(outcome, Outcome::Exit);
     }
 
     /// Sends one `.txt` file to the upload server as a multipart POST.
@@ -1118,7 +2655,7 @@ mod tests {
         app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
         app.start().unwrap();
 
-        app.on_gesture(Gesture::Tap { x: 225, y: 40 });
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 });
         assert_eq!(*app.screen(), Screen::Upload);
         let url = match &app.upload_view {
             UploadView::Ready { url, .. } => url.clone(),
@@ -1137,11 +2674,11 @@ mod tests {
         }
         assert_eq!(upload_received(&app), vec!["new.txt".to_string()]);
 
-        app.on_gesture(Gesture::Tap { x: 225, y: 40 });
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 });
         assert!(matches!(app.screen(), Screen::Library { .. }));
         assert!(!app.wifi.enabled);
         assert!(app.upload.is_none());
-        assert!(app.rows_cache.iter().any(|r| r == "new.txt"));
+        assert!(app.listing.iter().any(|i| i.rel() == "new.txt"));
     }
 
     #[test]
@@ -1151,10 +2688,15 @@ mod tests {
         app.wifi_timeout = Duration::ZERO;
         app.start().unwrap();
 
-        app.on_gesture(Gesture::Tap { x: 225, y: 40 });
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 });
         app.on_tick();
         assert_eq!(*app.screen(), Screen::Upload);
         assert!(matches!(app.upload_view, UploadView::NoWifi));
         assert!(app.upload.is_none());
     }
 }
+
+/// Format end-to-end tests (EPUB, PDF, TXT, Markdown), in their own file.
+#[cfg(test)]
+#[path = "format_tests.rs"]
+mod format_tests;

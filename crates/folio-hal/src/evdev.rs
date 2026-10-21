@@ -272,7 +272,9 @@ impl EvdevInput {
     }
 
     /// Wait up to `timeout_ms` (-1 = forever) for the fd to be readable.
-    fn wait_readable(&self, timeout_ms: i32) -> Result<bool, HalError> {
+    /// `Ok(None)` means a signal interrupted the wait, so the caller should
+    /// return and let the app check its stop flag.
+    fn wait_readable(&self, timeout_ms: i32) -> Result<Option<bool>, HalError> {
         use std::os::unix::io::AsRawFd;
         let mut pfd = libc::pollfd {
             fd: self.file.as_raw_fd(),
@@ -284,11 +286,11 @@ impl EvdevInput {
         if r < 0 {
             let e = std::io::Error::last_os_error();
             if e.kind() == std::io::ErrorKind::Interrupted {
-                return Ok(false);
+                return Ok(None);
             }
             return Err(e.into());
         }
-        Ok(r > 0)
+        Ok(Some(r > 0))
     }
 
     fn read_and_feed(&mut self) -> Result<(), HalError> {
@@ -362,8 +364,12 @@ impl Input for EvdevInput {
                 None => -1,
                 Some(ms) => ms.min(i32::MAX as u64) as i32,
             };
-            if self.wait_readable(poll_ms)? {
-                self.read_and_feed()?;
+            match self.wait_readable(poll_ms)? {
+                Some(true) => self.read_and_feed()?,
+                Some(false) => {}
+                // A signal (SIGTERM and friends): report nothing, so the caller
+                // can check its stop flag even while it blocks with no timeout.
+                None => return Ok(None),
             }
         }
     }

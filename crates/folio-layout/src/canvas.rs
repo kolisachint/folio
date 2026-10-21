@@ -23,13 +23,38 @@ impl Canvas {
 
     /// Fill a rectangle, clipped to the canvas.
     pub fn fill_rect(&mut self, x: i32, y: i32, w: u32, h: u32, v: u8) {
-        let x0 = x.max(0) as u32;
-        let y0 = y.max(0) as u32;
+        let x0 = x.clamp(0, self.width as i32) as u32;
+        let y0 = y.clamp(0, self.height as i32) as u32;
         let x1 = (x + w as i32).clamp(0, self.width as i32) as u32;
         let y1 = (y + h as i32).clamp(0, self.height as i32) as u32;
         for yy in y0..y1 {
             let row = (yy * self.width) as usize;
-            self.pixels[row + x0 as usize..row + x1 as usize].fill(v);
+            let (a, b) = (row + x0 as usize, row + x1.max(x0) as usize);
+            self.pixels[a..b].fill(v);
+        }
+    }
+
+    /// Blend a coverage mask (0 = none, 255 = full) toward `ink`, clipped.
+    /// `ink` 0 is the same as the black blend. `ink` 255 gives white text on black.
+    pub fn blend_ink(&mut self, x: i32, y: i32, w: u32, h: u32, mask: &[u8], ink: u8) {
+        for my in 0..h as i32 {
+            let cy = y + my;
+            if cy < 0 || cy >= self.height as i32 {
+                continue;
+            }
+            for mx in 0..w as i32 {
+                let cx = x + mx;
+                if cx < 0 || cx >= self.width as i32 {
+                    continue;
+                }
+                let a = mask[(my as u32 * w + mx as u32) as usize] as i32;
+                if a == 0 {
+                    continue;
+                }
+                let i = (cy as u32 * self.width + cx as u32) as usize;
+                let p = self.pixels[i] as i32;
+                self.pixels[i] = (p - a * (p - ink as i32) / 255).clamp(0, 255) as u8;
+            }
         }
     }
 

@@ -1,0 +1,107 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R 7 0 R 9 0 R] /Count 3 >>
+endobj
+3 0 obj
+<< /Title (Broken xref) /Author (Folio tests) >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>
+endobj
+6 0 obj
+<< /Length 592 >>
+stream
+BT /F1 16 Tf 72 720 Td 16 TL
+(Folio PDF fixture: page one of three.) Tj T*
+ET
+BT /F1 12 Tf 72 680 Td 16 TL
+(This page has real text and a vector shape. The text is set in) Tj T*
+(Helvetica, so the parser needs no embedded font. Turn the page) Tj T*
+(to see the next line of the fixture.) Tj T*
+ET
+0.16 0.42 0.72 rg 72 380 220 120 re f
+0.8 0.1 0.1 RG 3 w
+420 500 m
+453.138 500 480 473.138 480 440 c
+480 406.862 453.138 380 420 380 c
+386.862 380 360 406.862 360 440 c
+360 473.138 386.862 500 420 500 c
+h S
+BT /F1 11 Tf 72 350 Td 16 TL
+(Box: filled blue rectangle. Circle: red outline.) Tj T*
+ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 8 0 R >>
+endobj
+8 0 obj
+<< /Length 702 >>
+stream
+BT /F1 16 Tf 72 720 Td 16 TL
+(Page two: a grid of rules and labels.) Tj T*
+ET
+0 0 0 RG 0.6 w
+72 650 m 540 650 l S
+72 610 m 540 610 l S
+72 570 m 540 570 l S
+72 530 m 540 530 l S
+72 490 m 540 490 l S
+72 450 m 540 450 l S
+72 410 m 72 650 l S
+150 410 m 150 650 l S
+228 410 m 228 650 l S
+306 410 m 306 650 l S
+384 410 m 384 650 l S
+462 410 m 462 650 l S
+540 410 m 540 650 l S
+BT /F1 11 Tf 72 620 Td 40 TL
+(Row 1: the quick brown fox jumps over the lazy dog.) Tj T*
+(Row 2: the quick brown fox jumps over the lazy dog.) Tj T*
+(Row 3: the quick brown fox jumps over the lazy dog.) Tj T*
+(Row 4: the quick brown fox jumps over the lazy dog.) Tj T*
+(Row 5: the quick brown fox jumps over the lazy dog.) Tj T*
+ET
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 10 0 R >>
+endobj
+10 0 obj
+<< /Length 303 >>
+stream
+BT /F1 16 Tf 72 720 Td 16 TL
+(Page three: escapes and the last page.) Tj T*
+ET
+BT /F1 12 Tf 72 680 Td 16 TL
+(Parentheses \(like these\) and a backslash \\ must survive the parser.) Tj T*
+(An em dash \\227 from WinAnsi encoding, and a closing line.) Tj T*
+(The last line of the fixture is here.) Tj T*
+ET
+endstream
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000028 00000 n 
+0000000077 00000 n 
+0000000146 00000 n 
+0000000210 00000 n 
+0000000307 00000 n 
+0000000433 00000 n 
+0000001076 00000 n 
+0000001202 00000 n 
+0000001955 00000 n 
+0000002082 00000 n 
+trailer
+<< /Size 11 /Root 1 0 R /Info 3 0 R >>
+startxref
+2464
+%%EOF

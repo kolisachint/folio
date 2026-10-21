@@ -1,7 +1,7 @@
 # Folio: Own Software on a Kindle 8th Gen — Design Doc
 
-**Status:** Draft v7
-**Date:** 2026-10-11
+**Status:** Draft v9
+**Date:** 2026-10-20
 
 **Revision history:**
 
@@ -14,6 +14,8 @@
 | v5 | Languages set (English, Hindi, Marathi); Devanagari text pipeline; .txt support added. |
 | v6 | Complexity cut: English-only v1; v1 ends with Amazon disabled (not deleted); 5 crates; full refresh per page; corner-tap sleep. Devanagari, Dropbox, own Wi-Fi/power and strip move to v1.1. |
 | v7 | Screens and interaction (§7.7), storage and data (§7.8), runtime rules (§7.9). Owner decisions: centre-tap bar, Wi-Fi only while Upload is open, long-press delete, " (2)" on name clash, sleep frame, Exit to Kindle, sleep corner moved to top-left, positions keyed by path (known limit). Fixed: airplane mode vs Upload, fonts embedded (not mmap), lipc via CLI tools, M3/M4 open a debug path. Runbook split out (docs/RUNBOOK.md); pre-jailbreak USB copy, wipe risk accepted. |
+| v8 | v1 UI update: folders and Move, reader menu with font steps and PDF zoom, Upload with a folder picker, restyled sleep and end screens (§7.7). Landscape is deferred. |
+| v9 | v1 candidate update (2026-10-20): format fixtures and end-to-end tests for EPUB, PDF, TXT and Markdown; EPUB whole-book page counts; the reader menu blanks the band under its title strip, so no half-cut line shows (§7.7); `folio render --formats`; soft sleep and keep-awake, as the power button is broken (§7.9); CI workflow described in README (staged at `ci/github-actions-ci.yml`, not yet under `.github/workflows/`). Touch confirmed as zforce2 on the device. Cable wake is no longer relied on. |
 
 "Folio" is a working name.
 
@@ -29,7 +31,7 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 
 - Read EPUB, Markdown (`.md`) and plain text (`.txt`) files in English.
 - Receive files over Wi-Fi from an iPhone (upload page).
-- Sleep via a corner tap and wake via the charger cable (verify).
+- Soft sleep via a corner tap or idle time. The power button is broken, so it does not start sleep. Any tap wakes. The charger cable is not relied on (AGENTS.md).
 
 **Non-goals for v1:**
 
@@ -82,7 +84,7 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 | Navigation | Centre tap in Reader shows a top bar (Library, Upload, Sleep). Library has its own bar (Upload, Exit to Kindle). §7.7. | Owner choice. One rule for every screen. |
 | Delete | Long-press a book in Library, then confirm. Deletes the file (or folder) and its position. | Owner choice. |
 | Upload name clash | Keep both. The new file gets " (2)", " (3)" and so on. | Owner choice. Nothing is overwritten. |
-| Sleep screen | Before suspend, Folio draws a sleep frame: book title and "Plug in cable to wake". | Owner choice. The screen says how to wake a device with a broken button. |
+| Sleep screen | Folio draws a sleep frame: "Sleeping" and "Tap anywhere to wake". Folio then waits. It does not suspend. | The power button is broken and a suspended device can only be woken by a drained battery and the charger (AGENTS.md). Soft sleep keeps the device reachable by touch. |
 | Exit | "Exit to Kindle" in the Library bar. Amazon UI is started again on exit and after a crash loop. | Owner choice. Never leave a blank screen. |
 | lipc access | Folio runs the device's `lipc-get-prop`, `lipc-set-prop` and `lipc-send-event` tools as child processes (exact ones per call: verify in M2). It does not link Amazon's lipc library. | No Amazon code is linked, so no licence question. Calls are rare. |
 | Config | `config.toml` edited over USB from the Mac. There is no menu screen. | No on-screen keyboard or settings UI is needed in v1. |
@@ -92,7 +94,9 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 | Fonts | Noto Serif Regular, Italic and Bold (body); Noto Sans Regular (UI). All OFL-1.1. Static instances, not variable fonts. Literata dropped. | One design family gives even text colour; static instances keep the rasterizer simple. |
 | Hyphenation and justification | None in v1. Ragged-right; lines break at spaces and hyphens. | Keeps layout small. Both are v1.1 (§14). |
 | Refresh | Full GC16 refresh on every page turn and screen change. Partial refresh in v1.1. | No ghosting; only one waveform mode is needed. Cost: slower and flashier (§10). |
-| Sleep | Fixed corner tap (top-left) on any screen sleeps the device via powerd. Wake by plugging in the cable (verify). | The power button is broken. Idle auto-sleep is v1.1. |
+| Sleep | Soft sleep (§7.9): the top-left corner tap, the power button, or `[power] sleep_after_minutes` (default 10) of no input. Any tap wakes. Folio never suspends the device. | The power button is broken. Only the charger wakes a suspended device, so Folio must never suspend it. |
+| Keep awake | Folio sets powerd `preventScreenSaver` to 1 at start and never resets it. The launchers set it to 1 again before they start the stock UI. Config `[power] keep_awake` (default true). | The stock UI must not auto-suspend either. The values are unverified on the device (RUNBOOK acceptance test). |
+| Idle exit to stock UI | Not used. Returning to the stock UI is never how long sleep is handled. | Sleep stays inside Folio, where Folio controls it. |
 | Boot | One upstart job starts Folio at boot. Enabled after about a week of running Folio from KUAL. | Gives a trial period before Folio replaces the boot path. |
 | Crates | Five workspace crates (§7.2). External crates are listed in §13. | Smaller build, smaller licence review. |
 | .txt | Supported in v1 | Owner choice; cheap. |
@@ -111,7 +115,7 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 | Storage | 4 GB eMMC | Owner's device |
 | Display | 6", 600x800, 167 ppi, e-ink | Owner's device |
 | Framebuffer | `/dev/fb0` via the mxcfb driver | Bit depth (verify) |
-| Touch | Infrared. Possibly zforce. | (verify) |
+| Touch | Infrared. zforce2 (`/dev/input/event0`, Type B multitouch, 16-byte events). | Read on the device 2026-10-11 (RUNBOOK §6). Calibration is still to check (RUNBOOK, "Next session / next steps", item 7). |
 | Input device | `/dev/input/eventN` | Check `/proc/bus/input/devices` on device |
 | Wi-Fi | 802.11n. Chip unknown. Interface `wlan0`. | Chip (verify) |
 | Bluetooth | 4.2, audio only. Not used. | Owner's device |
@@ -139,10 +143,11 @@ The powerd and wifid rows have candidate properties, still to test.
 | Binary ABI | `readelf -A` on a device binary; expect soft-float | M1 |
 | Serial UART levels and pads | Multimeter and UART adapter; 1.8 V logic (verify) | Before S2 |
 | Wake sources | Test charger plug, RTC alarm and the USB cable (verify) | M2 (recheck in S3) |
-| Stop powerd's own screensaver and auto-sleep | Find the powerd lipc property that blocks them (verify) | M2 |
+| Keep powerd from suspending the device | `preventScreenSaver` set to 1 (KOReader/KUAL convention). Check the device stays awake for an hour with the stock UI idle (RUNBOOK acceptance) | Acceptance test (RUNBOOK) |
+| Power button and powerd events | Broken button (known). Optional `lipc-wait-event` log and read-only probe (`folio-power-probe.sh`) | Diagnostics only |
 | Long-press on IR touch | Log down/up times and movement; tune 800 ms / 20 px | M2 |
 | wifid reconnects to saved network without the framework UI | Stop the framework UI; check whether wifid reconnects on its own (verify) | S3 |
-| wifid on/off by lipc | Find the property that turns Wi-Fi on and off (verify) | M5 |
+| wifid on/off by lipc | Resolved 2026-10-12: `com.lab126.wifid enable` (rw Int, 1 on, 0 off). See RUNBOOK §6 | M5 (done) |
 | lipc property for setting the Wi-Fi network from `[wifi]` (verify) | Find the wifid property that sets the saved network (verify) | S3 |
 | USB drive mode | What volumd does to `/mnt/us` while the Mac has it mounted (verify) | M5 |
 | upstart `normal exit` and `post-stop` | Check the device's upstart version supports them (verify) | M6 |
@@ -163,7 +168,7 @@ What stays, what is disabled in v1, and what goes in v1.1. Columns map to the st
 | ads (adManager) | Advertising | Disabled (override) | Deleted |
 | OTA (otav3, otaupd) | Firmware updates | Disabled (override); blocked in S1 | Deleted |
 | `wifid` and `cmd` (Wi-Fi via lipc) | Wi-Fi control | Used by Folio through lipc; reconnects to the saved network | Replaced by wpa_supplicant and udhcpc (unverified). `wifid` must be stopped because it owns the driver. Deleted only after the replacement is proven. |
-| `powerd` (suspend, screensaver) | Power management | Used by Folio through lipc (corner-tap sleep) | Replaced by Folio's own suspend code. `echo mem > /sys/power/state` (verify). `powerd` also drives EPDC and PMIC steps. Deleted only if proven unnecessary. |
+| `powerd` (suspend, screensaver) | Power management | Used by Folio through lipc: `preventScreenSaver` 1 keeps the device awake (AGENTS.md) | Kept. Folio does not suspend, so its suspend path is not used. `powerd` also drives EPDC and PMIC steps. Deleted only if proven unnecessary. |
 | `volumd` (exports `/mnt/us` as a USB drive to the Mac) | USB mass storage | Used; keeps `config.toml` editable over USB | Kept, or replaced with an own USB gadget (`g_mass_storage`). Kept until the replacement is proven. |
 | lipc daemon and tools | IPC used by `wifid`, `powerd` and `volumd` | Used | Kept until all users are replaced. Deleted with them. |
 | Hotfix `kmc.conf` job and `/mnt/us/emergency.sh` hook | Escape hatch | Kept | Kept |
@@ -314,7 +319,7 @@ ssid = "HomeNetwork"
 psk  = "changeme"
 
 [reader]
-size = 18
+size = 26
 margins = 40                # pixels
 
 # [debug]
@@ -382,57 +387,48 @@ Screen is 600x800 px. All sizes below are in pixels. Every screen change is a fu
 - **Buttons:** at least 80 px tall, text labels in Noto Sans, no icons only.
 - Taps are acted on at finger-up, so a long-press never also counts as a tap.
 
-**Library**
+**Library (file manager)**
 
-```
- +-----+--------------------------------------+
- | zz  | Folio     [Upload]  [Exit to Kindle] |   bar, always shown
- +-----+--------------------------------------+
- | Title of book one                          |
- | Author                         Ch 3/12     |   one row per book
- +--------------------------------------------+
- | Title of book two                          |
- | Author                         Not started |
- +--------------------------------------------+
- |  ...                                       |
- +--------------------------------------------+
- | message line (errors, "Removed X")         |
- | < Prev page          1/3        Next page >|
- +--------------------------------------------+
-```
+The library lists one folder at a time. Folders are real subdirectories of `books/`, up to 3 levels deep (`Home › A › B › C`).
 
-- Rows are 100 px tall, so 5 books per page (bar 80 px, nav row 80 px, message line 40 px). Prev/Next page buttons when there are more.
-- Tap a row: open the book at its saved position. Show "Opening…" first.
-- Long-press a row: confirm dialog "Remove <title>?" with [Cancel] and [Remove] buttons, far apart.
-- Sort: last opened first, then never-opened books by upload order (§7.8).
-- Empty state: "No books yet. Tap Upload to add files from your phone."
-- The message line shows the last error or result until the next tap.
+- Top bar: moon (sleep corner), path, Wi-Fi Upload icon, Exit to Kindle.
+- Action row: [‹ Back] [+ Folder] [Move] [Delete]. Back is disabled at Home. Move and Delete are disabled when nothing is selected. A disabled button keeps its place and is drawn with a dashed border.
+- 5 rows of 100 px. Each has a select box (tap to select). Tapping a folder opens it; tapping a book opens it at its saved position. Long-press a row to select it. One item can be selected at a time, and a selected row is shown inverted.
+- Folders come first, then books, each A to Z.
+- Meta line: "EPUB · 1.8 MB · 42%" (or "Not started"), and "Folder · 3 items".
+- Bottom nav: [‹ Prev] page label [Next ›]. A message (for example "Moved X to Fiction") replaces the page label until the next tap.
+
+**Modals** (centred card, 4 px border; a tap outside cancels):
+
+- *Delete*: "Delete “Moby Dick”?" or "Delete folder “Fiction” and its 3 books?". [Cancel] [Delete].
+- *Move to*: Home and every folder except the current one, the item itself and its subfolders. Tap a row to move. Paged when there are more than 5.
+- *New folder*: a name field and an on-screen keyboard (letters on one page, digits and `- _ ( ) .` on the 123 page). Names may use letters, digits, spaces and `. - _ ( )`. `/ \ :` and leading dots are refused. A clash gets " 2", " 3" and so on. Letters are typed in capitals; there is no shift key in v1.
+
+Moving a folder is refused if it would go into itself or below itself, or past the 3-level limit. Moving or deleting a book also moves or drops its reading position (positions are keyed by path, §7.8).
 
 **Reader**
 
-| Zone | Action |
-|------|--------|
-| Left third (below the sleep corner) | Previous page |
-| Right third | Next page |
-| Centre third | Show the bar: [Library] [Upload] [Sleep] |
-
-- Footer, always shown in Noto Sans, small: EPUB "Ch 3/12 · 42%"; `.md` and `.txt` "42%" (byte offset of the page start / file size).
-- No clock and no battery level in v1.
-- Last page: an "End of book" page follows it. A next-page tap there returns to Library.
-- First page: a previous-page tap does nothing.
+- Tap zones with the menu hidden: left third previous page, right third next page, centre third shows the menu. The top-left sleep corner has no moon drawn over the text.
+- Footer (menu hidden): title in grey on the left, "12 / 240" on the right, and a 2 px progress bar at y 756.
+- Margins: 40 px left and right, 48 px top, 64 px bottom.
+- Menu (centre tap): top bar [Moon][‹ Library][Wi-Fi][Aa-][Aa+]. For PDF the last two are [Zoom-][Zoom+]. Then a title strip with "Size 4/8" or "Zoom 150%", and a bottom panel with "Page 12 of 240 · 5%" and [‹ Prev chapter] [Next chapter ›] (EPUB), or [Prev page] [Next page] (PDF). A tap outside the bars hides the menu.
+- Font size: steps of 18, 20, 23, 26, 30, 34, 40 and 48 px, default 26. A step re-lays out the chapter at the same position and saves `[reader] size` to `config.toml`.
+- PDF zoom: 100, 125, 150, 200 and 300%, done on the raster page. Above 100% the bottom panel starts at y 480 and a 3x3 pan pad (90 px cells) sits below the progress line. Each cell pans by a third of the view, clamped to the page edges. The centre cell is Fit.
 
 **Upload**
 
-- Shows `http://<wlan0 address>:8080`, in large text.
-- States: "Turning on Wi-Fi…", "Ready" with the address, "No Wi-Fi" after 30 s with a hint to check `[wifi]` in `config.toml`.
-- After each upload, shows "Received <file name>".
-- Bar: [Library]. Leaving the screen stops the server and turns Wi-Fi off.
-- The phone sees one HTML page: a file picker and a submit button. The reply page shows the saved name, or the error, and a link back.
+- Top bar: moon, "Wi-Fi Upload", [Done].
+- Ready: QR code (300 px), two numbered steps, the URL in a dashed box, "Received this session: N books", and the last three names.
+- Turning on: Wi-Fi icon. No Wi-Fi: "No Wi-Fi connection" with [Retry]. Error: the message with [Retry].
+- The phone page (GET /) has a Folder picker (Home plus every folder). POST /upload saves into the chosen folder. A folder that has gone is refused with a message.
 
 **Sleep frame**
 
-- Book title (or "Folio"), then "Sleeping. Plug in cable to wake." In the fallback build (§7.9) it reads "Sleeping. Tap to continue." instead.
-- On wake, the previous screen is drawn again.
+- White, "Sleeping", a moon, and "Tap anywhere to wake". The book title is not shown (v1 sleep frame). This copy is the same in `ui.rs` (`draw_sleep`).
+
+**End of book**
+
+- "The End", the book title, and [‹ Library].
 
 **Errors shown to the user**
 
@@ -506,16 +502,30 @@ Only encrypted content documents count as DRM. Font obfuscation entries in `META
 
 **Wi-Fi:** off while reading. Opening Upload turns it on through wifid (lipc; exact property, verify in M5). Leaving Upload, sleeping or exiting turns it off. On start, Folio turns Wi-Fi off if wifid has reconnected.
 
-**Sleep (corner tap):**
+**Sleep (soft sleep). Triggers: the top-left corner tap, a power press (while awake), the Upload screen's Sleep, and idle time.**
 
-1. Save position.
+Root cause that set this design (RUNBOOK, 2026-10-20): the power button is broken, so the only wake source is the charger. A real suspend (powerd) on this device could not be undone by Folio.
+
+1. Save position and library.
 2. Stop the upload server and turn Wi-Fi off.
-3. Draw the sleep frame with a full refresh and wait for it to finish.
-4. Ask powerd to suspend (lipc).
+3. Draw the sleep frame ("Sleeping", "Tap anywhere to wake") with a full refresh.
+4. Wait for input with no redraws. The loop blocks with a 60 s timeout, which only lets powerd events and the resume check run.
 
-If cable wake fails in M2, step 4 is dropped: the sleep frame stays up with Wi-Fi off, and any tap wakes it (§10). In that fallback build the frame reads "Sleeping. Tap to continue." instead of the cable text.
+Folio never calls powerd suspend or writes `/sys/power/state`. `KindlePower::suspend` stays in the HAL unused, with its event name `None`. Wiring it up is forbidden while the button is broken (AGENTS.md).
 
-**powerd's own timers:** Folio must stop powerd from showing the Amazon screensaver or sleeping on its own during reading (method, verify in M2). Idle auto-sleep is v1.1.
+Waking: any tap, or a power press while asleep, redraws the screen that was up with a full GC16 refresh. A power press while awake soft-sleeps. It never exits.
+
+Idle: with `[power] sleep_after_minutes` (default 10, 0 = never), Folio soft-sleeps after that many minutes with no touch and no upload activity.
+
+**Keep awake (`preventScreenSaver`):** Folio sets powerd `preventScreenSaver` to 1 at start (`[power] keep_awake`, default true) and never sets it to 0. The launchers (`scriptlets/folio-launcher.sh`, `kual/folio/run.sh`) set it to 1 again before `start lab126_gui`, ignoring failure, so the stock UI does not auto-sleep either. The values are a convention from common Kindle tooling and are unverified on this device (RUNBOOK acceptance test).
+
+**Resume detection:** on every awake tick, Folio compares `CLOCK_BOOTTIME` with `CLOCK_MONOTONIC`. If boottime pulled ahead by more than 5 s, the device was suspended by something else: Folio logs it and redraws the current screen (or the sleep frame) with a full refresh.
+
+**powerd events (diagnostics only):** if `lipc-wait-event` is on PATH, Folio runs it for `goingToScreenSaver`, `outOfScreenSaver`, `resuming`, `charging` and `notCharging` (names and flags unverified) and logs every line. On `goingToScreenSaver` it logs a warning, re-asserts `preventScreenSaver` 1 and calls `wake_up` (`wakeUp` on powerd, seen as a write property on 2026-10-11, value unverified). It never exits or sleeps. A missing tool only logs.
+
+**Evdev power key:** the `KEY_POWER` decode stays, but the press only soft-sleeps or wakes. The probe scriptlet reports which input nodes advertise the key. Folio does not poll other nodes.
+
+**Stop signals and exit:** SIGHUP, SIGINT and SIGTERM set a stop flag. The loop checks it and returns, and so does every other exit: the Exit button, an input or display error, and a caught panic. All of them run `App::shutdown`: save position and library, Wi-Fi off, upload stopped. A `kill -9` cannot be caught. The launcher then restores the stock UI, and `preventScreenSaver` stays 1, so the stock UI still does not suspend.
 
 **USB drive mode:** when the Mac mounts `/mnt/us`, Folio cannot write there (verify how volumd behaves). Folio stops writing, shows "USB connected. Eject on the Mac to continue.", and rescans `books/` and re-reads `config.toml` after eject. The Upload server stops; uploads are refused until eject.
 
@@ -526,7 +536,7 @@ If cable wake fails in M2, step 4 is dropped: the sleep frame stays up with Wi-F
 - S4: `folio.conf` uses `normal exit 0` so a clean exit is not respawned. Its `post-stop` runs `start lab126_gui` on a clean exit or once the respawn limit is hit (verify upstart stanzas).
 - A panic hook writes the message to `log.txt` and exits non-zero.
 
-**Config:** read at start and after USB eject. A missing key uses the built-in default. A broken file uses all defaults and logs the error. `size` is in points (167 ppi). `[touch]` holds calibration from M2 (keys decided in M2).
+**Config:** read at start and after USB eject. A missing key uses the built-in default. A broken file uses all defaults and logs the error. `size` is in pixels, the saved reader step (18 to 48, default 26). Aa buttons write it back; comments in the file are not kept when it is rewritten. `[touch]` holds calibration from M2 (keys decided in M2). `[power]` holds `keep_awake` (default true) and `sleep_after_minutes` (default 10, 0 = never); see the keep-awake and soft-sleep rules above.
 
 **Memory budget (512 MB total, shared with Amazon's kernel and daemons):**
 
@@ -566,7 +576,7 @@ There is no desktop window simulator in v1. The UI is checked on the device.
 | Layout of known EPUB, Markdown and text pages | Golden PNG compare (headless) | Spot check on screen |
 | Line breaking and anchors | Unit tests | Covered by Mac tests |
 | Page turn by tap zones | Unit tests on synthetic touch events (verify) | Touch (M2) |
-| Corner-tap sleep and cable wake | Not testable on Mac | Five cycles, recorded (§9 M2) |
+| Soft sleep, tap wake, power-press sleep, idle sleep, resume redraw | Unit tests with `MockPower` and a fake clock. `MockPower.suspend_count` must stay 0 | Device acceptance checklist in RUNBOOK (five cycles each, plus the stock UI and kill -9 checks) |
 | Image quantization | Golden PNG compare | Visual check on e-ink |
 | Refresh and ghosting | Not testable on Mac | Visual check over many page turns |
 | Upload from iPhone | Local HTTP test (tiny_http, curl) | iPhone Safari on home Wi-Fi |
@@ -605,7 +615,8 @@ v1.1 work is listed in Section 14.
 | IR touch quirks | Taps land in the wrong place | Calibrate. Test on the device early, in M2. |
 | Wrong waveform IDs | Kernel panic or ghosting | Read IDs from kernel headers. Never use update marker 0. |
 | Full refresh each page feels slow or flashy | Reading comfort | Accept for v1. Partial refresh in v1.1. |
-| Wake by cable is unverified | Device cannot wake without the button | Test in M2 with powerd. Fallback: do not suspend; keep the sleep frame up with Wi-Fi off; any tap wakes (§7.9). |
+| Device suspends and only the charger can wake it | Device is stuck until the battery drains (power button broken) | Folio never suspends (§7.9, AGENTS.md). `preventScreenSaver` 1 at start, on exit and in the launchers. Soft sleep with tap wake. The acceptance test in RUNBOOK must pass before the device is trusted. |
+| `preventScreenSaver` values are wrong on this firmware | Device still auto-suspends | Acceptance test: stock UI idle past its timeout must not suspend. If it does, change the one const in `device_facts.rs`. |
 | Zip bomb or bad paths in upload | Fills eMMC or writes outside `books/` | Entry and unpacked-size caps, path checks, extract to `tmp/` first (§7.8). |
 | USB drive mode while Folio runs | Corrupt `library.json` or log | Stop writes while the Mac has `/mnt/us`; atomic renames (§7.9). |
 | Long-press on IR touch | Accidental delete | Confirm dialog with far-apart buttons; tune the 800 ms threshold in M2. |
@@ -637,12 +648,12 @@ v1.1 work is listed in Section 14.
 | 10 | Does v1 delete Amazon software? | No. v1 ends with Amazon UI and services disabled (override files), not deleted. |
 | 11 | Does v1 boot into Folio? | Yes, through one upstart job, enabled after about a week of running Folio from KUAL. |
 | 12 | Refresh strategy | Full GC16 refresh on every page turn. Partial refresh in v1.1. |
-| 13 | Sleep gesture | Fixed corner tap (top-left) on any screen. Wake by plugging in the cable (verify). |
+| 13 | Sleep gesture | Fixed corner tap (top-left) on any screen. Any tap wakes (soft sleep). Cable wake is not relied on (AGENTS.md). |
 | 14 | Navigation between screens | Centre tap in Reader shows a top bar; Library has its own bar (§7.7). |
 | 15 | Airplane mode vs Upload | Folio turns Wi-Fi on only while Upload is open (verify). OTA stays blocked by `renameotabin`. |
 | 16 | Removing books | Long-press in Library, then confirm. |
 | 17 | Upload name clash | Keep both; the new one gets " (2)". |
-| 18 | Sleep screen | Sleep frame with title and "Plug in cable to wake". |
+| 18 | Sleep screen | Sleep frame: "Sleeping" and "Tap anywhere to wake" (§7.7). |
 | 19 | Leaving Folio | "Exit to Kindle" in the Library bar; Amazon UI also returns after a crash loop. |
 | 20 | Backup before the jailbreak? | Before S1, copy the visible USB drive to the Mac (§5 S0). The full eMMC image is only possible after the jailbreak (S2). If WinterBreak fails and LanguageBreak (which wipes) is used, the owner accepts losing Amazon data, which is not kept anyway. |
 
@@ -723,8 +734,8 @@ Everything removed from v1 is listed here, so nothing is lost. Items are not sch
 | SNTP time sync | Only needed before HTTPS calls (Dropbox). |
 | HTTPS client: `ureq` with `rustls` | Needed for Dropbox. TLS needs a correct clock. |
 | Own Wi-Fi (wpa_supplicant and udhcpc) | Replaces `wifid` (S5). v1 uses the saved network through `wifid`. Wi-Fi chip still unknown (verify). |
-| Own power code | Replaces `powerd` (S5). v1 uses `powerd` through lipc. |
-| Own suspend without `powerd` | `echo mem > /sys/power/state` (verify). Risky: suspend without `powerd` may fail to sleep or wake. |
+| Own power code | Replaces `powerd` (S5). v1 uses `powerd` through lipc, for `preventScreenSaver` only. |
+| Own suspend without `powerd` | Not planned. Suspend stays out of Folio while the power button is broken (AGENTS.md). Revisit only after a working wake button or a tested wake path exists. |
 | Strip Amazon files (S6) | Deletes files. Only after the replacements are proven and S2 backups are checked. |
 | Replace `volumd` with own USB gadget | `g_mass_storage`. Wi-Fi config over USB depends on it, so it is replaced first. |
 | Deregistration of Amazon account | Not needed for Folio to run. Do it after the jailbreak is settled. |

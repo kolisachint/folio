@@ -6,7 +6,16 @@ KINDLE_IP = USBNetwork address (set up in Step 2.5).
 KINDLE_USER = SSH user (verify, probably root).
 Mac = your MacBook. Kindle = the device.
 
-## Status (2026-10-11)
+## Status (2026-10-20)
+
+Session 2026-10-20 (code and docs, on the Mac):
+
+- Merged `claude/folio-formats` (format fixtures, end-to-end tests, parser fixes, `folio render --formats`) into `claude/folio-v1-prod`. One conflict, in `shots.rs`, kept both sides.
+- Fixed the reader menu: the title strip no longer leaves a half-cut line below its rule.
+- `cargo test --workspace`: 405 passed, 1 ignored. fmt and clippy clean.
+- The ARM binary is not on the device yet. The owner's next steps are in "Next session / next steps" below.
+
+## Status (2026-10-11, earlier)
 
 Done:
 
@@ -97,55 +106,36 @@ Session 2026-10-12 (evening):
   book opener agree per format.
 - Added in-memory metadata cache so the Library does not reopen every
   PDF on every redraw.
-- 274 host tests pass; clippy clean host + ARM; `cargo deny` ok;
+- 274 host tests passed on that date (now 405); clippy clean host + ARM; `cargo deny` ok;
   ARM release rebuilt:
   8,705,828 bytes, static, soft-float (`e_flags` 0x05000200),
   SHA-256 `f444872b17b70bfacad4d932bf4e25349f19ee0c933aed9f3d2e599dd18bd706…`. **Not yet copied to the device.**
 
-Problem found during this session:
+Power problem (2026-10-12 incident, analysed 2026-10-20):
 
-- The owner was using Folio; the Kindle suspended and would not wake
-  when reconnected to Mac USB.
-- Root cause: Folio only handled touch events. The physical power
-  button sends an evdev `EV_KEY`/`KEY_POWER` event that Folio ignored.
-  Once the Kindle's own suspend took over, Folio could not wake it.
-- The Kindle's power button is already a hardware issue (reason the
-  project exists); when the firmware suspends, the usual Mac-USB-wake
-  path sometimes does not work.
-- Fix: added `Gesture::Power` to `folio-hal`, decoded in evdev, and
-  mapped it to `Outcome::Exit` in `folio-app`. A power press while
-  Folio is awake now exits back to the Amazon UI; while asleep it
-  wakes the app. This helps devices with a working power button, but
-  does **not** help this Kindle because the power button is broken.
-- Recovery for the current incident: leave the Kindle unplugged until
-  the battery fully drains, then plug into Mac USB (or a wall charger)
-  and wait for it to boot.
+- The owner was using Folio. The Kindle suspended and only the charger
+  woke it. The power button is broken, so nothing else can. The root
+  cause and the fix are in §7 (Power and sleep). Do not follow the older
+  "Exit on power press" or "idle exit to the stock UI" plans from
+  2026-10-12: both were withdrawn.
+- Recovery when the device is dark: leave it unplugged until the battery
+  drains, then plug it into a charger or Mac USB and wait for it to boot.
 
-Open item for next session (power-button alternative):
+## Next session / next steps (owner, in order)
 
-- Implement the DESIGN §7.9 fallback because cable wake failed:
-  1. Make the sleep corner a "soft sleep": draw the sleep frame, set
-     `sleeping = true`, but do **not** call `power.suspend()`. Any tap
-     wakes Folio (already works via the existing `on_gesture` check).
-  2. Add an inactivity timeout (e.g. 5 minutes) that exits Folio
-     automatically when there is no touch input. This returns control
-     to the Amazon UI before powerd can deep-suspend the device, and
-     it avoids draining the battery with the CPU left on.
-  3. Change `on_tick` to return `Outcome` so the main loop can exit
-     on inactivity.
-  4. Update the sleep test in `folio-app/src/app.rs` and add an
-     inactivity-timeout test.
-  5. Rebuild the ARM binary and re-test sleep/wake on the device.
+Updated 2026-10-20 for the v1 candidate on `claude/folio-v1-prod`. Do them in order. Record each result in §6 or the session notes.
 
-Next session, in order:
-
-1. [x] Test Upload screen (Wi-Fi on/off, IP address shown, web upload works).
-2. [ ] Copy the new binary over USB, then test reading: sample book
-   page turns, back, sleep corner, bar — plus one EPUB and one PDF
-   (turns, `Pg n/m`, encrypted-PDF note).
-3. [ ] Step 2.5: decide whether to install SSH (UsbNetLite) or stay with scriptlets.
-4. [ ] Steps 2.7–2.9, then §3 (eMMC backup, hard gate).
-5. [ ] Calibrate touch if taps land in wrong place (M2).
+1. **Build or download the ARM binary and check its SHA-256.** Either build it locally with `cargo build --release --locked --target armv7-unknown-linux-musleabi -p folio-app` (§4.4), or take the `folio-armv7` artifact from CI once CI runs on the branch (see README "CI"). Check the file is ARM and static (§4.6) and that `sha256sum` matches the build record for the commit.
+2. **Copy it to the Kindle** over USB, as in §5.2.
+3. **Run the read-only power probe** (`scriptlets/folio-power-probe.sh`, §7.3). Copy `/mnt/us/folio/power-probe.txt` to the Mac and send it back.
+4. **Run the on-device power acceptance checklist** (§7.4, tests 1 to 9). Charge to at least 50% first. If the device goes dark, follow §7.5.
+5. **Reading tests** for EPUB, PDF, TXT and Markdown, with the fixtures in `crates/folio-app/tests/fixtures`. Copy into the Folio books folder: `alice-epub2.epub`, `moby-epub3.epub`, `three-page.pdf`, `utf8-long.txt`, `latin1.txt`, `crlf.txt`, `sample.md`. Check page turns, the footer counts, PDF zoom and pan (Fit recentres), the reader menu, and that an empty file shows its message.
+6. **Wi-Fi upload from the phone**, including folder select: open Upload, pick a folder, send a file, and check it lands in that folder. Send one more with the root selected.
+7. **Device-gated items still open:**
+   - Touch calibration and long-press timing (M2).
+   - UART TX pad voltage (Step 2.9). Required before S2.
+   - eMMC backup (§3). This is the hard gate before M6.
+   - The upstart job for M6, only after the eMMC backup gate has passed.
 
 Files on the Mac:
 
@@ -753,9 +743,8 @@ Write each fact here when you learn it.
 ### Open items
 
 - UART TX pad voltage (Step 2.9)
-- powerd suspend method and `preventScreenSaver` "on" value (M2)
-- Which Wi-Fi property to use (M5)
-- Cable wake (M2)
+- `preventScreenSaver` "on" value is set to 1 by convention; the device must confirm it (§7, test 6)
+- Cable wake: not used. Folio never suspends the device (§7, AGENTS.md)
 
 | Fact | Value | Date (YYYY-MM-DD) | Source |
 |---|---|---|---|
@@ -787,6 +776,70 @@ Write each fact here when you learn it.
 | Touch device | `/dev/input/event0`, "zforce2", Type B multitouch; 16-byte events | 2026-10-11 | `/proc/bus/input/devices` |
 | upstart version | 0.6.6 | 2026-10-11 | `initctl version` |
 | powerd props | `preventScreenSaver` (rw Int), `rtcWakeup` (w), `deferSuspend` (w), `powerButton` (w), `wakeUp` (w); no suspend event seen | 2026-10-11 | `lipc-probe -v com.lab126.powerd` |
-| Wi-Fi props | `com.lab126.wifid enable` and `com.lab126.cmd wirelessEnable` (both rw Int, 0) | 2026-10-11 | `lipc-probe -v` |
+| Wi-Fi props | `com.lab126.wifid enable` and `com.lab126.cmd wirelessEnable` (both rw Int, 0). Folio uses `wifid enable` (1 on, 0 off), as decided in `device_facts.rs` | 2026-10-11 | `lipc-probe -v` |
 | fbink -e | Segfaults (FBInk 1.25.0 from WinterBreak). Not needed | 2026-10-11 | folio-facts |
 | /mnt/us or /tmp exec allowed | `/tmp` yes. `/mnt/us` is fuse with nosuid only (exec not tested) | 2026-10-11 | folio-facts |
+
+---
+
+## 7. Power and sleep
+
+Read AGENTS.md first. Hard rule: the power button is broken, so the device must never suspend. Only a fully drained battery and the charger can recover a suspended device.
+
+### 7.1 Root cause (2026-10-12 incident, found by audit on 2026-10-20)
+
+1. Folio never stopped powerd's own idle suspend. `preventScreenSaver` was never set, because `POWERD_PREVENT_SCREENSAVER_VALUES` was unfilled and `block_screensaver` returned `Unverified`.
+2. Folio stops `lab126_gui` while it runs. When powerd suspends, no stock UI is left to handle the wake.
+3. Folio's sleep corner called `suspend()`, which also returned `Unverified` (`POWERD_SUSPEND_EVENT` unfilled). The error was only logged, so the sleep was never a real sleep, and the device suspended by itself.
+4. Folio read `KEY_POWER` only from `/dev/input/event0` (touch). The power button, even if it worked, was ignored.
+5. The power-press exit skipped `stop_upload()` and `save_library()`, so Wi-Fi stayed on after Upload.
+6. There was no resume detection, so a redraw after a wake never happened.
+7. Tests used `MockPower`, which always succeeded, so the `Unverified` errors were invisible.
+
+### 7.2 Design now (DESIGN §2, §7.9)
+
+- `preventScreenSaver` is 1 while Folio runs and is never reset to 0. The launchers set it to 1 before they start `lab126_gui`. Config: `[power] keep_awake` (default true).
+- Sleep is soft: the corner tap, a power press, the Upload screen's Sleep, or idle time (`[power] sleep_after_minutes`, default 10, 0 = never). Folio saves, turns Wi-Fi off, draws "Sleeping" / "Tap anywhere to wake", and waits with no redraws. Any tap wakes it and redraws the previous screen.
+- A power press while awake soft-sleeps. It never exits.
+- Folio never calls powerd suspend or writes `/sys/power/state`.
+- Every exit (Exit button, SIGHUP/INT/TERM, error, caught panic) calls `App::shutdown`: save, Wi-Fi off, upload stopped.
+- Resume detection: if `CLOCK_BOOTTIME` runs more than 5 s ahead of `CLOCK_MONOTONIC`, Folio logs it and redraws.
+- powerd events (`lipc-wait-event`, optional) are logged. On `goingToScreenSaver`, Folio re-asserts keep-awake. This is diagnostics only.
+
+### 7.3 Read-only power probe
+
+Run it when the device is awake and in any state. It only reads.
+
+1. Copy `scriptlets/folio-power-probe.sh` to `/mnt/us/folio/` over USB.
+2. Run it over SSH (Step 2.5), or from a KUAL item: `sh /mnt/us/folio/folio-power-probe.sh`.
+3. Plug in USB and copy `/mnt/us/folio/power-probe.txt` to the Mac.
+
+The file has the Folio binary hash, `/proc/bus/input/devices`, powerd's lipc properties (`status`, `preventScreenSaver`, `deferSuspend`, `powerButton`), which lipc tools are on PATH, input wakeup flags, and the last 200 lines of `log.txt`.
+
+### 7.4 On-device acceptance test
+
+Run this on the new binary before the device is trusted again. Record the date, the firmware and the result of each step in §6. The power button is broken, so button tests are not run. The code path is covered by unit tests.
+
+**Safety for every test:** charge to at least 50% first. If the device goes dark at any point, stop and plug in the charger, then wait for it to boot (§7.5). Note the time and the step in §6.
+
+| # | Test | Steps | Pass when |
+|---|------|-------|-----------|
+| 1 | Corner soft sleep and tap wake, 5 cycles | Open a book. Tap the top-left corner. Wait 2 min. Tap anywhere. Repeat 5 times. | Each time the frame reads "Sleeping" / "Tap anywhere to wake". Each tap returns to the same page with a full refresh. `log.txt` has no `suspend` error. |
+| 2 | Long sleep, tap wakes | Corner-sleep Folio and leave it for 1 hour, unplugged. Tap anywhere. | Tap wakes Folio. No reboot, no charger needed. |
+| 3 | Idle soft sleep | Set `sleep_after_minutes = 1` in `config.toml` over USB. Leave Folio untouched for 2 min. Tap anywhere. Reset to 10 after. | Frame appears after about 1 min. Tap wakes. `log.txt` has `idle for 1 min: soft sleep`. |
+| 4 | Upload then sleep | Open Upload. Send one file from the iPhone. Tap the corner. Check the upload page from the iPhone. Tap anywhere. | The upload page is unreachable while asleep (Wi-Fi off). The new file is in the Library after the tap. |
+| 5 | Cable plug while in Folio | Plug in the charger and the USB cable while Folio is awake, then while it is asleep. Unplug. | Folio keeps running and does not exit. Tap still works. Frame stays up while asleep. |
+| 6 | Stock UI does not suspend | Tap Exit to Kindle. Leave the stock UI idle for longer than its screensaver timeout (at least 30 min). Touch the screen. | The stock UI responds to touch with no reboot. `/mnt/us/folio/power-probe.txt` shows `preventScreenSaver` 1. |
+| 7 | kill -9 Folio | Start Folio from the launcher. Over SSH, `kill -9` the `folio` process. Wait 5 s. | The stock UI comes back (the launcher restores it). Leave it idle past its timeout, then touch it: it responds. |
+| 8 | Stop signal | Start Folio. Over SSH, `kill <pid>` (SIGTERM). | `log.txt` shows `stop signal: saving and exiting`. The stock UI comes back. Wi-Fi is off. |
+| 9 | Probe | Run the probe (§7.3). | The file is written, and its `log.txt` tail shows the events from tests 1 to 8. |
+
+If any test shows the device suspended (no response to touch, screen not changing, or the device off): do not repeat it. Plug in the charger, wait for boot, and record the step in §6. Then check `keep_awake` in `config.toml`, the launcher's `preventScreenSaver` line, and whether the value `1` is right for this firmware (`device_facts.rs`, `POWERD_PREVENT_SCREENSAVER_VALUES`).
+
+### 7.5 Recovery when the device is dark
+
+1. Leave the Kindle unplugged until the battery fully drains.
+2. Plug in the charger or Mac USB.
+3. Wait for it to boot. Check `/mnt/us/folio/log.txt` afterwards.
+
+Nothing else is known to wake a suspended device on this hardware.

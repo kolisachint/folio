@@ -1,47 +1,84 @@
 //! Screen drawing for Folio (DESIGN §7.7). Pure drawing onto a `Canvas`.
 //! All geometry comes from `zones`, so drawings and taps agree.
 //!
+//! The layout is the approved HTML demo, element by element: the same pixel
+//! boxes, rules, button frames, label sizes and grey levels. Text is placed
+//! by its baseline, computed from the demo's flex-centred line boxes (see
+//! [`CAP_CENTRE`]).
+//!
 //! Full-screen draws clear the canvas to white and draw the sleep mark.
-//! Overlays (`draw_reader_bar`, `draw_confirm`) draw on top of what is there.
+//! Modals clear the screen too (the demo's scrim), so the library does not
+//! show through them.
 
 use folio_layout::{Canvas, Face, Fonts};
 
+use crate::icons::{self, Dir};
+use crate::keyboard;
 use crate::zones::{
-    BAR_H, DIALOG_BTN_Y0, DIALOG_BTN_Y1, DIALOG_CANCEL_X0, DIALOG_CANCEL_X1, DIALOG_REMOVE_X0,
-    DIALOG_REMOVE_X1, DIALOG_X0, DIALOG_X1, DIALOG_Y0, DIALOG_Y1, LIB_BAR_LEFT, LIB_BAR_SPLIT,
-    LIB_MSG_TOP, LIB_NAV_TOP, LIB_ROWS_PER_PAGE, LIB_ROW_H, READER_THIRD_1, READER_THIRD_2,
-    SCREEN_W, SLEEP_CORNER,
+    self, Key, DIALOG_MAX_LINES, DIALOG_X0, DIALOG_X1, DIALOG_Y0, END_BUTTON_X0, END_BUTTON_X1,
+    END_BUTTON_Y0, END_BUTTON_Y1, KB_ROW_H, KB_TOP, LIB_ACTION_W, LIB_LIST_TOP, LIB_ROWS_PER_PAGE,
+    LIB_ROW_H, NEWFOLDER_Y0, NEWFOLDER_Y1, PAD_CELL, PAD_X0, PAD_Y0, READER_PAD_PANEL_TOP,
+    READER_PANEL_TOP, SLEEP_CORNER, UPLOAD_RETRY_X0, UPLOAD_RETRY_X1, UPLOAD_RETRY_Y0,
+    UPLOAD_RETRY_Y1,
 };
 
 const BLACK: u8 = 0;
 const WHITE: u8 = 255;
+/// Secondary text and disabled labels (#888).
+const GREY: u8 = 136;
+/// Meta text on a selected row (#ccc).
+const LIGHT: u8 = 204;
 
-/// Body text (hints, questions, errors).
-const BODY_PX: f32 = 30.0;
-/// Button labels.
-const BUTTON_PX: f32 = 28.0;
-/// Library row title (SerifBold).
-const ROW_TITLE_PX: f32 = 30.0;
-/// Library row author and progress (Sans).
-const ROW_SUB_PX: f32 = 24.0;
-/// Library message line.
-const MSG_PX: f32 = 26.0;
-/// Sleep mark "zz".
-const MARK_PX: f32 = 20.0;
-/// Space between wrapped lines, as a multiple of the font size.
-const LINE_GAP: f32 = 1.45;
+/// Button labels (demo `.btn`).
+const BUTTON_PX: f32 = 22.0;
+/// Top-bar and card titles (demo `.tt`, `.ctitle`).
+const TITLE_PX: f32 = 32.0;
+/// Library row name (bold) and meta line.
+const ROW_NAME_PX: f32 = 26.0;
+const ROW_META_PX: f32 = 20.0;
+
+/// Baseline offset for text centred on a line box: the baseline sits this
+/// many pixels per font pixel below the centre of a `normal` line box
+/// (ascent 1.069, descent 0.293).
+const CAP_CENTRE: f32 = 0.388;
+/// Line box height of Noto Sans at `normal` line height, per font pixel.
+const LINE_NORMAL: f32 = 1.362;
+/// Ascent of Noto Sans, per font pixel.
+const ASCENT: f32 = 1.069;
 
 /// One library row, already resolved for display.
 pub struct LibraryRow {
-    pub title: String,
-    pub author: Option<String>,
-    pub progress: String,
+    pub name: String,
+    /// Meta line: "EPUB · 1.8 MB · 42%" or "Folder · 3 items".
+    pub meta: String,
+    pub is_folder: bool,
+    pub selected: bool,
+}
+
+/// Everything the library screen shows besides the rows.
+pub struct LibraryView<'a> {
+    /// "Home" or "Home › Fiction", cut with an ellipsis to fit.
+    pub title: &'a str,
+    pub rows: &'a [LibraryRow],
+    /// Enabled flags for the action row: Back, + Folder, Move, Delete.
+    pub actions: [bool; 4],
+    pub page: usize,
+    pub pages: usize,
+    /// A transient message. It replaces the page label until the next tap.
+    pub toast: Option<&'a str>,
+    /// True when the folder has nothing in it.
+    pub empty: bool,
 }
 
 /// What the Upload screen shows.
 pub enum UploadView {
     TurningOn,
-    Ready { url: String, received: Vec<String> },
+    /// `received` holds the last names, oldest first; `total` counts every upload this session.
+    Ready {
+        url: String,
+        received: Vec<String>,
+        total: usize,
+    },
     NoWifi,
     Error(String),
 }
@@ -51,26 +88,27 @@ fn fill(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, v: u8) {
     c.fill_rect(x, y, w.max(0) as u32, h.max(0) as u32, v);
 }
 
+/// Baseline for text whose line box (height `lh`) starts at `top`.
+fn line_baseline(top: f32, lh: f32, px: f32) -> f32 {
+    top + (lh - LINE_NORMAL * px) / 2.0 + ASCENT * px
+}
+
 /// Draw a QR code for `data` centred in a `max_size` square at `(x, y)`.
-/// Returns the side length of the drawn code (including the 4-module quiet
-/// zone), or `None` if the data cannot be encoded.
+/// The modules fill the square; the white page around it is the quiet zone.
+/// Returns the side length of the drawn code, or `None` if it cannot be encoded.
 fn draw_qr(c: &mut Canvas, x: i32, y: i32, max_size: i32, data: &str) -> Option<i32> {
     let code = qrcode::QrCode::new(data.as_bytes()).ok()?;
     let modules = code.width() as i32;
-    let total = modules + 8; // 4-module quiet zone on each side
-    let module_size = (max_size / total).max(3);
-    let size = module_size * total;
+    let module_size = (max_size / modules).max(1);
+    let size = module_size * modules;
     let x0 = x + (max_size - size) / 2;
     let y0 = y + (max_size - size) / 2;
-
-    // Quiet zone and background.
     fill(c, x0, y0, size, size, WHITE);
-    let offset = 4 * module_size;
     for my in 0..modules {
         for mx in 0..modules {
             if code[(mx as usize, my as usize)] == qrcode::Color::Dark {
-                let px = x0 + offset + mx * module_size;
-                let py = y0 + offset + my * module_size;
+                let px = x0 + mx * module_size;
+                let py = y0 + my * module_size;
                 fill(c, px, py, module_size, module_size, BLACK);
             }
         }
@@ -121,344 +159,1484 @@ fn wrap(fonts: &mut Fonts, face: Face, px: f32, text: &str, max_w: f32) -> Vec<S
     out
 }
 
-/// Draw a button: 2 px black border, white fill, centred Sans label.
-/// The rectangle is `x0..x1` by `y0..y1`, with `y1 - y0 >= 80`.
-fn button(fonts: &mut Fonts, c: &mut Canvas, x0: i32, y0: i32, x1: i32, y1: i32, label: &str) {
-    fill(c, x0, y0, x1 - x0, y1 - y0, BLACK);
-    fill(c, x0 + 2, y0 + 2, x1 - x0 - 4, y1 - y0 - 4, WHITE);
-    let label = fit(fonts, Face::Sans, BUTTON_PX, label, (x1 - x0 - 16) as f32);
-    let tw = fonts.measure_text(Face::Sans, BUTTON_PX, &label);
-    let x = x0 as f32 + ((x1 - x0) as f32 - tw) / 2.0;
-    // Centre the text box (height ~ ascent) vertically inside the button.
-    let baseline = y0 as f32 + ((y1 - y0) as f32 + BUTTON_PX * 0.72) / 2.0;
-    fonts.draw_text(c, Face::Sans, BUTTON_PX, x, baseline, &label);
-}
-
-/// Draw one line of text centred on the screen width.
-fn centred(fonts: &mut Fonts, c: &mut Canvas, face: Face, px: f32, baseline: f32, text: &str) {
-    let w = c.width as f32;
-    let tw = fonts.measure_text(face, px, text);
-    fonts.draw_text(c, face, px, (w - tw) / 2.0, baseline, text);
-}
-
-/// Draw wrapped text, centred on the screen, around `mid_y`. Keeps at most `max_lines` lines.
-fn centred_block(
+/// Text at `x` on `baseline`, in `ink` (0 black, 136 grey, 255 white on black).
+#[allow(clippy::too_many_arguments)]
+fn text(
     fonts: &mut Fonts,
     c: &mut Canvas,
     face: Face,
     px: f32,
-    mid_y: f32,
-    text: &str,
-    max_lines: usize,
+    x: f32,
+    baseline: f32,
+    s: &str,
+    ink: u8,
 ) {
-    let w = c.width as f32;
-    let mut lines = wrap(fonts, face, px, text, w - 40.0);
-    lines.truncate(max_lines);
-    let lh = px * LINE_GAP;
-    let top = mid_y - lines.len() as f32 * lh / 2.0;
-    for (i, line) in lines.iter().enumerate() {
-        let tw = fonts.measure_text(face, px, line);
-        let baseline = top + i as f32 * lh + px * 0.8;
-        fonts.draw_text(c, face, px, (w - tw) / 2.0, baseline, line);
-    }
+    fonts.draw_text_ink(c, face, px, x, baseline, s, ink);
 }
 
-/// Draw wrapped text from a left edge (`x`) and top baseline. Returns the y below the last line.
-fn text_block(
+/// Text centred on `cx`, on `baseline`.
+#[allow(clippy::too_many_arguments)]
+fn text_centred(
     fonts: &mut Fonts,
     c: &mut Canvas,
     face: Face,
     px: f32,
-    (x, baseline): (f32, f32),
-    text: &str,
-    max_w: f32,
-) -> f32 {
-    let lh = px * LINE_GAP;
-    let lines = wrap(fonts, face, px, text, max_w);
-    for (i, line) in lines.iter().enumerate() {
-        fonts.draw_text(c, face, px, x, baseline + i as f32 * lh, line);
-    }
-    baseline + lines.len() as f32 * lh
+    cx: f32,
+    baseline: f32,
+    s: &str,
+    ink: u8,
+) {
+    let tw = fonts.measure_text(face, px, s);
+    fonts.draw_text_ink(c, face, px, cx - tw / 2.0, baseline, s, ink);
 }
 
-/// Small "zz" in the 100x100 top-left sleep corner. Drawn on every full screen.
-pub fn draw_sleep_mark(fonts: &mut Fonts, c: &mut Canvas) {
-    let tw = fonts.measure_text(Face::Sans, MARK_PX, "zz");
-    let x = (SLEEP_CORNER as f32 - tw) / 2.0;
-    fonts.draw_text(c, Face::Sans, MARK_PX, x, 24.0, "zz");
-}
-
-pub fn draw_library(
+/// Several lines centred on `cx`, the first line's box starting at `top`.
+#[allow(clippy::too_many_arguments)]
+fn lines_centred(
     fonts: &mut Fonts,
     c: &mut Canvas,
-    rows: &[LibraryRow],
-    page: usize,
-    pages: usize,
-    message: Option<&str>,
+    face: Face,
+    px: f32,
+    lh: f32,
+    cx: f32,
+    top: f32,
+    lines: &[String],
+    ink: u8,
 ) {
+    for (i, line) in lines.iter().enumerate() {
+        let baseline = line_baseline(top + i as f32 * lh, lh, px);
+        text_centred(fonts, c, face, px, cx, baseline, line, ink);
+    }
+}
+
+/// Moon icon in the 100x100 top-left sleep corner. Drawn on every full screen.
+pub fn draw_sleep_mark(_fonts: &mut Fonts, c: &mut Canvas) {
+    let half = SLEEP_CORNER / 2;
+    icons::draw_centred(c, &icons::moon(), half, half, 48, BLACK);
+}
+
+/// Which sides of a frame are drawn.
+#[derive(Clone, Copy)]
+struct Sides {
+    left: bool,
+    right: bool,
+}
+
+/// A rectangle frame `t` pixels thick, drawn inside its edges. `dash` makes it
+/// dashed, with dashes and gaps of that length. `left` drops the left side,
+/// for a cell that shares its edge with the cell before it.
+fn frame(
+    c: &mut Canvas,
+    (x0, y0, x1, y1): (i32, i32, i32, i32),
+    t: i32,
+    sides: Sides,
+    dash: Option<i32>,
+    v: u8,
+) {
+    let (w, h) = (x1 - x0, y1 - y0);
+    match dash {
+        None => {
+            fill(c, x0, y0, w, t, v);
+            fill(c, x0, y1 - t, w, t, v);
+            if sides.right {
+                fill(c, x1 - t, y0, t, h, v);
+            }
+            if sides.left {
+                fill(c, x0, y0, t, h, v);
+            }
+        }
+        Some(d) => {
+            dash_run(c, (x0, y0), w, t, d, true, v);
+            dash_run(c, (x0, y1 - t), w, t, d, true, v);
+            if sides.right {
+                dash_run(c, (x1 - t, y0), h, t, d, false, v);
+            }
+            if sides.left {
+                dash_run(c, (x0, y0), h, t, d, false, v);
+            }
+        }
+    }
+}
+
+/// One run of dashes `len` long along a side, starting at `(x, y)`.
+fn dash_run(c: &mut Canvas, (x, y): (i32, i32), len: i32, t: i32, d: i32, horizontal: bool, v: u8) {
+    let mut i = 0;
+    while i < len {
+        if (i / d) % 2 == 0 {
+            let run = d.min(len - i);
+            if horizontal {
+                fill(c, x + i, y, run, t, v);
+            } else {
+                fill(c, x, y + i, t, run, v);
+            }
+        }
+        i += d;
+    }
+}
+
+/// Button states (demo `.btn`): normal, inverted (pressed or primary) and
+/// disabled (grey label, dashed 2 px frame, so the layout stays put).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Style {
+    Normal,
+    Inverted,
+    Disabled,
+}
+
+/// One button: its box, label, state and optional 32 px icons.
+struct Button<'a> {
+    rect: (i32, i32, i32, i32),
+    label: &'a str,
+    px: f32,
+    style: Style,
+    lead: Option<icons::Icon>,
+    trail: Option<icons::Icon>,
+    /// No left border: the button shares its left edge with the one before.
+    open_left: bool,
+}
+
+/// Draws a button: frame, then the icon and label centred as one row.
+fn draw_button(fonts: &mut Fonts, c: &mut Canvas, b: Button) {
+    let (x0, y0, x1, y1) = b.rect;
+    let disabled = b.style == Style::Disabled;
+    let t = if disabled { 2 } else { 4 };
+    let (ink, paper) = match b.style {
+        Style::Normal | Style::Disabled => (if disabled { GREY } else { BLACK }, WHITE),
+        Style::Inverted => (WHITE, BLACK),
+    };
+    fill(c, x0, y0, x1 - x0, y1 - y0, paper);
+    let sides = Sides {
+        left: !b.open_left,
+        right: true,
+    };
+    frame(c, b.rect, t, sides, disabled.then_some(3 * t), BLACK);
+
+    // An 8 px gap separates the label from each icon; an icon-only button has none.
+    let gap = if b.label.is_empty() { 0 } else { 8 };
+    let inner_x0 = x0 + if b.open_left { 0 } else { t };
+    let inner_w = x1 - t - inner_x0;
+    let lead_w = if b.lead.is_some() { 32 + gap } else { 0 };
+    let trail_w = if b.trail.is_some() { gap + 32 } else { 0 };
+    let label_room = inner_w - lead_w - trail_w;
+    let label = fit(
+        fonts,
+        Face::SansBold,
+        b.px,
+        b.label,
+        label_room.max(0) as f32,
+    );
+    let label_w = fonts.measure_text(Face::SansBold, b.px, &label);
+    let total = (lead_w as f32) + label_w + trail_w as f32;
+    let cx = (inner_x0 + x1 - t) as f32 / 2.0;
+    let cy = (y0 + y1) as f32 / 2.0;
+    let mut x = cx - total / 2.0;
+    if let Some(icon) = &b.lead {
+        icons::draw(
+            c,
+            icon,
+            x.round() as i32,
+            (cy - 16.0).round() as i32,
+            32,
+            ink,
+        );
+        x += lead_w as f32;
+    }
+    text(
+        fonts,
+        c,
+        Face::SansBold,
+        b.px,
+        x,
+        cy + CAP_CENTRE * b.px,
+        &label,
+        ink,
+    );
+    x += label_w;
+    if let Some(icon) = &b.trail {
+        x += gap as f32;
+        icons::draw(
+            c,
+            icon,
+            x.round() as i32,
+            (cy - 16.0).round() as i32,
+            32,
+            ink,
+        );
+    }
+}
+
+/// The sleep corner's moon is drawn last, so a screen never covers it.
+fn scrim(c: &mut Canvas) {
+    let (w, h) = (c.width as i32, c.height as i32);
+    fill(c, 0, 0, w, h, WHITE);
+}
+
+/// The library screen (demo `viewFM`).
+pub fn draw_library(fonts: &mut Fonts, c: &mut Canvas, view: &LibraryView) {
     let w = c.width as i32;
     let h = c.height as i32;
     fill(c, 0, 0, w, h, WHITE);
 
-    // Bar: sleep mark and name in the corner, then the two buttons.
+    // Top bar: moon, path, Wi-Fi Upload and Exit, with the 4 px rule at y 96.
     draw_sleep_mark(fonts, c);
-    button(fonts, c, LIB_BAR_LEFT, 0, LIB_BAR_SPLIT, BAR_H, "Upload");
-    button(fonts, c, LIB_BAR_SPLIT, 0, w, BAR_H, "Exit to Kindle");
-    fill(c, 0, BAR_H - 2, w, 2, BLACK);
+    let title = fit(fonts, Face::SansBold, TITLE_PX, view.title, 276.0);
+    text(
+        fonts,
+        c,
+        Face::SansBold,
+        TITLE_PX,
+        116.0,
+        line_baseline(0.0, 96.0, TITLE_PX),
+        &title,
+        BLACK,
+    );
+    draw_button(
+        fonts,
+        c,
+        Button {
+            rect: (408, 8, 492, 92),
+            label: "",
+            px: BUTTON_PX,
+            style: Style::Normal,
+            lead: Some(icons::wifi(false)),
+            trail: None,
+            open_left: false,
+        },
+    );
+    draw_button(
+        fonts,
+        c,
+        Button {
+            rect: (508, 8, 592, 92),
+            label: "Exit",
+            px: BUTTON_PX,
+            style: Style::Normal,
+            lead: None,
+            trail: None,
+            open_left: false,
+        },
+    );
+    fill(c, 0, 96, w, 4, BLACK);
 
-    if rows.is_empty() {
-        text_block(
+    // Action row: four 150 px cells sharing their edges, y 104 to 184.
+    let actions = [
+        ("Back", Some(icons::chevron(Dir::Left))),
+        ("Folder", Some(icons::plus())),
+        ("Move", None),
+        ("Delete", None),
+    ];
+    for (i, (label, lead)) in actions.into_iter().enumerate() {
+        let x0 = i as i32 * LIB_ACTION_W;
+        let style = if view.actions[i] {
+            Style::Normal
+        } else {
+            Style::Disabled
+        };
+        draw_button(
             fonts,
             c,
-            Face::Sans,
-            BODY_PX,
-            (20.0, BAR_H as f32 + 120.0),
-            "No books yet. Tap Upload to add files from your phone.",
-            (w - 40) as f32,
+            Button {
+                rect: (x0, 104, x0 + LIB_ACTION_W, 184),
+                label,
+                px: BUTTON_PX,
+                style,
+                lead,
+                trail: None,
+                open_left: i > 0,
+            },
         );
     }
+    fill(c, 0, 184, w, 4, BLACK);
 
-    // Rows: title, then author on the left and progress on the right.
-    for (i, row) in rows.iter().take(LIB_ROWS_PER_PAGE).enumerate() {
-        let top = BAR_H + i as i32 * LIB_ROW_H;
-        let title = fit(
-            fonts,
-            Face::SerifBold,
-            ROW_TITLE_PX,
-            &row.title,
-            (w - 40) as f32,
-        );
-        fonts.draw_text(
+    // List: 5 rows of 100 px.
+    if view.empty {
+        frame(
             c,
-            Face::SerifBold,
-            ROW_TITLE_PX,
-            20.0,
-            top as f32 + 42.0,
-            &title,
+            (40, 230, 560, 450),
+            4,
+            Sides {
+                left: true,
+                right: true,
+            },
+            Some(12),
+            BLACK,
         );
+        let lines = wrap(
+            fonts,
+            Face::SansBold,
+            ROW_NAME_PX,
+            "This folder is empty — upload books over Wi-Fi",
+            472.0,
+        );
+        lines_centred(
+            fonts,
+            c,
+            Face::SansBold,
+            ROW_NAME_PX,
+            34.0,
+            300.0,
+            340.0 - lines.len() as f32 * 17.0,
+            &lines,
+            BLACK,
+        );
+    }
+    for (i, row) in view.rows.iter().take(LIB_ROWS_PER_PAGE).enumerate() {
+        draw_row(fonts, c, row, LIB_LIST_TOP + i as i32 * LIB_ROW_H);
+    }
+    fill(c, 0, 688, w, 4, BLACK);
 
-        let prog_w = fonts.measure_text(Face::Sans, ROW_SUB_PX, &row.progress);
-        let prog_x = (w - 20) as f32 - prog_w;
-        if let Some(author) = &row.author {
-            let a = fit(fonts, Face::Sans, ROW_SUB_PX, author, prog_x - 40.0);
-            fonts.draw_text(c, Face::Sans, ROW_SUB_PX, 20.0, top as f32 + 76.0, &a);
+    // Bottom nav: Prev, page label or toast, Next (200 px cells, y 692 to 800).
+    let prev_on = view.page > 0;
+    let next_on = view.page + 1 < view.pages.max(1);
+    draw_button(
+        fonts,
+        c,
+        Button {
+            rect: (0, 692, 200, 800),
+            label: "Prev",
+            px: BUTTON_PX,
+            style: if prev_on {
+                Style::Normal
+            } else {
+                Style::Disabled
+            },
+            lead: Some(icons::chevron(Dir::Left)),
+            trail: None,
+            open_left: false,
+        },
+    );
+    frame(
+        c,
+        (200, 692, 400, 800),
+        4,
+        Sides {
+            left: false,
+            right: true,
+        },
+        None,
+        BLACK,
+    );
+    draw_button(
+        fonts,
+        c,
+        Button {
+            rect: (400, 692, 600, 800),
+            label: "Next",
+            px: BUTTON_PX,
+            style: if next_on {
+                Style::Normal
+            } else {
+                Style::Disabled
+            },
+            lead: None,
+            trail: Some(icons::chevron(Dir::Right)),
+            open_left: true,
+        },
+    );
+    match view.toast {
+        Some(msg) => {
+            let lines = wrap(fonts, Face::SansBold, 20.0, msg, 180.0);
+            lines_centred(
+                fonts,
+                c,
+                Face::SansBold,
+                20.0,
+                24.0,
+                300.0,
+                746.0 - lines.len() as f32 * 12.0,
+                &lines,
+                BLACK,
+            );
         }
-        fonts.draw_text(
-            c,
-            Face::Sans,
-            ROW_SUB_PX,
-            prog_x,
-            top as f32 + 76.0,
-            &row.progress,
-        );
-        fill(c, 0, top + LIB_ROW_H - 2, w, 2, BLACK);
+        None => {
+            let label = format!("Page {} / {}", view.page + 1, view.pages.max(1));
+            text_centred(
+                fonts,
+                c,
+                Face::SansBold,
+                24.0,
+                300.0,
+                746.0 + CAP_CENTRE * 24.0,
+                &label,
+                BLACK,
+            );
+        }
     }
-
-    // Message line.
-    if let Some(msg) = message {
-        let m = fit(fonts, Face::Sans, MSG_PX, msg, (w - 40) as f32);
-        fonts.draw_text(c, Face::Sans, MSG_PX, 20.0, LIB_MSG_TOP as f32 + 28.0, &m);
-    }
-
-    // Nav row: buttons only when they apply, page count in the middle.
-    let pages = pages.max(1);
-    let nav_y0 = LIB_NAV_TOP + 20;
-    let nav_y1 = nav_y0 + 80;
-    if page > 0 {
-        button(fonts, c, 20, nav_y0, 240, nav_y1, "< Prev page");
-    }
-    if page + 1 < pages {
-        button(fonts, c, 360, nav_y0, 580, nav_y1, "Next page >");
-    }
-    let label = format!("{}/{}", page + 1, pages);
-    centred(fonts, c, Face::Sans, BODY_PX, nav_y0 as f32 + 50.0, &label);
 }
 
-pub fn draw_reader_bar(fonts: &mut Fonts, c: &mut Canvas) {
+/// One library row at `top` (demo `.lrow`): a 48 px select box, the icon,
+/// the name and the meta line. A selected row is inverted.
+fn draw_row(fonts: &mut Fonts, c: &mut Canvas, row: &LibraryRow, top: i32) {
     let w = c.width as i32;
-    fill(c, 0, 0, w, BAR_H, WHITE);
-    button(fonts, c, 0, 0, READER_THIRD_1, BAR_H, "Library");
-    button(fonts, c, READER_THIRD_1, 0, READER_THIRD_2, BAR_H, "Upload");
-    button(fonts, c, READER_THIRD_2, 0, w, BAR_H, "Sleep");
-    fill(c, 0, BAR_H - 2, w, 2, BLACK);
+    let (ink, paper) = if row.selected {
+        (WHITE, BLACK)
+    } else {
+        (BLACK, WHITE)
+    };
+    fill(c, 0, top, w, LIB_ROW_H, paper);
+    if !row.selected {
+        fill(c, 0, top + LIB_ROW_H - 4, w, 4, BLACK);
+    }
+
+    // Select box: 48 px at (26, 24) in the row, 4 px frame, filled when selected.
+    let box_rect = (26, top + 24, 74, top + 72);
+    fill(
+        c,
+        26,
+        top + 24,
+        48,
+        48,
+        if row.selected { WHITE } else { paper },
+    );
+    frame(
+        c,
+        box_rect,
+        4,
+        Sides {
+            left: true,
+            right: true,
+        },
+        None,
+        ink,
+    );
+
+    let icon = if row.is_folder {
+        icons::folder()
+    } else {
+        icons::book()
+    };
+    icons::draw(c, &icon, 116, top + 28, 40, ink);
+
+    let name = fit(fonts, Face::SansBold, ROW_NAME_PX, &row.name, 408.0);
+    text(
+        fonts,
+        c,
+        Face::SansBold,
+        ROW_NAME_PX,
+        176.0,
+        (top + 43) as f32,
+        &name,
+        ink,
+    );
+    let meta = fit(fonts, Face::Sans, ROW_META_PX, &row.meta, 408.0);
+    let meta_ink = if row.selected { LIGHT } else { GREY };
+    text(
+        fonts,
+        c,
+        Face::Sans,
+        ROW_META_PX,
+        176.0,
+        (top + 75) as f32,
+        &meta,
+        meta_ink,
+    );
+}
+
+/// Splits a destination label ("Home › Fiction › Classics") into its name
+/// (the last part) and its indent level. Top-level folders, and Home itself,
+/// are level 0 (the demo indents only the levels below a top-level folder).
+fn split_label(label: &str) -> (&str, usize) {
+    let parts: Vec<&str> = label.split(" › ").collect();
+    (
+        parts.last().copied().unwrap_or(label),
+        parts.len().saturating_sub(2),
+    )
+}
+
+/// Number of lines the delete dialog shows for `body`, between 1 and 3.
+pub fn delete_message_lines(fonts: &mut Fonts, body: &str) -> usize {
+    wrap(
+        fonts,
+        Face::SansBold,
+        28.0,
+        body,
+        (DIALOG_X1 - DIALOG_X0 - 48) as f32,
+    )
+    .len()
+    .clamp(1, DIALOG_MAX_LINES)
+}
+
+/// Delete confirmation (demo `viewDel`). `body` is the question.
+pub fn draw_delete_confirm(fonts: &mut Fonts, c: &mut Canvas, body: &str) {
+    scrim(c);
+    let lines = delete_message_lines(fonts, body);
+    let g = zones::dialog_geom(lines);
+    fill(
+        c,
+        DIALOG_X0,
+        DIALOG_Y0,
+        DIALOG_X1 - DIALOG_X0,
+        g.y1 - DIALOG_Y0,
+        WHITE,
+    );
+    // Title bar: black, 80 px, "Delete" in white.
+    fill(
+        c,
+        DIALOG_X0 + 4,
+        DIALOG_Y0 + 4,
+        DIALOG_X1 - DIALOG_X0 - 8,
+        80,
+        BLACK,
+    );
+    text(
+        fonts,
+        c,
+        Face::SansBold,
+        TITLE_PX,
+        68.0,
+        line_baseline((DIALOG_Y0 + 4) as f32, 80.0, TITLE_PX),
+        "Delete",
+        WHITE,
+    );
+
+    // Message: 28 px bold, 38 px lines, centred, below 40 px of padding.
+    let wrapped = wrap(
+        fonts,
+        Face::SansBold,
+        28.0,
+        body,
+        (DIALOG_X1 - DIALOG_X0 - 48) as f32,
+    );
+    let top = (DIALOG_Y0 + 84 + 40) as f32;
+    for (i, line) in wrapped.iter().take(lines).enumerate() {
+        let baseline = line_baseline(top + i as f32 * 38.0, 38.0, 28.0);
+        text_centred(fonts, c, Face::SansBold, 28.0, 300.0, baseline, line, BLACK);
+    }
+
+    // Buttons: a rule, [Cancel] with its right edge rule, [Delete] inverted.
+    fill(c, DIALOG_X0 + 4, g.btn_y0 - 4, 512, 4, BLACK);
+    let cy = (g.btn_y0 + g.btn_y1) as f32 / 2.0;
+    text_centred(
+        fonts,
+        c,
+        Face::SansBold,
+        26.0,
+        170.0,
+        cy + CAP_CENTRE * 26.0,
+        "Cancel",
+        BLACK,
+    );
+    fill(c, 296, g.btn_y0, 4, 96, BLACK);
+    fill(c, 300, g.btn_y0, 256, 96, BLACK);
+    text_centred(
+        fonts,
+        c,
+        Face::SansBold,
+        26.0,
+        428.0,
+        cy + CAP_CENTRE * 26.0,
+        "Delete",
+        WHITE,
+    );
+    frame(
+        c,
+        (DIALOG_X0, DIALOG_Y0, DIALOG_X1, g.y1),
+        4,
+        Sides {
+            left: true,
+            right: true,
+        },
+        None,
+        BLACK,
+    );
+}
+
+/// Move-to picker (demo `viewMove`). `labels` are the destinations on this
+/// page, `pages` the total page count.
+pub fn draw_move_picker(
+    fonts: &mut Fonts,
+    c: &mut Canvas,
+    labels: &[String],
+    page: usize,
+    pages: usize,
+) {
+    scrim(c);
+    let paged = pages > 1;
+    let g = zones::move_geom(labels.len(), paged);
+    let (x0, x1) = (DIALOG_X0, DIALOG_X1);
+    fill(c, x0, g.top, x1 - x0, g.bottom - g.top, WHITE);
+    // Title bar: "Move to", 80 px.
+    fill(c, x0 + 4, g.top + 4, x1 - x0 - 8, 80, BLACK);
+    text(
+        fonts,
+        c,
+        Face::SansBold,
+        TITLE_PX,
+        68.0,
+        line_baseline((g.top + 4) as f32, 80.0, TITLE_PX),
+        "Move to",
+        WHITE,
+    );
+
+    if labels.is_empty() {
+        let cy = g.rows_top as f32 + 38.0;
+        text_centred(
+            fonts,
+            c,
+            Face::SansBold,
+            BUTTON_PX,
+            300.0,
+            cy + CAP_CENTRE * BUTTON_PX,
+            "No other folder to move to",
+            GREY,
+        );
+        fill(c, x0 + 4, g.rows_top + 76, 512, 4, BLACK);
+    }
+    for (i, label) in labels.iter().enumerate() {
+        let top = g.rows_top + i as i32 * 80;
+        let (name, depth) = split_label(label);
+        let name_x = 64.0 + 24.0 * depth as f32;
+        let max_w = (x1 - 20) as f32 - name_x;
+        let name = fit(fonts, Face::SansBold, 26.0, name, max_w);
+        let path = fit(fonts, Face::Sans, ROW_META_PX, label, max_w);
+        text(
+            fonts,
+            c,
+            Face::SansBold,
+            26.0,
+            name_x,
+            top as f32 + 34.5,
+            &name,
+            BLACK,
+        );
+        text(
+            fonts,
+            c,
+            Face::Sans,
+            ROW_META_PX,
+            64.0 + 24.0 * depth as f32,
+            top as f32 + 63.5,
+            &path,
+            GREY,
+        );
+        fill(c, x0 + 4, top + 76, 512, 4, BLACK);
+    }
+
+    if paged {
+        let cy = g.nav_top as f32 + 38.0;
+        let prev_on = page > 0;
+        let next_on = page + 1 < pages;
+        let ink_of = |on: bool| if on { BLACK } else { GREY };
+        fill(c, x0 + 4, g.nav_top, 100, 76, WHITE);
+        icons::draw_centred(
+            c,
+            &icons::chevron(Dir::Left),
+            94,
+            cy as i32,
+            32,
+            ink_of(prev_on),
+        );
+        let page_label = format!("Page {} / {}", page + 1, pages);
+        text_centred(
+            fonts,
+            c,
+            Face::SansBold,
+            BUTTON_PX,
+            300.0,
+            cy + CAP_CENTRE * BUTTON_PX,
+            &page_label,
+            BLACK,
+        );
+        fill(c, x1 - 104, g.nav_top, 100, 76, WHITE);
+        icons::draw_centred(
+            c,
+            &icons::chevron(Dir::Right),
+            506,
+            cy as i32,
+            32,
+            ink_of(next_on),
+        );
+        fill(c, x0 + 4, g.nav_top + 76, 512, 4, BLACK);
+    }
+    let cy = g.cancel_top as f32 + 50.0;
+    text_centred(
+        fonts,
+        c,
+        Face::SansBold,
+        26.0,
+        300.0,
+        cy + CAP_CENTRE * 26.0,
+        "Cancel",
+        BLACK,
+    );
+    frame(
+        c,
+        (x0, g.top, x1, g.bottom),
+        4,
+        Sides {
+            left: true,
+            right: true,
+        },
+        None,
+        BLACK,
+    );
+}
+
+/// New folder screen (demo `viewNew`): the name field, a message line, and the
+/// on-screen keyboard.
+pub fn draw_new_folder(
+    fonts: &mut Fonts,
+    c: &mut Canvas,
+    name: &str,
+    numeric: bool,
+    shift: bool,
+    error: Option<&str>,
+) {
+    scrim(c);
+    let (x0, x1) = (DIALOG_X0, DIALOG_X1);
+    fill(
+        c,
+        x0,
+        NEWFOLDER_Y0,
+        x1 - x0,
+        NEWFOLDER_Y1 - NEWFOLDER_Y0,
+        WHITE,
+    );
+    frame(
+        c,
+        (x0, NEWFOLDER_Y0, x1, NEWFOLDER_Y1),
+        4,
+        Sides {
+            left: true,
+            right: true,
+        },
+        None,
+        BLACK,
+    );
+    fill(c, x0 + 4, NEWFOLDER_Y0 + 4, x1 - x0 - 8, 80, BLACK);
+    text(
+        fonts,
+        c,
+        Face::SansBold,
+        TITLE_PX,
+        68.0,
+        line_baseline((NEWFOLDER_Y0 + 4) as f32, 80.0, TITLE_PX),
+        "New folder",
+        WHITE,
+    );
+    text(
+        fonts,
+        c,
+        Face::SansBold,
+        20.0,
+        68.0,
+        235.0,
+        "Folder name",
+        GREY,
+    );
+
+    // Field: 4 px frame at (68, 249), 464 x 72, the name and a cursor bar.
+    frame(
+        c,
+        (68, 249, 532, 321),
+        4,
+        Sides {
+            left: true,
+            right: true,
+        },
+        None,
+        BLACK,
+    );
+    let shown = fit(fonts, Face::SansBold, TITLE_PX, name, 420.0);
+    let tw = fonts.measure_text(Face::SansBold, TITLE_PX, &shown);
+    text(
+        fonts,
+        c,
+        Face::SansBold,
+        TITLE_PX,
+        88.0,
+        297.0,
+        &shown,
+        BLACK,
+    );
+    fill(c, 88 + tw as i32 + 2, 267, 3, 36, BLACK);
+
+    // Hint: grey, or bold black for an error.
+    match error {
+        Some(msg) => {
+            let m = fit(fonts, Face::SansBold, 20.0, msg, 464.0);
+            text(fonts, c, Face::SansBold, 20.0, 68.0, 356.0, &m, BLACK);
+        }
+        None => text(
+            fonts,
+            c,
+            Face::Sans,
+            20.0,
+            68.0,
+            356.0,
+            "Up to 40 characters. Names cannot contain / \\ :",
+            GREY,
+        ),
+    }
+
+    // Keyboard: a 4 px rule, then 4 rows of 80 px.
+    fill(c, 0, KB_TOP - 4, 600, 4, BLACK);
+    fill(c, 0, KB_TOP, 600, 320, WHITE);
+    for (r, row) in zones::keyboard(numeric).iter().enumerate() {
+        let top = KB_TOP + r as i32 * KB_ROW_H;
+        for spec in row {
+            let (x, cw) = (spec.x, spec.w);
+            // Create is the primary key and Shift is inverted while it is on.
+            let inverted = spec.key == Key::Create || (spec.key == Key::Shift && shift);
+            let paper = if inverted { BLACK } else { WHITE };
+            let ink = if inverted { WHITE } else { BLACK };
+            fill(c, x, top, cw, KB_ROW_H, paper);
+            frame(
+                c,
+                (x, top, x + cw, top + KB_ROW_H),
+                2,
+                Sides {
+                    left: true,
+                    right: true,
+                },
+                None,
+                BLACK,
+            );
+            key_label(fonts, c, spec.key, numeric, name, shift, (x, top, cw), ink);
+        }
+    }
+}
+
+/// The label of one keyboard key, centred in its cell.
+#[allow(clippy::too_many_arguments)]
+fn key_label(
+    fonts: &mut Fonts,
+    c: &mut Canvas,
+    key: Key,
+    numeric: bool,
+    name: &str,
+    shift: bool,
+    (x, top, cw): (i32, i32, i32),
+    ink: u8,
+) {
+    let cx = x as f32 + cw as f32 / 2.0;
+    let cy = top as f32 + KB_ROW_H as f32 / 2.0;
+    let word = |s: &str, c: &mut Canvas, fonts: &mut Fonts| {
+        text_centred(
+            fonts,
+            c,
+            Face::SansBold,
+            20.0,
+            cx,
+            cy + CAP_CENTRE * 20.0,
+            s,
+            ink,
+        );
+    };
+    match key {
+        // Caps show the case the next letter will be typed in.
+        Key::Char(ch) => {
+            let s = keyboard::letter_for(ch, name, shift).to_string();
+            text_centred(
+                fonts,
+                c,
+                Face::SansBold,
+                28.0,
+                cx,
+                cy + CAP_CENTRE * 28.0,
+                &s,
+                ink,
+            );
+        }
+        Key::Shift => word("Shift", c, fonts),
+        Key::Back => icons::draw_centred(c, &icons::backspace(), cx as i32, cy as i32, 32, ink),
+        Key::Space => word("space", c, fonts),
+        Key::Toggle => word(if numeric { "ABC" } else { "123" }, c, fonts),
+        Key::Cancel => word("Cancel", c, fonts),
+        Key::Create => word("Create", c, fonts),
+    }
+}
+
+/// What the reader menu shows.
+pub struct ReaderMenu<'a> {
+    /// Book title for the title strip.
+    pub title: &'a str,
+    /// "Size 4/8" or "Zoom 150%".
+    pub status: &'a str,
+    /// PDF: the right buttons say Zoom− and Zoom+, and the panel buttons
+    /// say Prev page and Next page.
+    pub pdf: bool,
+    /// Shows the 3x3 pan pad (PDF zoomed past 100%).
+    pub pad: bool,
+    /// "Page 12 of 240 · 5%".
+    pub progress: &'a str,
+    /// Progress bar fill, 0 to 1.
+    pub fraction: f32,
+    /// Previous and next chapter (or page) are available.
+    pub prev_on: bool,
+    pub next_on: bool,
+    /// Smaller text or lower zoom is available (Aa− or Zoom−).
+    pub minus_on: bool,
+    /// Larger text or higher zoom is available (Aa+ or Zoom+).
+    pub plus_on: bool,
+    /// Canvas row where the first fully visible page line starts. The band
+    /// from under the title strip down to it is blanked, so the line the
+    /// strip cuts through shows no partial glyphs. At or below the strip's
+    /// rule, nothing is blanked.
+    pub text_top: u32,
+}
+
+/// Canvas row just below the reader menu's title strip and its rule.
+pub const MENU_BAR_BOTTOM: u32 = 150;
+
+/// The reader's menu (demo `viewReader`, menu shown). Drawn over the page.
+pub fn draw_reader_menu(fonts: &mut Fonts, c: &mut Canvas, m: &ReaderMenu) {
+    let w = c.width as i32;
+    // Top bar: Moon, Library, Wi-Fi, Aa- / Zoom-, Aa+ / Zoom+, 96 px and a rule.
+    fill(c, 0, 0, w, 96, WHITE);
+    fill(c, 0, 96, w, 4, BLACK);
     draw_sleep_mark(fonts, c);
+    draw_button(
+        fonts,
+        c,
+        Button {
+            rect: (108, 8, 292, 92),
+            label: "Library",
+            px: BUTTON_PX,
+            style: Style::Normal,
+            lead: Some(icons::chevron(Dir::Left)),
+            trail: None,
+            open_left: false,
+        },
+    );
+    draw_button(
+        fonts,
+        c,
+        Button {
+            rect: (308, 8, 392, 92),
+            label: "",
+            px: BUTTON_PX,
+            style: Style::Normal,
+            lead: Some(icons::wifi(false)),
+            trail: None,
+            open_left: false,
+        },
+    );
+    let (minus, plus, px) = if m.pdf {
+        ("Zoom\u{2212}", "Zoom+", 20.0)
+    } else {
+        ("Aa\u{2212}", "Aa+", BUTTON_PX)
+    };
+    let style_of = |on: bool| if on { Style::Normal } else { Style::Disabled };
+    draw_button(
+        fonts,
+        c,
+        Button {
+            rect: (408, 8, 492, 92),
+            label: minus,
+            px,
+            style: style_of(m.minus_on),
+            lead: None,
+            trail: None,
+            open_left: false,
+        },
+    );
+    draw_button(
+        fonts,
+        c,
+        Button {
+            rect: (508, 8, 592, 92),
+            label: plus,
+            px,
+            style: style_of(m.plus_on),
+            lead: None,
+            trail: None,
+            open_left: false,
+        },
+    );
+
+    // Title strip: the book title on the left, size or zoom on the right, bold.
+    fill(c, 0, 100, w, 46, WHITE);
+    fill(c, 0, 146, w, 4, BLACK);
+    if m.text_top > MENU_BAR_BOTTOM {
+        let h = (m.text_top - MENU_BAR_BOTTOM) as i32;
+        fill(c, 0, MENU_BAR_BOTTOM as i32, w, h, WHITE);
+    }
+    let status_w = fonts.measure_text(Face::SansBold, BUTTON_PX, m.status);
+    let title = fit(
+        fonts,
+        Face::SansBold,
+        BUTTON_PX,
+        m.title,
+        (400.0f32).min(520.0 - status_w - 16.0),
+    );
+    text(
+        fonts,
+        c,
+        Face::SansBold,
+        BUTTON_PX,
+        40.0,
+        131.0,
+        &title,
+        BLACK,
+    );
+    text(
+        fonts,
+        c,
+        Face::SansBold,
+        BUTTON_PX,
+        560.0 - status_w,
+        131.0,
+        m.status,
+        BLACK,
+    );
+
+    // Bottom panel: progress, and chapter (or page) buttons, or the pan pad.
+    let panel_top = if m.pad {
+        READER_PAD_PANEL_TOP
+    } else {
+        READER_PANEL_TOP
+    };
+    fill(c, 0, panel_top, w, 800 - panel_top, WHITE);
+    fill(c, 0, panel_top, w, 4, BLACK);
+    let info = fit(fonts, Face::SansBold, BUTTON_PX, m.progress, 520.0);
+    let (bar_top, info_x, info_base) = if m.pad {
+        (486, 40.0, 523.0)
+    } else {
+        (670, 40.0, 654.0)
+    };
+    if m.pad {
+        // Centred above the pan pad.
+        text_centred(
+            fonts,
+            c,
+            Face::SansBold,
+            BUTTON_PX,
+            300.0,
+            info_base,
+            &info,
+            BLACK,
+        );
+    } else {
+        text(
+            fonts,
+            c,
+            Face::SansBold,
+            BUTTON_PX,
+            info_x,
+            info_base,
+            &info,
+            BLACK,
+        );
+    }
+    // Progress bar: 2 px frame, filled from the left.
+    frame(
+        c,
+        (40, bar_top, 560, bar_top + 10),
+        2,
+        Sides {
+            left: true,
+            right: true,
+        },
+        None,
+        BLACK,
+    );
+    let inner = 516.0 * m.fraction.clamp(0.0, 1.0);
+    fill(c, 42, bar_top + 2, inner.round() as i32, 6, BLACK);
+
+    if m.pad {
+        draw_pan_pad(fonts, c);
+        return;
+    }
+    let (prev, next) = if m.pdf {
+        ("Prev page", "Next page")
+    } else {
+        ("Prev chapter", "Next chapter")
+    };
+    draw_button(
+        fonts,
+        c,
+        Button {
+            rect: (20, 694, 290, 786),
+            label: prev,
+            px: BUTTON_PX,
+            style: style_of(m.prev_on),
+            lead: Some(icons::chevron(Dir::Left)),
+            trail: None,
+            open_left: false,
+        },
+    );
+    draw_button(
+        fonts,
+        c,
+        Button {
+            rect: (310, 694, 580, 786),
+            label: next,
+            px: BUTTON_PX,
+            style: style_of(m.next_on),
+            lead: None,
+            trail: Some(icons::chevron(Dir::Right)),
+            open_left: false,
+        },
+    );
+}
+
+/// The 3x3 pan pad (demo `.dpad`): four arrow buttons around a centre "Fit".
+/// The corners are empty.
+fn draw_pan_pad(fonts: &mut Fonts, c: &mut Canvas) {
+    // (column, row, arrow) for each button; the centre is Fit.
+    let arrows = [
+        (1, 0, Dir::Up),
+        (0, 1, Dir::Left),
+        (2, 1, Dir::Right),
+        (1, 2, Dir::Down),
+    ];
+    for (col, row, dir) in arrows {
+        let (x0, y0) = (PAD_X0 + col * PAD_CELL, PAD_Y0 + row * PAD_CELL);
+        fill(c, x0, y0, PAD_CELL, PAD_CELL, WHITE);
+        frame(
+            c,
+            (x0, y0, x0 + PAD_CELL, y0 + PAD_CELL),
+            4,
+            Sides {
+                left: true,
+                right: true,
+            },
+            None,
+            BLACK,
+        );
+        icons::draw_centred(
+            c,
+            &icons::chevron(dir),
+            x0 + PAD_CELL / 2,
+            y0 + PAD_CELL / 2,
+            44,
+            BLACK,
+        );
+    }
+    // Centre: inverted "Fit", which resets the zoom.
+    let (x0, y0) = (PAD_X0 + PAD_CELL, PAD_Y0 + PAD_CELL);
+    fill(c, x0, y0, PAD_CELL, PAD_CELL, BLACK);
+    frame(
+        c,
+        (x0, y0, x0 + PAD_CELL, y0 + PAD_CELL),
+        4,
+        Sides {
+            left: true,
+            right: true,
+        },
+        None,
+        BLACK,
+    );
+    let cy = (y0 + PAD_CELL / 2) as f32;
+    text_centred(
+        fonts,
+        c,
+        Face::SansBold,
+        20.0,
+        (x0 + PAD_CELL / 2) as f32,
+        cy + CAP_CENTRE * 20.0,
+        "Fit",
+        WHITE,
+    );
 }
 
 pub fn draw_upload(fonts: &mut Fonts, c: &mut Canvas, state: &UploadView) {
     let w = c.width as i32;
     let h = c.height as i32;
     fill(c, 0, 0, w, h, WHITE);
-    button(fonts, c, LIB_BAR_LEFT, 0, LIB_BAR_SPLIT, BAR_H, "Library");
-    fill(c, 0, BAR_H - 2, w, 2, BLACK);
     draw_sleep_mark(fonts, c);
+    text(
+        fonts,
+        c,
+        Face::SansBold,
+        TITLE_PX,
+        116.0,
+        line_baseline(0.0, 96.0, TITLE_PX),
+        "Wi-Fi Upload",
+        BLACK,
+    );
+    draw_button(
+        fonts,
+        c,
+        Button {
+            rect: (458, 8, 592, 92),
+            label: "Done",
+            px: BUTTON_PX,
+            style: Style::Inverted,
+            lead: None,
+            trail: None,
+            open_left: false,
+        },
+    );
+    fill(c, 0, 96, w, 4, BLACK);
 
-    let max_w = (w - 40) as f32;
-    fonts.draw_text(c, Face::SerifBold, 40.0, 20.0, 150.0, "Upload");
-
+    let cx = 300.0;
     match state {
         UploadView::TurningOn => {
-            text_block(
+            icons::draw(c, &icons::wifi(true), 225, 344, 150, BLACK);
+            text_centred(
                 fonts,
                 c,
-                Face::Sans,
-                BODY_PX,
-                (20.0, 240.0),
+                Face::SansBold,
+                TITLE_PX,
+                cx,
+                548.0,
                 "Turning on Wi-Fi…",
-                max_w,
+                BLACK,
             );
         }
         UploadView::NoWifi => {
-            text_block(
+            text_centred(
                 fonts,
                 c,
-                Face::Sans,
-                BODY_PX,
-                (20.0, 240.0),
-                "No Wi-Fi. Check [wifi] in config.toml",
-                max_w,
+                Face::SansBold,
+                TITLE_PX,
+                cx,
+                375.0,
+                "No Wi-Fi connection",
+                BLACK,
             );
+            text_centred(
+                fonts,
+                c,
+                Face::SansBold,
+                BUTTON_PX,
+                cx,
+                428.0,
+                "Connect in Kindle settings first",
+                GREY,
+            );
+            retry_button(fonts, c);
         }
         UploadView::Error(msg) => {
-            text_block(fonts, c, Face::Sans, BODY_PX, (20.0, 240.0), msg, max_w);
-        }
-        UploadView::Ready { url, received } => {
-            // Shrink the URL until it fits on one line, so it is never cut.
-            let mut px = 40.0;
-            while px > 28.0 && fonts.measure_text(Face::SerifBold, px, url) > max_w {
-                px -= 2.0;
-            }
-            fonts.draw_text(c, Face::SerifBold, px, 20.0, 190.0, url);
-
-            // QR code for the URL, centred on the screen below the URL.
-            let qr_top = 230;
-            let qr_max = 280;
-            let qr_left = (SCREEN_W - qr_max) / 2;
-            let qr_size = draw_qr(c, qr_left, qr_top, qr_max, url).unwrap_or(0);
-
-            let prompt_y = if qr_size > 0 {
-                qr_top + qr_size + 30
-            } else {
-                310
-            };
-            text_block(
+            text_centred(
                 fonts,
                 c,
-                Face::Sans,
-                BODY_PX,
-                (20.0, prompt_y as f32),
-                "Scan with your phone (same Wi-Fi).",
-                max_w,
+                Face::SansBold,
+                TITLE_PX,
+                cx,
+                375.0,
+                "Upload server did not start",
+                BLACK,
             );
-            let start = received.len().saturating_sub(5);
-            for (i, name) in received[start..].iter().enumerate() {
-                let line = fit(
+            let sub = fit(fonts, Face::SansBold, BUTTON_PX, msg, 520.0);
+            text_centred(fonts, c, Face::SansBold, BUTTON_PX, cx, 428.0, &sub, GREY);
+            retry_button(fonts, c);
+        }
+        UploadView::Ready {
+            url,
+            received,
+            total,
+        } => {
+            // QR code, 300 x 300, at (150, 140).
+            draw_qr(c, 150, 140, 300, url);
+            text(
+                fonts,
+                c,
+                Face::SansBold,
+                24.0,
+                40.0,
+                478.0,
+                "1. Join the same Wi-Fi as your phone",
+                BLACK,
+            );
+            text(
+                fonts,
+                c,
+                Face::SansBold,
+                24.0,
+                40.0,
+                512.0,
+                "2. Scan the code or open",
+                BLACK,
+            );
+            // URL in a 4 px dashed box at (90, 528), 420 x 64, shrunk until it fits.
+            frame(
+                c,
+                (90, 528, 510, 592),
+                4,
+                Sides {
+                    left: true,
+                    right: true,
+                },
+                Some(12),
+                BLACK,
+            );
+            let mut px = 26.0;
+            while px > 18.0 && fonts.measure_text(Face::SansBold, px, url) > 396.0 {
+                px -= 1.0;
+            }
+            text_centred(
+                fonts,
+                c,
+                Face::SansBold,
+                px,
+                cx,
+                560.0 + CAP_CENTRE * px,
+                url,
+                BLACK,
+            );
+            let books = if *total == 1 { "book" } else { "books" };
+            text(
+                fonts,
+                c,
+                Face::SansBold,
+                BUTTON_PX,
+                40.0,
+                631.0,
+                &format!("Received this session: {total} {books}"),
+                BLACK,
+            );
+            // The last three names, newest first.
+            if received.is_empty() {
+                text(
                     fonts,
+                    c,
                     Face::Sans,
-                    BODY_PX,
-                    &format!("Received {name}"),
-                    max_w,
+                    ROW_META_PX,
+                    40.0,
+                    667.0,
+                    "No books yet",
+                    GREY,
                 );
-                fonts.draw_text(c, Face::Sans, BODY_PX, 20.0, 600.0 + i as f32 * 40.0, &line);
+            }
+            for (i, name) in received.iter().rev().take(3).enumerate() {
+                let line = fit(fonts, Face::Sans, ROW_META_PX, name, 520.0);
+                text(
+                    fonts,
+                    c,
+                    Face::Sans,
+                    ROW_META_PX,
+                    40.0,
+                    667.0 + i as f32 * 28.0,
+                    &line,
+                    GREY,
+                );
             }
         }
     }
 }
 
-pub fn draw_confirm(fonts: &mut Fonts, c: &mut Canvas, question: &str) {
-    // Box with a 3 px black border and white fill.
-    fill(
-        c,
-        DIALOG_X0,
-        DIALOG_Y0,
-        DIALOG_X1 - DIALOG_X0,
-        DIALOG_Y1 - DIALOG_Y0,
-        BLACK,
-    );
-    fill(
-        c,
-        DIALOG_X0 + 3,
-        DIALOG_Y0 + 3,
-        DIALOG_X1 - DIALOG_X0 - 6,
-        DIALOG_Y1 - DIALOG_Y0 - 6,
-        WHITE,
-    );
-
-    // Question: at most 2 lines. The rest is truncated.
-    let max_w = (DIALOG_X1 - DIALOG_X0 - 40) as f32;
-    let mut lines = wrap(fonts, Face::Sans, BODY_PX, question, max_w);
-    if lines.len() > 2 {
-        let rest = lines[1..].join(" ");
-        lines.truncate(1);
-        lines.push(fit(fonts, Face::Sans, BODY_PX, &rest, max_w));
-    }
-    for (i, line) in lines.iter().enumerate() {
-        let baseline = DIALOG_Y0 as f32 + 60.0 + i as f32 * BODY_PX * LINE_GAP;
-        fonts.draw_text(
-            c,
-            Face::Sans,
-            BODY_PX,
-            (DIALOG_X0 + 20) as f32,
-            baseline,
-            line,
-        );
-    }
-
-    button(
+/// [Retry] under the Wi-Fi messages (240 x 100, centred).
+fn retry_button(fonts: &mut Fonts, c: &mut Canvas) {
+    draw_button(
         fonts,
         c,
-        DIALOG_CANCEL_X0,
-        DIALOG_BTN_Y0,
-        DIALOG_CANCEL_X1,
-        DIALOG_BTN_Y1,
-        "Cancel",
-    );
-    button(
-        fonts,
-        c,
-        DIALOG_REMOVE_X0,
-        DIALOG_BTN_Y0,
-        DIALOG_REMOVE_X1,
-        DIALOG_BTN_Y1,
-        "Remove",
+        Button {
+            rect: (
+                UPLOAD_RETRY_X0,
+                UPLOAD_RETRY_Y0,
+                UPLOAD_RETRY_X1,
+                UPLOAD_RETRY_Y1,
+            ),
+            label: "Retry",
+            px: BUTTON_PX,
+            style: Style::Normal,
+            lead: None,
+            trail: None,
+            open_left: false,
+        },
     );
 }
 
-pub fn draw_sleep(fonts: &mut Fonts, c: &mut Canvas, title: Option<&str>, cable_wake: bool) {
+/// The sleep frame (demo `viewSleep`): white, the "Folio" wordmark, a moon,
+/// and "Tap anywhere to wake". Folio soft-sleeps here; it does not suspend.
+pub fn draw_sleep(fonts: &mut Fonts, c: &mut Canvas) {
     let w = c.width as i32;
     let h = c.height as i32;
     fill(c, 0, 0, w, h, WHITE);
-    centred_block(
+    // Wordmark: 96 px bold with 2 px letter spacing, centred.
+    let word = "Folio";
+    let advances: Vec<f32> = word
+        .chars()
+        .map(|ch| fonts.measure_text(Face::SansBold, 96.0, &ch.to_string()))
+        .collect();
+    let total: f32 = advances.iter().sum::<f32>() + 2.0 * word.chars().count() as f32;
+    let mut x = w as f32 / 2.0 - total / 2.0;
+    for (ch, adv) in word.chars().zip(&advances) {
+        text(
+            fonts,
+            c,
+            Face::SansBold,
+            96.0,
+            x,
+            335.0,
+            &ch.to_string(),
+            BLACK,
+        );
+        x += adv + 2.0;
+    }
+    icons::draw(c, &icons::moon(), 245, 378, 110, BLACK);
+    text_centred(
         fonts,
         c,
-        Face::SerifBold,
-        48.0,
-        340.0,
-        title.unwrap_or("Folio"),
-        4,
+        Face::SansBold,
+        24.0,
+        centre_x(w),
+        542.0,
+        "Tap anywhere to wake",
+        GREY,
     );
-    let line = if cable_wake {
-        "Sleeping. Plug in cable to wake."
-    } else {
-        "Sleeping. Tap to continue."
-    };
-    centred(fonts, c, Face::Sans, BODY_PX, 540.0, line);
 }
 
-pub fn draw_message(fonts: &mut Fonts, c: &mut Canvas, text: &str) {
+/// Horizontal centre of a `w`-wide screen.
+fn centre_x(w: i32) -> f32 {
+    w as f32 / 2.0
+}
+
+pub fn draw_message(fonts: &mut Fonts, c: &mut Canvas, text_in: &str) {
     let w = c.width as i32;
     let h = c.height as i32;
     fill(c, 0, 0, w, h, WHITE);
     draw_sleep_mark(fonts, c);
-    centred_block(fonts, c, Face::Sans, BODY_PX, h as f32 / 2.0, text, 8);
+    let lines = wrap(fonts, Face::Sans, 30.0, text_in, (w - 40) as f32);
+    let lines: Vec<String> = lines.into_iter().take(8).collect();
+    let lh = 30.0 * 1.45;
+    let top = h as f32 / 2.0 - lines.len() as f32 * lh / 2.0;
+    lines_centred(
+        fonts,
+        c,
+        Face::Sans,
+        30.0,
+        lh,
+        centre_x(w),
+        top,
+        &lines,
+        BLACK,
+    );
 }
 
+/// End of book (demo `viewEOB`): "The End", the file name, and [Library].
 pub fn draw_end_of_book(fonts: &mut Fonts, c: &mut Canvas, title: &str) {
     let w = c.width as i32;
     let h = c.height as i32;
     fill(c, 0, 0, w, h, WHITE);
     draw_sleep_mark(fonts, c);
-    centred_block(fonts, c, Face::SerifBold, 40.0, 340.0, title, 4);
-    centred(fonts, c, Face::Sans, BODY_PX, 540.0, "End of book");
+    text_centred(
+        fonts,
+        c,
+        Face::SansBold,
+        80.0,
+        centre_x(w),
+        394.0,
+        "The End",
+        BLACK,
+    );
+    let shown = fit(fonts, Face::SansBold, BUTTON_PX, title, 520.0);
+    text_centred(
+        fonts,
+        c,
+        Face::SansBold,
+        BUTTON_PX,
+        centre_x(w),
+        448.0,
+        &shown,
+        GREY,
+    );
+    draw_button(
+        fonts,
+        c,
+        Button {
+            rect: (END_BUTTON_X0, END_BUTTON_Y0, END_BUTTON_X1, END_BUTTON_Y1),
+            label: "Library",
+            px: BUTTON_PX,
+            style: Style::Normal,
+            lead: Some(icons::chevron(Dir::Left)),
+            trail: None,
+            open_left: false,
+        },
+    );
 }
 
 #[cfg(test)]
@@ -486,52 +1664,84 @@ mod tests {
     fn rows(n: usize) -> Vec<LibraryRow> {
         (0..n)
             .map(|i| LibraryRow {
-                title: format!("Book {i}"),
-                author: if i % 2 == 0 {
-                    Some("Some Author".into())
+                name: format!("Book {i}"),
+                meta: if i % 2 == 0 {
+                    "EPUB · 1.8 MB · 42%".into()
                 } else {
-                    None
+                    "Folder · 3 items".into()
                 },
-                progress: if i % 2 == 0 {
-                    "Ch 3/12".into()
-                } else {
-                    "Not started".into()
-                },
+                is_folder: i % 2 == 1,
+                selected: i == 2,
             })
             .collect()
+    }
+
+    fn view<'a>(
+        rows: &'a [LibraryRow],
+        page: usize,
+        pages: usize,
+        toast: Option<&'a str>,
+    ) -> LibraryView<'a> {
+        LibraryView {
+            title: "Home › Fiction",
+            rows,
+            actions: [true, true, false, false],
+            page,
+            pages,
+            toast,
+            empty: rows.is_empty(),
+        }
+    }
+
+    fn reader_menu<'a>(pdf: bool, pad: bool) -> ReaderMenu<'a> {
+        ReaderMenu {
+            title: "A very long title that keeps going and going and going",
+            status: "Zoom 150%",
+            pdf,
+            pad,
+            progress: "Page 12 of 240 · 5%",
+            fraction: 0.05,
+            prev_on: true,
+            next_on: false,
+            minus_on: true,
+            plus_on: true,
+            text_top: 0,
+        }
     }
 
     #[test]
     fn library_has_ink_and_handles_edge_cases() {
         let mut fonts = Fonts::new();
+        let long = long_title();
+        let rows_long = vec![LibraryRow {
+            name: long.clone(),
+            meta: long.clone(),
+            is_folder: false,
+            selected: true,
+        }];
         let cases: Vec<(Vec<LibraryRow>, Option<&str>)> = vec![
             (vec![], None),
             (vec![], Some("")),
             (rows(5), Some("Removed Book 1")),
-            (
-                vec![LibraryRow {
-                    title: long_title(),
-                    author: Some(long_title()),
-                    progress: "42%".into(),
-                }],
-                None,
-            ),
+            (rows_long, None),
         ];
-        for (r, msg) in &cases {
+        for (r, toast) in &cases {
             for (page, pages) in [(0, 0), (0, 1), (1, 3), (2, 3)] {
                 let mut c = blank();
-                draw_library(&mut fonts, &mut c, r, page, pages, *msg);
+                draw_library(&mut fonts, &mut c, &view(r, page, pages, *toast));
                 assert!(has_ink(&c));
             }
         }
     }
 
     #[test]
-    fn reader_bar_has_ink() {
+    fn reader_menu_has_ink_in_all_modes() {
         let mut fonts = Fonts::new();
-        let mut c = blank();
-        draw_reader_bar(&mut fonts, &mut c);
-        assert!(has_ink(&c));
+        for (pdf, pad) in [(false, false), (true, false), (true, true)] {
+            let mut c = blank();
+            draw_reader_menu(&mut fonts, &mut c, &reader_menu(pdf, pad));
+            assert!(has_ink(&c));
+        }
     }
 
     #[test]
@@ -545,10 +1755,12 @@ mod tests {
             UploadView::Ready {
                 url: "http://192.168.100.100:8080".into(),
                 received: vec![],
+                total: 0,
             },
             UploadView::Ready {
                 url: format!("http://{}:8080", "1".repeat(200)),
-                received: (0..7).map(|i| format!("file{i}.epub")).collect(),
+                received: (0..3).map(|i| format!("file{i}.epub")).collect(),
+                total: 7,
             },
         ];
         for s in &states {
@@ -559,27 +1771,38 @@ mod tests {
     }
 
     #[test]
-    fn confirm_has_ink() {
+    fn modals_have_ink() {
         let mut fonts = Fonts::new();
         let long = long_title();
-        for q in ["Remove Book?", "", long.as_str()] {
+        for q in ["Delete “Moby Dick”?", "", long.as_str()] {
             let mut c = blank();
-            draw_confirm(&mut fonts, &mut c, q);
+            draw_delete_confirm(&mut fonts, &mut c, q);
             assert!(has_ink(&c));
+        }
+        let labels: Vec<String> = (0..5).map(|i| format!("Home › Folder {i}")).collect();
+        for (page, pages) in [(0, 1), (1, 3)] {
+            let mut c = blank();
+            draw_move_picker(&mut fonts, &mut c, &labels, page, pages);
+            assert!(has_ink(&c));
+        }
+        for numeric in [false, true] {
+            for err in [None, Some("Use letters, digits, spaces and . - _ ( )")] {
+                let mut c = blank();
+                draw_new_folder(&mut fonts, &mut c, "New folder", numeric, false, err);
+                assert!(has_ink(&c));
+                let mut c = blank();
+                draw_new_folder(&mut fonts, &mut c, "Notes", numeric, true, err);
+                assert!(has_ink(&c));
+            }
         }
     }
 
     #[test]
     fn sleep_has_ink() {
         let mut fonts = Fonts::new();
-        let long = long_title();
-        for title in [None, Some(""), Some("Dune"), Some(long.as_str())] {
-            for cable in [true, false] {
-                let mut c = blank();
-                draw_sleep(&mut fonts, &mut c, title, cable);
-                assert!(has_ink(&c));
-            }
-        }
+        let mut c = blank();
+        draw_sleep(&mut fonts, &mut c);
+        assert!(has_ink(&c));
     }
 
     #[test]
@@ -618,47 +1841,130 @@ mod tests {
     }
 
     #[test]
-    fn library_button_borders_match_zones() {
+    fn library_action_buttons_have_borders_at_zone_edges() {
         let mut fonts = Fonts::new();
         let mut c = blank();
-        draw_library(&mut fonts, &mut c, &rows(5), 0, 1, None);
-        // [Upload] x 100..350, [Exit to Kindle] x 350..600, y 0..80.
-        assert_eq!(px(&c, LIB_BAR_LEFT, 40), BLACK);
-        assert_eq!(px(&c, LIB_BAR_SPLIT - 1, 40), BLACK);
-        assert_eq!(px(&c, LIB_BAR_SPLIT, 40), BLACK);
-        assert_eq!(px(&c, 599, 40), BLACK);
-        // Left of the bar is the sleep corner, with no border.
-        assert_eq!(px(&c, LIB_BAR_LEFT - 1, 40), WHITE);
+        draw_library(&mut fonts, &mut c, &view(&rows(5), 0, 1, None));
+        // Back is enabled: a solid 4 px frame. Move is disabled: a dashed 2 px frame.
+        assert_eq!(px(&c, 1, 140), BLACK, "Back's left edge");
+        assert_eq!(px(&c, 3, 140), BLACK);
+        assert_eq!(
+            px(&c, 149, 150),
+            BLACK,
+            "Back's right edge, shared with Folder"
+        );
+        // Top bar rule at y 96 to 100, the action row's rule at 184 to 188.
+        assert_eq!(px(&c, 300, 97), BLACK);
+        assert_eq!(px(&c, 300, 185), BLACK);
     }
 
     #[test]
-    fn reader_bar_borders_match_zones() {
+    fn selected_row_is_inverted() {
         let mut fonts = Fonts::new();
         let mut c = blank();
-        draw_reader_bar(&mut fonts, &mut c);
-        assert_eq!(px(&c, READER_THIRD_1, 40), BLACK);
-        assert_eq!(px(&c, READER_THIRD_1 - 1, 40), BLACK);
-        assert_eq!(px(&c, READER_THIRD_2, 40), BLACK);
-        assert_eq!(px(&c, READER_THIRD_2 - 1, 40), BLACK);
+        draw_library(&mut fonts, &mut c, &view(&rows(5), 0, 1, None));
+        // Row 2 is selected: top = 188 + 2 * 100 = 388. Its body is black.
+        assert_eq!(px(&c, 590, 400), BLACK);
+        assert_eq!(px(&c, 590, 300), WHITE);
     }
 
     #[test]
-    fn dialog_borders_match_zones() {
+    fn select_box_is_filled_when_selected() {
         let mut fonts = Fonts::new();
         let mut c = blank();
-        draw_confirm(&mut fonts, &mut c, "Remove Book 1?");
-        // Box edges.
+        draw_library(&mut fonts, &mut c, &view(&rows(5), 0, 1, None));
+        // Row 2's select box is at x 26..74, y 412..460: solid white on the black row.
+        assert_eq!(px(&c, 50, 430), WHITE);
+        // Row 0 is not selected: its box has a black frame and a white inside.
+        assert_eq!(px(&c, 26, 214), BLACK);
+        assert_eq!(px(&c, 50, 230), WHITE);
+    }
+
+    #[test]
+    fn delete_card_borders_match_zones() {
+        let mut fonts = Fonts::new();
+        let mut c = blank();
+        draw_delete_confirm(&mut fonts, &mut c, "Delete “Book 1”?");
+        let g = zones::dialog_geom(1);
         assert_eq!(px(&c, DIALOG_X0, 400), BLACK);
         assert_eq!(px(&c, DIALOG_X1 - 1, 400), BLACK);
         assert_eq!(px(&c, 300, DIALOG_Y0), BLACK);
-        assert_eq!(px(&c, 300, DIALOG_Y1 - 1), BLACK);
-        // [Cancel] and [Remove] edges.
-        let mid = (DIALOG_BTN_Y0 + DIALOG_BTN_Y1) / 2;
-        assert_eq!(px(&c, DIALOG_CANCEL_X0, mid), BLACK);
-        assert_eq!(px(&c, DIALOG_CANCEL_X1 - 1, mid), BLACK);
-        assert_eq!(px(&c, DIALOG_REMOVE_X0, mid), BLACK);
-        assert_eq!(px(&c, DIALOG_REMOVE_X1 - 1, mid), BLACK);
-        assert_eq!(px(&c, DIALOG_REMOVE_X0 + 10, DIALOG_BTN_Y0), BLACK);
+        assert_eq!(px(&c, 300, g.y1 - 1), BLACK);
+        let mid = (g.btn_y0 + g.btn_y1) / 2;
+        assert_eq!(px(&c, 296, mid), BLACK, "Cancel's right edge");
+        assert_eq!(px(&c, 556 - 1, mid), BLACK, "Delete is inverted");
+    }
+
+    #[test]
+    fn reader_menu_top_bar_borders_match_zones() {
+        let mut fonts = Fonts::new();
+        let mut c = blank();
+        let m = ReaderMenu {
+            title: "Dune",
+            status: "Size 4/8",
+            pdf: false,
+            pad: false,
+            progress: "",
+            fraction: 0.0,
+            prev_on: false,
+            next_on: false,
+            minus_on: true,
+            plus_on: true,
+            text_top: 0,
+        };
+        draw_reader_menu(&mut fonts, &mut c, &m);
+        // Rule under the top bar, and the Library button's left edge at x 108.
+        assert_eq!(px(&c, 300, 98), BLACK);
+        assert_eq!(px(&c, 109, 50), BLACK);
+    }
+
+    #[test]
+    fn reader_menu_blanks_the_line_the_bar_cuts() {
+        // A line whose glyphs straddle the strip's rule (rows 140 to 170),
+        // as the page shows under the menu, and the first full line at 170.
+        let cut_line = |c: &mut Canvas| fill(c, 40, 140, 520, 30, BLACK);
+        let menu = |text_top: u32| ReaderMenu {
+            title: "Dune",
+            status: "Size 4/8",
+            pdf: false,
+            pad: false,
+            progress: "",
+            fraction: 0.0,
+            prev_on: false,
+            next_on: false,
+            minus_on: true,
+            plus_on: true,
+            text_top,
+        };
+        let mut fonts = Fonts::new();
+
+        // Without the fix the cut line shows below the rule.
+        let mut c = blank();
+        cut_line(&mut c);
+        draw_reader_menu(&mut fonts, &mut c, &menu(0));
+        assert_eq!(px(&c, 100, 152), BLACK, "the partial glyphs show");
+
+        // With the first full line at 170, the band 150 to 170 is white and
+        // the rule at 146 to 150 is kept.
+        let mut c = blank();
+        cut_line(&mut c);
+        draw_reader_menu(&mut fonts, &mut c, &menu(170));
+        for y in MENU_BAR_BOTTOM as i32..170 {
+            assert_eq!(px(&c, 100, y), WHITE, "row {y} is blank");
+            assert_eq!(px(&c, 500, y), WHITE, "row {y} is blank");
+        }
+        assert_eq!(px(&c, 300, 148), BLACK, "the rule stays");
+        assert_eq!(px(&c, 300, 120), WHITE, "the strip stays white");
+    }
+
+    #[test]
+    fn delete_message_lines_is_clamped() {
+        let mut fonts = Fonts::new();
+        assert_eq!(delete_message_lines(&mut fonts, ""), 1);
+        assert_eq!(
+            delete_message_lines(&mut fonts, &long_title().repeat(4)),
+            DIALOG_MAX_LINES
+        );
     }
 
     /// Writes every screen as a PGM to /tmp/folio-ui/. Run with `--ignored`.
@@ -671,35 +1977,22 @@ mod tests {
         let mut shots: Vec<(&str, Canvas)> = Vec::new();
 
         let mut c = blank();
-        draw_library(&mut fonts, &mut c, &[], 0, 1, None);
+        draw_library(&mut fonts, &mut c, &view(&[], 0, 1, None));
         shots.push(("library_empty", c));
 
         let mut c = blank();
         let mut r = rows(5);
-        r[1].title = long_title();
-        draw_library(&mut fonts, &mut c, &r, 1, 3, Some("Removed Book 1"));
+        r[1].name = long_title();
+        draw_library(&mut fonts, &mut c, &view(&r, 1, 3, Some("Removed Book 1")));
         shots.push(("library_rows", c));
 
-        // A rendered page under the reader bar.
         let mut c = blank();
-        for i in 0..14 {
-            let line = "Some body text on the page, set in a serif face for reading.";
-            fonts.draw_text(
-                &mut c,
-                Face::Serif,
-                30.0,
-                20.0,
-                120.0 + i as f32 * 46.0,
-                line,
-            );
-        }
-        draw_reader_bar(&mut fonts, &mut c);
-        draw_sleep_mark(&mut fonts, &mut c);
-        shots.push(("reader_bar", c));
+        draw_reader_menu(&mut fonts, &mut c, &reader_menu(false, false));
+        shots.push(("reader_menu", c));
 
         let mut c = blank();
-        draw_library(&mut fonts, &mut c, &rows(5), 0, 1, None);
-        draw_confirm(&mut fonts, &mut c, "Remove Book 0?");
+        draw_library(&mut fonts, &mut c, &view(&rows(5), 0, 1, None));
+        draw_delete_confirm(&mut fonts, &mut c, "Delete “Book 0”?");
         shots.push(("confirm", c));
 
         let states = [
@@ -713,7 +2006,8 @@ mod tests {
                 "upload_ready",
                 UploadView::Ready {
                     url: "http://192.168.100.100:8080".into(),
-                    received: (1..=6).map(|i| format!("file{i}.epub")).collect(),
+                    received: (1..=3).map(|i| format!("file{i}.epub")).collect(),
+                    total: 6,
                 },
             ),
         ];
@@ -724,12 +2018,8 @@ mod tests {
         }
 
         let mut c = blank();
-        draw_sleep(&mut fonts, &mut c, Some("Dune"), true);
-        shots.push(("sleep_cable", c));
-
-        let mut c = blank();
-        draw_sleep(&mut fonts, &mut c, None, false);
-        shots.push(("sleep_tap", c));
+        draw_sleep(&mut fonts, &mut c);
+        shots.push(("sleep", c));
 
         let mut c = blank();
         draw_message(
@@ -746,6 +2036,6 @@ mod tests {
         for (name, c) in &shots {
             std::fs::write(dir.join(format!("{name}.pgm")), c.to_pgm()).unwrap();
         }
-        assert_eq!(shots.len(), 12);
+        assert_eq!(shots.len(), 10);
     }
 }
