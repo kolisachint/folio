@@ -746,6 +746,7 @@ Write each fact here when you learn it.
 - `preventScreenSaver` "on" value is set to 1 by convention; the device must confirm it (§7, test 6)
 - USB gadget state node for `USB_STATE_PATH` (verify): read it with `folio-ssh-probe.sh` on the Kindle, then fill the fact in `device_facts.rs`. Tests 10 to 13 need it. What volumd does to `/mnt/us` while the Mac has it (verify).
 - Cable wake: not used. Folio never suspends the device (§7, AGENTS.md)
+- Hall cover sensor: unknown; run folio-power-probe.sh and slide a magnet; 2026-10-11 /proc/bus/input/devices listed only zforce2 (verify)
 
 | Fact | Value | Date (YYYY-MM-DD) | Source |
 |---|---|---|---|
