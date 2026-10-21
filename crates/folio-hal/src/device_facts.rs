@@ -169,5 +169,6 @@ pub const WIFI_ENABLE_VALUES: Option<(&str, &str)> = Some(("1", "0"));
 ///
 /// Kept `None` until the node is read on the Kindle (`folio-ssh-probe.sh`
 /// prints it; RUNBOOK §6). While `None`, every read fails with
-/// `Unverified`, and Folio treats USB as unknown, never as connected.
+/// `Unverified`, and Folio keeps its last USB state. It never starts USB
+/// mode on its own from an unverified fact.
 pub const USB_STATE_PATH: Option<&str> = None;

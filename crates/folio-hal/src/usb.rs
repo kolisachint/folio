@@ -17,7 +17,7 @@ pub enum UsbState {
     /// The host configured the gadget: it can mount the drive.
     Configured,
     /// The state could not be read, or the text was not one of the above.
-    /// Folio treats this as not connected.
+    /// Folio keeps the state it had before the read.
     #[default]
     Unknown,
 }

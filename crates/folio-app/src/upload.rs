@@ -426,8 +426,12 @@ fn extract_into(
     max_unpacked: u64,
     stop: &AtomicBool,
 ) -> Result<String, Fail> {
-    zipcheck::extract_with_limit(part, tmp_dest, max_unpacked)
-        .map_err(|e| Fail::new(400, e.to_string()))?;
+    zipcheck::extract_with_limit(part, tmp_dest, max_unpacked, &|| stopped(stop)).map_err(|e| {
+        match e {
+            zipcheck::ZipError::Stopped => Fail::new(503, "Upload stopped."),
+            e => Fail::new(400, e.to_string()),
+        }
+    })?;
     let stem = Path::new(name)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -1016,6 +1020,30 @@ Content-Length: {}\r\n\r\n",
 
     fn free_reserve_plus_5k(_: &Path) -> io::Result<u64> {
         Ok(RESERVE_BYTES + 5 * 1024)
+    }
+
+    #[test]
+    fn stop_before_zip_extraction_writes_nothing() {
+        let fx = fixture(free_10g);
+        let zip_path = fx._dir.path().join("in.zip");
+        fs::write(
+            &zip_path,
+            zip_bytes(&[("Dune/book.md", b"# Dune"), ("Dune/img/a.png", b"png")]),
+        )
+        .unwrap();
+        let tmp_dest = fx.tmp.join("x-1");
+        let stop = AtomicBool::new(true);
+        let result = extract_into(
+            &zip_path,
+            "Dune.zip",
+            &tmp_dest,
+            &fx.books,
+            zipcheck::MAX_UNPACKED,
+            &stop,
+        );
+        assert_eq!(result.err().map(|f| f.status), Some(503));
+        assert!(!tmp_dest.exists(), "extraction wrote into tmp after stop");
+        assert!(is_empty(&fx.books), "a stopped server wrote into books");
     }
 
     #[test]
