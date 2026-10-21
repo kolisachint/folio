@@ -30,6 +30,8 @@ pub enum ZipError {
     TooLargeOrUnsafe,
     /// A file could not be written to the destination.
     Io(io::Error),
+    /// The caller asked to stop (USB drive mode started). Nothing more is written.
+    Stopped,
 }
 
 impl fmt::Display for ZipError {
@@ -39,6 +41,7 @@ impl fmt::Display for ZipError {
             ZipError::NotOneMd => write!(f, "Zip must hold exactly one .md file"),
             ZipError::TooLargeOrUnsafe => write!(f, "Zip too large or unsafe paths"),
             ZipError::Io(e) => write!(f, "Could not unpack zip: {e}"),
+            ZipError::Stopped => write!(f, "Upload stopped."),
         }
     }
 }
@@ -50,16 +53,20 @@ impl std::error::Error for ZipError {}
 /// Returns the path of the `.md` inside `dest_dir`. On error, `dest_dir` may
 /// hold partial files. The caller owns it (`tmp/`) and clears it.
 pub fn extract(zip_path: &Path, dest_dir: &Path) -> Result<PathBuf, ZipError> {
-    extract_with_limit(zip_path, dest_dir, MAX_UNPACKED)
+    extract_with_limit(zip_path, dest_dir, MAX_UNPACKED, &|| false)
 }
 
 /// Like `extract`, but refuses to write more than `max_unpacked` bytes.
+///
+/// `stop` is polled before each directory or file is created and before each
+/// write. Once it returns true, extraction ends with `ZipError::Stopped`.
 pub fn extract_with_limit(
     zip_path: &Path,
     dest_dir: &Path,
     max_unpacked: u64,
+    stop: &dyn Fn() -> bool,
 ) -> Result<PathBuf, ZipError> {
-    extract_limited(zip_path, dest_dir, MAX_ENTRIES, max_unpacked)
+    extract_limited(zip_path, dest_dir, MAX_ENTRIES, max_unpacked, stop)
 }
 
 fn extract_limited(
@@ -67,6 +74,7 @@ fn extract_limited(
     dest_dir: &Path,
     max_entries: usize,
     max_bytes: u64,
+    stop: &dyn Fn() -> bool,
 ) -> Result<PathBuf, ZipError> {
     let file = fs::File::open(zip_path).map_err(ZipError::Io)?;
     let mut archive = zip::ZipArchive::new(file).map_err(|_| ZipError::Damaged)?;
@@ -110,6 +118,7 @@ fn extract_limited(
     };
 
     // Pass 2: write the entries under the prefix, minus the prefix.
+    check_stop(stop)?;
     fs::create_dir_all(dest_dir).map_err(ZipError::Io)?;
     let mut total: u64 = 0;
     for (index, name) in &files {
@@ -120,25 +129,37 @@ fn extract_limited(
             continue;
         }
         let out_path = safe_join(dest_dir, rel)?;
+        check_stop(stop)?;
         if let Some(parent) = out_path.parent() {
             fs::create_dir_all(parent).map_err(ZipError::Io)?;
         }
         let mut src = archive.by_index(*index).map_err(|_| ZipError::Damaged)?;
+        check_stop(stop)?;
         let mut out = fs::File::create(&out_path).map_err(ZipError::Io)?;
-        copy_counted(&mut src, &mut out, &mut total, max_bytes)?;
+        copy_counted(&mut src, &mut out, &mut total, max_bytes, stop)?;
     }
 
     Ok(dest_dir.join(md_file))
 }
 
+/// Fails with `Stopped` once `stop` says so.
+fn check_stop(stop: &dyn Fn() -> bool) -> Result<(), ZipError> {
+    if stop() {
+        return Err(ZipError::Stopped);
+    }
+    Ok(())
+}
+
 /// Copy `src` to `dst`, counting the bytes actually read. Stops with
 /// `TooLargeOrUnsafe` once the running total goes over `max_bytes`.
 /// Read errors (bad data, CRC) are `Damaged`. Write errors are `Io`.
+/// `stop` is checked before each write.
 fn copy_counted(
     src: &mut impl Read,
     dst: &mut impl Write,
     total: &mut u64,
     max_bytes: u64,
+    stop: &dyn Fn() -> bool,
 ) -> Result<(), ZipError> {
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -152,6 +173,7 @@ fn copy_counted(
         if *total > max_bytes {
             return Err(ZipError::TooLargeOrUnsafe);
         }
+        check_stop(stop)?;
         dst.write_all(&buf[..n]).map_err(ZipError::Io)?;
     }
 }
@@ -421,11 +443,40 @@ mod tests {
         make_zip(&zip, &[("book.md", &[b'a'; 4000][..])]);
         // A 4000-byte file with a 1000-byte limit must fail.
         assert!(matches!(
-            extract_limited(&zip, &dest, MAX_ENTRIES, 1000),
+            extract_limited(&zip, &dest, MAX_ENTRIES, 1000, &|| false),
             Err(ZipError::TooLargeOrUnsafe)
         ));
         // The same file under the limit is fine.
-        assert!(extract_limited(&zip, &dest, MAX_ENTRIES, 4000).is_ok());
+        assert!(extract_limited(&zip, &dest, MAX_ENTRIES, 4000, &|| false).is_ok());
+    }
+
+    #[test]
+    fn stop_partway_writes_nothing_further() {
+        let (_d, zip, dest) = setup();
+        make_zip(
+            &zip,
+            &[
+                ("a.md", b"# a"),
+                ("img/one.png", b"1"),
+                ("img/two.png", b"2"),
+            ],
+        );
+        // Report stop once the first file has been written.
+        let first = dest.join("a.md");
+        let stop = || first.exists();
+        let result = extract_limited(&zip, &dest, MAX_ENTRIES, MAX_UNPACKED, &stop);
+        assert!(matches!(result, Err(ZipError::Stopped)), "{result:?}");
+        assert!(dest.join("a.md").exists(), "the first file was written");
+        assert!(!dest.join("img").exists(), "wrote after stop");
+    }
+
+    #[test]
+    fn stop_before_extraction_writes_nothing() {
+        let (_d, zip, dest) = setup();
+        make_zip(&zip, &[("book.md", b"# hi"), ("img/a.png", b"png")]);
+        let result = extract_with_limit(&zip, &dest, MAX_UNPACKED, &|| true);
+        assert!(matches!(result, Err(ZipError::Stopped)), "{result:?}");
+        assert!(!dest.exists(), "wrote after stop");
     }
 
     #[test]

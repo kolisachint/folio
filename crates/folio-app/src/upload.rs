@@ -92,6 +92,7 @@ impl UploadServer {
                 tmp,
                 free,
                 tx,
+                stop: Arc::clone(&flag),
             };
             let mut n = 0u64;
             while !flag.load(Ordering::SeqCst) {
@@ -158,6 +159,30 @@ struct Ctx {
     tmp: PathBuf,
     free: fn(&Path) -> io::Result<u64>,
     tx: Sender<UploadEvent>,
+    /// The server's stop flag. A request in flight checks it before writing.
+    stop: Arc<AtomicBool>,
+}
+
+/// True once the server has been stopped. After a stop a request still in
+/// flight writes and deletes nothing: `prepare` clears the temp folder on eject.
+fn stopped(stop: &AtomicBool) -> bool {
+    stop.load(Ordering::SeqCst)
+}
+
+/// Fails once the server has been stopped. Checked before each create, write
+/// and rename.
+fn check_running(stop: &AtomicBool) -> Result<(), Fail> {
+    if stopped(stop) {
+        return Err(Fail::new(503, "Upload stopped."));
+    }
+    Ok(())
+}
+
+/// Removes a temp file, unless the server was stopped.
+fn discard(stop: &AtomicBool, path: &Path) {
+    if !stopped(stop) {
+        let _ = fs::remove_file(path);
+    }
 }
 
 /// A failed request: HTTP status plus the user-facing text.
@@ -256,7 +281,7 @@ fn receive(req: &mut Request, ctx: &Ctx, n: u64) -> Result<String, Fail> {
     let mut folder = String::new();
     while field_name(&headers).as_deref() == Some("folder") {
         let mut value = Vec::new();
-        if let Err(fail) = mp.copy_body(&mut value, MAX_FOLDER_FIELD) {
+        if let Err(fail) = mp.copy_body(&mut value, MAX_FOLDER_FIELD, &ctx.stop) {
             let _ = mp.drain();
             return Err(fail);
         }
@@ -293,24 +318,24 @@ fn receive(req: &mut Request, ctx: &Ctx, n: u64) -> Result<String, Fail> {
     };
 
     let part = ctx.tmp.join(format!("upload-{n}.part"));
-    let copied = File::create(&part)
-        .map_err(server_err)
-        .and_then(|mut out| mp.copy_body(&mut out, max_bytes_for(kind)));
+    let copied = check_running(&ctx.stop)
+        .and_then(|()| File::create(&part).map_err(server_err))
+        .and_then(|mut out| mp.copy_body(&mut out, max_bytes_for(kind), &ctx.stop));
     let _ = mp.drain();
     let size = match copied {
         Ok(0) => {
-            let _ = fs::remove_file(&part);
+            discard(&ctx.stop, &part);
             return Err(Fail::new(400, "That file is empty."));
         }
         Ok(size) => size,
         Err(fail) => {
-            let _ = fs::remove_file(&part);
+            discard(&ctx.stop, &part);
             return Err(fail);
         }
     };
 
     let result = store(&part, &name, kind, size, ctx, n, free, &dest);
-    let _ = fs::remove_file(&part);
+    discard(&ctx.stop, &part);
     result
 }
 
@@ -358,6 +383,7 @@ fn store(
         _ => {
             check_space(size, free).map_err(|e| Fail::new(507, e.to_string()))?;
             let saved = unique_name(dest, name);
+            check_running(&ctx.stop)?;
             fs::rename(part, dest.join(&saved)).map_err(server_err)?;
             Ok(saved)
         }
@@ -376,10 +402,11 @@ fn unzip(
     free: u64,
     into: &Path,
 ) -> Result<String, Fail> {
+    check_running(&ctx.stop)?;
     let tmp_dest = ctx.tmp.join(format!("x-{n}"));
     fs::create_dir(&tmp_dest).map_err(server_err)?;
-    let result = extract_into(part, name, &tmp_dest, into, unpack_limit(free));
-    if result.is_err() {
+    let result = extract_into(part, name, &tmp_dest, into, unpack_limit(free), &ctx.stop);
+    if result.is_err() && !stopped(&ctx.stop) {
         let _ = fs::remove_dir_all(&tmp_dest);
     }
     result
@@ -397,14 +424,20 @@ fn extract_into(
     tmp_dest: &Path,
     into: &Path,
     max_unpacked: u64,
+    stop: &AtomicBool,
 ) -> Result<String, Fail> {
-    zipcheck::extract_with_limit(part, tmp_dest, max_unpacked)
-        .map_err(|e| Fail::new(400, e.to_string()))?;
+    zipcheck::extract_with_limit(part, tmp_dest, max_unpacked, &|| stopped(stop)).map_err(|e| {
+        match e {
+            zipcheck::ZipError::Stopped => Fail::new(503, "Upload stopped."),
+            e => Fail::new(400, e.to_string()),
+        }
+    })?;
     let stem = Path::new(name)
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or(name);
     let saved = unique_folder_name(into, stem);
+    check_running(stop)?;
     fs::rename(tmp_dest, into.join(&saved)).map_err(server_err)?;
     Ok(saved)
 }
@@ -480,8 +513,9 @@ impl<'a> Multipart<'a> {
         }
     }
 
-    /// Writes the part body to `out` up to the next boundary.
-    fn copy_body(&mut self, out: &mut dyn Write, max: u64) -> Result<u64, Fail> {
+    /// Writes the part body to `out` up to the next boundary. Fails before any
+    /// write once `stop` is set.
+    fn copy_body(&mut self, out: &mut dyn Write, max: u64, stop: &AtomicBool) -> Result<u64, Fail> {
         let keep = self.sep.len() - 1;
         let mut total = 0u64;
         loop {
@@ -489,6 +523,7 @@ impl<'a> Multipart<'a> {
                 if total + pos as u64 > max {
                     return Err(too_large());
                 }
+                check_running(stop)?;
                 out.write_all(&self.buf[..pos]).map_err(server_err)?;
                 total += pos as u64;
                 self.buf.drain(..pos + self.sep.len());
@@ -499,6 +534,7 @@ impl<'a> Multipart<'a> {
                 if total + cut as u64 > max {
                     return Err(too_large());
                 }
+                check_running(stop)?;
                 out.write_all(&self.buf[..cut]).map_err(server_err)?;
                 total += cut as u64;
                 self.buf.drain(..cut);
@@ -951,12 +987,63 @@ Content-Length: 1000\r\n\r\n"
         assert!(took < Duration::from_secs(3), "stop took {took:?}");
     }
 
+    #[test]
+    fn stop_during_an_upload_writes_nothing_to_books() {
+        let fx = fixture(free_10g);
+        let body = part("late.txt", &[b'a'; 4096]);
+        let head = format!(
+            "POST /upload HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\
+Content-Type: multipart/form-data; boundary={BOUNDARY}\r\n\
+Content-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let (first, rest) = body.split_at(body.len() - 2000);
+        let mut s = TcpStream::connect(("127.0.0.1", fx.server.local_port())).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        // The request is in flight with its body still pending.
+        s.write_all(head.as_bytes()).unwrap();
+        s.write_all(first).unwrap();
+        thread::sleep(Duration::from_millis(300));
+        // The drive goes to the Mac, then the rest of the body arrives.
+        fx.server.stop();
+        let _ = s.write_all(rest);
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out);
+        let resp = String::from_utf8_lossy(&out);
+        assert!(!status_line(&resp).contains("200"), "{resp}");
+        assert!(is_empty(&fx.books), "a stopped server wrote into books");
+    }
+
     fn free_reserve_plus_1k(_: &Path) -> io::Result<u64> {
         Ok(RESERVE_BYTES + 1024)
     }
 
     fn free_reserve_plus_5k(_: &Path) -> io::Result<u64> {
         Ok(RESERVE_BYTES + 5 * 1024)
+    }
+
+    #[test]
+    fn stop_before_zip_extraction_writes_nothing() {
+        let fx = fixture(free_10g);
+        let zip_path = fx._dir.path().join("in.zip");
+        fs::write(
+            &zip_path,
+            zip_bytes(&[("Dune/book.md", b"# Dune"), ("Dune/img/a.png", b"png")]),
+        )
+        .unwrap();
+        let tmp_dest = fx.tmp.join("x-1");
+        let stop = AtomicBool::new(true);
+        let result = extract_into(
+            &zip_path,
+            "Dune.zip",
+            &tmp_dest,
+            &fx.books,
+            zipcheck::MAX_UNPACKED,
+            &stop,
+        );
+        assert_eq!(result.err().map(|f| f.status), Some(503));
+        assert!(!tmp_dest.exists(), "extraction wrote into tmp after stop");
+        assert!(is_empty(&fx.books), "a stopped server wrote into books");
     }
 
     #[test]

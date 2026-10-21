@@ -149,7 +149,7 @@ The powerd and wifid rows have candidate properties, still to test.
 | wifid reconnects to saved network without the framework UI | Stop the framework UI; check whether wifid reconnects on its own (verify) | S3 |
 | wifid on/off by lipc | Resolved 2026-10-12: `com.lab126.wifid enable` (rw Int, 1 on, 0 off). See RUNBOOK §6 | M5 (done) |
 | lipc property for setting the Wi-Fi network from `[wifi]` (verify) | Find the wifid property that sets the saved network (verify) | S3 |
-| USB drive mode | What volumd does to `/mnt/us` while the Mac has it mounted (verify) | M5 |
+| USB drive mode | What volumd does to `/mnt/us` while the Mac has it mounted (verify). Folio reads the gadget state from `USB_STATE_PATH`, which stays `None` until the sysfs node is read on the device | M5 |
 | upstart `normal exit` and `post-stop` | Check the device's upstart version supports them (verify) | M6 |
 
 ---
@@ -527,7 +527,14 @@ Idle: with `[power] sleep_after_minutes` (default 10, 0 = never), Folio soft-sle
 
 **Stop signals and exit:** SIGHUP, SIGINT and SIGTERM set a stop flag. The loop checks it and returns, and so does every other exit: the Exit button, an input or display error, and a caught panic. All of them run `App::shutdown`: save position and library, Wi-Fi off, upload stopped. A `kill -9` cannot be caught. The launcher then restores the stock UI, and `preventScreenSaver` stays 1, so the stock UI still does not suspend.
 
-**USB drive mode:** when the Mac mounts `/mnt/us`, Folio cannot write there (verify how volumd behaves). Folio stops writing, shows "USB connected. Eject on the Mac to continue.", and rescans `books/` and re-reads `config.toml` after eject. The Upload server stops; uploads are refused until eject.
+**USB drive mode (implemented 2026-10-21, host-tested; device behaviour (verify)):** `folio-hal::usb` reads the gadget state from the sysfs node in `device_facts::USB_STATE_PATH` (candidate `/sys/devices/virtual/android_usb/android0/state`). `CONFIGURED` means the Mac has the drive. `CONNECTED` and `DISCONNECTED` mean it does not. Any other text, or an unreadable node, is unknown: Folio keeps the state it had and logs the first unknown read once. `USB_STATE_PATH` stays `None` until the node is read on the Kindle (`folio-ssh-probe.sh` prints it; RUNBOOK §6). Until then every read fails with `Unverified`, so the feature is inert and USB is never seen as connected. The app polls the state on every tick. While awake that is every 500 ms. While asleep the input wait is bounded to 2 s, so a plug-in is seen within about 2 s, and a tap still ends the wait at once. The state never triggers a redraw by itself.
+
+- **Connect (`CONFIGURED`):** a soft sleep wakes. Folio drops the open book, stops the Upload server and turns Wi-Fi off. It shows "USB connected. Eject on the Mac to continue.". Taps only redraw that screen. The power press, the corner tap and idle time do not sleep the device.
+- **Uploads stop on connect.** A request in flight checks the stop flag before each write, create and rename. That covers the body stream, the temp file and zip extraction into `tmp/`, which checks per entry, per directory and per write. A stopped request writes and deletes nothing more, and nothing reaches `books/`. Any temp files it left are cleared on eject.
+- Nothing else is written to `/mnt/us` (`library.json`, positions, config, `log.txt`, `tmp/`): every write checks `writes_allowed`. Log lines are held in memory (the last 200) and written on eject. A panic while exported goes to stderr only.
+- **Eject:** Folio recreates `tmp/` if needed, writes the held log lines, re-reads `config.toml` (the font size and margins apply, keep-awake is re-asserted), rescans `books/` and saves `library.json`, resets the idle timer and returns to the Library with "USB ejected. Library updated.". The Upload server stays off after eject until Upload is reopened, as elsewhere.
+- **Start while the Mac has the drive:** the same screen. Folder setup and log rotation wait for eject.
+- **Not covered (verify):** what volumd does to `/mnt/us` while exported; whether the Mac's copies are visible to Folio before eject. Held log lines are not flushed on shutdown, so they are lost if the process exits (stop signal or kill) while the drive is exported.
 
 **Exit and crashes:**
 

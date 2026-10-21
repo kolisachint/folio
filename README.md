@@ -6,8 +6,10 @@ It reads EPUB, PDF, Markdown and plain text. It receives files from an iPhone ov
 
 Its power button is broken, so Folio never suspends the device. Instead:
 
-- **Soft sleep.** Folio shows a sleep frame, turns Wi-Fi off, stops the upload server and waits for input. The corner tap, a power press and idle time (`[power] sleep_after_minutes`, default 10) start it. Any tap wakes it.
+- **Soft sleep.** Folio shows a sleep frame, turns Wi-Fi off, stops the upload server and waits for input. The corner tap, a power press and idle time (`[power] sleep_after_minutes`, default 10) start it. Any tap wakes it, and so does a USB plug-in.
 - **Keep-awake.** Folio sets powerd's `preventScreenSaver` to 1 at start and never resets it. The launchers set it to 1 again before they start the stock UI, so the stock UI does not auto-suspend either (`[power] keep_awake`, default true).
+
+- **USB drive mode.** Plug the Mac in and Folio wakes from soft sleep and shows "USB connected. Eject on the Mac to continue." While the Mac has the drive, Folio writes nothing to `/mnt/us`, and uploads in flight stop writing. The upload server stays off after eject until Upload is reopened. Eject, and Folio rescans `books/` and re-reads `config.toml`. The feature is inert until the USB state node is set on the Kindle (`USB_STATE_PATH`, verify; RUNBOOK §6).
 
 The rules are in AGENTS.md. Do not weaken them.
 
@@ -26,12 +28,12 @@ The branch `claude/folio-v1-prod` is the v1 candidate. What it has:
 - **Sleep.** Soft sleep and keep-awake, as above.
 - **CI.** See the CI section.
 
-Test status (`cargo test --workspace` on this branch): **405 passed, 0 failed, 1 ignored**. The ignored test is a dev dump that writes PGM screens to `/tmp/folio-ui` (`cargo test -p folio-app -- --ignored`), not a check. `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` are clean.
+Test status (`cargo test --workspace` on this branch): **428 passed, 0 failed, 1 ignored**. The ignored test is a dev dump that writes PGM screens to `/tmp/folio-ui` (`cargo test -p folio-app -- --ignored`), not a check. `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` are clean.
 
 On the device:
 
 - The last binary run on the Kindle was from 2026-10-12. It covered the library, Upload, Wi-Fi, reading and PDF. The owner confirmed Upload and exit to the stock UI.
-- Folders, Move, zoom and pan, the menu changes, soft sleep and keep-awake are host-tested and screenshot-checked only. They need the device acceptance steps in RUNBOOK §7.4 and "Next steps" below.
+- Folders, Move, zoom and pan, the menu changes, soft sleep, keep-awake and USB drive mode are host-tested and screenshot-checked only. They need the device acceptance steps in RUNBOOK §7.4 and "Next steps" below.
 - The ARM build must be made from this commit. Its size and SHA-256 are recorded in the build record for the commit, not in this file.
 
 The facts live in `crates/folio-hal/src/device_facts.rs`. Screen, touch and Wi-Fi facts are filled from the device. The remaining `None`s fail closed by design.

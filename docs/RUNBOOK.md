@@ -744,7 +744,13 @@ Write each fact here when you learn it.
 
 - UART TX pad voltage (Step 2.9)
 - `preventScreenSaver` "on" value is set to 1 by convention; the device must confirm it (§7, test 6)
+- USB drive mode is inert until `USB_STATE_PATH` is set (verify). To enable it:
+  1. Plug the Kindle into the Mac with the micro-USB cable, so the Mac mounts `KINDLE`.
+  2. Run `scriptlets/folio-ssh-probe.sh` on the Kindle, over SSH or from KUAL. It writes `/mnt/us/folio-ssh-probe.txt`. Copy that file to the Mac.
+  3. Find the `cat /sys/devices/virtual/android_usb/android0/state` line. If it reads `CONFIGURED`, set `USB_STATE_PATH` to `Some("/sys/devices/virtual/android_usb/android0/state")` in `crates/folio-hal/src/device_facts.rs`. Any other value: leave it `None`.
+  Tests 10 to 13 need it. Still to learn: what volumd does to `/mnt/us` while the Mac has it (verify).
 - Cable wake: not used. Folio never suspends the device (§7, AGENTS.md)
+- Hall cover sensor: unknown. Run the power probe with a magnet (§7.3). On 2026-10-11, `/proc/bus/input/devices` listed only zforce2 (verify)
 
 | Fact | Value | Date (YYYY-MM-DD) | Source |
 |---|---|---|---|
@@ -816,6 +822,8 @@ Run it when the device is awake and in any state. It only reads.
 
 The file has the Folio binary hash, `/proc/bus/input/devices`, powerd's lipc properties (`status`, `preventScreenSaver`, `deferSuspend`, `powerButton`), which lipc tools are on PATH, input wakeup flags, and the last 200 lines of `log.txt`.
 
+**Hall magnet test (optional, part of the same probe):** the probe runs a 15 s read-only capture of `/dev/input` and lipc events. When the console prompts, slide a weak fridge magnet slowly along the right and bottom bezel. Captures go to `/mnt/us/folio/hall-probe/`. Copy that folder to the Mac with `power-probe.txt`. The probe reads only, so it never suspends the device.
+
 ### 7.4 On-device acceptance test
 
 Run this on the new binary before the device is trusted again. Record the date, the firmware and the result of each step in §6. The power button is broken, so button tests are not run. The code path is covered by unit tests.
@@ -828,11 +836,15 @@ Run this on the new binary before the device is trusted again. Record the date, 
 | 2 | Long sleep, tap wakes | Corner-sleep Folio and leave it for 1 hour, unplugged. Tap anywhere. | Tap wakes Folio. No reboot, no charger needed. |
 | 3 | Idle soft sleep | Set `sleep_after_minutes = 1` in `config.toml` over USB. Leave Folio untouched for 2 min. Tap anywhere. Reset to 10 after. | Frame appears after about 1 min. Tap wakes. `log.txt` has `idle for 1 min: soft sleep`. |
 | 4 | Upload then sleep | Open Upload. Send one file from the iPhone. Tap the corner. Check the upload page from the iPhone. Tap anywhere. | The upload page is unreachable while asleep (Wi-Fi off). The new file is in the Library after the tap. |
-| 5 | Cable plug while in Folio | Plug in the charger and the USB cable while Folio is awake, then while it is asleep. Unplug. | Folio keeps running and does not exit. Tap still works. Frame stays up while asleep. |
+| 5 | Cable plug while in Folio | Plug in the charger while Folio is awake. Plug in the USB cable while Folio is awake. Unplug the cable. | Folio keeps running and does not exit. The charger does not change the screen. The USB cable shows the USB screen (test 10). Eject returns to the Library. Never suspends. |
 | 6 | Stock UI does not suspend | Tap Exit to Kindle. Leave the stock UI idle for longer than its screensaver timeout (at least 30 min). Touch the screen. | The stock UI responds to touch with no reboot. `/mnt/us/folio/power-probe.txt` shows `preventScreenSaver` 1. |
 | 7 | kill -9 Folio | Start Folio from the launcher. Over SSH, `kill -9` the `folio` process. Wait 5 s. | The stock UI comes back (the launcher restores it). Leave it idle past its timeout, then touch it: it responds. |
 | 8 | Stop signal | Start Folio. Over SSH, `kill <pid>` (SIGTERM). | `log.txt` shows `stop signal: saving and exiting`. The stock UI comes back. Wi-Fi is off. |
 | 9 | Probe | Run the probe (§7.3). | The file is written, and its `log.txt` tail shows the events from tests 1 to 8. |
+| 10 | USB plug into the Mac while asleep | Corner-sleep Folio. Plug the USB cable into the Mac. | Within about 2 s the screen shows "USB connected. Eject on the Mac to continue.". Tap does not navigate. Needs `USB_STATE_PATH` filled in first (§6). |
+| 11 | Copy a book and edit config over USB, then eject | Plug in. On the Mac, copy a `.txt` into `KINDLE/folio/books/` and set `size = 30` in `[reader]` of `config.toml`. Eject. | After eject the Library shows the new book and the reader uses size 30. `log.txt` has `USB: ejected; rescanning books and config`. Nothing was written to the drive while it was plugged in. |
+| 12 | Upload refused while connected | Open Upload and note the address. Plug in. From the iPhone, try to send a file to the address. Eject. Open Upload again. | While plugged in, the upload page does not load and no file lands in `books/`. After eject, Upload starts again and accepts a file. |
+| 13 | Device never suspends during plug and unplug | Plug and unplug the USB cable 5 times, once while awake and once while asleep. Then leave the cable in for 15 min. | Folio never goes dark. Each plug shows the USB screen and each eject returns to the Library. `power-probe.txt` shows `preventScreenSaver` 1. |
 
 If any test shows the device suspended (no response to touch, screen not changing, or the device off): do not repeat it. Plug in the charger, wait for boot, and record the step in §6. Then check `keep_awake` in `config.toml`, the launcher's `preventScreenSaver` line, and whether the value `1` is right for this firmware (`device_facts.rs`, `POWERD_PREVENT_SCREENSAVER_VALUES`).
 

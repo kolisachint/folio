@@ -11,7 +11,7 @@
 use super::*;
 use crate::zones::{LIB_LIST_TOP, LIB_ROW_H, PAD_CELL, PAD_X0, PAD_Y0};
 use folio_doc::Block;
-use folio_hal::mock::{MockDisplay, MockPower, MockWifi};
+use folio_hal::mock::{MockDisplay, MockPower, MockUsb, MockWifi};
 use folio_layout::ImageSource;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
@@ -19,7 +19,7 @@ use std::path::Path;
 use std::time::Duration;
 use tempfile::{tempdir, TempDir};
 
-type TestApp = App<MockDisplay, MockPower, MockWifi>;
+type TestApp = App<MockDisplay, MockPower, MockWifi, MockUsb>;
 
 const EPUB2: &str = "alice-epub2.epub";
 const EPUB3: &str = "moby-epub3.epub";
@@ -50,6 +50,7 @@ fn fresh(dir: &TempDir) -> TestApp {
         MockDisplay::new(600, 800),
         MockPower::default(),
         MockWifi::default(),
+        MockUsb::default(),
         Paths::new(dir.path()),
         Config::default(),
     )

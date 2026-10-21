@@ -8,7 +8,7 @@ use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use folio_hal::mock::{MockDisplay, MockPower, MockWifi};
+use folio_hal::mock::{MockDisplay, MockPower, MockUsb, MockWifi};
 use folio_hal::Gesture;
 
 use crate::app::{App, Screen};
@@ -61,7 +61,7 @@ fn seed(root: &Path) -> Result<Paths, String> {
 
 /// Writes the display's last frame as a grey PNG.
 fn snap(
-    app: &App<MockDisplay, MockPower, MockWifi>,
+    app: &App<MockDisplay, MockPower, MockWifi, MockUsb>,
     out: &Path,
     name: &str,
     made: &mut Vec<PathBuf>,
@@ -101,7 +101,7 @@ fn action(i: i32) -> Gesture {
 
 /// Opens a root-level book by file name: pages to its page, then taps its row.
 fn open_book(
-    app: &mut App<MockDisplay, MockPower, MockWifi>,
+    app: &mut App<MockDisplay, MockPower, MockWifi, MockUsb>,
     root: &Path,
     name: &str,
 ) -> Result<(), String> {
@@ -137,6 +137,7 @@ pub fn render_all(out: &Path) -> Result<Vec<PathBuf>, String> {
         MockDisplay::new(600, 800),
         MockPower::default(),
         MockWifi::default(),
+        MockUsb::default(),
         paths,
         Config::default(),
     );
@@ -256,6 +257,7 @@ pub fn render_formats(out: &Path) -> Result<Vec<PathBuf>, String> {
         MockDisplay::new(600, 800),
         MockPower::default(),
         MockWifi::default(),
+        MockUsb::default(),
         paths,
         Config::default(),
     );

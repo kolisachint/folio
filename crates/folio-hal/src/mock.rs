@@ -4,7 +4,8 @@
 use std::collections::VecDeque;
 use std::net::Ipv4Addr;
 
-use crate::{Display, Gesture, HalError, Input, Power, RefreshMode, Wifi};
+use crate::usb::UsbState;
+use crate::{Display, Gesture, HalError, Input, Power, RefreshMode, Usb, Wifi};
 
 /// A display that keeps the last frame in memory.
 #[derive(Debug, Clone)]
@@ -142,6 +143,25 @@ impl Power for MockPower {
     }
 }
 
+/// A USB state that tests set by hand. `fail` makes `state` return the same
+/// `Unverified` error as an unfilled device fact.
+#[derive(Debug, Default, Clone)]
+pub struct MockUsb {
+    /// The state `state` returns. Tests set it to plug and unplug the Mac.
+    pub state: UsbState,
+    /// When set, `state` returns `Unverified` instead.
+    pub fail: bool,
+}
+
+impl Usb for MockUsb {
+    fn state(&mut self) -> Result<UsbState, HalError> {
+        if self.fail {
+            return Err(HalError::Unverified("USB_STATE_PATH"));
+        }
+        Ok(self.state)
+    }
+}
+
 /// Records Wi-Fi requests. `address` is what `ipv4` returns.
 #[derive(Debug, Default, Clone)]
 pub struct MockWifi {
@@ -202,6 +222,16 @@ mod tests {
             Some(Gesture::LongPress { x: 3, y: 4 })
         );
         assert_eq!(i.next_event(Some(10)).unwrap(), None);
+    }
+
+    #[test]
+    fn usb_mock_reports_the_state_it_is_given() {
+        let mut u = MockUsb::default();
+        assert_eq!(u.state().unwrap(), UsbState::Unknown);
+        u.state = UsbState::Configured;
+        assert_eq!(u.state().unwrap(), UsbState::Configured);
+        u.fail = true;
+        assert!(matches!(u.state(), Err(HalError::Unverified(_))));
     }
 
     #[test]

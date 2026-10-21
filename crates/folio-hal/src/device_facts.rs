@@ -157,3 +157,18 @@ pub const WIFI_ENABLE_PROP: Option<&str> = Some("enable");
 /// Verified 2026-10-12: Int property, 0 = off, 1 = on.
 /// Values for the property above as `(on, off)`.
 pub const WIFI_ENABLE_VALUES: Option<(&str, &str)> = Some(("1", "0"));
+
+// ---------------------------------------------------------------------------
+// USB drive mode (volumd exports /mnt/us to the Mac)
+// ---------------------------------------------------------------------------
+
+/// (verify) sysfs node that shows the USB gadget state. Candidate:
+/// `/sys/devices/virtual/android_usb/android0/state`, with values
+/// `DISCONNECTED`, `CONNECTED` and `CONFIGURED` on Android-style gadget
+/// kernels. Folio treats `CONFIGURED` as "the Mac has the drive".
+///
+/// Kept `None` until the node is read on the Kindle (`folio-ssh-probe.sh`
+/// prints it; RUNBOOK §6). While `None`, every read fails with
+/// `Unverified`, and Folio keeps its last USB state. It never starts USB
+/// mode on its own from an unverified fact.
+pub const USB_STATE_PATH: Option<&str> = None;

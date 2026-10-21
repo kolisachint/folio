@@ -14,6 +14,7 @@ pub mod gesture;
 pub mod lipc;
 pub mod mock;
 pub mod net;
+pub mod usb;
 
 pub use gesture::{Calibration, Gesture, GestureConfig, GestureRecognizer, TouchKind, TouchSample};
 
@@ -137,6 +138,14 @@ pub trait Power {
 
     /// Ask powerd to wake the device. Unverified on the Kindle (see `POWERD_WAKE_PROP`).
     fn wake_up(&mut self) -> Result<(), HalError>;
+}
+
+/// USB drive state: whether the Mac has `/mnt/us` exported (DESIGN §7.9).
+pub trait Usb {
+    /// The current gadget state. `Err` when the state cannot be read yet (for
+    /// example an unverified device fact). The app treats `Err` as unknown,
+    /// never as connected.
+    fn state(&mut self) -> Result<usb::UsbState, HalError>;
 }
 
 /// Wi-Fi control.

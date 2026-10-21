@@ -40,6 +40,7 @@ run() { echo "\$ $*"; "$@" 2>&1; echo "[exit $?]"; }
   run lsmod
   run ls /sys/class/udc
   run cat /sys/devices/virtual/android_usb/android0/functions
+  run cat /sys/devices/virtual/android_usb/android0/state
   run lipc-probe -v com.lab126.volumd
 
   sec "kmc hotfix"
