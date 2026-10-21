@@ -451,8 +451,7 @@ mod tests {
     #[test]
     fn sleep_wait_is_bounded_so_a_usb_plug_in_is_seen() {
         // A tap still ends the wait at once; the bound only lets USB be polled.
-        assert!(poll_timeout_ms(true) <= 2_000);
-        assert!(poll_timeout_ms(true) > 0);
+        assert_eq!(poll_timeout_ms(true), 2_000);
         assert_eq!(poll_timeout_ms(false), 500);
     }
 }

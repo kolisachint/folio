@@ -21,8 +21,8 @@ Therefore:
   to `1` again before `start lab126_gui`, so the stock UI does not auto-sleep
   either.
 - "Sleep" in Folio is a **soft sleep**: sleep frame on screen, Wi-Fi off,
-  upload server stopped, no periodic redraws, blocking input wait. A tap
-  wakes it.
+  upload server stopped, no periodic redraws, input wait bounded to 2 s so a
+  USB plug-in is seen. Never a suspend. A tap wakes it.
 - Never call powerd suspend (`KindlePower::suspend`) or write
   `/sys/power/state` from the runtime. The HAL function is kept for future
   use only (see `crates/folio-hal/src/lipc.rs`).

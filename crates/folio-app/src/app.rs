@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use folio_doc::Chapter;
+use folio_hal::usb::UsbState;
 use folio_hal::{Display, Gesture, HalError, Power, RefreshMode, Usb, Wifi};
 use folio_layout::layout::{
     draw_footer, first_line_top_below, page_index_for, page_starts, paginate_from, render, Pos,
@@ -1353,16 +1354,18 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     // ----- USB drive mode (DESIGN §7.9) -----
 
     /// Reads the USB state and acts on a change. Returns true when the drive was
-    /// just exported or just ejected. An unreadable state counts as not exported.
+    /// just exported or just ejected. Only a clear read changes the state: an
+    /// unreadable or unknown one keeps it, so a flaky read cannot eject the drive.
     fn usb_poll(&mut self) -> bool {
         let exported = match self.usb.state() {
-            Ok(state) => state.host_has_drive(),
-            Err(e) => {
+            Ok(UsbState::Configured) => true,
+            Ok(UsbState::Connected | UsbState::Disconnected) => false,
+            unclear => {
                 if !self.usb_error_logged {
                     self.usb_error_logged = true;
-                    self.log(&format!("USB state unknown, treated as not connected: {e}"));
+                    self.log(&format!("USB state unknown, kept as it was: {unclear:?}"));
                 }
-                false
+                self.usb_exported
             }
         };
         match (self.usb_exported, exported) {
@@ -1845,7 +1848,6 @@ mod tests {
     use crate::zones::Key;
     use crate::zones::{LIB_ACTION_W, LIB_LIST_TOP, LIB_ROW_H};
     use folio_hal::mock::{MockDisplay, MockInput, MockPower, MockUsb, MockWifi};
-    use folio_hal::usb::UsbState;
     use folio_hal::Input;
     use std::cell::Cell;
     use std::fs;
@@ -3076,6 +3078,37 @@ mod tests {
         assert!(app.sleeping, "soft sleep still works");
         let log = fs::read_to_string(&app.paths.log).unwrap();
         assert_eq!(log.matches("USB state unknown").count(), 1, "logged once");
+    }
+
+    #[test]
+    fn unclear_usb_reads_while_exported_do_not_eject() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        plug_in(&mut app);
+        assert_eq!(*app.screen(), Screen::Usb);
+        // An eject rewrites the library, so a rewrite here would show as a file.
+        let _ = fs::remove_file(&app.paths.library);
+
+        for _ in 0..3 {
+            app.usb.state = UsbState::Unknown;
+            app.on_tick();
+        }
+        app.usb.fail = true;
+        for _ in 0..3 {
+            app.on_tick();
+        }
+        app.usb.fail = false;
+
+        assert!(app.usb_exported, "the Mac still has the drive");
+        assert_eq!(*app.screen(), Screen::Usb);
+        assert!(
+            !app.paths.library.exists(),
+            "nothing is written while exported"
+        );
+
+        unplug(&mut app);
+        assert!(matches!(app.screen(), Screen::Library { .. }));
+        assert!(app.paths.library.exists(), "eject writes the library");
     }
 }
 
