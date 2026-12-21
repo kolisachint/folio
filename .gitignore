@@ -4,3 +4,4 @@
 /crates/*/tests/out/
 .DS_Store
 .hoocode/
+.agents/
