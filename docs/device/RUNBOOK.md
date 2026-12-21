@@ -154,7 +154,9 @@ This test is safe to fail: the stock UI is running, and plugging USB into the Ma
 
    Pass: the screen says the probe file was written (verify the wording). If-fail: note what the screen says. STOP: none; this step only reads.
 
-2. **Tap "Folio SSH probe"** while the Kindle is plugged into the Mac, so the USB gadget state is read with the Mac on the other end. It writes `/mnt/us/folio-ssh-probe.txt`.
+2. **Tap "Folio SSH probe"** with the USB cable plugged into the Mac, so the USB gadget state is read with the Mac on the other end. It writes `/mnt/us/folio-ssh-probe.txt`.
+
+   If the stock UI is locked in USB drive mode while the Mac has the drive, eject on the Mac first (the cable stays plugged) and note it: the state may then read `CONNECTED` instead of `CONFIGURED`. Record the state line either way.
 
    Pass: the screen says the probe file was written. If-fail: note what the screen says. STOP: none; this step only reads.
 
@@ -181,6 +183,7 @@ Do not start this phase if Phase E failed.
    Pass: Folio draws the Library and the launcher log has the read-back as 1. If-fail: the launcher restores the stock UI and writes why to `log.txt`. Tap Exit and stop. STOP: the device goes dark; follow §7.5.
 
 2. **Acceptance tests** (§7.4), short tests first: 1, 3, 5, then 2, 4, 6.
+   - Test 3 needs `sleep_after_minutes = 1` in `config.toml`. Set it over USB BEFORE tapping **Folio** (while Folio runs, USB drive mode is inert until `USB_STATE_PATH` is set), and set it back to 10 after the test.
    - Tests 7 and 8 need SSH: mark them "skipped: no SSH".
    - Test 9: tap "Folio power probe" as in Phase F.
    - Tests 10 to 13 need `USB_STATE_PATH`: mark them "skipped until set" unless Phase F set it.
