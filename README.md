@@ -9,7 +9,7 @@ Its power button is broken, so Folio never suspends the device. Instead:
 - **Soft sleep.** Folio shows a sleep frame, turns Wi-Fi off, stops the upload server and waits for input. The corner tap, a power press and idle time (`[power] sleep_after_minutes`, default 10) start it. Any tap wakes it, and so does a USB plug-in.
 - **Keep-awake.** Folio sets powerd's `preventScreenSaver` to 1 at start and never resets it. The launchers set it to 1 again before they start the stock UI, so the stock UI does not auto-suspend either (`[power] keep_awake`, default true).
 
-- **USB drive mode.** Plug the Mac in and Folio wakes from soft sleep and shows "USB connected. Eject on the Mac to continue." While the Mac has the drive, Folio writes nothing to `/mnt/us`, and uploads in flight stop writing. The upload server stays off after eject until Upload is reopened. Eject, and Folio rescans `books/` and re-reads `config.toml`. The feature is inert until the USB state node is set on the Kindle (`USB_STATE_PATH`, verify; RUNBOOK §6).
+- **USB drive mode.** Plug the Mac in and Folio wakes from soft sleep and shows "USB connected. Eject on the Mac to continue." While the Mac has the drive, Folio writes nothing to `/mnt/us`, and uploads in flight stop writing. The upload server stays off after eject until Upload is reopened. Eject, and Folio rescans `books/` and re-reads `config.toml`. The feature is inert until the USB state node is set on the Kindle (`USB_STATE_PATH`, verify; docs/device/FACTS.md).
 
 The rules are in AGENTS.md. Do not weaken them.
 
@@ -28,12 +28,13 @@ The branch `claude/folio-v1-prod` is the v1 candidate. What it has:
 - **Sleep.** Soft sleep and keep-awake, as above.
 - **CI.** See the CI section.
 
-Test status (`cargo test --workspace` on this branch): **428 passed, 0 failed, 1 ignored**. The ignored test is a dev dump that writes PGM screens to `/tmp/folio-ui` (`cargo test -p folio-app -- --ignored`), not a check. `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` are clean.
+Test status: run `cargo test --workspace` (see CI for the current counts). One test is ignored by default: a dev dump that writes PGM screens to `/tmp/folio-ui` (`cargo test -p folio-app -- --ignored`), not a check. `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` must be clean.
 
 On the device:
 
-- The last binary run on the Kindle was from 2026-10-12. It covered the library, Upload, Wi-Fi, reading and PDF. The owner confirmed Upload and exit to the stock UI.
-- Folders, Move, zoom and pan, the menu changes, soft sleep, keep-awake and USB drive mode are host-tested and screenshot-checked only. They need the device acceptance steps in RUNBOOK §7.4 and "Next steps" below.
+- The last binary run on the Kindle was from 2026-10-12. It covered the library, Upload, Wi-Fi and reading. The owner confirmed Upload and exit to the stock UI. A later build with PDF was never copied to the device (RUNBOOK).
+- The device still holds that old binary at `/mnt/us/folio/folio`. Do not run it: it has no keep-awake, and the device suspended under it once already (RUNBOOK §7.1).
+- PDF, folders, Move, zoom and pan, the menu changes, soft sleep, keep-awake and USB drive mode are host-tested and screenshot-checked only. They need the device acceptance steps in RUNBOOK §7.4 and the plug-in procedure below.
 - The ARM build must be made from this commit. Its size and SHA-256 are recorded in the build record for the commit, not in this file.
 
 The facts live in `crates/folio-hal/src/device_facts.rs`. Screen, touch and Wi-Fi facts are filled from the device. The remaining `None`s fail closed by design.
@@ -81,22 +82,24 @@ Build the ARM binary:
 `.cargo/config.toml` links it with `rust-lld` (zig is not needed).
 Then check the binary with `readelf` and `sha256sum`. See RUNBOOK §4 and §5.2.
 
-## CI
+## CI and releases
 
-The workflow is staged at `ci/github-actions-ci.yml`. It is not active yet, because it is not under `.github/workflows/`. It runs on pull requests and on pushes to `main`:
+CI is `.github/workflows/ci.yml`. On pull requests and pushes to `main` and
+`folio-*` it runs host fmt, clippy and tests, the launcher guards
+(`scripts/check-scriptlets.sh`), the ARM build (checked static and soft-float
+by `scripts/verify-arm-binary.sh`) and cargo deny, behind one required
+`ci-ok` check.
 
-- **fmt check.** Runs `cargo fmt --all -- --check`.
-- **test (host).** Clippy with warnings denied, then `cargo test --workspace --locked`.
-- **build armv7 (Kindle).** Builds the release binary for `armv7-unknown-linux-musleabi` with `--locked`, checks that it is an ARM and statically linked, prints its SHA-256, and uploads it as the artifact `folio-armv7`.
-- **cargo deny.** Runs `cargo deny check` with the rules in `deny.toml`.
-
-The toolchain is pinned by `rust-toolchain.toml`, which the jobs install with `rustup show`.
-
-To enable it, a maintainer with workflow permission moves the file to `.github/workflows/ci.yml`. In the GitHub web UI, open `ci/github-actions-ci.yml`, choose edit, and change the path to `.github/workflows/ci.yml`. Or run `git mv ci/github-actions-ci.yml .github/workflows/ci.yml` and push. Until then, run the checks locally.
+A `vX.Y.Z` tag, cut locally with `scripts/release.sh` (it prints the push
+commands, it never pushes), runs `.github/workflows/release.yml`. It re-runs
+CI, builds the ARM binary, stages the device kit and drafts a GitHub release
+with `folio-kit-<ver>.tar.gz`, `folio-armv7-<ver>` and `SHA256SUMS`. The draft
+is published by hand only after the on-device acceptance checklist passes.
+Full flow: [docs/device/RELEASE.md](docs/device/RELEASE.md).
 
 ## KUAL launcher
 
-The launcher lives in `kual/`. See [kual/README.md](kual/README.md).
+KUAL is not installed on this device (WinterBreak runs scriptlets instead). The unused KUAL launcher lives in `launchers/kual/`. See [launchers/kual/README.md](launchers/kual/README.md).
 
 ## Licences
 
@@ -106,32 +109,39 @@ The launcher lives in `kual/`. See [kual/README.md](kual/README.md).
 
 ## Docs
 
-- Design: [docs/DESIGN.md](docs/DESIGN.md) (Draft v9)
-- Runbook: [docs/RUNBOOK.md](docs/RUNBOOK.md)
+- Design: [docs/design/DESIGN.md](docs/design/DESIGN.md) (Draft v10)
+- UI prototype (current, v2): [docs/design/prototype/folio-v2.html](docs/design/prototype/folio-v2.html). Earlier: `folio-v1-ui.html` in the same folder.
+- Runbook: [docs/device/RUNBOOK.md](docs/device/RUNBOOK.md)
+- Device facts log: [docs/device/FACTS.md](docs/device/FACTS.md)
+- Session notes: [docs/sessions/](docs/sessions/)
 - Agent notes and the power rule: [AGENTS.md](AGENTS.md)
-- Archived earlier plan (KOReader): [docs/archive/DESIGN-v2-koreader.md](docs/archive/DESIGN-v2-koreader.md)
+- Archived earlier plan (KOReader): [docs/design/archive/DESIGN-v2-koreader.md](docs/design/archive/DESIGN-v2-koreader.md)
 
 ## Next steps
 
-The owner's list is in RUNBOOK "Next session, in order". In short:
+The owner's full procedure is RUNBOOK "Next session / next steps (owner: plug in and tap, no SSH)". It has Pass, If-fail and STOP rules for each step. In short:
 
-1. Build or download the ARM binary and check its SHA-256.
-2. Copy it to the Kindle (RUNBOOK §5.2).
-3. Run the read-only power probe and send back `power-probe.txt`.
-4. Run the on-device power acceptance checklist (RUNBOOK §7.4).
-5. Reading tests for EPUB, PDF, TXT and Markdown, with the fixtures in `crates/folio-app/tests/fixtures`.
-6. Wi-Fi upload from the phone, including folder select.
-7. Device-gated items: touch calibration and long-press timing, the eMMC backup gate before M6, the upstart job for M6, and the UART check (Step 2.9).
+1. On the Mac: host checks green, ARM build, static and soft-float check, SHA-256, and stage `~/kindle-stage/`.
+2. Plug into the Mac (the only charger) and let the stock UI charge to at least 50%.
+3. Copy the scriptlets to `documents/`, the new binary and its checksum to `folio/`, and the fixtures to `folio/books/`. Eject.
+4. Tap **Folio keep awake** (must print OK), then **Folio install** (must print INSTALLED with the Mac's hash).
+5. With the cable unplugged, leave the stock UI idle 20+ minutes. If a screensaver appears, stop: no Folio runs.
+6. Tap the read-only probes (**Folio power probe**, **Folio SSH probe**) and copy their files back.
+7. Only after step 5 passes: tap **Folio** and run the acceptance tests (§7.4), the reading tests and the Wi-Fi upload tests. SSH-dependent tests are skipped.
+8. Exit to the stock UI and copy the logs back.
+
+Still open: touch calibration and long-press timing, the eMMC backup gate before M6, the upstart job for M6, the UART check (Step 2.9), SSH (not available), and `USB_STATE_PATH`.
 
 ## Scriptlets
 
-`scriptlets/` holds `.sh` files for the Kindle's `documents/` folder.
+`launchers/scriptlets/` holds `.sh` files for the Kindle's `documents/` folder.
 WinterBreak lists each one as a book. Tap it to run it.
 
 - `folio-facts.sh`: read-only device facts. Writes `/mnt/us/folio-facts.txt`.
 - `folio-ssh-probe.sh`: read-only SSH and USB-network check. Writes `/mnt/us/folio-ssh-probe.txt`.
 - `folio-wifi-probe.sh`: read-only Wi-Fi lipc check. Does not turn Wi-Fi on or off. Writes `/mnt/us/folio-wifi-probe.txt`.
 - `folio-power-probe.sh`: read-only power and sleep check. Does not suspend or wake. Writes `/mnt/us/folio/power-probe.txt`.
-- `folio-install.sh`: copies `/mnt/us/folio/folio` into place and makes it executable.
-- `folio-launcher.sh`: sets `preventScreenSaver` to 1, stops the UI, runs `folio run`, restores the UI on exit.
-- `folio-m1.sh`: stops the UI, runs `folio m1`, restores the UI on exit.
+- `folio-install.sh`: installs a staged binary. On the Mac copy the ARM binary to `/mnt/us/folio/folio.new` and run `shasum -a 256 folio.new > folio.new.sha256` there. The script refuses while Folio runs, checks the checksum (a mismatch keeps the old binary), keeps the old one as `folio.prev`, and prints `INSTALLED <hash>`.
+- `folio-keep-awake.sh`: sets `preventScreenSaver` to 1 and prints the read-back: `KEEP-AWAKE OK` or `KEEP-AWAKE FAILED ... - do not start Folio`, plus `battLevel` and `status`. Appends to `/mnt/us/folio/keep-awake.log`. It stops and starts nothing.
+- `folio-launcher.sh`: sets `preventScreenSaver` to 1 and confirms the read-back *before* stopping the UI (it exits 3 without stopping it if unconfirmed), re-sets it every 30 s while Folio runs, runs `folio run`, and restores the UI on exit.
+- `folio-m1.sh`: the same keep-awake gate, stops the UI, runs `folio m1`, and restores the UI with keep-awake set again first.

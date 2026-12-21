@@ -13,7 +13,6 @@
 use folio_layout::{Canvas, Face, Fonts};
 
 use crate::icons::{self, Dir};
-use crate::keyboard;
 use crate::zones::{
     self, Key, DIALOG_MAX_LINES, DIALOG_X0, DIALOG_X1, DIALOG_Y0, END_BUTTON_X0, END_BUTTON_X1,
     END_BUTTON_Y0, END_BUTTON_Y1, KB_ROW_H, KB_TOP, LIB_ACTION_W, LIB_LIST_TOP, LIB_ROWS_PER_PAGE,
@@ -872,6 +871,9 @@ pub fn draw_move_picker(
     );
 }
 
+/// Hint under the name field, shown until an error replaces it.
+pub const NEW_FOLDER_HINT: &str = "Up to 40 characters.";
+
 /// New folder screen (demo `viewNew`): the name field, a message line, and the
 /// on-screen keyboard.
 pub fn draw_new_folder(
@@ -879,7 +881,6 @@ pub fn draw_new_folder(
     c: &mut Canvas,
     name: &str,
     numeric: bool,
-    shift: bool,
     error: Option<&str>,
 ) {
     scrim(c);
@@ -964,7 +965,7 @@ pub fn draw_new_folder(
             20.0,
             68.0,
             356.0,
-            "Up to 40 characters. Names cannot contain / \\ :",
+            NEW_FOLDER_HINT,
             GREY,
         ),
     }
@@ -976,8 +977,8 @@ pub fn draw_new_folder(
         let top = KB_TOP + r as i32 * KB_ROW_H;
         for spec in row {
             let (x, cw) = (spec.x, spec.w);
-            // Create is the primary key and Shift is inverted while it is on.
-            let inverted = spec.key == Key::Create || (spec.key == Key::Shift && shift);
+            // Create is the primary key.
+            let inverted = spec.key == Key::Create;
             let paper = if inverted { BLACK } else { WHITE };
             let ink = if inverted { WHITE } else { BLACK };
             fill(c, x, top, cw, KB_ROW_H, paper);
@@ -992,7 +993,7 @@ pub fn draw_new_folder(
                 None,
                 BLACK,
             );
-            key_label(fonts, c, spec.key, numeric, name, shift, (x, top, cw), ink);
+            key_label(fonts, c, spec.key, numeric, (x, top, cw), ink);
         }
     }
 }
@@ -1004,8 +1005,6 @@ fn key_label(
     c: &mut Canvas,
     key: Key,
     numeric: bool,
-    name: &str,
-    shift: bool,
     (x, top, cw): (i32, i32, i32),
     ink: u8,
 ) {
@@ -1024,9 +1023,9 @@ fn key_label(
         );
     };
     match key {
-        // Caps show the case the next letter will be typed in.
+        // Labels are lowercase; the typed case is set in keyboard.rs.
         Key::Char(ch) => {
-            let s = keyboard::letter_for(ch, name, shift).to_string();
+            let s = ch.to_ascii_lowercase().to_string();
             text_centred(
                 fonts,
                 c,
@@ -1038,7 +1037,6 @@ fn key_label(
                 ink,
             );
         }
-        Key::Shift => word("Shift", c, fonts),
         Key::Back => icons::draw_centred(c, &icons::backspace(), cx as i32, cy as i32, 32, ink),
         Key::Space => word("space", c, fonts),
         Key::Toggle => word(if numeric { "ABC" } else { "123" }, c, fonts),
@@ -1789,15 +1787,37 @@ mod tests {
             assert!(has_ink(&c));
         }
         for numeric in [false, true] {
-            for err in [None, Some("Use letters, digits, spaces and . - _ ( )")] {
+            for err in [
+                None,
+                Some("Use letters, digits, spaces and - _ . , ! ( ) @ ' & # + = ; [ ]"),
+                Some("Up to 40 characters"),
+            ] {
                 let mut c = blank();
-                draw_new_folder(&mut fonts, &mut c, "New folder", numeric, false, err);
+                draw_new_folder(&mut fonts, &mut c, "New folder", numeric, err);
                 assert!(has_ink(&c));
                 let mut c = blank();
-                draw_new_folder(&mut fonts, &mut c, "Notes", numeric, true, err);
+                draw_new_folder(&mut fonts, &mut c, "Notes", numeric, err);
                 assert!(has_ink(&c));
             }
         }
+    }
+
+    #[test]
+    fn new_folder_hint_names_the_limit() {
+        assert_eq!(NEW_FOLDER_HINT, "Up to 40 characters.");
+        // The hint is drawn in the card's hint line, above the keyboard.
+        let mut fonts = Fonts::new();
+        let mut c = blank();
+        draw_new_folder(&mut fonts, &mut c, "New folder", false, None);
+        let mut ink = 0;
+        for y in 330..365 {
+            for x in 68..532 {
+                if px(&c, x, y) < 200 {
+                    ink += 1;
+                }
+            }
+        }
+        assert!(ink > 0, "the hint line has text");
     }
 
     #[test]

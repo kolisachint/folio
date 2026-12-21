@@ -465,6 +465,217 @@ fn zoomed_pdf_shows_the_top_of_a_page_with_text_only_at_the_top() {
 }
 
 #[test]
+fn footer_left_names_the_chapter_or_section() {
+    // EPUB 2: the NCX label of the spine item, and it follows a chapter step.
+    let (_dir, mut app) = library_with(&[(EPUB2, EPUB2)]);
+    tap_book(&mut app, EPUB2);
+    assert_eq!(info(&app).footer_left, "I. Down the Rabbit-Hole");
+    assert_eq!(
+        info(&app).title,
+        "Alice's Adventures in Wonderland (excerpt)",
+        "the menu keeps the book title"
+    );
+    show_bar(&mut app);
+    tap(&mut app, 550, 740); // Next chapter
+    hide_bar(&mut app);
+    assert_eq!(at(&app).0, 1);
+    assert_eq!(info(&app).footer_left, "II. The Pool of Tears");
+
+    // EPUB 3: the nav label.
+    let (_dir3, mut app3) = library_with(&[(EPUB3, EPUB3)]);
+    tap_book(&mut app3, EPUB3);
+    assert_eq!(info(&app3).footer_left, "Loomings");
+
+    // Markdown: the last heading before the page, else the book title.
+    let (_dirm, mut appm) = library_with(&[(MD, MD)]);
+    tap_book(&mut appm, MD);
+    assert_eq!(info(&appm).footer_left, "A Sample Book");
+    let long_idx = reader(&appm)
+        .chapter
+        .blocks
+        .iter()
+        .position(|b| matches!(b, Block::Heading { text, .. } if folio_doc::runs_text(text) == "Long reading"))
+        .expect("sample.md has the Long reading heading");
+    for _ in 0..500 {
+        if reader(&appm).starts[reader(&appm).page].0 as usize >= long_idx {
+            break;
+        }
+        next(&mut appm);
+    }
+    assert!(reader(&appm).starts[reader(&appm).page].0 as usize >= long_idx);
+    assert_eq!(info(&appm).footer_left, "Long reading");
+
+    // TXT has no headings: the book title.
+    let (_dirt, mut appt) = library_with(&[(TXT_UTF8, TXT_UTF8)]);
+    tap_book(&mut appt, TXT_UTF8);
+    assert_eq!(info(&appt).footer_left, "utf8-long");
+
+    // PDF: unchanged, the book title.
+    let (_dirp, mut appp) = library_with(&[(PDF3, PDF3)]);
+    tap_book(&mut appp, PDF3);
+    assert_eq!(info(&appp).footer_left, reader(&appp).book.title);
+}
+
+#[test]
+fn pdf_zoom_keeps_pan_proportional_and_page_turn_resets_it() {
+    let (_dir, mut app) = library_with(&[(PDF3, PDF3)]);
+    tap_book(&mut app, PDF3);
+    // From Fit the first zoom starts at the top-left.
+    bar_larger(&mut app);
+    assert_eq!(reader(&app).zoom, 1);
+    assert_eq!(reader(&app).pan, Some((0, 0)));
+    // Up to 200%, then pan right off the top-left.
+    bar_larger(&mut app);
+    bar_larger(&mut app);
+    assert_eq!(reader(&app).zoom, 3);
+    hide_bar(&mut app);
+    pad(&mut app, 2, 1);
+    let panned = reader(&app).pan.expect("the pad pans the view");
+    assert_ne!(panned, (0, 0), "panned away from the top-left");
+    // Zoom+ to 300% scales the pan by 300/200 instead of resetting it.
+    let img = app
+        .reader
+        .as_mut()
+        .unwrap()
+        .book
+        .pdf_image(0)
+        .expect("page renders");
+    let f300 = pdf_view::fit(img.w, img.h, 600, 688, 300);
+    let want = pdf_view::zoomed_pan(f300, 600, 688, Some(panned), 200, 300);
+    bar_larger(&mut app);
+    assert_eq!(reader(&app).zoom, 4);
+    assert_eq!(reader(&app).pan, Some(want), "pan scaled with the zoom");
+    assert_ne!(reader(&app).pan, Some((0, 0)));
+    // Turning a page keeps the zoom but resets the pan to the top-left.
+    hide_bar(&mut app);
+    next(&mut app);
+    assert_eq!(at(&app), (1, 0));
+    assert_eq!(reader(&app).zoom, 4, "zoom kept across the turn");
+    assert_eq!(reader(&app).pan, Some((0, 0)), "pan reset across the turn");
+    // Pan away from the top-left on this second page first, so the
+    // reset across the turn back is actually observed, not assumed.
+    pad(&mut app, 2, 1);
+    let panned2 = reader(&app).pan.expect("the pad pans the view");
+    assert_ne!(panned2, (0, 0), "panned away from the top-left");
+    hide_bar(&mut app);
+    prev(&mut app);
+    assert_eq!(at(&app), (0, 0));
+    assert_eq!(reader(&app).zoom, 4, "zoom kept across the turn back");
+    assert_eq!(
+        reader(&app).pan,
+        Some((0, 0)),
+        "pan reset across the turn back"
+    );
+    // Zooming back down to Fit centres again (no pan).
+    for _ in 0..4 {
+        bar_smaller(&mut app);
+    }
+    assert_eq!(reader(&app).zoom, 0);
+    assert_eq!(reader(&app).pan, None);
+}
+
+#[test]
+fn menu_chapter_step_on_a_zoomed_pdf_resets_the_pan() {
+    // The menu's Prev/Next chapter buttons step a PDF by page; like a
+    // page turn they keep the zoom but reset the pan to the top-left.
+    // While zoomed the pad replaces those buttons (`reader_hit` with
+    // the pad shown has no chapter row), so drive `chapter_step` —
+    // the handler the buttons call — directly.
+    let (_dir, mut app) = library_with(&[(PDF3, PDF3)]);
+    tap_book(&mut app, PDF3);
+    bar_larger(&mut app);
+    bar_larger(&mut app);
+    bar_larger(&mut app);
+    assert_eq!(reader(&app).zoom, 3);
+    hide_bar(&mut app);
+    pad(&mut app, 2, 1);
+    let panned = reader(&app).pan.expect("the pad pans the view");
+    assert_ne!(panned, (0, 0), "panned away from the top-left");
+    // Next chapter.
+    app.chapter_step(1);
+    assert_eq!(at(&app), (1, 0));
+    assert_eq!(reader(&app).zoom, 3, "zoom kept across the chapter step");
+    assert_eq!(reader(&app).pan, Some((0, 0)), "pan reset by Next chapter");
+    // Pan away again on the new page, then step back.
+    pad(&mut app, 2, 1);
+    let panned = reader(&app).pan.expect("the pad pans the view");
+    assert_ne!(panned, (0, 0), "panned away from the top-left");
+    app.chapter_step(-1); // Previous chapter
+    assert_eq!(at(&app), (0, 0));
+    assert_eq!(
+        reader(&app).zoom,
+        3,
+        "zoom kept across the chapter step back"
+    );
+    assert_eq!(
+        reader(&app).pan,
+        Some((0, 0)),
+        "pan reset by Previous chapter"
+    );
+}
+
+/// An EPUB whose nav document is `nav` (`None` = absent from the zip),
+/// with an NCX in a subfolder whose `../` hrefs name the chapters.
+fn fallback_epub(nav: Option<&str>) -> Vec<u8> {
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let o = zip::write::SimpleFileOptions::default();
+    let mut put = |name: &str, data: &str| {
+        w.start_file(name, o).unwrap();
+        w.write_all(data.as_bytes()).unwrap();
+    };
+    put("mimetype", "application/epub+zip");
+    put(
+        "META-INF/container.xml",
+        r#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+    );
+    put(
+        "OEBPS/content.opf",
+        r#"<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Fallback Book</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="ncx" href="text/toc.ncx" media-type="application/x-dtbncx+xml"/><item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="text/c2.xhtml" media-type="application/xhtml+xml"/></manifest><spine toc="ncx"><itemref idref="c1"/><itemref idref="c2"/></spine></package>"#,
+    );
+    if let Some(nav) = nav {
+        put("OEBPS/nav.xhtml", nav);
+    }
+    put(
+        "OEBPS/text/toc.ncx",
+        r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap><navPoint><navLabel><text>Alpha</text></navLabel><content src="../text/c1.xhtml"/></navPoint><navPoint><navLabel><text>Beta</text></navLabel><content src="../text/c2.xhtml"/></navPoint></navMap></ncx>"#,
+    );
+    for body in ["one", "two"] {
+        put(
+            &format!("OEBPS/text/c{}.xhtml", if body == "one" { 1 } else { 2 }),
+            &format!(
+                r#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title></head><body><p>{body}</p></body></html>"#
+            ),
+        );
+    }
+    w.finish().unwrap().into_inner()
+}
+
+#[test]
+fn empty_or_missing_nav_falls_back_to_ncx_with_dotdot_hrefs() {
+    // An empty nav document, and a nav document missing from the zip,
+    // both fall back to the NCX; its `../text/...` hrefs (the NCX sits
+    // in text/) resolve to the spine documents.
+    for (name, nav) in [
+        ("fallback-empty.epub", Some("")),
+        ("fallback-missing.epub", None),
+    ] {
+        let dir = tempdir().unwrap();
+        let books = Paths::new(dir.path()).books;
+        fs::create_dir_all(&books).unwrap();
+        fs::write(books.join(name), fallback_epub(nav)).unwrap();
+        let mut app = fresh(&dir);
+        app.start().unwrap();
+        tap_book(&mut app, name);
+        assert_eq!(info(&app).footer_left, "Alpha", "{name}");
+        show_bar(&mut app);
+        tap(&mut app, 550, 740); // Next chapter
+        hide_bar(&mut app);
+        assert_eq!(at(&app).0, 1, "{name}");
+        assert_eq!(info(&app).footer_left, "Beta", "{name}");
+    }
+}
+
+#[test]
 fn sample_pdf_used_by_the_screenshots_rasterizes_with_text() {
     // The generated PDF from `book::sample_pdf` (the screenshot seed) must
     // draw its text when rasterized, not a blank white page.

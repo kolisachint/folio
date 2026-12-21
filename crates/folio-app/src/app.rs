@@ -74,11 +74,21 @@ pub enum Modal {
     /// Type a name for a new folder.
     NewFolder {
         name: String,
+        /// The 123 page is shown.
         numeric: bool,
-        /// One-shot Shift: the next letter is a capital.
-        shift: bool,
+        /// The prefilled name is still there: the first key replaces it.
+        fresh: bool,
         error: Option<String>,
     },
+}
+
+/// Where the Upload screen was opened from. Done goes back there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UploadFrom {
+    /// The library, in `folder` on `page`.
+    Library { folder: String, page: usize },
+    /// The reader, on the open book's page. The menu is hidden on return.
+    Reader,
 }
 
 /// Default name in the New folder field.
@@ -116,6 +126,14 @@ const MAX_PRESENT_FAILURES: u32 = 3;
 /// Log lines kept in memory while the Mac has the drive. The oldest go first.
 const LOG_HELD_LINES: usize = 200;
 
+/// How often keep-awake is re-asserted while Folio runs. powerd can be told
+/// again while soft-asleep or while the Mac has the drive: lipc writes nothing
+/// to `/mnt/us`.
+const KEEP_AWAKE_EVERY: Duration = Duration::from_secs(60);
+
+/// The Library message shown at start when the powerd read-back is not `true`.
+const KEEP_AWAKE_TOAST: &str = "Keep-awake not confirmed. Tap Exit.";
+
 /// True while the Mac has `/mnt/us` exported. Read by the panic hook, which
 /// must not write to the drive then (DESIGN §7.9, USB drive mode).
 static DRIVE_EXPORTED: AtomicBool = AtomicBool::new(false);
@@ -152,6 +170,10 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     upload: Option<UploadServer>,
     upload_view: UploadView,
     upload_since: Option<Instant>,
+    /// Where the Upload screen was opened from, for Done.
+    upload_from: UploadFrom,
+    /// "Uploaded X" from a received upload, shown on the next Library screen.
+    pending_toast: Option<String>,
     /// Address the upload server binds to.
     pub upload_addr: String,
     /// Wi-Fi interface whose IPv4 address is shown on the Upload screen.
@@ -162,6 +184,12 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     font_step: usize,
     /// Presents that failed in a row, reset by a successful present.
     present_failures: u32,
+    /// Every present attempt, so a toast clear can tell whether the tap that
+    /// cleared it already redrew the screen.
+    presents: u64,
+    /// `scan_books` calls, counted in tests to prove one scan per tick.
+    #[cfg(test)]
+    scan_count: usize,
     /// True once any frame has been shown.
     shown: bool,
     /// Set when a display failure must stop the app. Taken by `check_display`.
@@ -172,6 +200,13 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     usb_error_logged: bool,
     /// Log lines held back while the drive is exported. Written on eject.
     log_held: RefCell<Vec<String>>,
+    /// Last keep-awake read-back result: `None` until the first check.
+    keep_awake_ok: Option<bool>,
+    /// When keep-awake was last asserted, for the 60 s re-assert.
+    keep_awake_at: Option<Instant>,
+    /// The read-back turned to not-confirmed but the toast could not be shown
+    /// yet (another screen, soft sleep, or the Mac has the drive).
+    pending_keep_awake: bool,
 }
 
 /// The font step nearest to a configured size in pixels.
@@ -187,7 +222,10 @@ fn nearest_step(px: f32) -> usize {
 
 /// Strings and state the reader menu and footer need.
 struct ReaderInfo {
+    /// The book title, for the menu's title strip.
     title: String,
+    /// The footer's left label: the current chapter's title, or the book title.
+    footer_left: String,
     /// "Size 4/8" or "Zoom 150%".
     status: String,
     pdf: bool,
@@ -252,8 +290,24 @@ fn reader_info(r: &ReaderState, font_step: usize) -> ReaderInfo {
     } else {
         format!("Size {}/{}", font_step + 1, FONT_STEPS.len())
     };
+    // The footer names where you are: the chapter's TOC label, else its first
+    // heading (EPUB); the last heading before the page (Markdown); the book
+    // title when there is nothing better (TXT, PDF, or a chapter with no title).
+    let footer_left = match r.book.format {
+        Format::Pdf | Format::Txt => r.book.title.clone(),
+        Format::Epub => r
+            .book
+            .chapter_title(r.chapter_idx)
+            .or_else(|| r.chapter.first_heading())
+            .unwrap_or_else(|| r.book.title.clone()),
+        Format::Md => r
+            .chapter
+            .heading_at_or_before(r.starts[page].0 as usize)
+            .unwrap_or_else(|| r.book.title.clone()),
+    };
     ReaderInfo {
         title: r.book.title.clone(),
+        footer_left,
         status,
         pdf,
         zoom: r.zoom,
@@ -345,16 +399,125 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             upload: None,
             upload_view: UploadView::TurningOn,
             upload_since: None,
+            upload_from: UploadFrom::Library {
+                folder: String::new(),
+                page: 0,
+            },
+            pending_toast: None,
             upload_addr: "0.0.0.0:8080".to_string(),
             wifi_iface: "wlan0".to_string(),
             wifi_timeout: Duration::from_secs(30),
             font_step,
             present_failures: 0,
+            presents: 0,
+            #[cfg(test)]
+            scan_count: 0,
             shown: false,
             display_fault: None,
             usb_exported: false,
             usb_error_logged: false,
             log_held: RefCell::new(Vec::new()),
+            keep_awake_ok: None,
+            keep_awake_at: None,
+            pending_keep_awake: false,
+        }
+    }
+
+    /// Sets `preventScreenSaver 1` (never 0, AGENTS.md) and reads it back. Logs
+    /// the first result and every change of result. A failed set or a read-back
+    /// that is not `true` is a warning, never a stop: the owner still needs the
+    /// device reachable.
+    fn assert_keep_awake(&mut self, why: &str) {
+        if !self.config.power.keep_awake {
+            return;
+        }
+        let set = self.power.block_screensaver(true);
+        let read = self.power.screensaver_blocked();
+        let result = match (set, read) {
+            (Err(e), _) => Err(e),
+            (Ok(()), r) => r,
+        };
+        let ok = matches!(result, Ok(true));
+        let changed = self.keep_awake_ok != Some(ok);
+        self.keep_awake_ok = Some(ok);
+        self.keep_awake_at = Some(Instant::now());
+        if !changed {
+            return;
+        }
+        if ok {
+            self.log("keep awake confirmed (preventScreenSaver 1)");
+            self.clear_keep_awake_toast();
+        } else {
+            let detail = match result {
+                Err(e) => format!("{e:?}"),
+                Ok(read) => format!("read {read}"),
+            };
+            self.log(&format!(
+                "WARNING: keep awake NOT confirmed ({why}): {detail}"
+            ));
+            self.queue_keep_awake_toast();
+        }
+    }
+
+    /// The read-back stopped confirming. Shows the toast at once on an awake
+    /// Library screen; otherwise keeps it pending until the Library is shown
+    /// (never a redraw while soft-asleep or while the Mac has the drive).
+    fn queue_keep_awake_toast(&mut self) {
+        self.pending_keep_awake = true;
+        if !self.shown || self.sleeping || self.usb_exported {
+            return;
+        }
+        if matches!(self.screen, Screen::Library { .. }) {
+            self.present();
+        }
+    }
+
+    /// The read-back confirmed again: drop the pending toast and a Library
+    /// message that is still the keep-awake toast.
+    fn clear_keep_awake_toast(&mut self) {
+        self.pending_keep_awake = false;
+        let was_toast = if let Screen::Library { message, .. } = &mut self.screen {
+            if message.as_deref() == Some(KEEP_AWAKE_TOAST) {
+                *message = None;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if was_toast && self.shown && !self.sleeping && !self.usb_exported {
+            self.present();
+        }
+    }
+
+    /// Shows a pending keep-awake toast the first time the Library is drawn
+    /// awake. While asleep or exported it stays pending.
+    fn take_pending_keep_awake_toast(&mut self) {
+        if !self.pending_keep_awake || self.sleeping || self.usb_exported {
+            return;
+        }
+        if let Screen::Library { message, .. } = &mut self.screen {
+            *message = Some(KEEP_AWAKE_TOAST.to_string());
+            self.pending_keep_awake = false;
+        }
+    }
+
+    /// Re-asserts keep-awake every `KEEP_AWAKE_EVERY`. `now` is a parameter so
+    /// tests can move the clock. Called from `on_tick` before its early return:
+    /// it also runs while soft-asleep and while the Mac has the drive.
+    pub fn keep_awake_tick_at(&mut self, now: Instant) {
+        if !self.config.power.keep_awake {
+            return;
+        }
+        let due = self
+            .keep_awake_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= KEEP_AWAKE_EVERY);
+        if due {
+            self.assert_keep_awake("periodic");
+            // After the assert, which stamps the real clock: `now` keeps tests
+            // deterministic across several fake-time ticks.
+            self.keep_awake_at = Some(now);
         }
     }
 
@@ -378,16 +541,19 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.refresh_metadata();
         // AGENTS.md: the device must stay wakeable by touch. This value is
         // never reset to 0 at runtime, not even on exit.
-        if self.config.power.keep_awake {
-            if let Err(e) = self.power.block_screensaver(true) {
-                self.log(&format!("keep awake (preventScreenSaver 1): {e:?}"));
-            }
-        }
+        self.assert_keep_awake("start");
         if let Err(e) = self.wifi.set_enabled(false) {
             self.log(&format!("wifi off: {e:?}"));
         }
         self.clock_last = (self.clock_source)();
         self.refresh_listing("");
+        // A read-back that is not `true` must be visible without SSH: the owner
+        // sees it on the Library, not only in log.txt.
+        if self.config.power.keep_awake && self.keep_awake_ok != Some(true) {
+            if let Screen::Library { message, .. } = &mut self.screen {
+                *message = Some(KEEP_AWAKE_TOAST.to_string());
+            }
+        }
         // The USB screen is already up if the Mac had the drive at start.
         if !self.usb_exported {
             match self.config.debug.open.clone() {
@@ -453,6 +619,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     // ----- Drawing -----
 
     fn push(&mut self, canvas: &Canvas) {
+        self.presents += 1;
         match self.display.present(&canvas.pixels, RefreshMode::Gc16Full) {
             Ok(()) => {
                 self.present_failures = 0;
@@ -479,6 +646,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     }
 
     fn present(&mut self) {
+        self.take_pending_keep_awake_toast();
         let mut canvas = Canvas::new(600, 800);
         let screen = self.screen.clone();
         self.draw_screen(&screen, &mut canvas);
@@ -578,10 +746,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             Some(Modal::NewFolder {
                 name,
                 numeric,
-                shift,
                 error,
+                ..
             }) => {
-                ui::draw_new_folder(&mut self.fonts, c, name, *numeric, *shift, error.as_deref());
+                ui::draw_new_folder(&mut self.fonts, c, name, *numeric, error.as_deref());
             }
         }
     }
@@ -737,7 +905,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 &mut self.fonts,
                 c,
                 &self.settings,
-                &info.title,
+                &info.footer_left,
                 &info.footer_right,
                 info.fraction,
             );
@@ -868,6 +1036,28 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
     }
 
+    /// Clears the Library toast (and any pending upload toast, so a tap
+    /// cannot resurrect one). Returns true when a toast was visible. The
+    /// caller decides on a redraw: see `present_if_toast_cleared`.
+    fn clear_library_toast(&mut self) -> bool {
+        self.pending_toast = None;
+        if let Screen::Library { message, .. } = &mut self.screen {
+            message.take().is_some()
+        } else {
+            false
+        }
+    }
+
+    /// After a tap cleared a visible toast, redraws once only when nothing
+    /// in that tap redrew already. A tap that produced a new toast replaced
+    /// the cleared one through its own present, so it never lands here with
+    /// the old toast still counted as visible.
+    fn present_if_toast_cleared(&mut self, was_visible: bool, presents_before: u64) {
+        if was_visible && self.presents == presents_before {
+            self.present();
+        }
+    }
+
     /// Show the library at `folder`, page `page`. Falls back to Home if the
     /// folder has gone, and drops a selection that is no longer listed.
     fn go_library(
@@ -877,11 +1067,22 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         selected: Option<String>,
         message: Option<String>,
     ) {
+        // Building a Library screen always consumes the pending upload
+        // toast: an explicit message is newer and wins (the pending one is
+        // dropped), otherwise the pending toast is the one shown. It must
+        // never resurface on a later, unrelated visit.
+        let pending = self.pending_toast.take();
+        let message = message.or(pending);
         let (folder, message) = if self.refresh_listing(&folder) {
             (folder, message)
         } else {
             self.refresh_listing("");
-            (String::new(), Some("That folder is gone.".to_string()))
+            // A failed listing does not discard the toast: it is shown at
+            // Home instead of the folder notice.
+            (
+                String::new(),
+                message.or_else(|| Some("That folder is gone.".to_string())),
+            )
         };
         let selected = selected.filter(|rel| self.listing.iter().any(|i| i.rel() == rel));
         let page = page.min(self.page_count() - 1);
@@ -916,7 +1117,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     fn delete_item(&mut self, rel: &str, folder: &str, page: usize) {
         let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
         let message = match storage::delete_book(&self.paths, &mut self.lib, rel) {
-            Ok(()) => format!("Deleted {name}"),
+            Ok(()) => format!("Deleted “{name}”"),
             Err(e) => format!("Delete failed: {e}"),
         };
         self.after_change();
@@ -926,11 +1127,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// Move the item at `rel` into `dest` and show where it went.
     fn move_item(&mut self, rel: &str, dest: &str, folder: &str) {
         let message = match storage::move_item(&self.paths, &mut self.lib, rel, dest) {
-            Ok(new_rel) => {
+            Ok(_new_rel) => {
                 self.after_change();
-                let label = folder_title(dest);
-                let name = new_rel.rsplit('/').next().unwrap_or(&new_rel);
-                format!("Moved {name} to {label}")
+                let label = if dest.is_empty() {
+                    "Home".to_string()
+                } else {
+                    dest.rsplit('/').next().unwrap_or(dest).to_string()
+                };
+                format!("Moved to {label}")
             }
             Err(e) => format!("Move failed: {e}"),
         };
@@ -1051,14 +1255,19 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let Some(r) = self.reader.as_mut() else {
             return;
         };
+        // Turning a page while zoomed keeps the zoom but goes back to the
+        // top-left of the new page (v2 `turn`); Fit has no pan to reset.
+        let zoomed_pdf = r.book.format == Format::Pdf && r.zoom > 0;
         if r.page + 1 < r.starts.len() {
             r.page += 1;
+            r.pan = zoomed_pdf.then_some((0, 0));
         } else if r.chapter_idx + 1 < r.book.spine_len() {
             let next = r.chapter_idx + 1;
             if !load_chapter(&mut self.fonts, &self.settings, r, next) {
                 return;
             }
             r.page = 0;
+            r.pan = zoomed_pdf.then_some((0, 0));
         } else {
             self.screen = Screen::EndOfBook;
         }
@@ -1070,14 +1279,17 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let Some(r) = self.reader.as_mut() else {
             return;
         };
+        let zoomed_pdf = r.book.format == Format::Pdf && r.zoom > 0;
         if r.page > 0 {
             r.page -= 1;
+            r.pan = zoomed_pdf.then_some((0, 0));
         } else if r.chapter_idx > 0 {
             let prev = r.chapter_idx - 1;
             if !load_chapter(&mut self.fonts, &self.settings, r, prev) {
                 return;
             }
             r.page = r.starts.len() - 1;
+            r.pan = zoomed_pdf.then_some((0, 0));
         } else {
             return;
         }
@@ -1110,13 +1322,16 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.stop_upload();
         self.save_library();
         if matches!(self.screen, Screen::Upload) {
-            // Wake up on the Library, not on a dead Upload screen.
+            // Wake up on the Library, not on a dead Upload screen. Building
+            // that Library consumes the pending upload toast, so it shows
+            // once on wake and never again.
             self.scan_books();
+            let message = self.pending_toast.take();
             self.screen = Screen::Library {
                 folder: String::new(),
                 page: 0,
                 selected: None,
-                message: None,
+                message,
                 modal: None,
             };
             self.refresh_listing("");
@@ -1137,6 +1352,16 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.last_input = Instant::now();
         // Resume detection is not needed here: the redraw happens either way.
         self.clock_last = (self.clock_source)();
+        // Waking onto the Library is building a Library screen, so it
+        // consumes the pending upload toast like `go_library` does: it
+        // fills an empty message slot and is dropped behind a newer one.
+        // On any other screen it stays pending for the next Library visit.
+        if let Screen::Library { message, .. } = &mut self.screen {
+            let pending = self.pending_toast.take();
+            if message.is_none() {
+                *message = pending;
+            }
+        }
         self.present();
     }
 
@@ -1149,10 +1374,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             return;
         }
         self.log("WARNING: powerd went to its screensaver; re-asserting keep awake");
+        self.assert_keep_awake("powerd goingToScreenSaver");
         if self.config.power.keep_awake {
-            if let Err(e) = self.power.block_screensaver(true) {
-                self.log(&format!("keep awake: {e:?}"));
-            }
             if let Err(e) = self.power.wake_up() {
                 self.log(&format!("wake: {e:?}"));
             }
@@ -1215,6 +1438,20 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if self.usb_exported {
             return;
         }
+        // A retry on the Upload screen keeps the origin of the first entry.
+        if !matches!(self.screen, Screen::Upload) {
+            self.upload_from = match &self.screen {
+                Screen::Library { folder, page, .. } => UploadFrom::Library {
+                    folder: folder.clone(),
+                    page: *page,
+                },
+                Screen::Reader { .. } => UploadFrom::Reader,
+                _ => UploadFrom::Library {
+                    folder: String::new(),
+                    page: 0,
+                },
+            };
+        }
         self.screen = Screen::Upload;
         self.upload_view = UploadView::TurningOn;
         self.present();
@@ -1262,9 +1499,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.present();
     }
 
-    /// Called about every 500 ms by the main loop while awake. Does nothing
-    /// while asleep: the loop blocks on input then, so there are no redraws.
+    /// Called about every 500 ms by the main loop while awake and about every
+    /// 2 s while soft-asleep. While asleep only keep-awake, USB polling and the
+    /// resume check run: there are no redraws then.
     pub fn on_tick(&mut self) {
+        // Before any early return: keep-awake is re-asserted while soft-asleep
+        // and while the Mac has the drive too. lipc writes nothing to /mnt/us.
+        self.keep_awake_tick_at(Instant::now());
         // First, so a plug-in wakes a soft sleep before anything else runs.
         self.usb_poll();
         if self.resume_check() {
@@ -1298,18 +1539,27 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
         // An upload is activity: it keeps the idle soft sleep away.
         self.last_input = Instant::now();
-        for name in names {
+        for name in &names {
             self.log(&format!("uploaded: {name}"));
             if let UploadView::Ready {
                 received, total, ..
             } = &mut self.upload_view
             {
                 *total += 1;
-                received.push(name);
+                received.push(name.clone());
                 let excess = received.len().saturating_sub(5);
                 received.drain(..excess);
             }
         }
+        // One rescan for the whole drained batch (not one per file), so the
+        // library stays current while the Upload screen is up and returning
+        // to it shows the new books. One toast covers the batch too.
+        self.scan_books();
+        self.pending_toast = Some(if names.len() == 1 {
+            format!("Uploaded {}", names[0])
+        } else {
+            format!("Uploaded {} books", names.len())
+        });
         self.present();
     }
 
@@ -1431,11 +1681,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.settings.size_px = FONT_STEPS[self.font_step];
         self.settings.margin_px = self.config.reader.margins;
         // Keep-awake is only ever set to 1 (AGENTS.md), so re-assert it.
-        if self.config.power.keep_awake {
-            if let Err(e) = self.power.block_screensaver(true) {
-                self.log(&format!("keep awake (preventScreenSaver 1): {e:?}"));
-            }
-        }
+        self.assert_keep_awake("config reload");
     }
 
     /// Saves the reading position and the library, stops the upload server and
@@ -1461,6 +1707,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// Adds any new files to the library, refreshes cached metadata and saves it.
     fn scan_books(&mut self) {
+        #[cfg(test)]
+        {
+            self.scan_count += 1;
+        }
         if let Err(e) = self.lib.scan(&self.paths.books) {
             self.log(&format!("scan: {e}"));
         }
@@ -1468,10 +1718,19 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.save_library();
     }
 
+    /// Done on the Upload screen: Wi-Fi off, server stopped, and back to
+    /// where Upload was opened from (the same library folder and page, or the
+    /// book page with the menu hidden).
     fn leave_upload(&mut self) {
         self.stop_upload();
         self.scan_books();
-        self.go_library(String::new(), 0, None, None);
+        match self.upload_from.clone() {
+            UploadFrom::Library { folder, page } => self.go_library(folder, page, None, None),
+            UploadFrom::Reader => {
+                self.screen = Screen::Reader { bar: false };
+                self.present();
+            }
+        }
     }
 
     // ----- Gesture dispatch per screen -----
@@ -1485,6 +1744,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         page: usize,
         selected: Option<String>,
     ) -> Outcome {
+        // Any tap on the Library clears its toast (owner decision: toasts
+        // stay until the next tap, no timers). A tap that produces a new
+        // toast replaces it through that path's own present.
+        let toast_visible = self.clear_library_toast();
+        let presents_before = self.presents;
         let total = self.listing.len();
         let page = page.min(self.page_count() - 1);
         let start = page * LIB_ROWS_PER_PAGE;
@@ -1508,12 +1772,22 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 }
             }
             Hit::LibAction(1) => {
-                self.set_modal(Some(Modal::NewFolder {
-                    name: DEFAULT_FOLDER_NAME.to_string(),
-                    numeric: false,
-                    shift: false,
-                    error: None,
-                }));
+                if library::depth_of(folder) + 1 > library::MAX_DEPTH {
+                    // No modal: the deepest folder says why.
+                    self.go_library(
+                        folder.to_string(),
+                        page,
+                        selected,
+                        Some("Folders nest 3 levels deep at most".to_string()),
+                    );
+                } else {
+                    self.set_modal(Some(Modal::NewFolder {
+                        name: DEFAULT_FOLDER_NAME.to_string(),
+                        numeric: false,
+                        fresh: true,
+                        error: None,
+                    }));
+                }
             }
             Hit::LibAction(2) => {
                 if let Some(rel) = selected {
@@ -1531,21 +1805,21 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 }
             }
             Hit::LibRowBody(i) => {
-                let Some(rel) = rel_at(i) else {
-                    return Outcome::Continue;
-                };
-                if long {
-                    self.toggle_selection(folder, page, selected, rel);
-                } else if self.listing.get(start + i).is_some_and(|it| it.is_folder()) {
-                    self.go_library(rel, 0, None, None);
-                } else {
-                    self.open_book(&rel);
+                if let Some(rel) = rel_at(i) {
+                    if long {
+                        self.toggle_selection(folder, page, selected, rel);
+                    } else if self.listing.get(start + i).is_some_and(|it| it.is_folder()) {
+                        self.go_library(rel, 0, None, None);
+                    } else {
+                        self.open_book(&rel);
+                    }
                 }
             }
             Hit::LibraryPrevPage => self.go_library(folder.to_string(), page - 1, selected, None),
             Hit::LibraryNextPage => self.go_library(folder.to_string(), page + 1, selected, None),
             _ => {}
         }
+        self.present_if_toast_cleared(toast_visible, presents_before);
         Outcome::Continue
     }
 
@@ -1567,6 +1841,12 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// Taps on a modal. A tap outside the dialog cancels it.
     fn on_modal(&mut self, x: i32, y: i32, modal: Modal) -> Outcome {
+        // A tap on the Library's modal is a Library tap: it clears the toast
+        // too, so the toast cannot reappear when the modal is cancelled.
+        // (Opening the modal already cleared it; this covers a toast that
+        // appeared while the modal was up.)
+        let toast_visible = self.clear_library_toast();
+        let presents_before = self.presents;
         let folder = self.library_folder();
         let page = match &self.screen {
             Screen::Library { page, .. } => *page,
@@ -1611,7 +1891,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             Modal::NewFolder {
                 mut name,
                 mut numeric,
-                mut shift,
+                mut fresh,
                 error,
             } => match zones::newfolder_hit(x, y, numeric) {
                 Hit::Key(Key::Toggle) => {
@@ -1619,7 +1899,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     self.set_modal(Some(Modal::NewFolder {
                         name,
                         numeric,
-                        shift,
+                        fresh,
                         error,
                     }));
                 }
@@ -1628,29 +1908,30 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     match storage::create_folder(&self.paths, &folder, &name) {
                         Ok(rel) => {
                             let leaf = rel.rsplit('/').next().unwrap_or(&rel).to_string();
-                            self.go_library(folder, page, None, Some(format!("Created {leaf}")));
+                            self.go_library(folder, page, None, Some(format!("Created “{leaf}”")));
                         }
                         Err(e) => self.set_modal(Some(Modal::NewFolder {
                             name,
                             numeric,
-                            shift,
+                            fresh,
                             error: Some(e.to_string()),
                         })),
                     }
                 }
                 Hit::Key(key) => {
-                    keyboard::press(&mut name, &mut shift, key);
+                    let key_error = keyboard::press(&mut name, &mut fresh, key).err();
                     self.set_modal(Some(Modal::NewFolder {
                         name,
                         numeric,
-                        shift,
-                        error: None,
+                        fresh,
+                        error: key_error.map(|e| e.to_string()),
                     }));
                 }
                 Hit::Sleep => self.do_sleep(),
                 _ => {}
             },
         }
+        self.present_if_toast_cleared(toast_visible, presents_before);
         Outcome::Continue
     }
 
@@ -1761,14 +2042,42 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.present();
     }
 
-    /// Zoom- or Zoom+ on a PDF. Zooming in starts at the top left of the page:
-    /// a centred view at 150% shows the middle of the page and cuts off the
-    /// text in the top and left margins. Fit goes back to centred.
+    /// Zoom- or Zoom+ on a PDF. The pan scales with the zoom, clamped to
+    /// the page edges at the new zoom (v2 `zoomStep`), so Zoom+ no longer
+    /// jumps back to the top-left once panned. From Fit (centred) the first
+    /// zoom starts at the top-left, and back at Fit the pan is `None` again.
     fn pdf_zoom_by(&mut self, delta: i32) {
         if let Some(r) = self.reader.as_mut() {
-            let next = (r.zoom as i32 + delta).clamp(0, pdf_view::ZOOMS.len() as i32 - 1);
-            r.zoom = next as usize;
-            r.pan = (r.zoom > 0).then_some((0, 0));
+            let old = r.zoom;
+            let next = (old as i32 + delta).clamp(0, pdf_view::ZOOMS.len() as i32 - 1) as usize;
+            if next != old {
+                r.zoom = next;
+                if next == 0 {
+                    r.pan = None;
+                } else {
+                    let pan = r.pan;
+                    r.pan = Some(match r.book.pdf_image(r.chapter_idx) {
+                        Some(img) => {
+                            let f = pdf_view::fit(
+                                img.w,
+                                img.h,
+                                PDF_VIEW_W,
+                                PDF_VIEW_H,
+                                pdf_view::ZOOMS[next],
+                            );
+                            pdf_view::zoomed_pan(
+                                f,
+                                PDF_VIEW_W,
+                                PDF_VIEW_H,
+                                pan,
+                                pdf_view::ZOOMS[old],
+                                pdf_view::ZOOMS[next],
+                            )
+                        }
+                        None => (0, 0),
+                    });
+                }
+            }
         }
         self.present();
     }
@@ -1815,7 +2124,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             return;
         }
         r.page = 0;
-        r.pan = None;
+        // A PDF chapter step is a page turn: same pan reset as `page_next`.
+        r.pan = (r.book.format == Format::Pdf && r.zoom > 0).then_some((0, 0));
         self.save_position();
         self.present();
     }
@@ -2159,6 +2469,17 @@ mod tests {
     }
 
     #[test]
+    fn footer_left_falls_back_to_the_book_title() {
+        // This EPUB has no TOC and no headings in its chapters.
+        let (_dir, mut app) = setup();
+        write_epub(&app.paths.books.join("novel.epub"), 2);
+        app.start().unwrap();
+        app.open_book("novel.epub");
+        let r = app.reader.as_ref().unwrap();
+        assert_eq!(reader_info(r, app.font_step).footer_left, "Novel");
+    }
+
+    #[test]
     fn epub_font_size_change_counts_again() {
         let (_dir, mut app) = setup();
         write_epub(&app.paths.books.join("novel.epub"), 2);
@@ -2241,8 +2562,10 @@ mod tests {
         );
         app.on_gesture(Gesture::Tap { x: 450, y: 470 });
         assert!(!app.paths.books.join("long.txt").exists());
-        let msg = library_message(&app).unwrap();
-        assert!(msg.starts_with("Deleted"), "message was {msg}");
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Deleted \u{201c}long.txt\u{201d}")
+        );
     }
 
     #[test]
@@ -2254,6 +2577,103 @@ mod tests {
         app.on_gesture(Gesture::Tap { x: 150, y: 470 });
         assert_eq!(library_modal(&app), None);
         assert!(app.paths.books.join("short.txt").exists());
+    }
+
+    #[test]
+    fn blank_tap_on_the_library_clears_the_toast_with_one_redraw() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.go_library(
+            String::new(),
+            0,
+            None,
+            Some("Uploaded short.txt".to_string()),
+        );
+        let presents = app.display.present_count();
+
+        // The middle of the nav row hits nothing, but it is still a tap.
+        app.on_gesture(Gesture::Tap { x: 300, y: 750 });
+        assert_eq!(library_message(&app), None);
+        assert_eq!(
+            app.display.present_count(),
+            presents + 1,
+            "a toast-only clear redraws once to erase the toast"
+        );
+
+        // With no toast showing, the same blank tap redraws nothing.
+        app.on_gesture(Gesture::Tap { x: 300, y: 750 });
+        assert_eq!(app.display.present_count(), presents + 1);
+    }
+
+    #[test]
+    fn disabled_action_tap_clears_the_toast() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.go_library(
+            String::new(),
+            0,
+            None,
+            Some("Uploaded short.txt".to_string()),
+        );
+        let presents = app.display.present_count();
+
+        // Move and Delete are disabled with nothing selected; the tap still
+        // clears the toast.
+        app.on_gesture(action(2));
+        assert_eq!(library_message(&app), None);
+        assert_eq!(library_modal(&app), None);
+        assert_eq!(app.display.present_count(), presents + 1);
+    }
+
+    #[test]
+    fn opening_a_modal_clears_the_toast_and_cancel_does_not_resurrect_it() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(select_box(&app, "short.txt"));
+        app.go_library(
+            String::new(),
+            0,
+            Some("short.txt".to_string()),
+            Some("Uploaded short.txt".to_string()),
+        );
+        let presents = app.display.present_count();
+
+        app.on_gesture(action(3)); // Delete: opens the confirm modal.
+        assert!(library_modal(&app).is_some());
+        assert_eq!(library_message(&app), None);
+        assert_eq!(
+            app.display.present_count(),
+            presents + 1,
+            "the modal's own redraw is the only one"
+        );
+
+        app.on_gesture(Gesture::Tap { x: 150, y: 470 }); // Cancel
+        assert_eq!(library_modal(&app), None);
+        assert_eq!(library_message(&app), None, "the toast stays cleared");
+        assert_eq!(app.display.present_count(), presents + 2);
+    }
+
+    #[test]
+    fn blank_tap_clears_the_keep_awake_toast_and_it_stays_cleared() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.power.readback_lies = true;
+        let base = app.keep_awake_at.unwrap();
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
+        assert!(!app.pending_keep_awake, "shown at once, nothing pending");
+        let presents = app.display.present_count();
+
+        app.on_gesture(Gesture::Tap { x: 300, y: 750 });
+        assert_eq!(library_message(&app), None);
+        assert_eq!(app.display.present_count(), presents + 1);
+
+        // The read-back is still not confirming, but it has not changed, so
+        // assert_keep_awake does not queue the toast again.
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        assert_eq!(library_message(&app), None);
+        assert!(!app.pending_keep_awake);
+        assert_eq!(app.power.suspend_count, 0);
     }
 
     #[test]
@@ -2280,14 +2700,14 @@ mod tests {
         panic!("no key {key:?}");
     }
 
-    /// Types `text` on the letter page. Letters go in as the layout's capitals,
-    /// and the app sets the case (lowercase unless it is the first letter).
+    /// Types `text` on the letter page. Letters go in as the layout's lowercase
+    /// keys, and the app sets the case (capital only for the first letter).
     fn type_text(app: &mut TestApp, text: &str) {
         for ch in text.chars() {
             let key = if ch == ' ' {
                 Key::Space
             } else {
-                Key::Char(ch.to_ascii_uppercase())
+                Key::Char(ch.to_ascii_lowercase())
             };
             app.on_gesture(key_tap(key, false));
         }
@@ -2314,7 +2734,7 @@ mod tests {
         app.on_gesture(key_tap(Key::Create, false));
         assert_eq!(library_modal(&app), None);
         assert!(app.paths.books.join("Fiction").is_dir());
-        assert_eq!(library_message(&app).as_deref(), Some("Created Fiction"));
+        assert_eq!(library_message(&app).as_deref(), Some("Created “Fiction”"));
         assert!(app
             .listing
             .iter()
@@ -2344,28 +2764,37 @@ mod tests {
     }
 
     #[test]
-    fn new_folder_shift_key_capitalises_one_letter() {
+    fn new_folder_first_key_replaces_the_prefilled_name() {
         let (_dir, mut app) = setup();
         app.start().unwrap();
         app.on_gesture(action(1));
-        for _ in 0.."New folder".len() {
-            app.on_gesture(key_tap(Key::Back, false));
-        }
-        type_text(&mut app, "ab");
-        assert_eq!(folder_modal_name(&app), "Ab");
-        app.on_gesture(key_tap(Key::Shift, false));
+        assert_eq!(folder_modal_name(&app), "New folder");
+        type_text(&mut app, "a");
+        assert_eq!(folder_modal_name(&app), "A", "first letter is a capital");
+        type_text(&mut app, "bc");
+        assert_eq!(folder_modal_name(&app), "Abc");
+
+        // Backspace also replaces the prefilled name.
+        app.on_gesture(key_tap(Key::Cancel, false));
+        app.on_gesture(action(1));
+        app.on_gesture(key_tap(Key::Back, false));
+        assert_eq!(folder_modal_name(&app), "");
+    }
+
+    #[test]
+    fn new_folder_name_is_limited_to_40_characters() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(action(1));
+        type_text(&mut app, &"x".repeat(45));
+        assert_eq!(folder_modal_name(&app).chars().count(), 40);
         assert!(matches!(
             library_modal(&app),
-            Some(Modal::NewFolder { shift: true, .. })
+            Some(Modal::NewFolder {
+                error: Some(ref e),
+                ..
+            }) if e == "Up to 40 characters"
         ));
-        type_text(&mut app, "c");
-        assert_eq!(folder_modal_name(&app), "AbC");
-        assert!(matches!(
-            library_modal(&app),
-            Some(Modal::NewFolder { shift: false, .. })
-        ));
-        type_text(&mut app, "d");
-        assert_eq!(folder_modal_name(&app), "AbCd");
     }
 
     #[test]
@@ -2378,12 +2807,66 @@ mod tests {
             library_modal(&app),
             Some(Modal::NewFolder { numeric: true, .. })
         ));
-        // The 123 page has no slash or colon key at all.
-        for row in zones::keyboard(true) {
-            for spec in row {
-                assert!(!matches!(spec.key, Key::Char('/' | '\\' | ':')));
+        // Neither page has a slash, backslash, colon, quote or question mark.
+        for numeric in [false, true] {
+            for row in zones::keyboard(numeric) {
+                for spec in row {
+                    assert!(!matches!(spec.key, Key::Char('/' | '\\' | ':' | '"' | '?')));
+                }
             }
         }
+        // The symbol page types its punctuation as-is, replacing the prefill.
+        let typed = "-_.,!()@'&#+=;[]";
+        for ch in typed.chars() {
+            app.on_gesture(key_tap(Key::Char(ch), true));
+        }
+        assert_eq!(folder_modal_name(&app), typed);
+        assert_eq!(keyboard::validate(typed), Ok(typed.to_string()));
+    }
+
+    #[test]
+    fn new_folder_trims_trailing_dots_and_accepts_40_characters() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(action(1));
+        type_text(&mut app, "notes");
+        app.on_gesture(key_tap(Key::Toggle, false)); // the 123 page has the dot
+        for _ in 0..3 {
+            app.on_gesture(key_tap(Key::Char('.'), true));
+        }
+        app.on_gesture(key_tap(Key::Create, true));
+        assert!(app.paths.books.join("Notes").is_dir());
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Created \u{201c}Notes\u{201d}")
+        );
+
+        let long: String = "A".to_string() + &"a".repeat(39);
+        app.on_gesture(action(1));
+        type_text(&mut app, &"a".repeat(41));
+        assert_eq!(folder_modal_name(&app).chars().count(), 40);
+        app.on_gesture(key_tap(Key::Create, false));
+        assert!(app.paths.books.join(&long).is_dir(), "{long}");
+    }
+
+    #[test]
+    fn new_folder_at_max_depth_shows_a_toast_instead_of_the_modal() {
+        let (_dir, mut app) = setup();
+        fs::create_dir_all(app.paths.books.join("A/B/C")).unwrap();
+        app.start().unwrap();
+        app.go_library("A/B".to_string(), 0, None, None);
+        app.on_gesture(action(1));
+        assert!(matches!(library_modal(&app), Some(Modal::NewFolder { .. })));
+        app.on_gesture(key_tap(Key::Cancel, false));
+
+        app.go_library("A/B/C".to_string(), 0, None, None);
+        app.on_gesture(action(1));
+        assert_eq!(library_modal(&app), None, "no modal at depth 3");
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Folders nest 3 levels deep at most")
+        );
+        assert_eq!(library_folder(&app), "A/B/C", "still in the folder");
     }
 
     #[test]
@@ -2433,7 +2916,36 @@ mod tests {
         assert!(app.paths.books.join("Books/short.txt").is_file());
         assert_eq!(app.lib.books["Books/short.txt"].pos.block, 3);
         assert!(!app.lib.books.contains_key("short.txt"));
-        assert!(matches!(library_message(&app), Some(m) if m.starts_with("Moved")));
+        assert_eq!(library_message(&app).as_deref(), Some("Moved to Books"));
+    }
+
+    #[test]
+    fn moving_into_a_folder_with_the_same_name_numbers_the_item() {
+        let (_dir, mut app) = setup();
+        fs::create_dir(app.paths.books.join("F")).unwrap();
+        fs::write(app.paths.books.join("F/Moby.epub"), words(3)).unwrap();
+        fs::write(app.paths.books.join("Moby.epub"), words(4)).unwrap();
+        app.start().unwrap();
+        app.on_gesture(select_box(&app, "Moby.epub"));
+        app.on_gesture(action(2));
+        // F is the only destination (Home is the current folder).
+        app.on_gesture(Gesture::Tap {
+            x: 300,
+            y: zones::move_geom(1, false).rows_top + 40,
+        });
+        assert!(app.paths.books.join("F/Moby 2.epub").is_file());
+        assert!(app.paths.books.join("F/Moby.epub").is_file());
+    }
+
+    #[test]
+    fn move_toast_names_the_destination_folder_or_home() {
+        let (_dir, mut app) = setup();
+        fs::create_dir(app.paths.books.join("Fiction")).unwrap();
+        app.start().unwrap();
+        app.move_item("short.txt", "Fiction", "");
+        assert_eq!(library_message(&app).as_deref(), Some("Moved to Fiction"));
+        app.move_item("Fiction/short.txt", "", "Fiction");
+        assert_eq!(library_message(&app).as_deref(), Some("Moved to Home"));
     }
 
     #[test]
@@ -2779,6 +3291,234 @@ mod tests {
         );
         app.start().unwrap();
         assert!(matches!(app.screen(), Screen::Library { .. }));
+        assert_eq!(app.keep_awake_ok, Some(false));
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Keep-awake not confirmed. Tap Exit.")
+        );
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    fn log_text(app: &TestApp) -> String {
+        fs::read_to_string(&app.paths.log).unwrap_or_default()
+    }
+
+    #[test]
+    fn keep_awake_readback_confirms() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        assert_eq!(app.keep_awake_ok, Some(true));
+        assert!(app.power.readback_count >= 1);
+        assert!(log_text(&app).contains("keep awake confirmed (preventScreenSaver 1)"));
+        assert_eq!(library_message(&app), None);
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn keep_awake_stops_confirming_later_and_toasts_on_library() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        assert_eq!(app.keep_awake_ok, Some(true));
+        assert_eq!(library_message(&app), None);
+        let presents = app.display.present_count();
+
+        app.power.readback_lies = true;
+        let base = app.keep_awake_at.unwrap();
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert_eq!(app.keep_awake_ok, Some(false));
+        assert!(!app.pending_keep_awake, "shown at once on the Library");
+        assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
+        assert_eq!(app.display.present_count(), presents + 1);
+        assert_eq!(app.power.suspend_count, 0);
+        assert!(app.power.screensaver_calls.iter().all(|&on| on));
+    }
+
+    #[test]
+    fn keep_awake_toast_waits_for_the_library_when_on_the_reader() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.open_book("long.txt");
+        assert!(matches!(app.screen(), Screen::Reader { .. }));
+        let presents = app.display.present_count();
+
+        app.power.readback_lies = true;
+        let base = app.keep_awake_at.unwrap();
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert_eq!(app.keep_awake_ok, Some(false));
+        assert!(app.pending_keep_awake);
+        assert_eq!(
+            app.display.present_count(),
+            presents,
+            "no redraw on the reader"
+        );
+
+        app.return_to_library();
+        assert!(!app.pending_keep_awake);
+        assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
+        assert_eq!(app.power.suspend_count, 0);
+        assert!(app.power.screensaver_calls.iter().all(|&on| on));
+    }
+
+    #[test]
+    fn keep_awake_loss_while_asleep_does_not_redraw_until_wake() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        assert!(app.sleeping);
+        let presents = app.display.present_count();
+
+        app.power.readback_lies = true;
+        let base = app.keep_awake_at.unwrap();
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        app.on_tick();
+        assert!(app.sleeping);
+        assert!(app.pending_keep_awake);
+        assert_eq!(
+            app.display.present_count(),
+            presents,
+            "no redraw while asleep"
+        );
+
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        assert!(!app.sleeping);
+        assert!(!app.pending_keep_awake);
+        assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
+        assert_eq!(app.display.present_count(), presents + 1);
+        assert_eq!(app.power.suspend_count, 0);
+        assert!(app.power.screensaver_calls.iter().all(|&on| on));
+    }
+
+    #[test]
+    fn keep_awake_loss_stays_pending_while_the_mac_has_the_drive() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.power.readback_lies = true;
+        let base = app.keep_awake_at.unwrap();
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
+
+        // Confirm again, then lose it while the drive is exported.
+        app.power.readback_lies = false;
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        assert_eq!(library_message(&app), None);
+        plug_in(&mut app);
+        app.power.readback_lies = true;
+        app.keep_awake_tick_at(base + 3 * KEEP_AWAKE_EVERY);
+        assert!(app.pending_keep_awake);
+        assert_eq!(*app.screen(), Screen::Usb);
+
+        unplug(&mut app);
+        assert!(matches!(app.screen(), Screen::Library { .. }));
+        assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
+        assert_eq!(app.power.suspend_count, 0);
+        assert!(app.power.screensaver_calls.iter().all(|&on| on));
+    }
+
+    #[test]
+    fn keep_awake_recovery_clears_the_toast_and_pending_flag() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.power.readback_lies = true;
+        let base = app.keep_awake_at.unwrap();
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
+        let presents = app.display.present_count();
+
+        app.power.readback_lies = false;
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        assert_eq!(app.keep_awake_ok, Some(true));
+        assert!(!app.pending_keep_awake);
+        assert_eq!(library_message(&app), None);
+        assert_eq!(app.display.present_count(), presents + 1);
+
+        // A pending toast on another screen is dropped on recovery too.
+        app.open_book("long.txt");
+        app.power.readback_lies = true;
+        app.keep_awake_tick_at(base + 3 * KEEP_AWAKE_EVERY);
+        assert!(app.pending_keep_awake);
+        app.power.readback_lies = false;
+        app.keep_awake_tick_at(base + 4 * KEEP_AWAKE_EVERY);
+        assert!(!app.pending_keep_awake);
+        app.return_to_library();
+        assert_eq!(library_message(&app), None);
+        assert_eq!(app.power.suspend_count, 0);
+        assert!(app.power.screensaver_calls.iter().all(|&on| on));
+    }
+
+    #[test]
+    fn keep_awake_readback_lie_warns_and_toasts() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        fs::create_dir_all(&paths.books).unwrap();
+        let power = MockPower {
+            readback_lies: true,
+            ..MockPower::default()
+        };
+        let mut app = App::new(
+            MockDisplay::new(600, 800),
+            power,
+            MockWifi::default(),
+            MockUsb::default(),
+            paths,
+            Config::default(),
+        );
+        app.start().unwrap();
+        assert_eq!(app.keep_awake_ok, Some(false));
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Keep-awake not confirmed. Tap Exit.")
+        );
+        assert!(
+            log_text(&app).contains("WARNING: keep awake NOT confirmed (start): read false"),
+            "log was {}",
+            log_text(&app)
+        );
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn keep_awake_reasserts_every_60s_even_asleep_and_exported() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        assert!(app.sleeping);
+        let calls = app.power.screensaver_calls.len();
+        let reads = app.power.readback_count;
+        let base = app.keep_awake_at.unwrap();
+
+        app.keep_awake_tick_at(base + Duration::from_secs(59));
+        assert_eq!(app.power.screensaver_calls.len(), calls, "too early");
+
+        app.keep_awake_tick_at(base + Duration::from_secs(60));
+        assert_eq!(app.power.screensaver_calls.len(), calls + 1);
+        assert_eq!(app.power.readback_count, reads + 1);
+        assert_eq!(app.power.screensaver_calls.last(), Some(&true));
+        assert!(app.sleeping, "the re-assert must not wake the app");
+
+        // The Mac has the drive: keep-awake still runs (lipc writes nothing to /mnt/us).
+        app.usb.state = UsbState::Configured;
+        app.on_tick();
+        assert!(app.usb_exported);
+        app.keep_awake_tick_at(base + Duration::from_secs(120));
+        assert_eq!(app.power.screensaver_calls.len(), calls + 2);
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn keep_awake_never_passes_false() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        app.on_powerd_line("goingToScreenSaver");
+        app.reload_config();
+        let base = app.keep_awake_at.unwrap();
+        app.keep_awake_tick_at(base + Duration::from_secs(60));
+        assert!(!app.power.screensaver_calls.is_empty());
+        assert!(
+            app.power.screensaver_calls.iter().all(|&on| on),
+            "calls were {:?}",
+            app.power.screensaver_calls
+        );
     }
 
     #[test]
@@ -2848,6 +3588,294 @@ mod tests {
         assert!(!app.wifi.enabled);
         assert!(app.upload.is_none());
         assert!(app.listing.iter().any(|i| i.rel() == "new.txt"));
+    }
+
+    #[test]
+    fn upload_done_returns_to_the_library_folder_and_page() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        fs::create_dir_all(app.paths.books.join("F")).unwrap();
+        for i in 0..6 {
+            fs::write(app.paths.books.join(format!("F/b{i}.txt")), words(3)).unwrap();
+        }
+        app.start().unwrap();
+        app.on_gesture(tap_row(&app, "F"));
+        app.on_gesture(Gesture::Tap { x: 550, y: 750 }); // Next page
+        assert!(matches!(
+            app.screen(),
+            Screen::Library { folder, page: 1, .. } if folder == "F"
+        ));
+
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 }); // Wi-Fi Upload
+        assert_eq!(*app.screen(), Screen::Upload);
+        app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done
+        assert!(
+            matches!(
+                app.screen(),
+                Screen::Library { folder, page: 1, .. } if folder == "F"
+            ),
+            "back in F on page 2: {:?}",
+            app.screen()
+        );
+        assert!(!app.wifi.enabled);
+        assert!(app.upload.is_none());
+    }
+
+    #[test]
+    fn upload_done_from_the_reader_returns_to_the_book_page_menu_hidden() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.start().unwrap();
+        app.open_book("long.txt");
+        for _ in 0..3 {
+            app.on_gesture(next());
+        }
+        let page = app.reader.as_ref().unwrap().page;
+        app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // menu
+        assert_eq!(*app.screen(), Screen::Reader { bar: true });
+
+        app.on_gesture(Gesture::Tap { x: 350, y: 40 }); // Wi-Fi Upload
+        assert_eq!(*app.screen(), Screen::Upload);
+        assert!(app.reader.is_some(), "the open book is kept");
+
+        app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done
+        assert_eq!(*app.screen(), Screen::Reader { bar: false });
+        let r = app.reader.as_ref().unwrap();
+        assert_eq!(r.rel, "long.txt");
+        assert_eq!(r.page, page);
+    }
+
+    #[test]
+    fn a_received_upload_rescans_and_leaves_a_library_toast() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 });
+        let url = match &app.upload_view {
+            UploadView::Ready { url, .. } => url.clone(),
+            _ => panic!("expected Ready"),
+        };
+        let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
+        post_txt(port, "fresh.txt", "a new book");
+        for _ in 0..100 {
+            app.on_tick();
+            if app.pending_toast.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            app.pending_toast.as_deref(),
+            Some("Uploaded fresh.txt"),
+            "the Library toast is set while the Upload screen stays up"
+        );
+        assert!(app.lib.books.contains_key("fresh.txt"), "library rescanned");
+        assert_eq!(upload_received(&app), vec!["fresh.txt".to_string()]);
+
+        app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done
+        assert_eq!(library_message(&app).as_deref(), Some("Uploaded fresh.txt"));
+        assert!(app.listing.iter().any(|i| i.rel() == "fresh.txt"));
+    }
+
+    #[test]
+    fn two_uploads_in_one_tick_scan_once_and_leave_one_toast() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let port = open_upload(&mut app);
+        // Both uploads land (and queue their events) before any tick runs,
+        // so a single tick drains both.
+        post_txt(port, "one.txt", "the first book");
+        post_txt(port, "two.txt", "the second book");
+        let scans_before = app.scan_count;
+
+        app.on_tick();
+        assert_eq!(
+            app.scan_count,
+            scans_before + 1,
+            "one rescan for the drained batch, not one per file"
+        );
+        assert_eq!(app.pending_toast.as_deref(), Some("Uploaded 2 books"));
+        assert_eq!(
+            upload_received(&app),
+            vec!["one.txt".to_string(), "two.txt".to_string()]
+        );
+        assert!(app.lib.books.contains_key("one.txt"));
+        assert!(app.lib.books.contains_key("two.txt"));
+
+        app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done
+        assert_eq!(library_message(&app).as_deref(), Some("Uploaded 2 books"));
+    }
+
+    #[test]
+    fn an_upload_toast_waits_for_the_next_library_visit_from_the_reader() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.start().unwrap();
+        app.open_book("long.txt");
+        app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // menu
+        app.on_gesture(Gesture::Tap { x: 350, y: 40 }); // Wi-Fi Upload
+        let url = match &app.upload_view {
+            UploadView::Ready { url, .. } => url.clone(),
+            _ => panic!("expected Ready"),
+        };
+        let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
+        post_txt(port, "later.txt", "x");
+        for _ in 0..100 {
+            app.on_tick();
+            if app.pending_toast.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done: back to the book
+        assert!(matches!(app.screen(), Screen::Reader { bar: false }));
+        assert_eq!(
+            app.pending_toast.as_deref(),
+            Some("Uploaded later.txt"),
+            "nothing shows it in the reader"
+        );
+
+        app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // menu
+        app.on_gesture(Gesture::Tap { x: 150, y: 40 }); // Library
+        assert_eq!(library_message(&app).as_deref(), Some("Uploaded later.txt"));
+        assert!(app.listing.iter().any(|i| i.rel() == "later.txt"));
+        // The toast is shown once: the next library action clears it.
+        app.on_gesture(select_box(&app, "long.txt"));
+        assert_eq!(library_message(&app), None);
+    }
+
+    /// Opens the Upload screen on the loopback server and returns its port.
+    fn open_upload(app: &mut TestApp) -> u16 {
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 });
+        let url = match &app.upload_view {
+            UploadView::Ready { url, .. } => url.clone(),
+            _ => panic!("expected Ready"),
+        };
+        url.rsplit(':').next().unwrap().parse().unwrap()
+    }
+
+    /// Ticks until an upload received on the server leaves its pending toast.
+    fn tick_until_upload_toast(app: &mut TestApp) {
+        for _ in 0..100 {
+            app.on_tick();
+            if app.pending_toast.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(app.pending_toast.is_some(), "the upload left a toast");
+    }
+
+    #[test]
+    fn upload_then_soft_sleep_on_upload_then_wake_shows_the_toast_once() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let port = open_upload(&mut app);
+        post_txt(port, "sleepy.txt", "a book uploaded before sleep");
+        tick_until_upload_toast(&mut app);
+
+        app.on_gesture(Gesture::Power); // soft sleep from the Upload screen
+        assert!(app.sleeping);
+        // do_sleep built the Library, consuming the pending toast into it.
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Uploaded sleepy.txt")
+        );
+        assert_eq!(app.pending_toast, None);
+
+        app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // wake
+        assert!(!app.sleeping);
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Uploaded sleepy.txt")
+        );
+
+        // Shown once: the next tap clears it and it never comes back.
+        app.on_gesture(Gesture::Tap { x: 300, y: 750 });
+        assert_eq!(library_message(&app), None);
+        app.go_library(String::new(), 0, None, None);
+        assert_eq!(library_message(&app), None);
+    }
+
+    #[test]
+    fn usb_eject_after_an_upload_shows_the_eject_message_not_the_stale_toast() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let port = open_upload(&mut app);
+        post_txt(port, "ejected.txt", "a book uploaded before the cable");
+        tick_until_upload_toast(&mut app);
+
+        plug_in(&mut app);
+        assert_eq!(*app.screen(), Screen::Usb);
+        unplug(&mut app);
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("USB ejected. Library updated.")
+        );
+        assert_eq!(app.pending_toast, None, "the upload toast was dropped");
+
+        // And it does not surface on the next Library visit either.
+        app.go_library(String::new(), 0, None, None);
+        assert_eq!(library_message(&app), None);
+    }
+
+    #[test]
+    fn go_library_with_its_own_message_drops_the_pending_upload_toast() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.pending_toast = Some("Uploaded stale.txt".to_string());
+        app.go_library(
+            String::new(),
+            0,
+            None,
+            Some("USB ejected. Library updated.".to_string()),
+        );
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("USB ejected. Library updated.")
+        );
+        assert_eq!(app.pending_toast, None);
+        app.go_library(String::new(), 0, None, None);
+        assert_eq!(library_message(&app), None);
+    }
+
+    #[test]
+    fn a_failed_listing_keeps_the_pending_toast_at_home() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.pending_toast = Some("Uploaded kept.txt".to_string());
+        app.go_library("no-such-folder".to_string(), 0, None, None);
+        assert_eq!(library_folder(&app), "");
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Uploaded kept.txt"),
+            "the toast is not discarded when the folder is gone"
+        );
+        assert_eq!(app.pending_toast, None);
+    }
+
+    #[test]
+    fn wake_onto_the_library_consumes_the_pending_upload_toast() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 }); // soft sleep
+        assert!(app.sleeping);
+        app.pending_toast = Some("Uploaded woke.txt".to_string());
+        app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // wake
+        assert!(!app.sleeping);
+        assert_eq!(library_message(&app).as_deref(), Some("Uploaded woke.txt"));
+        assert_eq!(app.pending_toast, None);
     }
 
     #[test]

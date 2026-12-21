@@ -50,6 +50,29 @@ pub fn offset(f: Fit, view_w: u32, view_h: u32, pan: Option<(i32, i32)>) -> (i32
     )
 }
 
+/// Pan after a zoom step, keeping the same part of the page in view:
+/// the offset scales by `new_pct / old_pct` and is then clamped to the
+/// edges at the new zoom (see [`offset`]). From Fit (`pan` is `None`, the
+/// page centred) the first zoom starts at the top-left, `(0, 0)`.
+pub fn zoomed_pan(
+    new_fit: Fit,
+    view_w: u32,
+    view_h: u32,
+    pan: Option<(i32, i32)>,
+    old_pct: u32,
+    new_pct: u32,
+) -> (i32, i32) {
+    let Some((x, y)) = pan else {
+        return (0, 0);
+    };
+    let ratio = new_pct.max(1) as f32 / old_pct.max(1) as f32;
+    let scaled = (
+        (x as f32 * ratio).round() as i32,
+        (y as f32 * ratio).round() as i32,
+    );
+    offset(new_fit, view_w, view_h, Some(scaled))
+}
+
 /// Move `pan` by `dx` and `dy` cells of one third of the visible area.
 /// `dx` and `dy` are -1, 0 or 1. Positive `dx` moves the page left, so the
 /// right side comes into view.
@@ -201,6 +224,44 @@ mod tests {
             x4 >= (600.0 - f.w).floor() as i32,
             "never past the far edge"
         );
+    }
+
+    #[test]
+    fn zoom_from_fit_starts_at_the_top_left() {
+        let f125 = fit(1200, 1600, 600, 688, 125);
+        assert_eq!(zoomed_pan(f125, 600, 688, None, 100, 125), (0, 0));
+    }
+
+    #[test]
+    fn zoom_keeps_the_pan_proportional() {
+        // 200% -> 300% scales the offset by 1.5, still inside the page.
+        let f300 = fit(1200, 1600, 600, 688, 300);
+        assert_eq!(
+            zoomed_pan(f300, 600, 688, Some((-200, -200)), 200, 300),
+            (-300, -300)
+        );
+        // 300% -> 200% scales by 2/3.
+        let f200 = fit(1200, 1600, 600, 688, 200);
+        assert_eq!(
+            zoomed_pan(f200, 600, 688, Some((-300, -300)), 300, 200),
+            (-200, -200)
+        );
+    }
+
+    #[test]
+    fn zoom_out_clamps_the_pan_to_the_page_edges() {
+        // Panned to the far corner at 300%, scaled back to 200% it would
+        // overshoot, so it lands on the new far edge instead.
+        let f300 = fit(1200, 1600, 600, 688, 300);
+        let far = offset(f300, 600, 688, Some((-100_000, -100_000)));
+        let f200 = fit(1200, 1600, 600, 688, 200);
+        assert_eq!(
+            zoomed_pan(f200, 600, 688, Some(far), 300, 200),
+            offset(f200, 600, 688, Some(far))
+        );
+        let got = zoomed_pan(f200, 600, 688, Some(far), 300, 200);
+        assert_eq!(got.0, (600.0 - f200.w).floor() as i32);
+        assert_eq!(got.1, (688.0 - f200.h).floor() as i32);
     }
 
     #[test]

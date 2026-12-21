@@ -1,0 +1,154 @@
+name: CI
+
+# How this differs from the owner's other repos (hoocode, inkuno): Folio is
+# much smaller, so there is no changes-filter job, no sccache/nextest/shards
+# and no docs-only skip. What is kept from them:
+#   - one `ci-ok` job as the single required check (hoocode/inkuno pattern);
+#   - `workflow_call`, so release.yml reuses exactly these gates (hoocode);
+#   - least permissions at the top, concurrency with the caller in the group
+#     key (hoocode), per-job timeouts, rust-cache keys per job.
+
+on:
+  pull_request:
+  push:
+    branches: [main, "folio-*"]
+  workflow_dispatch:
+  workflow_call:
+
+# github.workflow is the caller's name under workflow_call, so a release
+# never cancels (or is cancelled by) the CI run of the same push.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: short
+
+jobs:
+  test:
+    name: test (host)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins the channel, clippy, rustfmt and the ARM target.
+      # `rustup show` makes rustup install exactly that toolchain.
+      - name: Install pinned toolchain
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+  scriptlets:
+    name: scriptlets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install shellcheck
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+
+      # Syntax for every shell script, shellcheck -s sh for the launchers
+      # (busybox ash on the device), and the AGENTS.md power-safety guards.
+      - name: Check launchers and scripts
+        run: scripts/check-scriptlets.sh
+
+      # Runs every launcher against fake lipc/stop/start/pidof under dash:
+      # the keep-awake gate, restore order, guardian and the install checks.
+      - name: Launcher behaviour tests
+        run: sh scripts/test-launchers.sh
+
+  arm-build:
+    name: build armv7 (Kindle)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned toolchain
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: armv7
+
+      - name: Build release binary
+        run: cargo build --release --locked --target armv7-unknown-linux-musleabi -p folio-app
+
+      # Same check scripts/stage-device-kit.sh runs locally: static ARM
+      # EABI5 soft-float, no INTERP. One script, no drift between CI and Mac.
+      - name: Verify static ARM soft-float binary
+        run: scripts/verify-arm-binary.sh target/armv7-unknown-linux-musleabi/release/folio
+
+      # The cross binary cannot run on this host, so `folio --version`
+      # cannot be smoke-tested here; record what it would print instead.
+      - name: Record build in job summary
+        run: |
+          bin=target/armv7-unknown-linux-musleabi/release/folio
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          sha256=$(sha256sum "$bin" | awk '{print $1}')
+          {
+            echo "## folio-armv7"
+            echo
+            echo "- commit: \`$GITHUB_SHA\`"
+            echo "- version (Cargo.toml): \`$version\`"
+            echo "- binary sha256: \`$sha256\`"
+            echo "- \`folio --version\` on device will print \`folio $version (<short sha of $GITHUB_SHA>, <build date>)\`"
+            echo "  (cross binary: not run on this host)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "$sha256  $bin"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: folio-armv7
+          path: target/armv7-unknown-linux-musleabi/release/folio
+          if-no-files-found: error
+
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
+  ci-ok:
+    # The one required check. Skipped jobs pass; anything else (including
+    # cancelled, or a job that never got a runner) fails this.
+    name: ci-ok
+    needs: [test, scriptlets, arm-build, deny]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      NEEDS: ${{ toJSON(needs) }}
+    steps:
+      - name: Every gate passed or was skipped
+        run: |
+          bad=$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | .key' <<< "$NEEDS")
+          if [ -n "$bad" ]; then
+            echo "gates not green: $bad"
+            exit 1
+          fi
+          echo "all gates green or skipped"
