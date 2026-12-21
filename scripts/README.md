@@ -82,9 +82,11 @@ checks cannot drift apart.
 
 From a clean tree on `main` or a `folio-*` branch: bumps the workspace
 version, moves CHANGELOG.md `[Unreleased]` into the new version, refreshes
-the lockfile, runs `check-scriptlets.sh` and the host tests, commits and
-tags locally. It never pushes; it prints the push commands. Pushing the
-tag runs the draft-release workflow. Full flow: `docs/device/RELEASE.md`.
+the lockfile, runs `check-scriptlets.sh`, `test-launchers.sh`,
+`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
+--locked -- -D warnings` and the host tests, commits and tags locally. It
+never pushes; it prints the push commands. Pushing the tag runs the
+draft-release workflow. Full flow: `docs/device/RELEASE.md`.
 
 ## Typical session
 

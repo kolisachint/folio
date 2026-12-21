@@ -30,9 +30,10 @@ release notes verbatim.
 
     scripts/release.sh patch --dry-run
 
-This bumps the version, moves the changelog, runs
-`scripts/check-scriptlets.sh` and the host tests, prints the new changelog
-section, then restores every file it touched. Nothing is committed.
+This bumps the version, moves the changelog, runs the scriptlet guards,
+`cargo fmt --all -- --check`, clippy with warnings denied and the host
+tests, prints the new changelog section, then restores every file it
+touched. Nothing is committed.
 
 ## 3. Cut the release locally
 
@@ -42,9 +43,10 @@ From a clean tree on `main` or a `folio-*` branch:
 
 That bumps the one workspace version in the root `Cargo.toml` (every crate
 inherits it), moves `[Unreleased]` into `## [<new>] - <date>`, refreshes
-`Cargo.lock`, runs the scriptlet guards and the host tests, commits
-`release: vX.Y.Z` and creates the annotated local tag. **It does not push
-anything.** It prints the two commands to run when ready:
+`Cargo.lock`, runs the scriptlet guards, `cargo fmt --all -- --check`,
+clippy (`-D warnings`) and the host tests, commits `release: vX.Y.Z` and
+creates the annotated local tag. **It does not push anything.** It prints
+the two commands to run when ready:
 
     git push origin <branch>
     git push origin vX.Y.Z
