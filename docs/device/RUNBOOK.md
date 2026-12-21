@@ -80,7 +80,7 @@ How this session works:
 
 ### Phase B: plug in and charge
 
-1. **Plug the Kindle into the Mac** with the USB cable. Wait for it to boot. The Mac mounts the drive as `KINDLE` (`ls /Volumes/`).
+1. **Plug the Kindle into the Mac** with the USB cable. Wait for it to boot. The Mac mounts the drive as `KINDLE` (`ls /Volumes/`). The Mac USB is the only charger (there is no wall charger).
 
    Pass: the stock UI is on the screen and `/Volumes/KINDLE` exists. If-fail: try another cable or port once. STOP: the screen stays dark after 10 minutes on the cable; leave it charging and try later.
 
@@ -88,9 +88,11 @@ How this session works:
 
    Pass: the old binary was not run. If-fail: it ran; note the time and follow §7.5. STOP: the device goes dark; do not run anything else.
 
-3. **Charge in the stock UI to at least 50%** (ideally 100%; Settings > Device Info, verify menu path). Touch the screen every few minutes until Phase D confirms keep-awake, so the stock UI does not reach its screensaver or sleep.
+3. **Charge in the stock UI to at least 50%** (ideally 100%; Settings > Device Info, verify menu path), plugged into the Mac. Touch the screen every few minutes until Phase D confirms keep-awake, so the stock UI does not reach its screensaver or sleep.
 
-   Pass: the battery shows at least 50%. If-fail: keep charging. STOP: the device goes dark and USB does not wake it; leave it on the charger and wait.
+   After Phase C has copied the files, eject the drive on the Mac. The Kindle keeps charging from the Mac and the stock UI stays usable.
+
+   Pass: the battery shows at least 50%. If-fail: keep charging. STOP: the device goes dark; plug the USB into the Mac. In the stock UI that wakes it (owner-confirmed), so charge and continue only after the screen is back.
 
 ### Phase C: copy the files
 
@@ -135,11 +137,11 @@ How this session works:
 
 ### Phase E: stock-UI keep-awake proof (recoverable)
 
-1. **Unplug the Kindle from the Mac.** Leave it on battery. Leave the stock UI in its normal home screen, untouched, for 20 minutes or more. That is longer than its screensaver timeout.
+1. **Unplug the Kindle from the Mac.** Leave it on battery (it was charged to at least 50% in Phase B). Leave the stock UI in its normal home screen, untouched, for 20 minutes or more. That is longer than its screensaver timeout.
 
-   Pass: after 20+ minutes the stock UI is still on its last screen, with no screensaver, and a tap opens the item you tapped. If-fail: the screensaver came up, the screen went dark, or touch does nothing. Plug the USB cable into the Mac. It wakes (owner's experience). Record the time and what you saw. STOP: no Folio runs this session.
+   Pass: after 20+ minutes the stock UI is still on its last screen, with no screensaver, and a tap opens the item you tapped. If-fail: the screensaver came up, the screen went dark, or touch does nothing. Plug the USB cable into the Mac. It wakes the stock UI (owner-confirmed). Record the time and what you saw. STOP: no Folio runs this session.
 
-This test is safe to fail: the stock UI is running, and USB wakes it. That is why it comes before any Folio run.
+This test is safe to fail: the stock UI is running, and plugging USB into the Mac wakes it from the screensaver. That is why it comes before any Folio run.
 
 ### Phase F: read-only probes
 
