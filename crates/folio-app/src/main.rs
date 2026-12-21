@@ -204,14 +204,17 @@ fn install_stop_signals() {
 }
 
 /// Input wait while awake: 500 ms, for upload events and the idle check.
+#[cfg(any(target_os = "linux", test))]
 const AWAKE_POLL_MS: u32 = 500;
 
 /// Input wait while soft-asleep. A tap still ends it at once. The wait is
 /// bounded so the loop can see the USB cable (DESIGN §7.9): a plug-in wakes
 /// the device within this time. Nothing is redrawn on each wait.
+#[cfg(any(target_os = "linux", test))]
 const SLEEP_POLL_MS: u32 = 2_000;
 
 /// How long the input wait may block: the sleep wait is bounded so USB is seen.
+#[cfg(any(target_os = "linux", test))]
 fn poll_timeout_ms(asleep: bool) -> u32 {
     if asleep {
         SLEEP_POLL_MS

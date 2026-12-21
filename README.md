@@ -139,6 +139,7 @@ WinterBreak lists each one as a book. Tap it to run it.
 - `folio-ssh-probe.sh`: read-only SSH and USB-network check. Writes `/mnt/us/folio-ssh-probe.txt`.
 - `folio-wifi-probe.sh`: read-only Wi-Fi lipc check. Does not turn Wi-Fi on or off. Writes `/mnt/us/folio-wifi-probe.txt`.
 - `folio-power-probe.sh`: read-only power and sleep check. Does not suspend or wake. Writes `/mnt/us/folio/power-probe.txt`.
-- `folio-install.sh`: copies `/mnt/us/folio/folio` into place and makes it executable.
-- `folio-launcher.sh`: sets `preventScreenSaver` to 1, stops the UI, runs `folio run`, restores the UI on exit.
-- `folio-m1.sh`: stops the UI, runs `folio m1`, restores the UI on exit.
+- `folio-install.sh`: installs a staged binary. On the Mac copy the ARM binary to `/mnt/us/folio/folio.new` and run `shasum -a 256 folio.new > folio.new.sha256` there. The script refuses while Folio runs, checks the checksum (a mismatch keeps the old binary), keeps the old one as `folio.prev`, and prints `INSTALLED <hash>`.
+- `folio-keep-awake.sh`: sets `preventScreenSaver` to 1 and prints the read-back: `KEEP-AWAKE OK` or `KEEP-AWAKE FAILED ... - do not start Folio`, plus `battLevel` and `status`. Appends to `/mnt/us/folio/keep-awake.log`. It stops and starts nothing.
+- `folio-launcher.sh`: sets `preventScreenSaver` to 1 and confirms the read-back *before* stopping the UI (it exits 3 without stopping it if unconfirmed), re-sets it every 30 s while Folio runs, runs `folio run`, and restores the UI on exit.
+- `folio-m1.sh`: the same keep-awake gate, stops the UI, runs `folio m1`, and restores the UI with keep-awake set again first.

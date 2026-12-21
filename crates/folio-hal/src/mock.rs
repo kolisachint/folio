@@ -108,6 +108,11 @@ pub struct MockPower {
     pub wake_count: u32,
     /// When set, every call returns `Unverified`, like an unfilled device fact.
     pub fail: bool,
+    /// How many times `screensaver_blocked` was called.
+    pub readback_count: u32,
+    /// When set, the read-back says "not blocked" even after a successful set,
+    /// like a firmware that ignores the value.
+    pub readback_lies: bool,
 }
 
 impl MockPower {
@@ -132,6 +137,14 @@ impl Power for MockPower {
             return Self::unverified("POWERD_PREVENT_SCREENSAVER_VALUES");
         }
         Ok(())
+    }
+
+    fn screensaver_blocked(&mut self) -> Result<bool, HalError> {
+        self.readback_count += 1;
+        if self.fail {
+            return Err(HalError::Unverified("POWERD_PREVENT_SCREENSAVER_VALUES"));
+        }
+        Ok(self.screensaver_blocked && !self.readback_lies)
     }
 
     fn wake_up(&mut self) -> Result<(), HalError> {

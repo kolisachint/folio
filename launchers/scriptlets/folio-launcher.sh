@@ -2,20 +2,29 @@
 # Name: Folio
 # Author: Folio
 # WinterBreak scriptlet launcher (RUNBOOK Step 2.4, DESIGN S3).
-# Stops the Amazon UI, runs /mnt/us/folio/folio, then starts it again.
+# Stops the Amazon UI, runs $FOLIO_ROOT/folio/folio, then starts it again.
 # POSIX sh only: the device runs busybox ash.
+#
+# The power button is broken (AGENTS.md): a suspended device is lost until
+# the battery drains. So keep-awake is confirmed before the UI is stopped,
+# and re-asserted every 30 s while Folio runs.
 
 set -u
+
+# Overridable for the host test harness; the device uses /mnt/us.
+FOLIO_ROOT=${FOLIO_ROOT:-/mnt/us}
 
 # Make stop/start resolve on the device.
 PATH=/sbin:/usr/sbin:/bin:/usr/bin:$PATH; export PATH
 
-LOG=/mnt/us/folio/log.txt
-FOLIO=/mnt/us/folio/folio
-SAFE=/mnt/us/folio/SAFE
+LOG=$FOLIO_ROOT/folio/log.txt
+FOLIO=$FOLIO_ROOT/folio/folio
+SAFE=$FOLIO_ROOT/folio/SAFE
+POWERD=com.lab126.powerd
+KEEPER_PID=
 
 # Create the folder before any redirect into it.
-mkdir -p /mnt/us/folio
+mkdir -p "$FOLIO_ROOT/folio"
 
 log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') folio: $*" >> "$LOG"
@@ -28,14 +37,29 @@ restore_ui() {
     # signal's exit code (129, 130, 143).
     code=$?
     trap - EXIT
+    # Stop the keep-awake guardian first, so it cannot outlive the UI restore.
+    if [ -n "$KEEPER_PID" ]; then
+        kill "$KEEPER_PID" 2>/dev/null
+        wait "$KEEPER_PID" 2>/dev/null
+        KEEPER_PID=
+    fi
     # AGENTS.md: the power button is broken, so the stock UI must never
     # auto-suspend. Set preventScreenSaver 1 before it starts. Ignore failure.
-    lipc-set-prop com.lab126.powerd preventScreenSaver 1 >> "$LOG" 2>&1 \
+    lipc-set-prop "$POWERD" preventScreenSaver 1 >> "$LOG" 2>&1 \
         || log "preventScreenSaver 1 failed (ignored)"
     log "restoring UI: start lab126_gui"
     start lab126_gui >> "$LOG" 2>&1
     log "UI restored, exit code $code"
+    echo "Folio stopped (exit $code): UI restored"
     exit "$code"
+}
+
+# Re-assert keep-awake every 30 s while Folio runs. restore_ui kills it.
+keep_awake_loop() {
+    while :; do
+        sleep 30
+        lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1
+    done
 }
 
 # Single-instance guard: do not stop the UI twice.
@@ -50,12 +74,28 @@ if [ -e "$SAFE" ]; then
     exit 0
 fi
 
+# Keep-awake gate, before the UI is stopped and before the traps are set.
+# The read-back is what powerd actually holds, not what was asked for.
+# (verify) lipc-get-prop preventScreenSaver prints the value on the device.
+lipc-set-prop "$POWERD" preventScreenSaver 1 >> "$LOG" 2>&1
+readback=$(lipc-get-prop "$POWERD" preventScreenSaver 2>/dev/null | tr -d '[:space:]')
+if [ "$readback" != "1" ]; then
+    log "keep-awake not confirmed (read: ${readback:-none}); not stopping the UI"
+    echo "Folio NOT started: keep-awake not confirmed (read: ${readback:-none})"
+    exit 3
+fi
+log "keep-awake confirmed (preventScreenSaver 1)"
+
 # Traps are set only after the guards above, so an early exit does not
 # start the UI that was never stopped.
 trap restore_ui EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# Guardian: re-assert keep-awake while Folio runs. Killed in restore_ui.
+keep_awake_loop &
+KEEPER_PID=$!
 
 log "starting"
 stop lab126_gui >> "$LOG" 2>&1
