@@ -159,25 +159,28 @@ ATTACHED=0
 if usb_attached; then
   ATTACHED=1
 fi
-mkdir -p "$FOLIO_DIR" 2>/dev/null
 if [ "$ATTACHED" = 1 ]; then
+  # Nothing may touch /mnt/us while USB looks attached (not even mkdir).
   TARGET=$TMP_OUT
   PENDING_NOTE="note: USB looks attached (state CONFIGURED/CONNECTED, power_supply online 1, or /mnt/us not mounted); writing to $TMP_OUT instead, not /mnt/us"
-elif [ -d "$FOLIO_DIR" ] && [ -w "$FOLIO_DIR" ] && { [ ! -f "$OUT" ] || [ -w "$OUT" ]; }; then
-  TARGET=$OUT
-  if [ -s "$TMP_OUT" ]; then
-    if cat "$TMP_OUT" >> "$OUT" 2>/dev/null; then
-      rm -f "$TMP_OUT"
-      FLUSHED=1
-      PENDING_NOTE="note: pending snapshot from $TMP_OUT (collected while USB looked attached) was appended to $OUT before this snapshot"
-    else
-      TARGET=$TMP_OUT
-      PENDING_NOTE="note: could not append pending $TMP_OUT to $OUT; this snapshot also goes to $TMP_OUT"
-    fi
-  fi
 else
-  TARGET=$TMP_OUT
-  PENDING_NOTE="note: $FOLIO_DIR is not writable (drive mounted/exported? (verify)); writing to $TMP_OUT instead"
+  mkdir -p "$FOLIO_DIR" 2>/dev/null
+  if [ -d "$FOLIO_DIR" ] && [ -w "$FOLIO_DIR" ] && { [ ! -f "$OUT" ] || [ -w "$OUT" ]; }; then
+    TARGET=$OUT
+    if [ -s "$TMP_OUT" ]; then
+      if cat "$TMP_OUT" >> "$OUT" 2>/dev/null; then
+        rm -f "$TMP_OUT"
+        FLUSHED=1
+        PENDING_NOTE="note: pending snapshot from $TMP_OUT (collected while USB looked attached) was appended to $OUT before this snapshot"
+      else
+        TARGET=$TMP_OUT
+        PENDING_NOTE="note: could not append pending $TMP_OUT to $OUT; this snapshot also goes to $TMP_OUT"
+      fi
+    fi
+  else
+    TARGET=$TMP_OUT
+    PENDING_NOTE="note: $FOLIO_DIR is not writable (drive mounted/exported? (verify)); writing to $TMP_OUT instead"
+  fi
 fi
 
 # Short on-screen summary. (verify) WinterBreak shows scriptlet stdout on
