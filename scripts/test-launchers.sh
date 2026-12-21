@@ -93,7 +93,14 @@ case "$2" in
         [ -f "$READBACK" ] || exit 1
         cat "$READBACK"
         ;;
-    battLevel) echo 87 ;;
+    battLevel)
+        if [ -f "$EVENTS_DIR/batt_unreadable" ]; then exit 1; fi
+        if [ -f "$EVENTS_DIR/batt_level" ]; then
+            cat "$EVENTS_DIR/batt_level"
+        else
+            echo 87
+        fi
+        ;;
     status) echo Active ;;
     *) exit 1 ;;
 esac
@@ -102,6 +109,8 @@ EOF
 cat > "$FAKE_BIN/stop" <<'EOF'
 #!/bin/sh
 echo "stop $*" >> "$CALL_LOG"
+# stop_fail: upstart stop fails (the status fake decides if it stopped).
+if [ -f "$EVENTS_DIR/stop_fail" ]; then exit 1; fi
 # release_lock test: overwrite our lock's pid with someone else's while we run.
 if [ -f "$EVENTS_DIR/steal_lock_pid" ]; then
     cat "$EVENTS_DIR/steal_lock_pid" > "$FOLIO_LOCK/pid" 2>/dev/null
@@ -112,12 +121,46 @@ EOF
 cat > "$FAKE_BIN/start" <<'EOF'
 #!/bin/sh
 echo "start $*" >> "$CALL_LOG"
+: > "$EVENTS_DIR/start_attempted"
 # Wedged test: never return, so brun must bound and kill it.
 if [ -f "$EVENTS_DIR/wedge_start" ]; then
     exec /bin/sleep 30
 fi
 if [ -f "$EVENTS_DIR/start_always_fail" ]; then exit 1; fi
 if [ -f "$EVENTS_DIR/start_fail_once" ]; then rm -f "$EVENTS_DIR/start_fail_once"; exit 1; fi
+exit 0
+EOF
+
+# upstart job status. Default: stopped (stop/). ui_running: start/running;
+# ui_running_after_start: start/running once start has been attempted (the
+# `start` exit-1-on-running-job case).
+cat > "$FAKE_BIN/status" <<'EOF'
+#!/bin/sh
+echo "status $*" >> "$CALL_LOG"
+if [ -f "$EVENTS_DIR/ui_running" ]; then
+    echo "lab126_gui start/running, process 4242"
+    exit 0
+fi
+if [ -f "$EVENTS_DIR/ui_running_after_start" ] &&
+   [ -f "$EVENTS_DIR/start_attempted" ]; then
+    echo "lab126_gui start/running, process 4242"
+    exit 0
+fi
+echo "lab126_gui stop/waiting"
+exit 0
+EOF
+
+# eips: logs the text it was asked to draw.
+cat > "$FAKE_BIN/eips" <<'EOF'
+#!/bin/sh
+echo "eips $*" >> "$CALL_LOG"
+exit 0
+EOF
+
+# The reboot fallback command (FOLIO_REBOOT_CMD).
+cat > "$FAKE_BIN/reboot" <<'EOF'
+#!/bin/sh
+echo "reboot $*" >> "$CALL_LOG"
 exit 0
 EOF
 
@@ -147,8 +190,24 @@ if [ "$1" = 2 ] && [ -f "$EVENTS_DIR/sleep_slow_retry" ] &&
    [ ! -f "$EVENTS_DIR/start_fail_once" ]; then
     rm -f "$EVENTS_DIR/sleep_slow_retry"
     : > "$EVENTS_DIR/in_retry_sleep"
-    /bin/sleep 1
+    /bin/sleep 2
     exit 0
+fi
+# The guardian keep-awake tick (30 s). 0.5 s, not 50 ms: a 50 ms tick woke
+# during short scenarios and raced restore_ui, flipping CALL_LOG order.
+if [ "$1" = 30 ]; then
+    /bin/sleep 0.5
+    exit 0
+fi
+# reassert_slow: hold the post-start re-assert loop open so the launcher's
+# exit cannot be waiting on it.
+if [ -f "$EVENTS_DIR/reassert_slow" ]; then
+    case "$1" in
+        10|20|60)
+            : > "$EVENTS_DIR/reassert_in_loop"
+            /bin/sleep 5
+            exit 0 ;;
+    esac
 fi
 /bin/sleep 0.05
 EOF
@@ -184,10 +243,16 @@ T_CP=$(command -v cp)
 sleep() { "$FAKE_BIN/sleep" "$@"; }
 pidof() { "$FAKE_BIN/pidof" "$@"; }
 # Test-only timeout wrapper: shrink long limits so a wedged fake is killed
-# quickly. The 1 s probes are left alone.
+# quickly, while healthy commands keep enough headroom that a fork stall on a
+# loaded machine cannot be mistaken for a wedge (a 2 s blanket limit made the
+# --version preflight checks flaky under load). The 1 s probes are left alone.
 scale_secs() {
     case "$1" in
         1) echo 1 ;;
+        5) echo 4 ;;
+        10) echo 5 ;;
+        30) echo 4 ;;
+        90) echo 3 ;;
         *) echo 2 ;;
     esac
 }
@@ -328,9 +393,12 @@ EOF
 # line has $WORK in it (the runner and its background guardian, the fake
 # folio), plus a lock holder. The harness's own pid and ps/awk are skipped.
 scen_pids() {
-    ps -A -o pid= -o args= 2>/dev/null |
+    # Skip zombies: an orphaned subshell that was just killed is reaped by
+    # launchd/init and can linger as Z for a moment, and waiting on it made
+    # every scenario pay ~1 s.
+    ps -A -o pid= -o stat= -o args= 2>/dev/null |
         awk -v w="$WORK/" -v me="$$" \
-            'index($0, w) && $1 != me && $2 !~ /(^|\/)(ps|awk)$/ { print $1 }'
+            'index($0, w) && $1 != me && $2 !~ /^Z/ && $3 !~ /(^|\/)(ps|awk)$/ { print $1 }'
     if [ -n "${FOLIO_TMP:-}" ] && [ -f "$FOLIO_TMP/holder.pid" ]; then
         cat "$FOLIO_TMP/holder.pid"
     fi
@@ -376,7 +444,8 @@ new_scenario() { # new_scenario <name>: isolated root, lock, tmp, events, log
     ROOT=$SCEN/us
     FOLIO_ROOT=$ROOT
     CALL_LOG=$CALL_DIR/$1.log
-    export FOLIO_TMP FOLIO_LOCK EVENTS_DIR READBACK ROOT FOLIO_ROOT CALL_LOG
+    FOLIO_REBOOT_CMD=$FAKE_BIN/reboot
+    export FOLIO_TMP FOLIO_LOCK EVENTS_DIR READBACK ROOT FOLIO_ROOT CALL_LOG FOLIO_REBOOT_CMD
     : > "$CALL_LOG"
     echo 1 > "$READBACK"
     rm -rf "$PROC_ROOT"
@@ -445,6 +514,65 @@ before() {
     [ "$a" -gt 0 ] && [ "$b" -gt 0 ] && [ "$a" -lt "$b" ]
 }
 
+# wait_for_file <path> [tenths]: bounded polling until the file exists.
+wait_for_file() {
+    wff_i=0
+    while [ ! -f "$1" ]; do
+        [ "$wff_i" -lt "${2:-400}" ] || return 1
+        /bin/sleep 0.05
+        wff_i=$((wff_i + 1))
+    done
+    return 0
+}
+
+# wait_log <regex> [tenths]: bounded polling for the call log line.
+wait_log() {
+    wl_i=0
+    while ! grep -q -E "$1" "$CALL_LOG"; do
+        [ "$wl_i" -lt "${2:-400}" ] || return 1
+        /bin/sleep 0.05
+        wl_i=$((wl_i + 1))
+    done
+    return 0
+}
+
+# wait_count <regex> <n> [tenths]: bounded polling until n log lines match.
+wait_count() {
+    wc_i=0
+    while [ "$(grep -c -E "$1" "$CALL_LOG")" -lt "$2" ]; do
+        [ "$wc_i" -lt "${3:-400}" ] || return 1
+        /bin/sleep 0.05
+        wc_i=$((wc_i + 1))
+    done
+    return 0
+}
+
+# prevent_before_start: a lipc-set-prop preventScreenSaver 1 precedes the
+# last start lab126_gui. The detached re-assert loop may call it again
+# afterwards, so the last prevent is not the one that matters.
+prevent_before_start() {
+    pbs_s=$(grep -n -F 'start lab126_gui' "$CALL_LOG" | tail -n 1 | cut -d: -f1)
+    [ -n "$pbs_s" ] || return 1
+    head -n $((pbs_s - 1)) "$CALL_LOG" | grep -q '^lipc-set-prop .*preventScreenSaver 1$'
+}
+
+# wait_prevent_after_start [tenths]: bounded polling until a preventScreenSaver
+# 1 call is logged after the last start lab126_gui (the re-assert loop is
+# detached and runs after the scriptlet exits).
+wait_prevent_after_start() {
+    wps_i=0
+    while :; do
+        wps_s=$(grep -n -F 'start lab126_gui' "$CALL_LOG" | tail -n 1 | cut -d: -f1)
+        wps_p=$(grep -n '^lipc-set-prop .*preventScreenSaver 1$' "$CALL_LOG" | tail -n 1 | cut -d: -f1)
+        if [ -n "$wps_s" ] && [ -n "$wps_p" ] && [ "$wps_p" -gt "$wps_s" ]; then
+            return 0
+        fi
+        [ "$wps_i" -lt "${1:-400}" ] || return 1
+        /bin/sleep 0.05
+        wps_i=$((wps_i + 1))
+    done
+}
+
 sha256_of() {
     if [ -x /usr/bin/sha256sum ]; then
         /usr/bin/sha256sum "$1" | cut -d ' ' -f 1
@@ -472,8 +600,13 @@ check "launcher: gate pass stops the UI before running folio" \
 check "launcher: gate pass one-line result" \
     out_has 'Folio stopped (exit 0): UI restored'
 check "launcher: gate pass sets preventScreenSaver 1 before start lab126_gui" \
-    before "preventScreenSaver 1" "start lab126_gui"
+    prevent_before_start
 check "launcher: gate pass starts the guardian (sleep 30)" log_has '^sleep 30$'
+# Item 4: the detached loop re-asserts keep-awake after the UI start.
+check "launcher: gate pass re-asserts keep-awake after start" \
+    wait_count '^lipc-set-prop .*preventScreenSaver 1$' 6
+check "launcher: gate pass re-assert happens after start lab126_gui" \
+    wait_prevent_after_start
 # The launcher has returned; its guardian must not outlive it.
 check "launcher: gate pass kills the guardian" wait_gone 50
 
@@ -590,7 +723,7 @@ run_script folio-launcher.sh
 check "launcher: folio exit 42 propagated" [ "$CODE" -eq 42 ]
 check "launcher: folio exit 42 restores the UI" log_has '^start lab126_gui$'
 check "launcher: folio exit 42 sets 1 before start lab126_gui" \
-    before "preventScreenSaver 1" "start lab126_gui"
+    prevent_before_start
 
 new_scenario launcher-folio-term
 FOLIO_TEST_MODE=term
@@ -599,7 +732,7 @@ run_script folio-launcher.sh
 check "launcher: folio killed by TERM exits 143" [ "$CODE" -eq 143 ]
 check "launcher: folio killed by TERM restores the UI" log_has '^start lab126_gui$'
 check "launcher: folio killed by TERM sets 1 before start lab126_gui" \
-    before "preventScreenSaver 1" "start lab126_gui"
+    prevent_before_start
 
 # TERM to the launcher itself while folio runs.
 new_scenario launcher-term-signal
@@ -608,12 +741,7 @@ export FOLIO_TEST_MODE
 "$TEST_SH" "$WORK/runner.sh" "$FAKE_BIN" "$SCRIPTLETS/folio-launcher.sh" \
     > "$WORK/out" 2>&1 &
 lpid=$!
-i=0
-while [ ! -f "$EVENTS_DIR/folio_started" ] && [ "$i" -lt 200 ]; do
-    /bin/sleep 0.05
-    i=$((i + 1))
-done
-check "launcher: TERM test reached folio" [ -f "$EVENTS_DIR/folio_started" ]
+check "launcher: TERM test reached folio" wait_for_file "$EVENTS_DIR/folio_started"
 kill -TERM "$lpid" 2>/dev/null
 wait "$lpid"
 CODE=$?
@@ -622,7 +750,7 @@ check "launcher: TERM to launcher exits 143" [ "$CODE" -eq 143 ]
 check "launcher: TERM to launcher reaches folio" log_has 'folio got TERM'
 check "launcher: TERM to launcher restores the UI" log_has '^start lab126_gui$'
 check "launcher: TERM to launcher sets 1 before start lab126_gui" \
-    before "preventScreenSaver 1" "start lab126_gui"
+    prevent_before_start
 
 # TERM during the restore retry sleep must not abort the restore loop.
 new_scenario launcher-term-during-restore
@@ -631,13 +759,8 @@ new_scenario launcher-term-during-restore
 "$TEST_SH" "$WORK/runner.sh" "$FAKE_BIN" "$SCRIPTLETS/folio-launcher.sh" \
     > "$WORK/out" 2>&1 &
 lpid=$!
-i=0
-while [ ! -f "$EVENTS_DIR/in_retry_sleep" ] && [ "$i" -lt 200 ]; do
-    /bin/sleep 0.05
-    i=$((i + 1))
-done
 check "launcher: TERM-during-restore reached the retry sleep" \
-    [ -f "$EVENTS_DIR/in_retry_sleep" ]
+    wait_for_file "$EVENTS_DIR/in_retry_sleep"
 kill -TERM "$lpid" 2>/dev/null
 wait "$lpid"
 CODE=$?
@@ -657,27 +780,21 @@ export FOLIO_TEST_MODE
 "$TEST_SH" "$WORK/runner.sh" "$FAKE_BIN" "$SCRIPTLETS/folio-launcher.sh" \
     > "$WORK/out" 2>&1 &
 lpid=$!
-i=0
-while [ ! -f "$EVENTS_DIR/folio_started" ] && [ "$i" -lt 200 ]; do
-    /bin/sleep 0.05
-    i=$((i + 1))
-done
-check "launcher: SIGKILL test reached folio" [ -f "$EVENTS_DIR/folio_started" ]
+check "launcher: SIGKILL test reached folio" \
+    wait_for_file "$EVENTS_DIR/folio_started"
 kill -KILL "$lpid" 2>/dev/null
 wait "$lpid" 2>/dev/null
 # Let the fake folio exit; the guardian sees pidof empty twice and restores.
 : > "$EVENTS_DIR/folio_stop"
-i=0
-while ! grep -q '^start lab126_gui$' "$CALL_LOG" && [ "$i" -lt 200 ]; do
-    /bin/sleep 0.05
-    i=$((i + 1))
-done
 check "launcher: guardian restores the UI after SIGKILL" \
-    log_has '^start lab126_gui$'
+    wait_log '^start lab126_gui$' 600
 check "launcher: guardian waits for Folio to exit first" \
     before "folio wait done" "start lab126_gui"
 check "launcher: guardian sets 1 before start lab126_gui" \
-    before "preventScreenSaver 1" "start lab126_gui"
+    prevent_before_start
+# Item 4: the guardian's restore re-asserts keep-awake too.
+check "launcher: guardian re-asserts keep-awake after restoring the UI" \
+    wait_prevent_after_start
 
 # ===== folio-m1.sh =====
 new_scenario m1-gate-pass
@@ -689,7 +806,11 @@ check "m1: gate pass runs folio m1" log_has '^folio m1$'
 check "m1: gate pass stops the UI before running m1" \
     before "stop lab126_gui" "folio m1"
 check "m1: gate pass sets preventScreenSaver 1 before start lab126_gui" \
-    before "preventScreenSaver 1" "start lab126_gui"
+    prevent_before_start
+check "m1: gate pass re-asserts keep-awake after start" \
+    wait_count '^lipc-set-prop .*preventScreenSaver 1$' 6
+check "m1: gate pass re-assert happens after start lab126_gui" \
+    wait_prevent_after_start
 
 new_scenario m1-gate-fail-0
 echo 0 > "$READBACK"
@@ -888,6 +1009,162 @@ new_scenario m1-start-always-fails
 run_script folio-m1.sh
 check "m1: start always fails reports UI RESTORE FAILED" \
     out_has 'UI RESTORE FAILED (start lab126_gui rc=1)'
+
+# ===== item 1: upstart status decides UI start success =====
+# `start` exits 1 on an already-running job: status start/ must count as
+# success (no retries).
+new_scenario launcher-start-exit1-already-running
+: > "$EVENTS_DIR/start_always_fail"
+: > "$EVENTS_DIR/ui_running_after_start"
+run_script folio-launcher.sh
+check "launcher: start exit 1 with status start/ exits 0" [ "$CODE" -eq 0 ]
+check "launcher: start exit 1 with status start/ reports UI restored" \
+    out_has 'UI restored'
+check "launcher: start exit 1 with status start/ does not report failure" \
+    out_lacks 'UI RESTORE FAILED'
+check "launcher: start exit 1 with status start/ logs already running" \
+    file_has "$ROOT/folio/log.txt" 'UI already running'
+check "launcher: start exit 1 with status start/ makes one attempt only" \
+    [ "$(grep -c '^start lab126_gui$' "$CALL_LOG")" -eq 1 ]
+check "launcher: start exit 1 with status start/ reads status" \
+    log_has '^status lab126_gui$'
+
+new_scenario launcher-status-running
+: > "$EVENTS_DIR/ui_running"
+run_script folio-launcher.sh
+check "launcher: status running exits 0" [ "$CODE" -eq 0 ]
+check "launcher: status running logs already running" \
+    file_has "$ROOT/folio/log.txt" 'UI already running'
+check "launcher: status running starts no UI (already running)" \
+    log_lacks '^start lab126_gui$'
+check "launcher: status running reports UI restored" out_has 'UI restored'
+check "launcher: status running stops the UI first" log_has '^stop lab126_gui$'
+
+new_scenario m1-status-running
+: > "$EVENTS_DIR/ui_running"
+run_script folio-m1.sh
+check "m1: status running exits 0" [ "$CODE" -eq 0 ]
+check "m1: status running logs already running" \
+    file_has "$ROOT/folio/log.txt" 'UI already running'
+check "m1: status running starts no UI (already running)" \
+    log_lacks '^start lab126_gui$'
+check "m1: status running reports UI restored" out_has 'UI restored'
+
+# Stop fails and status does not say stop/: exit before Folio runs.
+new_scenario launcher-stop-fails-not-stopped
+: > "$EVENTS_DIR/stop_fail"
+: > "$EVENTS_DIR/ui_running"
+run_script folio-launcher.sh
+check "launcher: stop fails, UI not stopped exits non-zero" [ "$CODE" -ne 0 ]
+check "launcher: stop fails, UI not stopped message" \
+    out_has 'Folio NOT started: could not stop the UI'
+check "launcher: stop fails, UI not stopped never runs Folio" \
+    log_lacks '^folio run$'
+check "launcher: stop fails, UI not stopped logs stop failure" \
+    file_has "$ROOT/folio/log.txt" 'stop lab126_gui failed'
+check "launcher: stop fails, UI not stopped reads status" \
+    log_has '^status lab126_gui$'
+check "launcher: stop fails, UI not stopped restores UI via trap" \
+    out_has 'UI restored'
+
+new_scenario m1-stop-fails-not-stopped
+: > "$EVENTS_DIR/stop_fail"
+: > "$EVENTS_DIR/ui_running"
+run_script folio-m1.sh
+check "m1: stop fails, UI not stopped exits non-zero" [ "$CODE" -ne 0 ]
+check "m1: stop fails, UI not stopped message" \
+    out_has 'Folio M1 NOT started: could not stop the UI'
+check "m1: stop fails, UI not stopped never runs m1" \
+    log_lacks '^folio m1$'
+
+# Stop fails but status confirms stop/: continue.
+new_scenario launcher-stop-fails-but-stopped
+: > "$EVENTS_DIR/stop_fail"
+run_script folio-launcher.sh
+check "launcher: stop fails but status stop/ continues" log_has '^folio run$'
+check "launcher: stop fails but status stop/ exits 0" [ "$CODE" -eq 0 ]
+
+# ===== item 2: reboot fallback =====
+new_scenario launcher-reboot-fallback
+: > "$EVENTS_DIR/start_always_fail"
+run_script folio-launcher.sh
+check "launcher: reboot fallback logs restore failed and rebooting" \
+    file_has "$ROOT/folio/log.txt" 'UI restore failed; rebooting'
+check "launcher: reboot fallback calls the reboot command" \
+    log_has '^reboot'
+check "launcher: reboot fallback draws the screen message" \
+    log_has '^eips 1 1 UI RESTORE FAILED - see RUNBOOK 7.5$'
+check "launcher: reboot fallback draws the message before reboot" \
+    before "eips 1 1" "reboot"
+check "launcher: reboot fallback has status confirming not running" \
+    log_has '^status lab126_gui$'
+check "launcher: reboot fallback exits with folio's code" [ "$CODE" -eq 0 ]
+
+new_scenario m1-reboot-fallback
+: > "$EVENTS_DIR/start_always_fail"
+run_script folio-m1.sh
+check "m1: reboot fallback logs restore failed and rebooting" \
+    file_has "$ROOT/folio/log.txt" 'UI restore failed; rebooting'
+check "m1: reboot fallback calls the reboot command" log_has '^reboot'
+check "m1: reboot fallback draws the screen message" \
+    log_has '^eips 1 1 UI RESTORE FAILED - see RUNBOOK 7.5$'
+check "m1: reboot fallback draws the message before reboot" \
+    before "eips 1 1" "reboot"
+
+# ===== item 3: battery gate =====
+new_scenario launcher-battery-low
+echo 15 > "$EVENTS_DIR/batt_level"
+run_script folio-launcher.sh
+check "launcher: battery 15 exits 5" [ "$CODE" -eq 5 ]
+check "launcher: battery 15 message" \
+    out_has 'Folio NOT started: battery 15% (charge to 50% first)'
+check "launcher: battery 15 never stops the UI" log_lacks '^stop'
+check "launcher: battery 15 never starts the UI" log_lacks '^start'
+check "launcher: battery 15 never runs folio" log_lacks '^folio'
+check "launcher: battery 15 releases the lock" [ ! -e "$FOLIO_LOCK" ]
+check "launcher: battery 15 reads battLevel" \
+    log_has '^lipc-get-prop com.lab126.powerd battLevel$'
+
+new_scenario m1-battery-low
+echo 15 > "$EVENTS_DIR/batt_level"
+run_script folio-m1.sh
+check "m1: battery 15 exits 5" [ "$CODE" -eq 5 ]
+check "m1: battery 15 message" \
+    out_has 'Folio M1 NOT started: battery 15% (charge to 50% first)'
+check "m1: battery 15 never stops the UI" log_lacks '^stop'
+check "m1: battery 15 never runs m1" log_lacks '^folio'
+check "m1: battery 15 releases the lock" [ ! -e "$FOLIO_LOCK" ]
+
+new_scenario launcher-battery-20
+echo 20 > "$EVENTS_DIR/batt_level"
+run_script folio-launcher.sh
+check "launcher: battery 20 (not < 20) continues" log_has '^folio run$'
+check "launcher: battery 20 exits 0" [ "$CODE" -eq 0 ]
+
+new_scenario launcher-battery-unreadable
+: > "$EVENTS_DIR/batt_unreadable"
+run_script folio-launcher.sh
+check "launcher: unreadable battery logs and continues" \
+    file_has "$ROOT/folio/log.txt" 'battery level unreadable'
+check "launcher: unreadable battery still runs folio" log_has '^folio run$'
+check "launcher: unreadable battery exits 0" [ "$CODE" -eq 0 ]
+
+# ===== item 4: post-start re-assert loop does not block exit =====
+new_scenario launcher-reassert-detached
+: > "$EVENTS_DIR/reassert_slow"
+run_script folio-launcher.sh
+check "launcher: re-assert loop does not block exit (launcher done)" \
+    [ "$CODE" -eq 0 ]
+check "launcher: re-assert loop is still running after exit" \
+    wait_for_file "$EVENTS_DIR/reassert_in_loop"
+check "launcher: re-assert loop had not fired before exit" \
+    [ "$(grep -c '^lipc-set-prop .*preventScreenSaver 1$' "$CALL_LOG")" -eq 2 ]
+
+# ===== item 5: trap PIPE and eips =====
+check "launcher: ignores SIGPIPE" \
+    grep -q "trap '' PIPE" "$SCRIPTLETS/folio-launcher.sh"
+check "m1: ignores SIGPIPE" \
+    grep -q "trap '' PIPE" "$SCRIPTLETS/folio-m1.sh"
 
 # ===== launcher/m1 preflight: bad binary never stops the UI =====
 new_scenario launcher-no-binary
