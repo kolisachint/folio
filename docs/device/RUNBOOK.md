@@ -13,7 +13,8 @@ Mac = your MacBook. Kindle = the device.
 ## Status
 
 Session notes live in [../sessions/](../sessions/). The latest is
-[../sessions/2026-10.md](../sessions/2026-10.md).
+[../sessions/2026-12.md](../sessions/2026-12.md). The power incident and the
+v1 device state are in [../sessions/2026-10.md](../sessions/2026-10.md).
 
 ## Next session / next steps (owner: plug in and tap, no SSH)
 
