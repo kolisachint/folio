@@ -871,6 +871,9 @@ pub fn draw_move_picker(
     );
 }
 
+/// Hint under the name field, shown until an error replaces it.
+pub const NEW_FOLDER_HINT: &str = "Up to 40 characters.";
+
 /// New folder screen (demo `viewNew`): the name field, a message line, and the
 /// on-screen keyboard.
 pub fn draw_new_folder(
@@ -962,7 +965,7 @@ pub fn draw_new_folder(
             20.0,
             68.0,
             356.0,
-            "Up to 40 characters.",
+            NEW_FOLDER_HINT,
             GREY,
         ),
     }
@@ -1797,6 +1800,24 @@ mod tests {
                 assert!(has_ink(&c));
             }
         }
+    }
+
+    #[test]
+    fn new_folder_hint_names_the_limit() {
+        assert_eq!(NEW_FOLDER_HINT, "Up to 40 characters.");
+        // The hint is drawn in the card's hint line, above the keyboard.
+        let mut fonts = Fonts::new();
+        let mut c = blank();
+        draw_new_folder(&mut fonts, &mut c, "New folder", false, None);
+        let mut ink = 0;
+        for y in 330..365 {
+            for x in 68..532 {
+                if px(&c, x, y) < 200 {
+                    ink += 1;
+                }
+            }
+        }
+        assert!(ink > 0, "the hint line has text");
     }
 
     #[test]

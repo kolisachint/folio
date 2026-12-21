@@ -2343,8 +2343,8 @@ mod tests {
         panic!("no key {key:?}");
     }
 
-    /// Types `text` on the letter page. Letters go in as the layout's capitals,
-    /// and the app sets the case (lowercase unless it is the first letter).
+    /// Types `text` on the letter page. Letters go in as the layout's lowercase
+    /// keys, and the app sets the case (capital only for the first letter).
     fn type_text(app: &mut TestApp, text: &str) {
         for ch in text.chars() {
             let key = if ch == ' ' {
@@ -2465,6 +2465,31 @@ mod tests {
         }
         assert_eq!(folder_modal_name(&app), typed);
         assert_eq!(keyboard::validate(typed), Ok(typed.to_string()));
+    }
+
+    #[test]
+    fn new_folder_trims_trailing_dots_and_accepts_40_characters() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(action(1));
+        type_text(&mut app, "notes");
+        app.on_gesture(key_tap(Key::Toggle, false)); // the 123 page has the dot
+        for _ in 0..3 {
+            app.on_gesture(key_tap(Key::Char('.'), true));
+        }
+        app.on_gesture(key_tap(Key::Create, true));
+        assert!(app.paths.books.join("Notes").is_dir());
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Created \u{201c}Notes\u{201d}")
+        );
+
+        let long: String = "A".to_string() + &"a".repeat(39);
+        app.on_gesture(action(1));
+        type_text(&mut app, &"a".repeat(41));
+        assert_eq!(folder_modal_name(&app).chars().count(), 40);
+        app.on_gesture(key_tap(Key::Create, false));
+        assert!(app.paths.books.join(&long).is_dir(), "{long}");
     }
 
     #[test]
