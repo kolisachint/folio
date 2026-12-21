@@ -8,9 +8,23 @@ use std::process;
 use folio_app::book::Book;
 use folio_layout::{draw_footer, paginate_from, render, Canvas, Fonts, Page, Pos, Settings};
 
+/// `folio <version> (<git sha>, <build date>)`, stamped by build.rs.
+fn version_string() -> String {
+    format!(
+        "folio {} ({}, {})",
+        env!("CARGO_PKG_VERSION"),
+        env!("FOLIO_GIT_SHA"),
+        env!("FOLIO_BUILD_DATE")
+    )
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(String::as_str) {
+        Some("--version") | Some("-V") => {
+            println!("{}", version_string());
+            0
+        }
         None | Some("help") | Some("--help") | Some("-h") => {
             print_usage();
             0
@@ -29,6 +43,7 @@ fn main() {
 
 fn print_usage() {
     println!("usage:");
+    println!("  folio --version                            print version, git sha and build date");
     println!("  folio m1                                 draw a test frame on the Kindle");
     println!("  folio run [--root DIR]                   run the app (default root /mnt/us/folio)");
     println!("  folio render <file> [--out DIR] [--pages N] [--size PX]");
@@ -151,6 +166,7 @@ fn run_device(root: &Path) -> i32 {
         eprintln!("folio run: config: {w}");
     }
     let mut app = App::new(display, KindlePower, KindleWifi, KindleUsb, paths, config);
+    app.note(&version_string());
     install_stop_signals();
     let code = match app.start() {
         Err(e) => {
@@ -447,6 +463,20 @@ fn run_render(opts: &RenderOpts) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_string_carries_version_sha_and_date() {
+        let v = version_string();
+        assert!(
+            v.starts_with(&format!("folio {} (", env!("CARGO_PKG_VERSION"))),
+            "{v}"
+        );
+        assert!(v.ends_with(')'), "{v}");
+        assert!(v.contains(", "), "{v}");
+        // build.rs always stamps both halves (sha may be "unknown" off-repo).
+        assert!(!env!("FOLIO_GIT_SHA").is_empty());
+        assert_eq!(env!("FOLIO_BUILD_DATE").len(), 10);
+    }
 
     #[test]
     fn sleep_wait_is_bounded_so_a_usb_plug_in_is_seen() {
