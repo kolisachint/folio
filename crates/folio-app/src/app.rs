@@ -164,6 +164,8 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     upload_since: Option<Instant>,
     /// Where the Upload screen was opened from, for Done.
     upload_from: UploadFrom,
+    /// "Uploaded X" from a received upload, shown on the next Library screen.
+    pending_toast: Option<String>,
     /// Address the upload server binds to.
     pub upload_addr: String,
     /// Wi-Fi interface whose IPv4 address is shown on the Upload screen.
@@ -361,6 +363,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 folder: String::new(),
                 page: 0,
             },
+            pending_toast: None,
             upload_addr: "0.0.0.0:8080".to_string(),
             wifi_iface: "wlan0".to_string(),
             wifi_timeout: Duration::from_secs(30),
@@ -893,6 +896,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         selected: Option<String>,
         message: Option<String>,
     ) {
+        // A toast from an upload shows the first time the Library is back.
+        let message = message.or_else(|| self.pending_toast.take());
         let (folder, message) = if self.refresh_listing(&folder) {
             (folder, message)
         } else {
@@ -1338,10 +1343,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             } = &mut self.upload_view
             {
                 *total += 1;
-                received.push(name);
+                received.push(name.clone());
                 let excess = received.len().saturating_sub(5);
                 received.drain(..excess);
             }
+            // The library stays current while the Upload screen is up, so
+            // returning to it shows the new book.
+            self.scan_books();
+            self.pending_toast = Some(format!("Uploaded {name}"));
         }
         self.present();
     }
@@ -3028,6 +3037,80 @@ mod tests {
         let r = app.reader.as_ref().unwrap();
         assert_eq!(r.rel, "long.txt");
         assert_eq!(r.page, page);
+    }
+
+    #[test]
+    fn a_received_upload_rescans_and_leaves_a_library_toast() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 });
+        let url = match &app.upload_view {
+            UploadView::Ready { url, .. } => url.clone(),
+            _ => panic!("expected Ready"),
+        };
+        let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
+        post_txt(port, "fresh.txt", "a new book");
+        for _ in 0..100 {
+            app.on_tick();
+            if app.pending_toast.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            app.pending_toast.as_deref(),
+            Some("Uploaded fresh.txt"),
+            "the Library toast is set while the Upload screen stays up"
+        );
+        assert!(app.lib.books.contains_key("fresh.txt"), "library rescanned");
+        assert_eq!(upload_received(&app), vec!["fresh.txt".to_string()]);
+
+        app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done
+        assert_eq!(library_message(&app).as_deref(), Some("Uploaded fresh.txt"));
+        assert!(app.listing.iter().any(|i| i.rel() == "fresh.txt"));
+    }
+
+    #[test]
+    fn an_upload_toast_waits_for_the_next_library_visit_from_the_reader() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.start().unwrap();
+        app.open_book("long.txt");
+        app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // menu
+        app.on_gesture(Gesture::Tap { x: 350, y: 40 }); // Wi-Fi Upload
+        let url = match &app.upload_view {
+            UploadView::Ready { url, .. } => url.clone(),
+            _ => panic!("expected Ready"),
+        };
+        let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
+        post_txt(port, "later.txt", "x");
+        for _ in 0..100 {
+            app.on_tick();
+            if app.pending_toast.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done: back to the book
+        assert!(matches!(app.screen(), Screen::Reader { bar: false }));
+        assert_eq!(
+            app.pending_toast.as_deref(),
+            Some("Uploaded later.txt"),
+            "nothing shows it in the reader"
+        );
+
+        app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // menu
+        app.on_gesture(Gesture::Tap { x: 150, y: 40 }); // Library
+        assert_eq!(library_message(&app).as_deref(), Some("Uploaded later.txt"));
+        assert!(app.listing.iter().any(|i| i.rel() == "later.txt"));
+        // The toast is shown once: the next library action clears it.
+        app.on_gesture(select_box(&app, "long.txt"));
+        assert_eq!(library_message(&app), None);
     }
 
     #[test]
