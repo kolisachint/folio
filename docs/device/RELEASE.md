@@ -30,9 +30,10 @@ release notes verbatim.
 
     scripts/release.sh patch --dry-run
 
-This bumps the version, moves the changelog, runs
-`scripts/check-scriptlets.sh` and the host tests, prints the new changelog
-section, then restores every file it touched. Nothing is committed.
+This bumps the version, moves the changelog, runs the scriptlet guards,
+`cargo fmt --all -- --check`, clippy with warnings denied and the host
+tests, prints the new changelog section, then restores every file it
+touched. Nothing is committed.
 
 ## 3. Cut the release locally
 
@@ -42,9 +43,10 @@ From a clean tree on `main` or a `folio-*` branch:
 
 That bumps the one workspace version in the root `Cargo.toml` (every crate
 inherits it), moves `[Unreleased]` into `## [<new>] - <date>`, refreshes
-`Cargo.lock`, runs the scriptlet guards and the host tests, commits
-`release: vX.Y.Z` and creates the annotated local tag. **It does not push
-anything.** It prints the two commands to run when ready:
+`Cargo.lock`, runs the scriptlet guards, `cargo fmt --all -- --check`,
+clippy (`-D warnings`) and the host tests, commits `release: vX.Y.Z` and
+creates the annotated local tag. **It does not push anything.** It prints
+the two commands to run when ready:
 
     git push origin <branch>
     git push origin vX.Y.Z
@@ -64,7 +66,8 @@ Pushing the tag starts `.github/workflows/release.yml`, which:
    section as notes, and uploads:
    - `folio-kit-<ver>.tar.gz` — `documents/` (scriptlets),
      `folio/folio.new` + `folio/folio.new.sha256`, `folio/books/`
-     (fixtures), `MANIFEST.txt`;
+     (fixtures), `licenses/` (`LICENSE`, `OFL.txt` for the embedded Noto
+     fonts, `THIRD_PARTY_LICENSES`), `MANIFEST.txt`;
    - `folio-armv7-<ver>` — the bare binary;
    - `SHA256SUMS` — sha256 of both files above.
 
@@ -72,13 +75,16 @@ Leave the draft unpublished until step 7 passes.
 
 ## 5. Download and check the kit
 
+    mkdir -p ~/folio-vX.Y.Z/kit
     gh release download vX.Y.Z --pattern 'folio-kit-*' --pattern 'SHA256SUMS' --dir ~/folio-vX.Y.Z
-    cd ~/folio-vX.Y.Z && shasum -a 256 -c SHA256SUMS
-    tar xzf folio-kit-X.Y.Z.tar.gz
+    (cd ~/folio-vX.Y.Z && shasum -a 256 -c --ignore-missing SHA256SUMS)
+    tar xzf ~/folio-vX.Y.Z/folio-kit-X.Y.Z.tar.gz -C ~/folio-vX.Y.Z/kit
 
-The extracted folder has the same layout as a locally staged kit
+`SHA256SUMS` covers both the kit and the bare binary; `--ignore-missing`
+skips the binary, which this download does not fetch. The kit extracts
+into `~/folio-vX.Y.Z/kit` with the same layout as a locally staged kit
 (`~/kindle-stage/latest`), so point the copy script at it with
-`KINDLE_STAGE`. The binary's `folio --version` output is
+`KINDLE_STAGE=~/folio-vX.Y.Z/kit`. The binary's `folio --version` output is
 `folio <version> (<short sha>, <build date>)`; the same line is the first
 thing Folio logs on start, so `log.txt` after the session proves which
 build actually ran.
@@ -91,8 +97,8 @@ Kindle; logs come back over USB too. Full session procedure: RUNBOOK
 ("Next session, in order", §5.2, §7.4).
 
     # charge to at least 50% first; plug the Kindle in and wait for the drive
-    KINDLE_STAGE=~/folio-vX.Y.Z/<extracted kit> scripts/copy-to-kindle.sh --dry-run
-    KINDLE_STAGE=~/folio-vX.Y.Z/<extracted kit> scripts/copy-to-kindle.sh
+    KINDLE_STAGE=~/folio-vX.Y.Z/kit scripts/copy-to-kindle.sh --dry-run
+    KINDLE_STAGE=~/folio-vX.Y.Z/kit scripts/copy-to-kindle.sh
     diskutil eject /Volumes/Kindle        # copy-to-kindle.sh prints this
 
 On the Kindle: tap **Folio install**, then tap **Folio**. Run the probes
@@ -123,6 +129,9 @@ everything event — plug in the charger and follow RUNBOOK §7.5.
 
 For a quick device try without a tag, `scripts/stage-device-kit.sh` +
 `scripts/copy-to-kindle.sh` stage the same kit layout from the working
-tree (`--allow-dirty` for uncommitted builds). That binary's MANIFEST
-records the git sha and the tree was dirty — fine for testing, but it is
-not a release and must never be described as one.
+tree (`--allow-dirty` for uncommitted builds). That binary's MANIFEST has
+`dirty: yes` and `built: yes`; a release kit has `dirty: no` and
+`built: no-build` (the workflow stages the binary it just built, with
+`--no-build`), and on the detached tag checkout its `branch:` line is the
+tag (`git describe --tags --exact-match`). A dirty kit is fine for
+testing, but it is not a release and must never be described as one.

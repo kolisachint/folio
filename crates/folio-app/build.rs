@@ -8,10 +8,12 @@
 //!   is `publish = false`, but the fallback keeps the build working).
 //! - `FOLIO_BUILD_DATE`: the build date in UTC, `YYYY-MM-DD`.
 //!
-//! Cargo reruns this script when `.git/HEAD` or anything under the git dir's
-//! `refs/` changes, so the sha in `--version` tracks HEAD. In a linked
-//! worktree `.git` is a file pointing at the real git dir, so the paths are
-//! resolved with `git rev-parse --git-dir` rather than guessed.
+//! Cargo reruns this script when `.git/HEAD`, `packed-refs`, the index or
+//! anything under the git dir's `refs/` changes, so the sha and the `+dirty`
+//! suffix in `--version` track HEAD and the staged changes (`git add`,
+//! `git rm`). In a linked worktree `.git` is a file pointing at the real git
+//! dir, so the paths are resolved with `git rev-parse --git-dir` rather than
+//! guessed.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -28,7 +30,7 @@ fn main() {
     let git_dir = git(&manifest_dir, &["rev-parse", "--git-dir"])
         .map(|out| absolutize(&manifest_dir, Path::new(out.trim())));
     let watch_root = git_dir.unwrap_or_else(|| manifest_dir.join("../..").join(".git"));
-    for rel in ["HEAD", "packed-refs"] {
+    for rel in ["HEAD", "packed-refs", "index"] {
         println!("cargo:rerun-if-changed={}", watch_root.join(rel).display());
     }
     println!(

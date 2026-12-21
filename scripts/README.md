@@ -16,7 +16,10 @@ static ARM EABI5 soft-float, and writes:
       folio/folio.new.sha256     sha256 of folio.new
       documents/*.sh             the scriptlets from launchers/scriptlets/
       folio/books/*              reading fixtures (epub, pdf, txt, md)
-      MANIFEST.txt               git sha, branch, date, size, sha256 of every file
+      licenses/LICENSE           Folio's MIT licence
+      licenses/OFL.txt           the embedded Noto fonts' OFL 1.1
+      licenses/THIRD_PARTY_LICENSES  crate name, version and licence
+      MANIFEST.txt               git sha, branch, dirty, built, date, size, sha256 of every file
     ~/kindle-stage/latest        symlink to the newest kit
 
 Flags: `--no-build` (stage an existing binary), `--allow-dirty` (continue with
@@ -31,7 +34,8 @@ Plug the Kindle in, wait for the drive, then:
 
 It copies `documents/*.sh` to `<vol>/documents/`, `folio/folio.new` and its
 `.sha256` to `<vol>/folio/`, and the books to `<vol>/folio/books/` (existing
-books are kept unless `--force`). It never writes `<vol>/folio/folio`: the
+books are kept unless `--force`). `licenses/` stays on the Mac. It never
+writes `<vol>/folio/folio`: the
 "Folio install" scriptlet installs the binary on the device. Every copied file
 is checked against `MANIFEST.txt`, then it prints
 `Now eject: diskutil eject <vol>` (add `--eject` to eject automatically).
@@ -45,7 +49,8 @@ After a session, before ejecting (or after mounting again):
 
     scripts/copy-to-kindle.sh --pull-logs
 
-Copies `<vol>/folio/{log.txt,keep-awake.log,install.log,usb-probe.txt,power-probe.txt}`
+Copies `<vol>/folio/{log.txt,keep-awake.log,install.log,usb-probe.txt,power-probe.txt}`,
+the volume-root probes `<vol>/{folio-facts.txt,folio-ssh-probe.txt,folio-wifi-probe.txt}`
 and `<vol>/folio/hall-probe/` to `~/kindle-logs/<UTC date>/`. Add `--dry-run`
 to list what would be pulled.
 
@@ -78,9 +83,11 @@ checks cannot drift apart.
 
 From a clean tree on `main` or a `folio-*` branch: bumps the workspace
 version, moves CHANGELOG.md `[Unreleased]` into the new version, refreshes
-the lockfile, runs `check-scriptlets.sh` and the host tests, commits and
-tags locally. It never pushes; it prints the push commands. Pushing the
-tag runs the draft-release workflow. Full flow: `docs/device/RELEASE.md`.
+the lockfile, runs `check-scriptlets.sh`, `test-launchers.sh`,
+`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
+--locked -- -D warnings` and the host tests, commits and tags locally. It
+never pushes; it prints the push commands. Pushing the tag runs the
+draft-release workflow. Full flow: `docs/device/RELEASE.md`.
 
 ## Typical session
 

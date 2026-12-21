@@ -13,9 +13,11 @@
 #      inherits it (`version.workspace = true`), so all crates move together;
 #      the script refuses to run if a crate pins its own version.
 #   3. Move CHANGELOG.md [Unreleased] into `## [<new>] - <UTC date>`.
-#   4. Refresh Cargo.lock, run scripts/check-scriptlets.sh and the host
-#      tests (through ~/.agents/skills/this-machine/scripts/cargo-locked.sh
-#      with CARGO_TARGET_DIR=<repo>/target).
+#   4. Refresh Cargo.lock, run scripts/check-scriptlets.sh, the launcher
+#      tests, `cargo fmt --all -- --check`, `cargo clippy --workspace
+#      --all-targets --locked -- -D warnings` and the host tests (all cargo
+#      through ~/.agents/skills/this-machine/scripts/cargo-locked.sh with
+#      CARGO_TARGET_DIR=<repo>/target).
 #   5. Commit "release: vX.Y.Z" and create the annotated tag vX.Y.Z locally.
 #   6. Print the push command. Pushing the tag runs .github/workflows/
 #      release.yml, which drafts the GitHub release; publish it by hand
@@ -198,6 +200,12 @@ echo "release: running scripts/check-scriptlets.sh"
 "$REPO/scripts/check-scriptlets.sh"
 echo "release: running scripts/test-launchers.sh"
 sh "$REPO/scripts/test-launchers.sh"
+
+echo "release: running cargo fmt --all -- --check"
+"$CARGO_LOCKED" fmt --all -- --check
+
+echo "release: running cargo clippy --workspace --all-targets --locked -- -D warnings"
+"$CARGO_LOCKED" clippy --workspace --all-targets --locked -- -D warnings
 
 echo "release: running host tests ($CARGO_LOCKED test ${CARGO_TEST_ARGS:-"--workspace --locked"})"
 # Word splitting of CARGO_TEST_ARGS is intended.

@@ -48,19 +48,28 @@ guarantee. It must also be covered by the on-device acceptance checklist in
   and layout.
 - `launchers/scriptlets/` and `launchers/kual/folio/`: device launchers and
   read-only probes.
+- `scripts/`: Mac-side kit staging, copy-to-kindle, release and check
+  scripts (see `scripts/README.md`).
+- `.github/workflows/`: CI (`ci.yml`) and the tag-driven draft release
+  (`release.yml`).
 - `docs/design/`: DESIGN.md, the UI prototypes (`prototype/`, v2 is current)
-  and the archive. `docs/device/`: RUNBOOK.md and FACTS.md.
-  `docs/sessions/`: dated session notes.
+  and the archive. `docs/device/`: RUNBOOK.md, FACTS.md and RELEASE.md (the
+  release flow). `docs/sessions/`: dated session notes.
+- `CHANGELOG.md`: release notes; `scripts/release.sh` moves `[Unreleased]`
+  into the new `[<version>]` section.
 
 ## Build and test
 
 ```sh
-cargo test --workspace
+cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+bash scripts/check-scriptlets.sh
+sh scripts/test-launchers.sh
 cargo build --release --target armv7-unknown-linux-musleabi -p folio-app
 ```
 
-Both host checks must stay green at every commit. Do not skip or ignore tests.
+All host checks must stay green at every commit. Do not skip or ignore tests.
 
 ## Conventions
 

@@ -12,7 +12,12 @@
 #   folio/folio.new.sha256     shasum -a 256 of folio.new
 #   documents/*.sh             the scriptlets from launchers/scriptlets/
 #   folio/books/*              the reading fixtures (epub, pdf, txt, md)
-#   MANIFEST.txt               sha256 of every staged file
+#   licenses/LICENSE           Folio's MIT licence
+#   licenses/OFL.txt           the embedded Noto fonts' OFL 1.1
+#   licenses/THIRD_PARTY_LICENSES  crate name, version and licence
+#                              (scripts/third-party-licenses.sh)
+#   MANIFEST.txt               git sha, branch, dirty, built and the sha256
+#                              of every staged file
 #
 # ~/kindle-stage/latest is a symlink to the newest kit.
 #
@@ -42,6 +47,7 @@ cd "$REPO"
 
 # Dirty tree check.
 if [ -n "$(git status --porcelain)" ]; then
+    DIRTY=yes
     if [ "$ALLOW_DIRTY" -eq 1 ]; then
         echo "warning: working tree is dirty; continuing (--allow-dirty)" >&2
         git status --short >&2
@@ -50,11 +56,18 @@ if [ -n "$(git status --porcelain)" ]; then
         git status --short >&2
         exit 1
     fi
+else
+    DIRTY=no
 fi
 
 SHA=$(git rev-parse HEAD)
 SHORT=$(git rev-parse --short HEAD)
 BRANCH=$(git rev-parse --abbrev-ref HEAD)
+if [ "$BRANCH" = "HEAD" ]; then
+    # Detached HEAD: a release tag checkout (or a bare sha). Record the tag
+    # when HEAD is exactly on one, so a release MANIFEST names the tag.
+    BRANCH=$(git describe --tags --exact-match 2>/dev/null || echo "detached@$SHORT")
+fi
 UTC_DATE=$(date -u +%Y-%m-%d)
 UTC_STAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
@@ -63,6 +76,7 @@ export CARGO_TARGET_DIR
 BIN="$CARGO_TARGET_DIR/armv7-unknown-linux-musleabi/release/folio"
 
 if [ "$NO_BUILD" -eq 0 ]; then
+    BUILT=yes
     CARGO_LOCKED="${CARGO_LOCKED:-$HOME/.agents/skills/this-machine/scripts/cargo-locked.sh}"
     if [ ! -x "$CARGO_LOCKED" ]; then
         echo "error: cargo wrapper not found or not executable: $CARGO_LOCKED" >&2
@@ -70,6 +84,8 @@ if [ "$NO_BUILD" -eq 0 ]; then
     fi
     echo "building folio-app for armv7-unknown-linux-musleabi (target dir $CARGO_TARGET_DIR)"
     "$CARGO_LOCKED" build --release --locked --target armv7-unknown-linux-musleabi -p folio-app
+else
+    BUILT=no-build
 fi
 
 if [ ! -f "$BIN" ]; then
@@ -89,7 +105,7 @@ fi
 STAGE_ROOT="$HOME/kindle-stage"
 DEST="$STAGE_ROOT/$UTC_DATE-$SHORT"
 rm -rf "$DEST"
-mkdir -p "$DEST/folio/books" "$DEST/documents"
+mkdir -p "$DEST/folio/books" "$DEST/documents" "$DEST/licenses"
 
 cp "$BIN" "$DEST/folio/folio.new"
 chmod 755 "$DEST/folio/folio.new"
@@ -106,12 +122,21 @@ for f in "$FIXTURES"/*.epub "$FIXTURES"/*.pdf "$FIXTURES"/*.txt "$FIXTURES"/*.md
     cp "$f" "$DEST/folio/books/"
 done
 
+# Licences: Folio's MIT LICENSE, the Noto fonts' OFL (they are embedded in
+# the binary), and the third-party crate list. copy-to-kindle.sh does not
+# copy licenses/ to the Kindle.
+cp "$REPO/LICENSE" "$DEST/licenses/LICENSE"
+cp "$REPO/assets/fonts/OFL.txt" "$DEST/licenses/OFL.txt"
+"$REPO/scripts/third-party-licenses.sh" > "$DEST/licenses/THIRD_PARTY_LICENSES"
+
 BIN_SIZE=$(wc -c < "$DEST/folio/folio.new" | tr -d ' ')
 {
     echo "Folio device kit"
     echo "date: $UTC_STAMP"
     echo "git sha: $SHA"
     echo "branch: $BRANCH"
+    echo "dirty: $DIRTY"
+    echo "built: $BUILT"
     echo "binary path: folio/folio.new"
     echo "binary bytes: $BIN_SIZE"
     echo "files:"
@@ -128,3 +153,4 @@ echo "latest: $STAGE_ROOT/latest -> $DEST"
 echo "binary: $BIN_SIZE bytes, sha256 $(awk '{print $1}' "$DEST/folio/folio.new.sha256")"
 echo "documents: $(ls "$DEST/documents" | wc -l | tr -d ' ') scriptlets"
 echo "books: $(ls "$DEST/folio/books" | wc -l | tr -d ' ') fixtures"
+echo "licenses: $(ls "$DEST/licenses" | tr '\n' ' ' | sed 's/ $//')"

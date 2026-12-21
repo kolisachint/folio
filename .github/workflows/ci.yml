@@ -38,9 +38,10 @@ jobs:
       - uses: actions/checkout@v4
 
       # rust-toolchain.toml pins the channel, clippy, rustfmt and the ARM target.
-      # `rustup show` makes rustup install exactly that toolchain.
+      # `rustup toolchain install` with no argument reads rust-toolchain.toml
+      # and installs exactly that toolchain.
       - name: Install pinned toolchain
-        run: rustup show
+        run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -85,7 +86,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install pinned toolchain
-        run: rustup show
+        run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
         with:
