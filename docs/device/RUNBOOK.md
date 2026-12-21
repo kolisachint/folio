@@ -839,13 +839,13 @@ Over SSH (not available: Step 2.5):
 ssh KINDLE_USER@KINDLE_IP "start lab126_gui"
 ```
 
-If the scriptlet was used, the UI is restored automatically. If it was not, run:
+M1 draws one frame and exits quickly, so the text may be on screen only briefly. If the scriptlet was used, it restores the UI when it exits. If it was not, run this to bring the UI back:
 
 ```sh
-stop lab126_gui
+start lab126_gui
 ```
 
-from a shell (verify command) or reboot the device.
+from a shell (verify command). Do not use `stop` here: it stops the UI.
 
 If the screen stops responding, follow §7.5 first. Over SSH, try `ssh KINDLE_USER@KINDLE_IP "reboot"` (verify).
 Exit: every Check passes, the M1 text was seen on screen, and the Amazon UI is restored (DESIGN §5).
