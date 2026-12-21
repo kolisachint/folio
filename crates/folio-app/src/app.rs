@@ -211,6 +211,10 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     keep_awake_ok: Option<bool>,
     /// When keep-awake was last asserted, for the 60 s re-assert.
     keep_awake_at: Option<Instant>,
+    /// When the battery was last read, for its own 60 s schedule. Separate
+    /// from `keep_awake_at` so battery checks run even with
+    /// `[power] keep_awake = false`.
+    battery_at: Option<Instant>,
     /// The read-back turned to not-confirmed but the toast could not be shown
     /// yet (another screen, soft sleep, or the Mac has the drive).
     pending_keep_awake: bool,
@@ -459,6 +463,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             log_held: RefCell::new(Vec::new()),
             keep_awake_ok: None,
             keep_awake_at: None,
+            battery_at: None,
             pending_keep_awake: false,
             keep_awake_failures: 0,
             exit_requested: false,
@@ -688,23 +693,29 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
     }
 
-    /// Re-asserts keep-awake every `KEEP_AWAKE_EVERY` and reads the battery on
-    /// the same tick. `now` is a parameter so tests can move the clock. Called
-    /// from `on_tick` before its early return: it also runs while soft-asleep
-    /// and while the Mac has the drive.
+    /// Re-asserts keep-awake every `KEEP_AWAKE_EVERY` and reads the battery
+    /// on its own 60 s schedule, so the battery checks run even when
+    /// `[power] keep_awake = false`. `now` is a parameter so tests can move
+    /// the clock. Called from `on_tick` before its early return: it also
+    /// runs while soft-asleep and while the Mac has the drive.
     pub fn keep_awake_tick_at(&mut self, now: Instant) {
-        if !self.config.power.keep_awake {
-            return;
+        if self.config.power.keep_awake {
+            let due = self
+                .keep_awake_at
+                .is_none_or(|at| now.saturating_duration_since(at) >= KEEP_AWAKE_EVERY);
+            if due {
+                self.assert_keep_awake("periodic");
+                // After the assert, which stamps the real clock: `now` keeps
+                // tests deterministic across several fake-time ticks.
+                self.keep_awake_at = Some(now);
+            }
         }
-        let due = self
-            .keep_awake_at
+        let battery_due = self
+            .battery_at
             .is_none_or(|at| now.saturating_duration_since(at) >= KEEP_AWAKE_EVERY);
-        if due {
-            self.assert_keep_awake("periodic");
+        if battery_due {
             self.check_battery();
-            // After the assert, which stamps the real clock: `now` keeps tests
-            // deterministic across several fake-time ticks.
-            self.keep_awake_at = Some(now);
+            self.battery_at = Some(now);
         }
     }
 
@@ -739,6 +750,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         // AGENTS.md: the device must stay wakeable by touch. This value is
         // never reset to 0 at runtime, not even on exit.
         self.assert_keep_awake("start");
+        // The battery schedule starts with the keep-awake one (when enabled).
+        if self.battery_at.is_none() {
+            self.battery_at = self.keep_awake_at;
+        }
         if let Err(e) = self.wifi.set_enabled(false) {
             self.log(&format!("wifi off: {e:?}"));
         }
@@ -4222,6 +4237,35 @@ mod tests {
         assert_eq!(
             app.pending_battery_toast.as_deref(),
             Some("Battery low: 12%. Charge soon.")
+        );
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn battery_checks_run_even_with_keep_awake_disabled() {
+        let (_dir, mut app) = setup();
+        app.config.power.keep_awake = false;
+        app.start().unwrap();
+        assert!(
+            app.power.screensaver_calls.is_empty(),
+            "keep-awake stays off"
+        );
+        app.power.battery = Some(12);
+        let base = Instant::now();
+        app.keep_awake_tick_at(base);
+        assert_eq!(app.power.battery_reads, 1);
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Battery low: 12%. Charge soon.")
+        );
+        // Its own 60 s schedule: not due at +59 s, due at +60 s.
+        app.keep_awake_tick_at(base + Duration::from_secs(59));
+        assert_eq!(app.power.battery_reads, 1);
+        app.keep_awake_tick_at(base + Duration::from_secs(60));
+        assert_eq!(app.power.battery_reads, 2);
+        assert!(
+            app.power.screensaver_calls.is_empty(),
+            "keep-awake still off"
         );
         assert_eq!(app.power.suspend_count, 0);
     }
