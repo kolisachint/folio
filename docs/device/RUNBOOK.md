@@ -227,9 +227,9 @@ Before the first Folio launch, check that the stock UI home screen is showing an
 
 1. **Exit to the stock UI.** Tap Exit to Kindle in the Library bar. `preventScreenSaver` stays 1, so the stock UI does not auto-sleep either.
 
-   Pass: the screen says `Folio stopped (exit N): UI restored` and the stock UI comes back. After Exit, wait up to a minute: the launcher retries starting the stock UI for about 60 s before it gives up. If you tap Exit and the screen is still on Folio, wait that minute before you tap again.
+   Pass: the Folio "Returning to Kindle…" frame shows, then the stock home screen comes back, and `log.txt` has the line `UI restored, exit code N`. Do not rely on on-screen "Folio stopped…" text: it may not show once the UI restarts. After Exit, wait up to 2 minutes: the launcher retries starting the stock UI for about 60 s. If you tap Exit and the screen is still on Folio, wait before you tap again.
 
-   If the launcher is killed instead (no message), a guardian starts the stock UI with the same retries, so wait up to a minute.
+   If the launcher is killed instead (no message), a guardian starts the stock UI with the same retries, so wait up to 2 minutes.
 
    If the screen says `UI RESTORE FAILED - see RUNBOOK 7.5`: wait up to 2 minutes, then follow §7.5. Photograph the screen and note the time. If-fail (other): tap Exit again once. STOP: the screen stays on Folio; follow §7.5.
 
