@@ -21,6 +21,8 @@ SRC=$FOLIO_ROOT/folio/folio
 TMP=/tmp/folio
 SAFE=$FOLIO_ROOT/folio/SAFE
 POWERD=com.lab126.powerd
+LOCK_DIR=/tmp/folio-launch.lock
+LOCK_HELD=0
 
 mkdir -p "$FOLIO_ROOT/folio"
 
@@ -32,6 +34,9 @@ log() {
 # shellcheck disable=SC2329 # called by the EXIT trap, not directly
 restore_ui() {
     code=$?
+    # A signal must not abort the restore loop: the UI being down with Folio
+    # gone leaves the device unreachable (AGENTS.md).
+    trap '' HUP INT TERM
     trap - EXIT
     # AGENTS.md: never let the stock UI auto-suspend. 1 before it starts.
     lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 \
@@ -59,7 +64,48 @@ restore_ui() {
         log "UI RESTORE FAILED (start lab126_gui rc=$rc), exit code $code"
         echo "UI RESTORE FAILED (start lab126_gui rc=$rc)"
     fi
+    release_lock
     exit "$code"
+}
+
+# Single-instance lock, shared with folio-launcher.sh. mkdir is atomic on
+# tmpfs. A live pid in the lock means another launch is starting/running; a
+# dead pid is a stale lock from a killed run, removed and retaken once.
+release_lock() {
+    if [ "$LOCK_HELD" = 1 ]; then
+        rm -rf "$LOCK_DIR" 2>/dev/null || :
+        LOCK_HELD=0
+    fi
+}
+
+acquire_lock() {
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+        echo $$ > "$LOCK_DIR/pid" 2>/dev/null || :
+        LOCK_HELD=1
+        return 0
+    fi
+    holder=
+    if [ -f "$LOCK_DIR/pid" ]; then
+        holder=$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d '[:space:]')
+    fi
+    case "$holder" in
+        ''|*[!0-9]*) holder= ;;
+    esac
+    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+        log "lock $LOCK_DIR held by live pid $holder; not starting"
+        echo "Folio is already starting/running"
+        return 1
+    fi
+    log "stale lock in $LOCK_DIR (pid ${holder:-none}); removing"
+    rm -rf "$LOCK_DIR" 2>/dev/null || :
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+        echo $$ > "$LOCK_DIR/pid" 2>/dev/null || :
+        LOCK_HELD=1
+        return 0
+    fi
+    log "could not take lock $LOCK_DIR after clearing stale lock"
+    echo "Folio is already starting/running"
+    return 1
 }
 
 if [ -e "$SAFE" ]; then
@@ -67,9 +113,21 @@ if [ -e "$SAFE" ]; then
     exit 0
 fi
 
+# Single-instance guard: do not stop the UI twice.
+if command -v pidof >/dev/null 2>&1 && pidof folio >/dev/null 2>&1; then
+    log "already running, not stopping the UI"
+    exit 0
+fi
+
 if [ ! -x "$SRC" ]; then
     log "binary missing or not executable: $SRC"
     exit 2
+fi
+
+# Single instance: take the lock before the keep-awake gate. Failure exits 0
+# without touching the UI.
+if ! acquire_lock; then
+    exit 0
 fi
 
 # Keep-awake gate, before the UI is stopped and before the traps are set.
@@ -79,6 +137,7 @@ readback=$(lipc-get-prop "$POWERD" preventScreenSaver 2>/dev/null | tr -d '[:spa
 if [ "$readback" != "1" ]; then
     log "keep-awake not confirmed (read: ${readback:-none}); not stopping the UI"
     echo "Folio M1 NOT started: keep-awake not confirmed (read: ${readback:-none})"
+    release_lock
     exit 3
 fi
 log "keep-awake confirmed (preventScreenSaver 1)"
@@ -89,11 +148,13 @@ log "copying binary to /tmp"
 if ! cp "$SRC" "$TMP" 2>/dev/null || ! chmod +x "$TMP" 2>/dev/null; then
     log "could not copy $SRC to $TMP"
     echo "Folio M1 NOT started: binary missing or cannot run"
+    release_lock
     exit 4
 fi
 if [ ! -x "$TMP" ]; then
     log "copy not executable: $TMP"
     echo "Folio M1 NOT started: binary missing or cannot run"
+    release_lock
     exit 4
 fi
 version=$("$TMP" --version 2>/dev/null)
@@ -102,6 +163,7 @@ version=$(printf '%s\n' "$version" | head -n 1)
 if [ "$vrc" -ne 0 ] || [ -z "$version" ]; then
     log "binary cannot run (--version rc=$vrc): $TMP"
     echo "Folio M1 NOT started: binary missing or cannot run"
+    release_lock
     exit 4
 fi
 log "binary ok: $version"

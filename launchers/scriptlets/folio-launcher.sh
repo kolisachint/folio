@@ -21,6 +21,8 @@ LOG=$FOLIO_ROOT/folio/log.txt
 FOLIO=$FOLIO_ROOT/folio/folio
 SAFE=$FOLIO_ROOT/folio/SAFE
 POWERD=com.lab126.powerd
+LOCK_DIR=/tmp/folio-launch.lock
+LOCK_HELD=0
 KEEPER_PID=
 
 # Create the folder before any redirect into it.
@@ -37,6 +39,9 @@ restore_ui() {
     # to this script. Signals call exit first, so this trap runs with the
     # signal's exit code (129, 130, 143).
     code=$?
+    # A signal must not abort the restore loop: the UI being down with Folio
+    # gone leaves the device unreachable (AGENTS.md).
+    trap '' HUP INT TERM
     trap - EXIT
     # Stop the keep-awake guardian first, so it cannot outlive the UI restore.
     if [ -n "$KEEPER_PID" ]; then
@@ -71,13 +76,58 @@ restore_ui() {
         log "UI RESTORE FAILED (start lab126_gui rc=$rc), exit code $code"
         echo "UI RESTORE FAILED (start lab126_gui rc=$rc)"
     fi
+    release_lock
     exit "$code"
 }
 
-# Re-assert keep-awake every 30 s while Folio runs. restore_ui kills it.
+# Single-instance lock, shared with folio-m1.sh. mkdir is atomic on tmpfs.
+# A live pid in the lock means another launch is starting/running; a dead pid
+# is a stale lock from a killed run, removed and retaken once.
+release_lock() {
+    if [ "$LOCK_HELD" = 1 ]; then
+        rm -rf "$LOCK_DIR" 2>/dev/null || :
+        LOCK_HELD=0
+    fi
+}
+
+acquire_lock() {
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+        echo $$ > "$LOCK_DIR/pid" 2>/dev/null || :
+        LOCK_HELD=1
+        return 0
+    fi
+    holder=
+    if [ -f "$LOCK_DIR/pid" ]; then
+        holder=$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d '[:space:]')
+    fi
+    case "$holder" in
+        ''|*[!0-9]*) holder= ;;
+    esac
+    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+        log "lock $LOCK_DIR held by live pid $holder; not starting"
+        echo "Folio is already starting/running"
+        return 1
+    fi
+    log "stale lock in $LOCK_DIR (pid ${holder:-none}); removing"
+    rm -rf "$LOCK_DIR" 2>/dev/null || :
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+        echo $$ > "$LOCK_DIR/pid" 2>/dev/null || :
+        LOCK_HELD=1
+        return 0
+    fi
+    log "could not take lock $LOCK_DIR after clearing stale lock"
+    echo "Folio is already starting/running"
+    return 1
+}
+
+# Re-assert keep-awake every 30 s while Folio runs. restore_ui kills it, and
+# it also exits on its own when its parent launcher is gone, so it can never
+# outlive the UI restore.
 keep_awake_loop() {
     while :; do
+        kill -0 "$PARENT" 2>/dev/null || exit 0
         sleep 30
+        kill -0 "$PARENT" 2>/dev/null || exit 0
         lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 || :
     done
 }
@@ -94,6 +144,12 @@ if [ -e "$SAFE" ]; then
     exit 0
 fi
 
+# Single instance: take the lock before the keep-awake gate. Failure exits 0
+# without touching the UI.
+if ! acquire_lock; then
+    exit 0
+fi
+
 # Keep-awake gate, before the UI is stopped and before the traps are set.
 # The read-back is what powerd actually holds, not what was asked for.
 # (verify) lipc-get-prop preventScreenSaver prints the value on the device.
@@ -102,6 +158,7 @@ readback=$(lipc-get-prop "$POWERD" preventScreenSaver 2>/dev/null | tr -d '[:spa
 if [ "$readback" != "1" ]; then
     log "keep-awake not confirmed (read: ${readback:-none}); not stopping the UI"
     echo "Folio NOT started: keep-awake not confirmed (read: ${readback:-none})"
+    release_lock
     exit 3
 fi
 log "keep-awake confirmed (preventScreenSaver 1)"
@@ -112,6 +169,7 @@ log "keep-awake confirmed (preventScreenSaver 1)"
 if [ ! -x "$FOLIO" ]; then
     log "binary missing or not executable: $FOLIO"
     echo "Folio NOT started: binary missing or cannot run"
+    release_lock
     exit 4
 fi
 version=$("$FOLIO" --version 2>/dev/null)
@@ -120,6 +178,7 @@ version=$(printf '%s\n' "$version" | head -n 1)
 if [ "$vrc" -ne 0 ] || [ -z "$version" ]; then
     log "binary cannot run (--version rc=$vrc): $FOLIO"
     echo "Folio NOT started: binary missing or cannot run"
+    release_lock
     exit 4
 fi
 log "binary ok: $version"
@@ -132,6 +191,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # Guardian: re-assert keep-awake while Folio runs. Killed in restore_ui.
+PARENT=$$
 keep_awake_loop &
 KEEPER_PID=$!
 

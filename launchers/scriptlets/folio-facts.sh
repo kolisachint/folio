@@ -55,6 +55,23 @@ run() { echo "\$ $*"; "$@" 2>&1; echo "[exit $?]"; }
   done
   run ls -la /mnt/us/libkh /mnt/us/libkh/bin
 
+  sec "ELF header tools (read only)"
+  for t in od hexdump awk timeout sha256sum; do
+    printf '%s: ' "$t"; command -v "$t" 2>&1 || echo "(missing)"
+  done
+  if command -v busybox >/dev/null 2>&1; then
+    if busybox sha256sum /bin/sh >/dev/null 2>&1; then
+      echo "busybox sha256sum: yes"
+    else
+      echo "busybox sha256sum: no"
+    fi
+  else
+    echo "busybox sha256sum: no (busybox missing)"
+  fi
+  echo "\$ od -An -tx1 -N 4 /bin/sh"
+  od -An -tx1 -N 4 /bin/sh 2>&1
+  echo "[exit $?]"
+
   sec "upstart"
   run initctl version
   run ls /etc/upstart

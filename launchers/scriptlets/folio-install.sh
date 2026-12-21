@@ -130,7 +130,29 @@ fi
 #   4     EI_CLASS 01 (32-bit)
 #   5     EI_DATA  01 (little-endian)
 #   18-19 e_machine 28 00 (EM_ARM, 0x28, LE)
-hdr=$(od -An -tx1 -N 20 "$NEW" 2>/dev/null | tr -s ' \t\n' ' ')
+# read_elf_hdr <file>: first 20 bytes as space-separated hex. Prefer od; if od
+# is missing or fails, fall back to hexdump. Returns 1 when nothing was read.
+read_elf_hdr() {
+    re_file=$1
+    re_out=
+    if command -v od >/dev/null 2>&1; then
+        if re_out=$(od -An -tx1 -N 20 "$re_file" 2>/dev/null); then :; else re_out=; fi
+    fi
+    re_out=$(printf '%s' "$re_out" | tr -s ' \t\n' ' ')
+    if [ -z "$re_out" ] && command -v hexdump >/dev/null 2>&1; then
+        if re_out=$(hexdump -v -e '1/1 "%02x "' -n 20 "$re_file" 2>/dev/null); then :; else re_out=; fi
+        re_out=$(printf '%s' "$re_out" | tr -s ' \t\n' ' ')
+    fi
+    [ -n "$re_out" ] || return 1
+    printf '%s\n' "$re_out"
+}
+
+hdr=
+if ! hdr=$(read_elf_hdr "$NEW"); then
+    echo "INSTALL FAILED: cannot read ELF header (od missing?)"
+    log "could not read ELF header of $NEW (od/hexdump missing or failed); old binary kept"
+    exit 1
+fi
 elf_ok=$(printf '%s\n' "$hdr" | awk '
     {
         if (tolower($1)=="7f" && tolower($2)=="45" &&
@@ -145,20 +167,89 @@ if [ "$elf_ok" != "yes" ]; then
     exit 1
 fi
 
+# ----- preflight the new binary ---------------------------------------------
+# A binary that cannot even print --version must never replace the old one.
+# Bound the run with timeout when available: newer busybox is
+# "timeout SECS cmd", older busybox "timeout -t SECS cmd".
+TO=
+if command -v timeout >/dev/null 2>&1; then
+    if timeout 1 true >/dev/null 2>&1; then
+        TO=timeout
+    elif timeout -t 1 true >/dev/null 2>&1; then
+        TO="timeout -t"
+    fi
+fi
+
+# Run a command with a 10 s limit when timeout exists. TO is left unquoted on
+# purpose because the old busybox form is two words.
+timeout_run() {
+    if [ -n "$TO" ]; then
+        # shellcheck disable=SC2086
+        $TO 10 "$@"
+    else
+        "$@"
+    fi
+}
+
+# version_of <binary>: print the first --version line and return 0 only when
+# the binary exits 0 and the output starts with "folio ".
+version_of() {
+    vo_bin=$1
+    [ -x "$vo_bin" ] || return 1
+    vo_out=$(timeout_run "$vo_bin" --version 2>/dev/null)
+    vo_rc=$?
+    vo_out=$(printf '%s\n' "$vo_out" | head -n 1)
+    [ "$vo_rc" -eq 0 ] || return 1
+    case "$vo_out" in
+        "folio "*) printf '%s\n' "$vo_out"; return 0 ;;
+    esac
+    return 1
+}
+
+CHECK=/tmp/folio-new-check
+rm -f "$CHECK" 2>/dev/null || :
+if ! cp "$NEW" "$CHECK" 2>/dev/null || ! chmod 755 "$CHECK" 2>/dev/null; then
+    rm -f "$CHECK" 2>/dev/null || :
+    echo "INSTALL FAILED: new binary does not run"
+    log "could not stage $NEW at $CHECK for preflight; old binary kept"
+    exit 1
+fi
+new_version=$(version_of "$CHECK")
+new_rc=$?
+rm -f "$CHECK" 2>/dev/null || :
+if [ "$new_rc" -ne 0 ]; then
+    echo "INSTALL FAILED: new binary does not run"
+    log "new binary preflight failed (--version rc=$new_rc); old binary kept"
+    exit 1
+fi
+
 # ----- install --------------------------------------------------------------
 # Once the old binary has been saved as folio.prev, any later failure puts it
 # back and says so, so a failed install never leaves a broken folio behind.
 has_prev=0
+prev_version=
 fail_restore() { # fail_restore <step>
     step=$1
     if [ "$has_prev" = 1 ]; then
-        if cp "$PREV" "$DST" 2>/dev/null; then
-            echo "INSTALL FAILED: $step; old binary restored"
-            log "INSTALL FAILED: $step; old binary restored from $PREV"
-        else
-            echo "INSTALL FAILED: $step; COULD NOT RESTORE $PREV"
-            log "INSTALL FAILED: $step; could not restore $PREV to $DST"
+        # Restoring means the old binary is executable again and byte-for-byte
+        # the saved copy. Only then is it safe to report it as restored.
+        if cp "$PREV" "$DST" 2>/dev/null &&
+           chmod 755 "$DST" 2>/dev/null &&
+           [ -x "$DST" ]; then
+            prev_hash=$(sha256_of "$PREV")
+            prev_hash=$(printf '%s\n' "$prev_hash" | cut -d ' ' -f 1 | tr -d '\r')
+            dst_hash=$(sha256_of "$DST")
+            dst_hash=$(printf '%s\n' "$dst_hash" | cut -d ' ' -f 1 | tr -d '\r')
+            if [ -n "$prev_hash" ] && is_sha256 "$prev_hash" &&
+               [ "$dst_hash" = "$prev_hash" ]; then
+                echo "INSTALL FAILED: $step; old binary restored"
+                log "INSTALL FAILED: $step; old binary restored from $PREV"
+                exit 1
+            fi
         fi
+        echo "INSTALL FAILED: $step"
+        echo "INSTALL FAILED: COULD NOT RESTORE old binary — do not tap Folio"
+        log "INSTALL FAILED: $step; could not restore $PREV to $DST"
     else
         echo "INSTALL FAILED: $step"
         log "INSTALL FAILED: $step (no previous binary)"
@@ -166,14 +257,27 @@ fail_restore() { # fail_restore <step>
     exit 1
 }
 
-# Keep one old binary for a rollback.
+# Keep one old binary for a rollback. Only overwrite folio.prev when the
+# current folio actually runs (same --version check); otherwise keep the
+# existing folio.prev so a broken current binary cannot destroy it.
 if [ -f "$DST" ]; then
-    if ! cp "$DST" "$PREV" 2>/dev/null; then
-        echo "INSTALL FAILED: could not save $PREV"
-        log "could not save $PREV; old binary kept"
-        exit 1
+    if old_version=$(version_of "$DST"); then
+        if ! cp "$DST" "$PREV" 2>/dev/null; then
+            echo "INSTALL FAILED: could not save $PREV"
+            log "could not save $PREV; old binary kept"
+            exit 1
+        fi
+        has_prev=1
+        prev_version=$old_version
+    else
+        log "current binary does not run (--version failed); keeping existing $PREV"
+        if [ -f "$PREV" ]; then
+            has_prev=1
+            if ! prev_version=$(version_of "$PREV"); then
+                prev_version="(existing $PREV, version unknown)"
+            fi
+        fi
     fi
-    has_prev=1
 fi
 
 if ! mv "$NEW" "$DST" 2>/dev/null; then
@@ -197,4 +301,11 @@ if [ "$got2" != "$want" ]; then
 fi
 
 echo "INSTALLED $(first8 "$want")…$(last8 "$want")"
-log "installed $want (previous kept as $PREV)"
+echo "  installed version: $new_version"
+if [ "$has_prev" = 1 ]; then
+    echo "  kept as prev: $prev_version"
+    log "installed $want ($new_version) (previous kept as $PREV: $prev_version)"
+else
+    echo "  kept as prev: none"
+    log "installed $want ($new_version) (no previous binary kept)"
+fi

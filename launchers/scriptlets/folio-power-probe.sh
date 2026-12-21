@@ -29,8 +29,13 @@ HALL_SECS=15
 
 # busybox timeout: new form "timeout SECS cmd", old form "timeout -t SECS cmd".
 # TO stays empty if neither works, and bounded() then uses sleep and kill.
+# TO_KILL is set when this timeout supports -k (kill after a grace period).
+TO_KILL=
 if timeout 1 true >/dev/null 2>&1; then
   TO=timeout
+  if timeout -k 1 1 true >/dev/null 2>&1; then
+    TO_KILL=1
+  fi
 elif timeout -t 1 true >/dev/null 2>&1; then
   TO="timeout -t"
 else
@@ -45,13 +50,20 @@ bounded() {
   shift 2
   if [ -n "$TO" ]; then
     # TO has two words in the old form, so it is left unquoted on purpose.
-    # shellcheck disable=SC2086
-    $TO "$b_secs" "$@" > "$b_out" 2>> "$b_out.err"
+    if [ -n "$TO_KILL" ]; then
+      # shellcheck disable=SC2086
+      $TO -k 2 "$b_secs" "$@" > "$b_out" 2>> "$b_out.err"
+    else
+      # shellcheck disable=SC2086
+      $TO "$b_secs" "$@" > "$b_out" 2>> "$b_out.err"
+    fi
   else
     "$@" > "$b_out" 2>> "$b_out.err" &
     b_pid=$!
     sleep "$b_secs"
     kill "$b_pid" 2>/dev/null
+    sleep 1
+    kill -9 "$b_pid" 2>/dev/null
     wait "$b_pid" 2>/dev/null
   fi
   return 0
