@@ -139,8 +139,13 @@ log "starting"
 stop lab126_gui >/dev/null 2>&1 || log "stop lab126_gui failed"
 sleep 2
 
-"$FOLIO" run >/dev/null 2>&1
+# stderr goes to tmpfs, never to $LOG: a failed open of a /mnt/us file
+# must not decide whether the command runs. Its tail is logged after.
+"$FOLIO" run >/dev/null 2>/tmp/folio-stderr.txt
 code=$?
+if [ -s /tmp/folio-stderr.txt ]; then
+    tail -n 20 /tmp/folio-stderr.txt 2>/dev/null | while IFS= read -r l; do log "stderr: $l"; done
+fi
 log "folio exited $code"
 # Exit with Folio's code. The EXIT trap then restores the UI and logs it.
 exit "$code"
