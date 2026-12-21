@@ -1,6 +1,7 @@
 #!/bin/sh
 # Name: Folio SSH probe
 # Author: Folio
+# Note: SSH is known not to work on this Kindle; USB state now comes from folio-usb-probe.sh.
 # Read-only. Shows how the stock usbnet and sshd jobs work (RUNBOOK Step 2.5).
 # Writes /mnt/us/folio-ssh-probe.txt. Starts nothing.
 
@@ -36,11 +37,9 @@ run() { echo "\$ $*"; "$@" 2>&1; echo "[exit $?]"; }
   run grep -E '^root:' /etc/passwd
   run ls -la /etc/shadow
 
-  sec "usb gadget"
-  run lsmod
-  run ls /sys/class/udc
-  run cat /sys/devices/virtual/android_usb/android0/functions
-  run cat /sys/devices/virtual/android_usb/android0/state
+  # USB gadget state (lsmod, /sys/class/udc, android_usb state/functions)
+  # moved to folio-usb-probe.sh; only the volumd publisher probe stays here.
+  sec "volumd (see folio-usb-probe.sh for USB gadget state)"
   run lipc-probe -v com.lab126.volumd
 
   sec "kmc hotfix"
