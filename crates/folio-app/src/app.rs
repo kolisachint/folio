@@ -1468,7 +1468,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     ///
     /// Folio never calls `power.suspend()`. The power button is broken, so a
     /// suspended device can only be woken by a drained battery and the charger
-    /// (AGENTS.md). While sleeping, the loop makes no redraws and blocks on input.
+    /// (AGENTS.md). While sleeping, the loop makes no redraws and waits on input
+    /// with a bound of at most ~2 s (`poll_timeout_ms` in main.rs), so a USB
+    /// plug-in is seen; a tap ends the wait at once.
     /// The next gesture wakes Folio and redraws the screen that was up.
     fn do_sleep(&mut self) {
         // The drive belongs to the Mac while it is exported: no soft sleep then.
@@ -1571,7 +1573,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
     }
 
-    /// True while the sleep frame is up. The main loop then waits without a timeout.
+    /// True while the sleep frame is up. The main loop then waits at most ~2 s
+    /// at a time (`poll_timeout_ms` in main.rs), so a USB plug-in is seen.
     pub fn is_sleeping(&self) -> bool {
         self.sleeping
     }
