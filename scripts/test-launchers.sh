@@ -1,0 +1,459 @@
+#!/bin/sh
+# Host test harness for the Folio launcher scriptlets (launchers/scriptlets).
+#
+# Usage: sh scripts/test-launchers.sh
+#
+# No device, no Kindle, no lipc: runs the scriptlets on the host against
+# fake lipc-get-prop, lipc-set-prop, stop, start, pidof, sleep and sha256sum
+# plus a fake $FOLIO_ROOT/folio/folio, and prints PASS/FAIL per check.
+# POSIX sh: works under dash (/bin/sh on ubuntu-latest) and bash 3.2 (macOS).
+#
+# How the fakes beat the scriptlets' PATH prepend
+# ----------------------------------------------
+# Every scriptlet does PATH=/sbin:/usr/sbin:/bin:/usr/bin:$PATH, so a fake
+# that shares a name with a host tool loses the race: on Linux /usr/bin has
+# pidof and /bin has sleep, on macOS /bin has sleep. lipc-*, stop and start
+# have no host counterpart, so for them a fake earlier on PATH is enough.
+# For the colliding names the harness runs each scriptlet through a small
+# runner (sourced into the same shell) that defines sleep and pidof as shell
+# functions pointing at the fakes. Functions are looked up before PATH and
+# are inherited by subshells, so the keep-awake guardian gets the fake sleep
+# too. The scriptlet text itself is not modified.
+#
+# Every fake appends a line to $CALL_LOG, and the checks read that log, so a
+# fake that did not win shows up as a missing call rather than a silent pass.
+#
+# Note: folio-m1.sh copies its binary to /tmp/folio (hardcoded). The harness
+# removes /tmp/folio on exit if it did not exist before the run.
+
+set -u
+
+here=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$here/.." && pwd)
+SCRIPTLETS=$REPO/launchers/scriptlets
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/folio-launcher-test.XXXXXX") || exit 1
+FAKE_BIN=$WORK/bin
+ROOT=$WORK/us
+CALL_DIR=$WORK/calls
+TMP_FOLIO_EXISTED=0
+[ -e /tmp/folio ] && TMP_FOLIO_EXISTED=1
+
+trap 'cleanup' EXIT
+cleanup() {
+    if [ "$TMP_FOLIO_EXISTED" -eq 0 ]; then
+        rm -f /tmp/folio
+    fi
+    rm -rf "$WORK"
+}
+
+pass=0
+fail=0
+check() { # check <name> <command...>
+    name=$1
+    shift
+    if "$@" >/dev/null 2>&1; then
+        echo "PASS $name"
+        pass=$((pass + 1))
+    else
+        echo "FAIL $name"
+        fail=$((fail + 1))
+    fi
+}
+
+# ----- fakes -----
+mkdir -p "$FAKE_BIN" "$CALL_DIR" "$ROOT/folio"
+
+cat > "$FAKE_BIN/lipc-set-prop" <<'EOF'
+#!/bin/sh
+echo "lipc-set-prop $*" >> "$CALL_LOG"
+EOF
+
+cat > "$FAKE_BIN/lipc-get-prop" <<'EOF'
+#!/bin/sh
+# $1 publisher, $2 property
+echo "lipc-get-prop $*" >> "$CALL_LOG"
+case "$2" in
+    preventScreenSaver)
+        # No READBACK file means lipc-get-prop failed: exit 1, no output.
+        [ -f "$READBACK" ] || exit 1
+        cat "$READBACK"
+        ;;
+    battLevel) echo 87 ;;
+    status) echo Active ;;
+    *) exit 1 ;;
+esac
+EOF
+
+cat > "$FAKE_BIN/stop" <<'EOF'
+#!/bin/sh
+echo "stop $*" >> "$CALL_LOG"
+EOF
+
+cat > "$FAKE_BIN/start" <<'EOF'
+#!/bin/sh
+echo "start $*" >> "$CALL_LOG"
+EOF
+
+cat > "$FAKE_BIN/pidof" <<'EOF'
+#!/bin/sh
+echo "pidof $*" >> "$CALL_LOG"
+if [ -f "$EVENTS_DIR/folio_running" ]; then
+    echo 1234
+    exit 0
+fi
+exit 1
+EOF
+
+cat > "$FAKE_BIN/sleep" <<'EOF'
+#!/bin/sh
+# Long waits become 50 ms so the 2 s stop pause and the 30 s guardian tick
+# do not slow the run, while the guardian loop still yields instead of
+# spinning as fast as it can.
+echo "sleep $*" >> "$CALL_LOG"
+/bin/sleep 0.05
+EOF
+
+cat > "$FAKE_BIN/sha256sum" <<'EOF'
+#!/bin/sh
+# Real hash, busybox/busybox-like interface. Linux has a real sha256sum
+# (found first on the scriptlet's PATH); macOS has shasum.
+if [ -x /usr/bin/sha256sum ]; then
+    exec /usr/bin/sha256sum "$@"
+fi
+exec /usr/bin/shasum -a 256 "$@"
+EOF
+
+chmod +x "$FAKE_BIN"/*
+
+# Runner: source one scriptlet with the fakes winning (see header).
+cat > "$WORK/runner.sh" <<'EOF'
+#!/bin/sh
+FAKE_BIN=$1
+SCRIPTLET=$2
+shift 2
+# Looked up before PATH, and inherited by subshells (the keep-awake loop).
+sleep() { "$FAKE_BIN/sleep" "$@"; }
+pidof() { "$FAKE_BIN/pidof" "$@"; }
+. "$SCRIPTLET"
+EOF
+
+PATH=$FAKE_BIN:$PATH
+FOLIO_ROOT=$ROOT
+EVENTS_DIR=$WORK
+READBACK=$WORK/readback
+CALL_LOG=$CALL_DIR/none.log
+export PATH FOLIO_ROOT EVENTS_DIR READBACK CALL_LOG
+
+# A stand-in for the folio binary. FOLIO_TEST_MODE picks its exit path.
+write_folio() {
+    cat > "$ROOT/folio/folio" <<'EOF'
+#!/bin/sh
+echo "folio $*" >> "$CALL_LOG"
+case "${FOLIO_TEST_MODE:-exit0}" in
+    exit0) exit 0 ;;
+    exit42) exit 42 ;;
+    term)
+        # Killed by SIGTERM: the launcher must see 143 and restore the UI.
+        kill -TERM $$
+        /bin/sleep 0.1
+        exit 143
+        ;;
+    wait)
+        # Wait until the harness says stop, so it can signal the launcher.
+        : > "$EVENTS_DIR/folio_started"
+        while [ ! -f "$EVENTS_DIR/folio_stop" ]; do /bin/sleep 0.05; done
+        exit 7
+        ;;
+esac
+exit 0
+EOF
+    chmod +x "$ROOT/folio/folio"
+}
+
+new_scenario() { # new_scenario <name>: fresh call log, root and readback
+    CALL_LOG=$CALL_DIR/$1.log
+    export CALL_LOG
+    : > "$CALL_LOG"
+    echo 1 > "$READBACK"
+    rm -f "$WORK/folio_running" "$WORK/folio_started" "$WORK/folio_stop"
+    rm -rf "$ROOT"
+    mkdir -p "$ROOT/folio"
+    write_folio
+    FOLIO_TEST_MODE=exit0
+    export FOLIO_TEST_MODE
+}
+
+run_script() { # run_script <scriptlet-name>: sets OUT and CODE
+    OUT=$(sh "$WORK/runner.sh" "$FAKE_BIN" "$SCRIPTLETS/$1" 2>&1)
+    CODE=$?
+}
+
+# ----- predicates on the current scenario -----
+log_has() { grep -q -E "$1" "$CALL_LOG"; }
+log_lacks() { ! grep -q -E "$1" "$CALL_LOG"; }
+out_has() { printf '%s\n' "$OUT" | grep -q -F "$1"; }
+out_lacks() { ! printf '%s\n' "$OUT" | grep -q -F "$1"; }
+file_has() { grep -q -F "$2" "$1"; }
+
+# line_of <fixed text>: last matching line number in the call log, or 0
+line_of() {
+    n=$(grep -n -F "$1" "$CALL_LOG" | tail -n 1 | cut -d: -f1)
+    [ -n "$n" ] || n=0
+    echo "$n"
+}
+
+# before <a> <b>: both appear in the call log and the last <a> is before <b>
+before() {
+    a=$(line_of "$1")
+    b=$(line_of "$2")
+    [ "$a" -gt 0 ] && [ "$b" -gt 0 ] && [ "$a" -lt "$b" ]
+}
+
+sha256_of() {
+    if [ -x /usr/bin/sha256sum ]; then
+        /usr/bin/sha256sum "$1" | cut -d ' ' -f 1
+    else
+        /usr/bin/shasum -a 256 "$1" | cut -d ' ' -f 1
+    fi
+}
+
+# ===== launcher: gate passes =====
+new_scenario launcher-gate-pass
+run_script folio-launcher.sh
+check "launcher: gate pass exits 0" [ "$CODE" -eq 0 ]
+check "launcher: gate pass stops lab126_gui" log_has '^stop lab126_gui$'
+check "launcher: gate pass runs folio run" log_has '^folio run$'
+check "launcher: gate pass starts lab126_gui" log_has '^start lab126_gui$'
+check "launcher: gate pass stops the UI before running folio" \
+    before "stop lab126_gui" "folio run"
+check "launcher: gate pass one-line result" \
+    out_has 'Folio stopped (exit 0): UI restored'
+check "launcher: gate pass sets preventScreenSaver 1 before start lab126_gui" \
+    before "preventScreenSaver 1" "start lab126_gui"
+check "launcher: gate pass starts the guardian (sleep 30)" log_has '^sleep 30$'
+/bin/sleep 0.3
+n1=$(wc -l < "$CALL_LOG" | tr -d ' ')
+/bin/sleep 0.6
+n2=$(wc -l < "$CALL_LOG" | tr -d ' ')
+check "launcher: gate pass kills the guardian" [ "$n1" -eq "$n2" ]
+
+# ===== launcher: gate fails =====
+new_scenario launcher-gate-fail-0
+echo 0 > "$READBACK"
+run_script folio-launcher.sh
+check "launcher: read-back 0 exits 3" [ "$CODE" -eq 3 ]
+check "launcher: read-back 0 message" \
+    out_has 'Folio NOT started: keep-awake not confirmed (read: 0)'
+check "launcher: read-back 0 never stops the UI" log_lacks '^stop'
+check "launcher: read-back 0 never starts the UI" log_lacks '^start'
+check "launcher: read-back 0 never runs folio" log_lacks '^folio'
+
+new_scenario launcher-gate-fail-empty
+: > "$READBACK"
+run_script folio-launcher.sh
+check "launcher: empty read-back exits 3" [ "$CODE" -eq 3 ]
+check "launcher: empty read-back message" \
+    out_has 'Folio NOT started: keep-awake not confirmed (read: none)'
+check "launcher: empty read-back never stops the UI" log_lacks '^stop'
+check "launcher: empty read-back never starts the UI" log_lacks '^start'
+
+new_scenario launcher-gate-fail-lipc
+rm -f "$READBACK"
+run_script folio-launcher.sh
+check "launcher: lipc-get-prop failure exits 3" [ "$CODE" -eq 3 ]
+check "launcher: lipc-get-prop failure message" \
+    out_has 'Folio NOT started: keep-awake not confirmed (read: none)'
+check "launcher: lipc-get-prop failure never stops the UI" log_lacks '^stop'
+check "launcher: lipc-get-prop failure never starts the UI" log_lacks '^start'
+
+# ===== launcher: SAFE and already running =====
+new_scenario launcher-safe
+: > "$ROOT/folio/SAFE"
+run_script folio-launcher.sh
+check "launcher: SAFE exits 0" [ "$CODE" -eq 0 ]
+check "launcher: SAFE stops nothing" log_lacks '^stop'
+check "launcher: SAFE starts nothing" log_lacks '^start'
+check "launcher: SAFE does not run folio" log_lacks '^folio'
+
+new_scenario launcher-running
+: > "$WORK/folio_running"
+run_script folio-launcher.sh
+check "launcher: already running exits 0" [ "$CODE" -eq 0 ]
+check "launcher: already running stops nothing" log_lacks '^stop'
+check "launcher: already running starts nothing" log_lacks '^start'
+check "launcher: already running does not run folio" log_lacks '^folio'
+
+# ===== launcher: folio's exit paths restore the UI =====
+new_scenario launcher-folio-fail
+FOLIO_TEST_MODE=exit42
+export FOLIO_TEST_MODE
+run_script folio-launcher.sh
+check "launcher: folio exit 42 propagated" [ "$CODE" -eq 42 ]
+check "launcher: folio exit 42 restores the UI" log_has '^start lab126_gui$'
+check "launcher: folio exit 42 sets 1 before start lab126_gui" \
+    before "preventScreenSaver 1" "start lab126_gui"
+
+new_scenario launcher-folio-term
+FOLIO_TEST_MODE=term
+export FOLIO_TEST_MODE
+run_script folio-launcher.sh
+check "launcher: folio killed by TERM exits 143" [ "$CODE" -eq 143 ]
+check "launcher: folio killed by TERM restores the UI" log_has '^start lab126_gui$'
+check "launcher: folio killed by TERM sets 1 before start lab126_gui" \
+    before "preventScreenSaver 1" "start lab126_gui"
+
+# TERM to the launcher itself while folio runs.
+new_scenario launcher-term-signal
+FOLIO_TEST_MODE=wait
+export FOLIO_TEST_MODE
+sh "$WORK/runner.sh" "$FAKE_BIN" "$SCRIPTLETS/folio-launcher.sh" \
+    > "$WORK/out" 2>&1 &
+lpid=$!
+i=0
+while [ ! -f "$WORK/folio_started" ] && [ "$i" -lt 200 ]; do
+    /bin/sleep 0.05
+    i=$((i + 1))
+done
+check "launcher: TERM test reached folio" [ -f "$WORK/folio_started" ]
+kill -TERM "$lpid" 2>/dev/null
+: > "$WORK/folio_stop"
+wait "$lpid"
+CODE=$?
+OUT=$(cat "$WORK/out")
+check "launcher: TERM to launcher exits 143" [ "$CODE" -eq 143 ]
+check "launcher: TERM to launcher restores the UI" log_has '^start lab126_gui$'
+check "launcher: TERM to launcher sets 1 before start lab126_gui" \
+    before "preventScreenSaver 1" "start lab126_gui"
+
+# ===== folio-m1.sh =====
+new_scenario m1-gate-pass
+run_script folio-m1.sh
+check "m1: gate pass exits 0" [ "$CODE" -eq 0 ]
+check "m1: gate pass stops lab126_gui" log_has '^stop lab126_gui$'
+check "m1: gate pass starts lab126_gui" log_has '^start lab126_gui$'
+check "m1: gate pass runs folio m1" log_has '^folio m1$'
+check "m1: gate pass stops the UI before running m1" \
+    before "stop lab126_gui" "folio m1"
+check "m1: gate pass sets preventScreenSaver 1 before start lab126_gui" \
+    before "preventScreenSaver 1" "start lab126_gui"
+
+new_scenario m1-gate-fail-0
+echo 0 > "$READBACK"
+run_script folio-m1.sh
+check "m1: read-back 0 exits 3" [ "$CODE" -eq 3 ]
+check "m1: read-back 0 never stops the UI" log_lacks '^stop'
+check "m1: read-back 0 never starts the UI" log_lacks '^start'
+check "m1: read-back 0 never runs m1" log_lacks '^folio'
+
+# ===== folio-keep-awake.sh =====
+new_scenario keep-awake-ok
+run_script folio-keep-awake.sh
+check "keep-awake: OK exits 0" [ "$CODE" -eq 0 ]
+check "keep-awake: OK line" \
+    out_has 'KEEP-AWAKE OK: preventScreenSaver = 1'
+check "keep-awake: battLevel line" out_has 'battLevel: 87'
+check "keep-awake: status line" out_has 'status: Active'
+check "keep-awake: appends to keep-awake.log" \
+    file_has "$ROOT/folio/keep-awake.log" 'KEEP-AWAKE OK: preventScreenSaver = 1'
+check "keep-awake: never stops the UI" log_lacks '^stop'
+check "keep-awake: never starts the UI" log_lacks '^start'
+run_script folio-keep-awake.sh
+lines=$(wc -l < "$ROOT/folio/keep-awake.log" | tr -d ' ')
+check "keep-awake: log is appended, not rewritten (2 lines after 2 runs)" \
+    [ "$lines" -eq 2 ]
+
+new_scenario keep-awake-failed
+echo 0 > "$READBACK"
+run_script folio-keep-awake.sh
+check "keep-awake: FAILED line" \
+    out_has 'KEEP-AWAKE FAILED (read: 0) - do not start Folio'
+check "keep-awake: FAILED appended to keep-awake.log" \
+    file_has "$ROOT/folio/keep-awake.log" 'KEEP-AWAKE FAILED (read: 0)'
+check "keep-awake: failed run never stops the UI" log_lacks '^stop'
+check "keep-awake: failed run never starts the UI" log_lacks '^start'
+
+# ===== folio-install.sh =====
+new_scenario install-match
+printf 'old binary\n' > "$ROOT/folio/folio"
+printf 'new binary\n' > "$ROOT/folio/folio.new"
+sum=$(sha256_of "$ROOT/folio/folio.new")
+printf '%s  folio.new\n' "$sum" > "$ROOT/folio/folio.new.sha256"
+run_script folio-install.sh
+check "install: match exits 0" [ "$CODE" -eq 0 ]
+check "install: match prints INSTALLED" out_has "INSTALLED $sum"
+check "install: match puts the new binary in place" \
+    [ "$(cat "$ROOT/folio/folio")" = "new binary" ]
+check "install: match keeps the old binary as folio.prev" \
+    [ "$(cat "$ROOT/folio/folio.prev")" = "old binary" ]
+check "install: match makes the new binary executable" [ -x "$ROOT/folio/folio" ]
+check "install: match moves folio.new away" [ ! -e "$ROOT/folio/folio.new" ]
+
+new_scenario install-mismatch
+printf 'old binary\n' > "$ROOT/folio/folio"
+printf 'tampered\n' > "$ROOT/folio/folio.new"
+printf '%s  folio.new\n' \
+    0000000000000000000000000000000000000000000000000000000000000000 \
+    > "$ROOT/folio/folio.new.sha256"
+run_script folio-install.sh
+check "install: mismatch exits 1" [ "$CODE" -eq 1 ]
+check "install: mismatch prints INSTALL FAILED" \
+    out_has 'INSTALL FAILED: checksum mismatch'
+check "install: mismatch leaves the old binary untouched" \
+    [ "$(cat "$ROOT/folio/folio")" = "old binary" ]
+check "install: mismatch keeps folio.new" [ -e "$ROOT/folio/folio.new" ]
+check "install: mismatch writes no folio.prev" [ ! -e "$ROOT/folio/folio.prev" ]
+
+new_scenario install-missing
+printf 'old binary\n' > "$ROOT/folio/folio"
+run_script folio-install.sh
+check "install: missing folio.new exits non-zero" [ "$CODE" -ne 0 ]
+check "install: missing folio.new prints instructions" out_has 'folio.new'
+check "install: missing folio.new mentions shasum" out_has 'shasum -a 256'
+check "install: missing folio.new leaves the old binary untouched" \
+    [ "$(cat "$ROOT/folio/folio")" = "old binary" ]
+check "install: missing folio.new does not print INSTALLED" \
+    out_lacks 'INSTALLED'
+
+new_scenario install-running
+: > "$WORK/folio_running"
+printf 'old binary\n' > "$ROOT/folio/folio"
+printf 'new binary\n' > "$ROOT/folio/folio.new"
+printf '%s  folio.new\n' "$(sha256_of "$ROOT/folio/folio.new")" \
+    > "$ROOT/folio/folio.new.sha256"
+run_script folio-install.sh
+check "install: running exits 1" [ "$CODE" -eq 1 ]
+check "install: running refuses" out_has 'folio is running'
+check "install: running leaves the old binary untouched" \
+    [ "$(cat "$ROOT/folio/folio")" = "old binary" ]
+check "install: running keeps folio.new" [ -e "$ROOT/folio/folio.new" ]
+
+# ===== global: preventScreenSaver is never set to 0 =====
+no_ps0() {
+    for f in "$CALL_DIR"/*.log; do
+        if grep -q -E '^lipc-set-prop .*preventScreenSaver 0' "$f"; then
+            return 1
+        fi
+    done
+    return 0
+}
+
+# A fake that lost the PATH race would leave no line in any call log.
+fakes_used() {
+    grep -q -E '^sleep ' "$CALL_DIR"/*.log || return 1
+    grep -q -E '^pidof folio' "$CALL_DIR"/*.log || return 1
+    grep -q -E '^lipc-set-prop .*preventScreenSaver 1' "$CALL_DIR"/*.log || return 1
+    grep -q -E '^stop lab126_gui' "$CALL_DIR"/*.log || return 1
+    grep -q -E '^start lab126_gui' "$CALL_DIR"/*.log || return 1
+    return 0
+}
+
+check "global: no scriptlet ever sets preventScreenSaver 0" no_ps0
+check "global: fakes were actually used (call logs recorded them)" fakes_used
+
+echo
+echo "$pass passed, $fail failed"
+if [ "$fail" -eq 0 ]; then
+    exit 0
+fi
+exit 1
