@@ -2845,6 +2845,103 @@ mod tests {
         );
         app.start().unwrap();
         assert!(matches!(app.screen(), Screen::Library { .. }));
+        assert_eq!(app.keep_awake_ok, Some(false));
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Keep-awake not confirmed. Tap Exit.")
+        );
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    fn log_text(app: &TestApp) -> String {
+        fs::read_to_string(&app.paths.log).unwrap_or_default()
+    }
+
+    #[test]
+    fn keep_awake_readback_confirms() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        assert_eq!(app.keep_awake_ok, Some(true));
+        assert!(app.power.readback_count >= 1);
+        assert!(log_text(&app).contains("keep awake confirmed (preventScreenSaver 1)"));
+        assert_eq!(library_message(&app), None);
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn keep_awake_readback_lie_warns_and_toasts() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        fs::create_dir_all(&paths.books).unwrap();
+        let power = MockPower {
+            readback_lies: true,
+            ..MockPower::default()
+        };
+        let mut app = App::new(
+            MockDisplay::new(600, 800),
+            power,
+            MockWifi::default(),
+            MockUsb::default(),
+            paths,
+            Config::default(),
+        );
+        app.start().unwrap();
+        assert_eq!(app.keep_awake_ok, Some(false));
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Keep-awake not confirmed. Tap Exit.")
+        );
+        assert!(
+            log_text(&app).contains("WARNING: keep awake NOT confirmed (start): read false"),
+            "log was {}",
+            log_text(&app)
+        );
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn keep_awake_reasserts_every_60s_even_asleep_and_exported() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        assert!(app.sleeping);
+        let calls = app.power.screensaver_calls.len();
+        let reads = app.power.readback_count;
+        let base = app.keep_awake_at.unwrap();
+
+        app.keep_awake_tick_at(base + Duration::from_secs(59));
+        assert_eq!(app.power.screensaver_calls.len(), calls, "too early");
+
+        app.keep_awake_tick_at(base + Duration::from_secs(60));
+        assert_eq!(app.power.screensaver_calls.len(), calls + 1);
+        assert_eq!(app.power.readback_count, reads + 1);
+        assert_eq!(app.power.screensaver_calls.last(), Some(&true));
+        assert!(app.sleeping, "the re-assert must not wake the app");
+
+        // The Mac has the drive: keep-awake still runs (lipc writes nothing to /mnt/us).
+        app.usb.state = UsbState::Configured;
+        app.on_tick();
+        assert!(app.usb_exported);
+        app.keep_awake_tick_at(base + Duration::from_secs(120));
+        assert_eq!(app.power.screensaver_calls.len(), calls + 2);
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn keep_awake_never_passes_false() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        app.on_powerd_line("goingToScreenSaver");
+        app.reload_config();
+        let base = app.keep_awake_at.unwrap();
+        app.keep_awake_tick_at(base + Duration::from_secs(60));
+        assert!(!app.power.screensaver_calls.is_empty());
+        assert!(
+            app.power.screensaver_calls.iter().all(|&on| on),
+            "calls were {:?}",
+            app.power.screensaver_calls
+        );
     }
 
     #[test]
