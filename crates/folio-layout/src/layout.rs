@@ -682,18 +682,35 @@ pub fn draw_footer(
 }
 
 /// Cut `text` with an ellipsis so it fits `max_w` pixels.
+///
+/// The old pop-one-char-and-remeasure loop was quadratic on a long
+/// label. Width grows with the kept prefix, so binary-search the
+/// largest kept prefix (in chars) whose trimmed form plus `…` fits;
+/// this returns the same string as the linear scan for normal text.
 fn fit(fonts: &mut Fonts, face: Face, px: f32, text: &str, max_w: f32) -> String {
     if fonts.measure_text(face, px, text) <= max_w {
         return text.to_string();
     }
-    let mut chars: Vec<char> = text.chars().collect();
-    while chars.pop().is_some() {
-        let cand: String = format!("{}…", chars.iter().collect::<String>().trim_end());
+    // Byte end of the prefix holding k chars, for each k.
+    let ends: Vec<usize> = text
+        .char_indices()
+        .map(|(i, c)| i + c.len_utf8())
+        .collect();
+    let mut lo = 0usize; // kept count known/believed to fit (0 = just "…")
+    let mut hi = ends.len();
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let cand = format!("{}…", text[..ends[mid - 1]].trim_end());
         if fonts.measure_text(face, px, &cand) <= max_w {
-            return cand;
+            lo = mid;
+        } else {
+            hi = mid - 1;
         }
     }
-    "…".to_string()
+    if lo == 0 {
+        return "…".to_string();
+    }
+    format!("{}…", text[..ends[lo - 1]].trim_end())
 }
 
 #[cfg(test)]
@@ -900,6 +917,36 @@ mod tests {
         };
         let lines = block_lines(&mut ctx, &t, &s);
         assert_eq!(lines.iter().map(|l| l.pos).collect::<Vec<_>>(), vec![0, 4]);
+    }
+
+    #[test]
+    fn fit_matches_the_linear_scan_and_handles_long_text() {
+        let mut f = Fonts::new();
+        // Short text is unchanged.
+        assert_eq!(fit(&mut f, Face::Sans, 20.0, "short", 400.0), "short");
+        // For a normal string the result is the same one the old
+        // pop-and-remeasure scan produced.
+        let text = "A rather long chapter title with trailing spaces   \nnext";
+        let brute = {
+            let mut chars: Vec<char> = text.chars().collect();
+            let mut out = "…".to_string();
+            while chars.pop().is_some() {
+                let cand = format!("{}…", chars.iter().collect::<String>().trim_end());
+                if f.measure_text(Face::Sans, 20.0, &cand) <= 300.0 {
+                    out = cand;
+                    break;
+                }
+            }
+            out
+        };
+        assert_eq!(fit(&mut f, Face::Sans, 20.0, text, 300.0), brute);
+        // A 10 KB label fits (the binary search does not scan it
+        // char by char), and the result measures within the budget.
+        let big = "w".repeat(10_000);
+        let fitted = fit(&mut f, Face::Sans, 20.0, &big, 400.0);
+        assert!(fitted.ends_with('…'), "{fitted:.40}");
+        assert!(fitted.chars().count() < 100, "{}", fitted.chars().count());
+        assert!(f.measure_text(Face::Sans, 20.0, &fitted) <= 400.0);
     }
 
     #[test]
