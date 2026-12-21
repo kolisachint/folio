@@ -23,21 +23,25 @@ pub struct Settings {
     pub size_px: f32,
     /// Left and right margin in pixels.
     pub margin_px: u32,
-    /// Top margin in pixels (spec: 48).
+    /// Top margin in pixels (14: the screen is small, so the text uses most of it).
     pub top_px: u32,
-    /// Band at the bottom for the footer, in pixels (spec: 64).
+    /// Band at the bottom for the footer, in pixels (`FOOTER_PX`).
     pub bottom_px: u32,
     pub width: u32,
     pub height: u32,
 }
 
+/// Height of the footer band at the bottom of a reader page: a 2 px
+/// progress bar, a small gap and one line of 17 px labels.
+pub const FOOTER_PX: u32 = 26;
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             size_px: 26.0,
-            margin_px: 40,
-            top_px: 48,
-            bottom_px: 64,
+            margin_px: 12,
+            top_px: 14,
+            bottom_px: FOOTER_PX,
             width: 600,
             height: 800,
         }
@@ -658,10 +662,10 @@ pub fn draw_footer(
 ) {
     const GREY: u8 = 136;
     let (w, h) = (s.width as f32, s.height as f32);
-    let size = 20.0;
+    let size = 17.0;
     let margin = s.margin_px as f32;
-    // Both labels are plain 20 px grey text; the baseline sits at y 788.
-    let baseline = h - 12.0;
+    // Both labels are plain 17 px grey text, 5 px above the bottom edge.
+    let baseline = h - 5.0;
     let right_w = fonts.measure_text(Face::Sans, size, right);
     let room = (w - 2.0 * margin - right_w - 24.0).max(0.0);
     let left = fit(fonts, Face::Sans, size, left, room);
@@ -675,7 +679,8 @@ pub fn draw_footer(
         right,
         GREY,
     );
-    let bar_y = 756;
+    // The bar is the top of the footer band, wherever the screen ends.
+    let bar_y = s.height.saturating_sub(s.bottom_px) as i32;
     canvas.fill_rect(0, bar_y, s.width, 2, GREY);
     let fill = (fraction.clamp(0.0, 1.0) * w).round() as u32;
     canvas.fill_rect(0, bar_y, fill, 2, 0);

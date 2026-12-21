@@ -14,6 +14,7 @@ pub struct Config {
     pub wifi: Option<Wifi>,
     pub reader: Reader,
     pub power: PowerConfig,
+    pub display: DisplayConfig,
     pub debug: Debug,
     /// Touch key mapping. Kept as raw TOML; keys are decided in M2.
     pub touch: toml::Table,
@@ -34,8 +35,12 @@ pub struct Reader {
     /// Font size in pixels. The reader's Aa buttons step through
     /// `app::FONT_STEPS`, and this is the saved step.
     pub size: f32,
-    /// Side margins in pixels.
+    /// Side margins in pixels. Default 12.
     pub margins: u32,
+    /// Marker written with the margins once they are on the 12 px default
+    /// scheme. A file without it that says `margins = 40` was written by an
+    /// older Folio (whose default was 40), so it is read as 12.
+    pub margins_v2: bool,
 }
 
 /// The `[power]` table (AGENTS.md: the power button is broken).
@@ -54,6 +59,43 @@ pub struct PowerConfig {
     pub sleep_after_minutes: u32,
 }
 
+/// Screen orientation. Landscape is the device turned clockwise (USB port
+/// on the left): the screen is 800 wide and 600 tall.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Orientation {
+    #[default]
+    Portrait,
+    Landscape,
+}
+
+impl Orientation {
+    /// The value written to `config.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Orientation::Portrait => "portrait",
+            Orientation::Landscape => "landscape",
+        }
+    }
+
+    /// The other orientation.
+    pub fn flipped(self) -> Orientation {
+        match self {
+            Orientation::Portrait => Orientation::Landscape,
+            Orientation::Landscape => Orientation::Portrait,
+        }
+    }
+}
+
+/// The `[display]` table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct DisplayConfig {
+    /// `"portrait"` (default) or `"landscape"`. Set by the Library's
+    /// rotate button and restored at start.
+    pub orientation: Orientation,
+}
+
 /// The `[debug]` table. Development only (M3–M4).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -68,6 +110,7 @@ impl Default for Config {
             wifi: None,
             reader: Reader::default(),
             power: PowerConfig::default(),
+            display: DisplayConfig::default(),
             debug: Debug::default(),
             touch: toml::Table::new(),
         }
@@ -87,18 +130,55 @@ impl Default for Reader {
     fn default() -> Self {
         Reader {
             size: 26.0,
-            margins: 40,
+            margins: DEFAULT_MARGINS,
+            margins_v2: false,
         }
     }
 }
 
+/// Reader side margins, in pixels. The screen is small: the text uses most of it.
+pub const DEFAULT_MARGINS: u32 = 12;
+/// The side margin older Folio versions used and wrote to `config.toml`.
+const OLD_DEFAULT_MARGINS: u32 = 40;
+
 impl Config {
     /// Parse config text. On error, returns defaults plus the error message.
+    /// An old `margins = 40` without the `margins_v2` marker becomes 12
+    /// (see [`Config::margins_migrated`]).
     pub fn parse(text: &str) -> (Config, Option<String>) {
         match toml::from_str::<Config>(text) {
-            Ok(config) => (config, None),
+            Ok(mut config) => {
+                if config.margins_migrated() {
+                    config.reader.margins = DEFAULT_MARGINS;
+                }
+                (config, None)
+            }
             Err(e) => (Config::default(), Some(e.to_string())),
         }
+    }
+
+    /// True when the file holds the old default margin (40) and no
+    /// `margins_v2` marker: it was written by an older Folio, not chosen.
+    /// `parse` then uses 12, and the app writes 12 and the marker back.
+    pub fn margins_migrated(&self) -> bool {
+        !self.reader.margins_v2 && self.reader.margins == OLD_DEFAULT_MARGINS
+    }
+
+    /// True when the margins came from the old default and must be written
+    /// back (12 and the marker) so the file says what is used.
+    pub fn needs_margin_write(text: &str) -> bool {
+        toml::from_str::<Config>(text).is_ok_and(|c| c.margins_migrated())
+    }
+
+    /// Writes `[reader] margins = 12` and `margins_v2 = true`.
+    pub fn save_migrated_margins(path: &Path) -> Result<(), String> {
+        save_key(
+            path,
+            "reader",
+            "margins",
+            toml::Value::Integer(i64::from(DEFAULT_MARGINS)),
+        )?;
+        save_key(path, "reader", "margins_v2", toml::Value::Boolean(true))
     }
 
     /// Save the reader font size (in pixels) to `[reader] size` in the file.
@@ -107,30 +187,23 @@ impl Config {
     /// is rewritten from its parsed form. A file that does not parse is left
     /// alone, and an error is returned. The write goes through a temp file.
     pub fn save_reader_size(path: &Path, px: f32) -> Result<(), String> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
-        };
-        let mut table: toml::Table = if text.trim().is_empty() {
-            toml::Table::new()
-        } else {
-            text.parse()
-                .map_err(|e| format!("config not saved, it does not parse: {e}"))?
-        };
-        let reader = table
-            .entry("reader")
-            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-        let Some(reader) = reader.as_table_mut() else {
-            return Err("config not saved: [reader] is not a table".to_string());
-        };
-        reader.insert("size".to_string(), toml::Value::Integer(px.round() as i64));
-        let out = toml::to_string(&table).map_err(|e| e.to_string())?;
-        let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
-        tmp_name.push(".tmp");
-        let tmp = path.with_file_name(tmp_name);
-        std::fs::write(&tmp, out).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+        save_key(
+            path,
+            "reader",
+            "size",
+            toml::Value::Integer(px.round() as i64),
+        )
+    }
+
+    /// Save the orientation to `[display] orientation` in the file, the same
+    /// way as [`Config::save_reader_size`].
+    pub fn save_orientation(path: &Path, orientation: Orientation) -> Result<(), String> {
+        save_key(
+            path,
+            "display",
+            "orientation",
+            toml::Value::String(orientation.as_str().to_string()),
+        )
     }
 
     /// Load the config file. A missing file gives defaults and no error.
@@ -146,6 +219,35 @@ impl Config {
     }
 }
 
+/// Sets `[table] key = value` in the file and keeps the other keys. A file
+/// that does not parse is left alone. The write goes through a temp file.
+fn save_key(path: &Path, table_name: &str, key: &str, value: toml::Value) -> Result<(), String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    let mut table: toml::Table = if text.trim().is_empty() {
+        toml::Table::new()
+    } else {
+        text.parse()
+            .map_err(|e| format!("config not saved, it does not parse: {e}"))?
+    };
+    let entry = table
+        .entry(table_name)
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    let Some(entry) = entry.as_table_mut() else {
+        return Err(format!("config not saved: [{table_name}] is not a table"));
+    };
+    entry.insert(key.to_string(), value);
+    let out = toml::to_string(&table).map_err(|e| e.to_string())?;
+    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(".tmp");
+    let tmp = path.with_file_name(tmp_name);
+    std::fs::write(&tmp, out).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,7 +257,7 @@ mod tests {
         let (c, err) = Config::parse("");
         assert!(err.is_none());
         assert_eq!(c.reader.size, 26.0);
-        assert_eq!(c.reader.margins, 40);
+        assert_eq!(c.reader.margins, 12);
         assert!(c.wifi.is_none());
         assert!(c.debug.open.is_none());
         assert!(c.touch.is_empty());
@@ -216,7 +318,7 @@ left = "prev"
         let (c, err) = Config::parse("[reader]\nsize = 17.5\n");
         assert!(err.is_none());
         assert_eq!(c.reader.size, 17.5);
-        assert_eq!(c.reader.margins, 40);
+        assert_eq!(c.reader.margins, 12);
     }
 
     #[test]
@@ -239,7 +341,7 @@ left = "prev"
     fn wrong_type_gives_defaults_and_error() {
         let (c, err) = Config::parse("[reader]\nmargins = \"wide\"\n");
         assert!(err.is_some());
-        assert_eq!(c.reader.margins, 40);
+        assert_eq!(c.reader.margins, 12);
     }
 
     #[test]
@@ -268,5 +370,61 @@ left = "prev"
         let (c, err) = Config::load(&path);
         assert!(err.is_some());
         assert_eq!(c, Config::default());
+    }
+
+    #[test]
+    fn orientation_defaults_to_portrait_and_parses_landscape() {
+        let (c, err) = Config::parse("");
+        assert!(err.is_none());
+        assert_eq!(c.display.orientation, Orientation::Portrait);
+        let (c, err) = Config::parse("[display]\norientation = \"landscape\"\n");
+        assert!(err.is_none(), "{err:?}");
+        assert_eq!(c.display.orientation, Orientation::Landscape);
+    }
+
+    #[test]
+    fn save_orientation_round_trips_and_keeps_other_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[reader]\nsize = 30\n").unwrap();
+        Config::save_orientation(&path, Orientation::Landscape).unwrap();
+        let (c, err) = Config::load(&path);
+        assert!(err.is_none(), "{err:?}");
+        assert_eq!(c.display.orientation, Orientation::Landscape);
+        assert_eq!(c.reader.size, 30.0);
+        Config::save_orientation(&path, Orientation::Portrait).unwrap();
+        assert_eq!(
+            Config::load(&path).0.display.orientation,
+            Orientation::Portrait
+        );
+    }
+
+    #[test]
+    fn old_default_margins_migrate_to_12_unless_marked() {
+        let (c, _) = Config::parse("[reader]\nmargins = 40\n");
+        assert_eq!(c.reader.margins, 12, "old default from an older Folio");
+        assert!(Config::needs_margin_write("[reader]\nmargins = 40\n"));
+        let (c, _) = Config::parse("[reader]\nmargins = 40\nmargins_v2 = true\n");
+        assert_eq!(c.reader.margins, 40, "chosen after the change");
+        assert!(!Config::needs_margin_write(
+            "[reader]\nmargins = 40\nmargins_v2 = true\n"
+        ));
+        let (c, _) = Config::parse("[reader]\nmargins = 24\n");
+        assert_eq!(c.reader.margins, 24, "any other value is kept");
+        assert!(!Config::needs_margin_write("[reader]\nmargins = 24\n"));
+        assert!(!Config::needs_margin_write(""));
+    }
+
+    #[test]
+    fn migrated_margins_are_written_back_with_the_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[reader]\nsize = 30\nmargins = 40\n").unwrap();
+        Config::save_migrated_margins(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!Config::needs_margin_write(&text));
+        let (c, _) = Config::load(&path);
+        assert_eq!((c.reader.margins, c.reader.size), (12, 30.0));
+        assert!(c.reader.margins_v2);
     }
 }

@@ -160,6 +160,48 @@ pub fn backspace() -> Icon {
     }
 }
 
+/// The rotate button: the screen shape a tap switches to, with a turning
+/// arrow. `to_landscape` draws a wide screen and a clockwise arrow (the
+/// device turns clockwise into landscape); otherwise a tall screen and an
+/// anticlockwise arrow back to portrait.
+pub fn rotate(to_landscape: bool) -> Icon {
+    if to_landscape {
+        Icon {
+            lines: vec![
+                // Wide screen, bottom left.
+                vec![
+                    (2.5, 13.5),
+                    (16.5, 13.5),
+                    (16.5, 21.5),
+                    (2.5, 21.5),
+                    (2.5, 13.5),
+                ],
+                // Clockwise quarter turn, top right, with its head at the end.
+                arc((11.0, 3.0), (19.0, 11.0), 8.0, false, true),
+                vec![(16.0, 8.5), (19.0, 11.5), (22.0, 8.5)],
+            ],
+            stroke: 2.2,
+        }
+    } else {
+        Icon {
+            lines: vec![
+                // Tall screen, bottom right.
+                vec![
+                    (12.5, 9.5),
+                    (20.5, 9.5),
+                    (20.5, 21.5),
+                    (12.5, 21.5),
+                    (12.5, 9.5),
+                ],
+                // Anticlockwise quarter turn, top left, with its head at the end.
+                arc((13.0, 3.0), (5.0, 11.0), 8.0, false, false),
+                vec![(2.0, 8.5), (5.0, 11.5), (8.0, 8.5)],
+            ],
+            stroke: 2.2,
+        }
+    }
+}
+
 /// Distance from `p` to the segment `a`-`b`.
 fn dist_to_segment(p: Pt, a: Pt, b: Pt) -> f32 {
     let (vx, vy) = (b.0 - a.0, b.1 - a.1);
@@ -228,6 +270,34 @@ mod tests {
         let (x, y) = ((16.0 * 2.0) as usize, (7.0 * 2.0) as usize);
         assert_eq!(c.pixels[y * 48 + x], 255);
         assert!(c.pixels.iter().filter(|&&p| p == 0).count() > 20);
+    }
+
+    #[test]
+    fn rotate_icon_shows_the_screen_shape_it_switches_to() {
+        // Ink bounding box of the screen outline (the lower half of the icon).
+        let bbox = |icon: &Icon| {
+            let mut c = Canvas::new(48, 48);
+            c.fill(255);
+            draw(&mut c, icon, 0, 0, 48, 0);
+            let (mut x0, mut x1, mut y0, mut y1) = (48, 0, 48, 0);
+            for y in 26..48 {
+                for x in 0..48 {
+                    if c.pixels[y * 48 + x] == 0 {
+                        x0 = x0.min(x);
+                        x1 = x1.max(x);
+                        y0 = y0.min(y);
+                        y1 = y1.max(y);
+                    }
+                }
+            }
+            (x1 - x0, y1 - y0, x0)
+        };
+        let (w, h, left) = bbox(&rotate(true));
+        assert!(w > h, "wide screen: {w} x {h}");
+        assert!(left < 12, "wide screen sits on the left");
+        let (w, _, left) = bbox(&rotate(false));
+        assert!(left > 20, "tall screen sits on the right");
+        assert!(w < 24, "tall screen is narrow: {w}");
     }
 
     #[test]

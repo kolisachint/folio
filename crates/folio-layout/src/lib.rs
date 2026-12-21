@@ -10,5 +10,5 @@ pub mod linebreak;
 
 pub use layout::{
     draw_footer, page_index_for, page_starts, paginate_from, render, GrayImage, ImageSource,
-    NoImages, Page, Pos, Settings,
+    NoImages, Page, Pos, Settings, FOOTER_PX,
 };

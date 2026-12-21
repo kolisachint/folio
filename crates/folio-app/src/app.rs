@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use folio_doc::Chapter;
 use folio_hal::usb::UsbState;
-use folio_hal::{Display, Gesture, HalError, Power, RefreshMode, Usb, Wifi};
+use folio_hal::{Display, Gesture, HalError, Power, RefreshMode, Rotation, Usb, Wifi};
 use folio_layout::layout::{
     draw_footer, first_line_top_below, page_index_for, page_starts, paginate_from, render, Pos,
     Settings,
@@ -18,7 +18,7 @@ use folio_layout::layout::{
 use folio_layout::{Canvas, Fonts};
 
 use crate::book::{self, Book, Format};
-use crate::config::Config;
+use crate::config::{Config, Orientation};
 use crate::keyboard;
 use crate::library::{self, Item, Library, Position};
 use crate::pagecount::{self, Counts};
@@ -27,7 +27,7 @@ use crate::resume::{self, ClockSample};
 use crate::storage::{self, Paths};
 use crate::ui::{self, LibraryRow, LibraryView, UploadView};
 use crate::upload::{UploadEvent, UploadServer};
-use crate::zones::{self, Hit, Key, LIB_ROWS_PER_PAGE};
+use crate::zones::{self, Geom, Hit, Key};
 
 /// Cached library metadata, keyed by path relative to `books/`.
 #[derive(Debug, Clone)]
@@ -97,10 +97,18 @@ const DEFAULT_FOLDER_NAME: &str = "New folder";
 pub const FONT_STEPS: [f32; 8] = [18.0, 20.0, 23.0, 26.0, 30.0, 34.0, 40.0, 48.0];
 /// Default font step: 26 px.
 const DEFAULT_FONT_STEP: usize = 3;
-/// Reader view for a PDF page: the content area between the margins.
-const PDF_VIEW_W: u32 = 600;
-const PDF_VIEW_H: u32 = 688;
-const PDF_VIEW_TOP: u32 = 48;
+/// Reader view for a PDF page: the content area between the margins, full
+/// width, from `PDF_VIEW_TOP` down to the footer band (600 x 770 in
+/// portrait, 800 x 570 in landscape). The page is trimmed to its content,
+/// so the view keeps almost no chrome of its own.
+const PDF_VIEW_TOP: u32 = 4;
+const PDF_VIEW_BOTTOM: u32 = folio_layout::FOOTER_PX;
+/// Landscape PDF scroll: a forward tap moves the page up by the view height
+/// less this overlap, so the line at the fold shows on both screens.
+const PDF_SCROLL_OVERLAP: i32 = 48;
+/// A pan far below any page: `pdf_view::offset` clamps it to the page's
+/// bottom edge. Used to open the previous page at its bottom.
+const PDF_PAN_BOTTOM: i32 = -1_000_000;
 
 struct ReaderState {
     /// Library-relative path of the open book.
@@ -189,6 +197,10 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     pub wifi_timeout: Duration,
     /// Index into `FONT_STEPS` for the reader's text size.
     font_step: usize,
+    /// Portrait or landscape (`[display] orientation`). The app draws in the
+    /// logical size of this orientation; `push` turns the frame for the
+    /// panel and `on_gesture` turns touches back.
+    orientation: Orientation,
     /// Presents that failed in a row, reset by a successful present.
     present_failures: u32,
     /// Every present attempt, so a toast clear can tell whether the tap that
@@ -392,6 +404,60 @@ fn log_line(path: &Path, msg: &str) {
     }
 }
 
+/// Panel rotation for an orientation: landscape is the device turned clockwise.
+fn rotation_of(o: Orientation) -> Rotation {
+    match o {
+        Orientation::Portrait => Rotation::None,
+        Orientation::Landscape => Rotation::Clockwise,
+    }
+}
+
+/// PDF page geometry in the view. Portrait fits the whole page; landscape
+/// fits the page's width to the view (it scrolls down, see `page_next`).
+fn pdf_fit(landscape: bool, src_w: u32, src_h: u32, vw: u32, vh: u32, zoom: u32) -> pdf_view::Fit {
+    if !landscape {
+        return pdf_view::fit(src_w, src_h, vw, vh, zoom);
+    }
+    let (sw, sh) = (src_w.max(1) as f32, src_h.max(1) as f32);
+    let scale = vw as f32 / sw * zoom as f32 / 100.0;
+    pdf_view::Fit {
+        scale,
+        w: sw * scale,
+        h: sh * scale,
+    }
+}
+
+/// View height to render a PDF page for. Landscape fits the width only, so
+/// the page is rendered for an unbounded height: 1:1 at the 800 px width.
+fn pdf_render_h(landscape: bool, vh: u32) -> u32 {
+    if landscape {
+        u32::from(u16::MAX)
+    } else {
+        vh
+    }
+}
+
+/// The pan to draw with. A landscape page with no pan starts at its top,
+/// not centred.
+fn pdf_pan(landscape: bool, pan: Option<(i32, i32)>) -> Option<(i32, i32)> {
+    if landscape {
+        Some(pan.unwrap_or((0, 0)))
+    } else {
+        pan
+    }
+}
+
+/// The page-count cache key for `book` laid out with `settings`.
+fn count_key(settings: &Settings, book: &Book) -> pagecount::Key {
+    pagecount::Key::new(
+        settings.size_px,
+        settings.margin_px,
+        book.spine_len(),
+        book.file_size(),
+    )
+    .with_landscape(settings.width > settings.height)
+}
+
 /// Lay out chapter `idx` into `r`. Returns false if the chapter cannot be read.
 fn load_chapter(fonts: &mut Fonts, settings: &Settings, r: &mut ReaderState, idx: usize) -> bool {
     let Ok(ch) = r.book.chapter(idx) else {
@@ -410,9 +476,14 @@ fn load_chapter(fonts: &mut Fonts, settings: &Settings, r: &mut ReaderState, idx
 impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     pub fn new(display: D, power: P, wifi: W, usb: U, paths: Paths, config: Config) -> Self {
         let font_step = nearest_step(config.reader.size);
+        let orientation = config.display.orientation;
+        let (panel_w, panel_h) = display.size();
+        let (width, height) = rotation_of(orientation).logical_size(panel_w, panel_h);
         let settings = Settings {
             size_px: FONT_STEPS[font_step],
             margin_px: config.reader.margins,
+            width,
+            height,
             ..Default::default()
         };
         App {
@@ -452,6 +523,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             wifi_iface: "wlan0".to_string(),
             wifi_timeout: Duration::from_secs(30),
             font_step,
+            orientation,
             present_failures: 0,
             presents: 0,
             #[cfg(test)]
@@ -738,6 +810,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         } else if let Err(e) = self.paths.prepare() {
             self.log(&format!("prepare: {e}"));
         }
+        self.migrate_margins_file();
         let (lib, msg) = Library::load(&self.paths.library);
         self.lib = lib;
         if let Some(m) = msg {
@@ -793,6 +866,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             Gesture::Tap { x, y } => (x, y, false),
             Gesture::LongPress { x, y } => (x, y, true),
         };
+        // The one place touches are turned to match the picture (landscape).
+        let (x, y) = self.touch_to_logical(x, y);
+        let g = self.geom();
         match self.screen.clone() {
             Screen::Library {
                 folder,
@@ -807,7 +883,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             Screen::Reader { bar } => self.on_reader(x, y, bar),
             Screen::Upload => {
                 let retry = matches!(self.upload_view, UploadView::NoWifi | UploadView::Error(_));
-                match zones::upload_hit(x, y, retry) {
+                match zones::upload_hit(g, x, y, retry) {
                     Hit::BarButton(0) => self.leave_upload(),
                     Hit::UploadRetry => self.enter_upload(),
                     Hit::Sleep => self.do_sleep(),
@@ -830,9 +906,58 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     // ----- Drawing -----
 
+    /// Panel rotation for the current orientation.
+    fn rotation(&self) -> Rotation {
+        rotation_of(self.orientation)
+    }
+
+    /// The current orientation.
+    pub fn orientation(&self) -> Orientation {
+        self.orientation
+    }
+
+    /// Logical screen size: 600 x 800 in portrait, 800 x 600 in landscape.
+    pub fn screen_size(&self) -> (u32, u32) {
+        let (pw, ph) = self.display.size();
+        self.rotation().logical_size(pw, ph)
+    }
+
+    /// Screen geometry for hit tests and layout.
+    fn geom(&self) -> Geom {
+        let (w, h) = self.screen_size();
+        Geom::new(w, h)
+    }
+
+    /// A blank canvas of the logical screen size.
+    fn new_canvas(&self) -> Canvas {
+        let (w, h) = self.screen_size();
+        Canvas::new(w, h)
+    }
+
+    /// Maps a touch on the panel to the logical screen.
+    fn touch_to_logical(&self, x: i32, y: i32) -> (i32, i32) {
+        let (pw, ph) = self.display.size();
+        self.rotation().touch_to_logical(x, y, pw, ph)
+    }
+
+    /// The last frame in logical layout, from a panel frame (for screenshots).
+    pub fn logical_frame(&self, panel: &[u8]) -> Option<Vec<u8>> {
+        let (pw, ph) = self.display.size();
+        self.rotation().from_panel(panel, pw, ph)
+    }
+
+    /// Shows a logical canvas: turned for the panel in landscape, always a
+    /// full GC16 refresh.
     fn push(&mut self, canvas: &Canvas) {
         self.presents += 1;
-        match self.display.present(&canvas.pixels, RefreshMode::Gc16Full) {
+        let (pw, ph) = self.display.size();
+        let rotation = self.rotation();
+        let rotated = match rotation {
+            Rotation::None => None,
+            _ => rotation.to_panel(&canvas.pixels, pw, ph),
+        };
+        let frame = rotated.as_deref().unwrap_or(&canvas.pixels);
+        match self.display.present(frame, RefreshMode::Gc16Full) {
             Ok(()) => {
                 self.present_failures = 0;
                 self.shown = true;
@@ -860,7 +985,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     fn present(&mut self) {
         self.take_pending_keep_awake_toast();
         self.take_pending_battery_toast();
-        let mut canvas = Canvas::new(600, 800);
+        let mut canvas = self.new_canvas();
         let screen = self.screen.clone();
         self.draw_screen(&screen, &mut canvas);
         // Reader text has an invisible sleep corner; the moon is in the menu bar.
@@ -897,7 +1022,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     }
 
     fn page_count(&self) -> usize {
-        self.listing.len().div_ceil(LIB_ROWS_PER_PAGE).max(1)
+        self.listing.len().div_ceil(self.geom().lib_rows()).max(1)
     }
 
     /// Draws the library, then the modal (if any) over it.
@@ -912,12 +1037,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     ) {
         let pages = self.page_count();
         let page = page.min(pages - 1);
-        let start = page * LIB_ROWS_PER_PAGE;
+        let rows_per_page = self.geom().lib_rows();
+        let start = page * rows_per_page;
         let rows: Vec<LibraryRow> = self
             .listing
             .iter()
             .skip(start)
-            .take(LIB_ROWS_PER_PAGE)
+            .take(rows_per_page)
             .map(|item| self.library_row(item, selected))
             .collect();
         let title = folder_title(folder);
@@ -946,12 +1072,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             }
             Some(Modal::Move { rel, page }) => {
                 let dests = self.move_targets(folder, rel);
-                let mpages = dests.len().div_ceil(zones::MOVE_ROWS_PER_PAGE).max(1);
+                let per_page = self.geom().move_rows();
+                let mpages = dests.len().div_ceil(per_page).max(1);
                 let mpage = (*page).min(mpages - 1);
                 let labels: Vec<String> = dests
                     .iter()
-                    .skip(mpage * zones::MOVE_ROWS_PER_PAGE)
-                    .take(zones::MOVE_ROWS_PER_PAGE)
+                    .skip(mpage * per_page)
+                    .take(per_page)
                     .map(|d| folder_title(d))
                     .collect();
                 ui::draw_move_picker(&mut self.fonts, c, &labels, mpage, mpages);
@@ -1127,17 +1254,51 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// The PDF page at the current zoom and pan, in the content area.
     fn draw_pdf_page(&mut self, c: &mut Canvas) {
+        let (vw, vh) = self.pdf_view_size();
+        let landscape = self.geom().landscape();
         let Some(r) = self.reader.as_mut() else {
             return;
         };
         let (idx, zoom, pan) = (r.chapter_idx, pdf_view::ZOOMS[r.zoom], r.pan);
         // Rendered for this view and zoom, so `draw` copies it 1:1.
-        let Some(img) = r.book.pdf_view_image(idx, PDF_VIEW_W, PDF_VIEW_H, zoom) else {
+        let Some(img) = r
+            .book
+            .pdf_view_image(idx, vw, pdf_render_h(landscape, vh), zoom)
+        else {
             return;
         };
-        let f = pdf_view::fit(img.w, img.h, PDF_VIEW_W, PDF_VIEW_H, zoom);
-        let off = pdf_view::offset(f, PDF_VIEW_W, PDF_VIEW_H, pan);
-        pdf_view::draw(img, f, off, PDF_VIEW_W, PDF_VIEW_H, PDF_VIEW_TOP, c);
+        let f = pdf_fit(landscape, img.w, img.h, vw, vh, zoom);
+        let off = pdf_view::offset(f, vw, vh, pdf_pan(landscape, pan));
+        pdf_view::draw(img, f, off, vw, vh, PDF_VIEW_TOP, c);
+    }
+
+    /// The PDF content area: the full width, between the top and bottom margins.
+    fn pdf_view_size(&self) -> (u32, u32) {
+        let (w, h) = self.screen_size();
+        (w, h.saturating_sub(PDF_VIEW_TOP + PDF_VIEW_BOTTOM))
+    }
+
+    /// Landscape PDF at Fit: the page's top offset in the view, the lowest
+    /// it may go (its bottom edge on the view's bottom), and the scroll step.
+    /// `None` in portrait, when zoomed, or without a page image.
+    fn pdf_scroll_state(&mut self) -> Option<(i32, i32, i32)> {
+        if !self.geom().landscape() {
+            return None;
+        }
+        let (vw, vh) = self.pdf_view_size();
+        let r = self.reader.as_mut()?;
+        if r.book.format != Format::Pdf || r.zoom != 0 {
+            return None;
+        }
+        let zoom = pdf_view::ZOOMS[0];
+        let img = r
+            .book
+            .pdf_view_image(r.chapter_idx, vw, pdf_render_h(true, vh), zoom)?;
+        let f = pdf_fit(true, img.w, img.h, vw, vh, zoom);
+        let (_, y) = pdf_view::offset(f, vw, vh, pdf_pan(true, r.pan));
+        let lo = (vh as f32 - f.h).floor().min(0.0) as i32;
+        let step = (vh as i32 - PDF_SCROLL_OVERLAP).max(1);
+        Some((y, lo, step))
     }
 
     fn reader_title(&self) -> String {
@@ -1406,7 +1567,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     // ----- Opening and leaving books -----
 
     fn open_book(&mut self, rel: &str) {
-        let mut canvas = Canvas::new(600, 800);
+        let mut canvas = self.new_canvas();
         ui::draw_message(&mut self.fonts, &mut canvas, "Opening…");
         self.push(&canvas);
         match self.load_book(rel) {
@@ -1443,12 +1604,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
         let page = page_index_for(&starts, (pos.block, pos.char));
         let counts = (book.format == Format::Epub).then(|| {
-            let key = pagecount::Key::new(
-                self.settings.size_px,
-                self.settings.margin_px,
-                book.spine_len(),
-                book.file_size(),
-            );
+            let key = count_key(&self.settings, &book);
             self.lib
                 .books
                 .get(rel)
@@ -1488,7 +1644,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             .iter()
             .position(|i| i.rel() == rel)
             .unwrap_or(0);
-        self.go_library(folder, index / LIB_ROWS_PER_PAGE, Some(rel), None);
+        let rows_per_page = self.geom().lib_rows();
+        self.go_library(folder, index / rows_per_page, Some(rel), None);
     }
 
     fn save_position(&mut self) {
@@ -1514,6 +1671,16 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     // ----- Page turns -----
 
     fn page_next(&mut self) {
+        // Landscape PDF at Fit: scroll down one screen before the next page.
+        if let Some((y, lo, step)) = self.pdf_scroll_state() {
+            if y > lo {
+                if let Some(r) = self.reader.as_mut() {
+                    r.pan = Some((0, (y - step).max(lo)));
+                }
+                self.present();
+                return;
+            }
+        }
         let Some(r) = self.reader.as_mut() else {
             return;
         };
@@ -1538,6 +1705,18 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     }
 
     fn page_prev(&mut self) {
+        // Landscape PDF at Fit: scroll up one screen, then the previous page
+        // opens at its bottom.
+        let scroll = self.pdf_scroll_state();
+        if let Some((y, _, step)) = scroll {
+            if y < 0 {
+                if let Some(r) = self.reader.as_mut() {
+                    r.pan = Some((0, (y + step).min(0)));
+                }
+                self.present();
+                return;
+            }
+        }
         let Some(r) = self.reader.as_mut() else {
             return;
         };
@@ -1551,7 +1730,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 return;
             }
             r.page = r.starts.len() - 1;
-            r.pan = zoomed_pdf.then_some((0, 0));
+            r.pan = if scroll.is_some() {
+                Some((0, PDF_PAN_BOTTOM))
+            } else {
+                zoomed_pdf.then_some((0, 0))
+            };
         } else {
             return;
         }
@@ -1623,7 +1806,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     }
 
     fn show_sleep_frame(&mut self) {
-        let mut canvas = Canvas::new(600, 800);
+        let mut canvas = self.new_canvas();
         ui::draw_sleep(&mut self.fonts, &mut canvas);
         self.push(&canvas);
     }
@@ -1966,8 +2149,35 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.font_step = nearest_step(self.config.reader.size);
         self.settings.size_px = FONT_STEPS[self.font_step];
         self.settings.margin_px = self.config.reader.margins;
+        // The Mac may have changed `[display] orientation`. No book is open
+        // here (USB drops it), and the caller redraws the Library.
+        if self.config.display.orientation != self.orientation {
+            self.orientation = self.config.display.orientation;
+            self.apply_screen_size();
+        }
+        self.migrate_margins_file();
         // Keep-awake is only ever set to 1 (AGENTS.md), so re-assert it.
         self.assert_keep_awake("config reload");
+    }
+
+    /// An older Folio wrote `margins = 40` (its default) to config.toml.
+    /// `Config::parse` already reads that as 12; this writes 12 and the
+    /// `margins_v2` marker back, so the file says what is used and a later
+    /// 40 typed by the owner is kept. Never while the Mac has the drive.
+    fn migrate_margins_file(&mut self) {
+        if !self.writes_allowed() {
+            return;
+        }
+        let Ok(text) = fs::read_to_string(&self.paths.config) else {
+            return;
+        };
+        if !Config::needs_margin_write(&text) {
+            return;
+        }
+        match Config::save_migrated_margins(&self.paths.config) {
+            Ok(()) => self.log("config: margins 40 (old default) changed to 12"),
+            Err(e) => self.log(&format!("config: margins not migrated: {e}")),
+        }
     }
 
     /// Shows the "Returning to Kindle…" frame, unless the Mac has the drive.
@@ -1978,7 +2188,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             return;
         }
         self.exit_frame_drawn = true;
-        let mut canvas = Canvas::new(600, 800);
+        let mut canvas = self.new_canvas();
         ui::draw_exit(&mut self.fonts, &mut canvas);
         self.push(&canvas);
     }
@@ -2076,14 +2286,17 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let presents_before = self.presents;
         let total = self.listing.len();
         let page = page.min(self.page_count() - 1);
-        let start = page * LIB_ROWS_PER_PAGE;
-        let on_page = total.saturating_sub(start).min(LIB_ROWS_PER_PAGE);
+        let g = self.geom();
+        let rows_per_page = g.lib_rows();
+        let start = page * rows_per_page;
+        let on_page = total.saturating_sub(start).min(rows_per_page);
         let has_prev = page > 0;
         let has_next = start + on_page < total;
-        let hit = zones::library_hit(x, y, on_page, has_prev, has_next);
+        let hit = zones::library_hit(g, x, y, on_page, has_prev, has_next);
         let rel_at = |i: usize| self.listing.get(start + i).map(|it| it.rel().to_string());
         match hit {
             Hit::Sleep => self.do_sleep(),
+            Hit::Rotate => self.toggle_orientation(folder, page, selected),
             Hit::BarButton(0) => self.enter_upload(),
             Hit::BarButton(1) => {
                 self.shutdown();
@@ -2148,6 +2361,64 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         Outcome::Continue
     }
 
+    /// The Library's rotate button: switch portrait and landscape, save it
+    /// to config.toml, and redraw the Library (full GC16) on the page that
+    /// holds the same first row.
+    fn toggle_orientation(&mut self, folder: &str, page: usize, selected: Option<String>) {
+        let first = page * self.geom().lib_rows();
+        self.orientation = self.orientation.flipped();
+        self.config.display.orientation = self.orientation;
+        if self.writes_allowed() {
+            if let Err(e) = Config::save_orientation(&self.paths.config, self.orientation) {
+                self.log(&format!("save orientation: {e}"));
+            }
+        }
+        self.log(&format!("orientation: {}", self.orientation.as_str()));
+        self.apply_screen_size();
+        let page = first / self.geom().lib_rows();
+        self.go_library(folder.to_string(), page, selected, None);
+    }
+
+    /// Lays the reader out again at the current orientation's size. The
+    /// open book keeps its place by text offset; a PDF goes back to the top
+    /// of its page at Fit-width.
+    fn apply_screen_size(&mut self) {
+        let (w, h) = self.screen_size();
+        self.settings.width = w;
+        self.settings.height = h;
+        let Some(mut r) = self.reader.take() else {
+            return;
+        };
+        let old = r.starts[r.page.min(r.starts.len() - 1)];
+        let mut starts = page_starts(
+            &mut self.fonts,
+            &self.settings,
+            &r.chapter,
+            &mut r.book.images(),
+        );
+        if starts.is_empty() {
+            starts.push((0, 0));
+        }
+        r.page = page_index_for(&starts, old).min(starts.len() - 1);
+        r.starts = starts;
+        r.pan = None;
+        if r.counts.is_some() {
+            let key = count_key(&self.settings, &r.book);
+            let cached = self
+                .lib
+                .books
+                .get(&r.rel)
+                .and_then(|e| e.pages.as_ref())
+                .and_then(|c| Counts::from_cache(c, key));
+            r.counts = Some(cached.unwrap_or_else(|| {
+                let mut counts = Counts::new(key);
+                counts.set(r.chapter_idx, r.starts.len() as u32);
+                counts
+            }));
+        }
+        self.reader = Some(r);
+    }
+
     /// Select `rel`, or clear the selection if it was already selected.
     fn toggle_selection(
         &mut self,
@@ -2172,6 +2443,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         // appeared while the modal was up.)
         let toast_visible = self.clear_library_toast();
         let presents_before = self.presents;
+        let g = self.geom();
         let folder = self.library_folder();
         let page = match &self.screen {
             Screen::Library { page, .. } => *page,
@@ -2182,7 +2454,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 // The dialog grows with its message, so the hit boxes need its line count.
                 let body = self.delete_question(&rel);
                 let lines = ui::delete_message_lines(&mut self.fonts, &body);
-                match zones::dialog_hit(x, y, lines) {
+                match zones::dialog_hit(g, x, y, lines) {
                     Hit::DialogOk => self.delete_item(&rel, &folder, page),
                     Hit::DialogCancel => self.set_modal(None),
                     Hit::Sleep => self.do_sleep(),
@@ -2191,16 +2463,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             }
             Modal::Move { rel, page: mpage } => {
                 let dests = self.move_targets(&folder, &rel);
-                let mpages = dests.len().div_ceil(zones::MOVE_ROWS_PER_PAGE).max(1);
+                let per_page = g.move_rows();
+                let mpages = dests.len().div_ceil(per_page).max(1);
                 let mpage = mpage.min(mpages - 1);
-                let start = mpage * zones::MOVE_ROWS_PER_PAGE;
-                let on_page = dests
-                    .len()
-                    .saturating_sub(start)
-                    .min(zones::MOVE_ROWS_PER_PAGE);
+                let start = mpage * per_page;
+                let on_page = dests.len().saturating_sub(start).min(per_page);
                 let has_prev = mpage > 0;
                 let has_next = mpage + 1 < mpages;
-                match zones::move_hit(x, y, on_page, has_prev, has_next) {
+                match zones::move_hit(g, x, y, on_page, has_prev, has_next) {
                     Hit::MoveRow(i) => {
                         if let Some(dest) = dests.get(start + i) {
                             self.move_item(&rel, dest, &folder);
@@ -2218,7 +2488,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 mut numeric,
                 mut fresh,
                 error: _,
-            } => match zones::newfolder_hit(x, y, numeric) {
+            } => match zones::newfolder_hit(g, x, y, numeric) {
                 Hit::Key(Key::Toggle) => {
                     numeric = !numeric;
                     self.set_modal(Some(Modal::NewFolder {
@@ -2270,7 +2540,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     fn on_reader(&mut self, x: i32, y: i32, menu: bool) -> Outcome {
         let zoomed = self.pdf_zoomed();
-        match zones::reader_hit(x, y, menu, zoomed) {
+        match zones::reader_hit(self.geom(), x, y, menu, zoomed) {
             Hit::Sleep => self.do_sleep(),
             Hit::ReaderNext => self.page_next(),
             Hit::ReaderPrev => self.page_prev(),
@@ -2343,12 +2613,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             r.starts = starts;
             // Page counts are for the old size: count again, lazily, and drop the cache.
             if r.counts.is_some() {
-                let key = pagecount::Key::new(
-                    self.settings.size_px,
-                    self.settings.margin_px,
-                    r.book.spine_len(),
-                    r.book.file_size(),
-                );
+                let key = count_key(&self.settings, &r.book);
                 let mut counts = Counts::new(key);
                 counts.set(r.chapter_idx, r.starts.len() as u32);
                 r.counts = Some(counts);
@@ -2372,6 +2637,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// jumps back to the top-left once panned. From Fit (centred) the first
     /// zoom starts at the top-left, and back at Fit the pan is `None` again.
     fn pdf_zoom_by(&mut self, delta: i32) {
+        let (vw, vh) = self.pdf_view_size();
+        let landscape = self.geom().landscape();
         if let Some(r) = self.reader.as_mut() {
             let old = r.zoom;
             let next = (old as i32 + delta).clamp(0, pdf_view::ZOOMS.len() as i32 - 1) as usize;
@@ -2383,23 +2650,17 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     let pan = r.pan;
                     let page = r.book.pdf_view_image(
                         r.chapter_idx,
-                        PDF_VIEW_W,
-                        PDF_VIEW_H,
+                        vw,
+                        pdf_render_h(landscape, vh),
                         pdf_view::ZOOMS[next],
                     );
                     r.pan = Some(match page {
                         Some(img) => {
-                            let f = pdf_view::fit(
-                                img.w,
-                                img.h,
-                                PDF_VIEW_W,
-                                PDF_VIEW_H,
-                                pdf_view::ZOOMS[next],
-                            );
+                            let f = pdf_fit(landscape, img.w, img.h, vw, vh, pdf_view::ZOOMS[next]);
                             pdf_view::zoomed_pan(
                                 f,
-                                PDF_VIEW_W,
-                                PDF_VIEW_H,
+                                vw,
+                                vh,
                                 pan,
                                 pdf_view::ZOOMS[old],
                                 pdf_view::ZOOMS[next],
@@ -2424,18 +2685,20 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// One pad cell: move the view by a third of its size in that direction.
     fn pdf_pan(&mut self, dx: i32, dy: i32) {
+        let (vw, vh) = self.pdf_view_size();
+        let landscape = self.geom().landscape();
         let Some(r) = self.reader.as_mut() else {
             return;
         };
         let zoom = pdf_view::ZOOMS[r.zoom];
         let Some(img) = r
             .book
-            .pdf_view_image(r.chapter_idx, PDF_VIEW_W, PDF_VIEW_H, zoom)
+            .pdf_view_image(r.chapter_idx, vw, pdf_render_h(landscape, vh), zoom)
         else {
             return;
         };
-        let f = pdf_view::fit(img.w, img.h, PDF_VIEW_W, PDF_VIEW_H, zoom);
-        r.pan = Some(pdf_view::panned(f, PDF_VIEW_W, PDF_VIEW_H, r.pan, dx, dy));
+        let f = pdf_fit(landscape, img.w, img.h, vw, vh, zoom);
+        r.pan = Some(pdf_view::panned(f, vw, vh, r.pan, dx, dy));
         self.present();
     }
 
@@ -2460,10 +2723,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     }
 
     fn on_end_of_book(&mut self, x: i32, y: i32) -> Outcome {
-        match zones::end_hit(x, y) {
+        let g = self.geom();
+        match zones::end_hit(g, x, y) {
             Hit::BarButton(0) => self.return_to_library(),
             Hit::Sleep => self.do_sleep(),
-            _ => match zones::reader_hit(x, y, false, false) {
+            _ => match zones::reader_hit(g, x, y, false, false) {
                 Hit::Sleep => self.do_sleep(),
                 Hit::ReaderNext => self.return_to_library(),
                 Hit::ReaderPrev => {
@@ -3078,7 +3342,7 @@ mod tests {
 
     /// Tap on a keyboard key, found from the layout (so the test follows the zones).
     fn key_tap(key: Key, numeric: bool) -> Gesture {
-        for (r, row) in zones::keyboard(numeric).iter().enumerate() {
+        for (r, row) in zones::keyboard(Geom::PORTRAIT, numeric).iter().enumerate() {
             if let Some(spec) = row.iter().find(|k| k.key == key) {
                 return Gesture::Tap {
                     x: spec.x + spec.w / 2,
@@ -3257,7 +3521,7 @@ mod tests {
         ));
         // Neither page has a slash, backslash, colon, quote or question mark.
         for numeric in [false, true] {
-            for row in zones::keyboard(numeric) {
+            for row in zones::keyboard(Geom::PORTRAIT, numeric) {
                 for spec in row {
                     assert!(!matches!(spec.key, Key::Char('/' | '\\' | ':' | '"' | '?')));
                 }
@@ -3359,7 +3623,7 @@ mod tests {
         // Home is not offered (it is the current folder), so "Books" is row 0.
         app.on_gesture(Gesture::Tap {
             x: 300,
-            y: zones::move_geom(1, false).rows_top + 40,
+            y: zones::move_geom(Geom::PORTRAIT, 1, false).rows_top + 40,
         });
         assert!(app.paths.books.join("Books/short.txt").is_file());
         assert_eq!(app.lib.books["Books/short.txt"].pos.block, 3);
@@ -3379,7 +3643,7 @@ mod tests {
         // F is the only destination (Home is the current folder).
         app.on_gesture(Gesture::Tap {
             x: 300,
-            y: zones::move_geom(1, false).rows_top + 40,
+            y: zones::move_geom(Geom::PORTRAIT, 1, false).rows_top + 40,
         });
         assert!(app.paths.books.join("F/Moby 2.epub").is_file());
         assert!(app.paths.books.join("F/Moby.epub").is_file());
@@ -3409,7 +3673,7 @@ mod tests {
         // Tapping the first picker row moves C, never A into itself.
         app.on_gesture(Gesture::Tap {
             x: 300,
-            y: zones::move_geom(1, false).rows_top + 40,
+            y: zones::move_geom(Geom::PORTRAIT, 1, false).rows_top + 40,
         });
         assert!(app.paths.books.join("C/A").is_dir());
     }
@@ -5107,3 +5371,8 @@ mod tests {
 #[cfg(test)]
 #[path = "format_tests.rs"]
 mod format_tests;
+
+/// Landscape mode tests (rotate button, turned frame and touches, PDF scroll).
+#[cfg(test)]
+#[path = "landscape_tests.rs"]
+mod landscape_tests;

@@ -10,6 +10,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- **Landscape mode.** A rotate button on the Library's top bar, left of
+  Wi-Fi Upload, turns the whole UI to landscape (device turned clockwise,
+  USB port on the left, 800 x 600) and back. Frames are turned in software
+  and touches mapped back; the framebuffer rotation is not changed. EPUB,
+  TXT and Markdown re-lay out and keep their place; PDF fits the width and
+  scrolls a screen per tap before turning the page. Saved as
+  `[display] orientation` in `config.toml`. `folio render --landscape DIR`
+  writes the landscape screens. Host-tested; on-device check is RUNBOOK
+  §7.4 test 15 (verify).
+- **More page, less margin.** Reader side margin 12 px (was 40), top 14
+  (was 48), a 26 px footer with 17 px labels; PDF view 600 x 770 (was
+  688) and 800 x 570 in landscape. An old `margins = 40` in config.toml
+  without `margins_v2 = true` is read as 12 and written back with the
+  marker. The landscape Library shows 5 rows.
+
 - **v2 UI behaviours.** Library folders with Move and New folder, delete
   with confirmation, and the bold v2 screens; reader menu with title strip
   and whole-book EPUB page counts; PDF zoom with pan pad and Fit-to-page;

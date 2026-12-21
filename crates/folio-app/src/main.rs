@@ -50,6 +50,9 @@ fn print_usage() {
     println!("                                           render pages to DIR as .pgm files");
     println!("  folio render --screens DIR               write PNG shots of every screen to DIR");
     println!("  folio render --formats DIR               write PNG shots of each format to DIR");
+    println!(
+        "  folio render --landscape DIR             write PNG shots of landscape screens to DIR"
+    );
 }
 
 /// M1 check (RUNBOOK §5): draw a test frame and show it on the panel.
@@ -59,7 +62,8 @@ fn m1() -> i32 {
     use folio_hal::{Display as _, RefreshMode};
     use folio_layout::Face;
 
-    let mut canvas = Canvas::new(600, 800);
+    // A portrait test frame, straight to the panel (no rotation).
+    let mut canvas = Canvas::new(folio_hal::SCREEN_WIDTH, folio_hal::SCREEN_HEIGHT);
     let mut fonts = Fonts::new();
     fonts.draw_text(&mut canvas, Face::Serif, 48.0, 40.0, 200.0, "Hello e-ink");
     fonts.draw_text(&mut canvas, Face::Sans, 24.0, 40.0, 260.0, "Folio M1");
@@ -312,6 +316,15 @@ fn render_cmd(args: &[String]) -> i32 {
             Some(dir) => render_screens(Path::new(dir)),
             None => {
                 eprintln!("folio render: --screens needs a directory");
+                2
+            }
+        };
+    }
+    if let Some(i) = args.iter().position(|a| a == "--landscape") {
+        return match args.get(i + 1) {
+            Some(dir) => print_shots(folio_app::shots::render_landscape(Path::new(dir))),
+            None => {
+                eprintln!("folio render: --landscape needs a directory");
                 2
             }
         };

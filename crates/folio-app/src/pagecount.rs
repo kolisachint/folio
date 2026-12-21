@@ -27,6 +27,10 @@ pub struct Key {
     pub chapters: u32,
     /// Size of the .epub file in bytes.
     pub file_size: u64,
+    /// Counted on the landscape page (800 x 600). Absent in older caches,
+    /// which were all portrait.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub landscape: bool,
 }
 
 impl Key {
@@ -37,7 +41,14 @@ impl Key {
             margin,
             chapters: chapters as u32,
             file_size,
+            landscape: false,
         }
+    }
+
+    /// The same key for the landscape page when `on` is true.
+    pub fn with_landscape(mut self, on: bool) -> Key {
+        self.landscape = on;
+        self
     }
 }
 
@@ -234,6 +245,10 @@ mod tests {
         assert!(
             Counts::from_cache(&cached, Key::new(26.0, 40, 3, 999)).is_none(),
             "file changed"
+        );
+        assert!(
+            Counts::from_cache(&cached, k26.with_landscape(true)).is_none(),
+            "orientation"
         );
         assert!(
             Counts::from_cache(&cached, key(26.0, 4)).is_none(),
