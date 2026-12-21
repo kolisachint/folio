@@ -180,6 +180,8 @@ Do not start this phase if Phase E failed.
 
 **While Folio is running, do not plug the Kindle into the Mac.** `USB_STATE_PATH` is still `None`, so Folio cannot tell that the Mac has mounted the drive. It keeps writing `log.txt`, `library.json` and positions to `/mnt/us` while the Mac has the FAT volume mounted. That can corrupt files. The USB screen (DESIGN §7.9) cannot appear either. This rule stays until a later binary with `USB_STATE_PATH` set has passed Phases A to D. If you must charge during Phase G, tap **Exit** first, wait for the stock UI, then plug in.
 
+Before the first Folio launch, check that the stock UI home screen is showing and the battery is at least 50%.
+
 1. **Tap "Folio"** in the library. The launcher sets `preventScreenSaver` 1 and reads it back. It stops the stock UI only if the read-back is 1. While Folio runs, a guardian loop sets it to 1 again every 30 s. Folio also re-asserts it every 60 s (and while soft-asleep), reads it back, and logs each result. If Folio cannot confirm it, the screen shows the toast "Keep-awake not confirmed. Tap Exit." Tap Exit.
 
    Pass: Folio draws the Library and the launcher log has the read-back as 1. If the screen shows `Folio NOT started: binary missing or cannot run` (exit 4), STOP all Folio tests this session: do not tap **Folio** again. Photograph the screen, plug in, pull the logs (Phase H step 2), eject, and send the logs back. If-fail (other): the launcher restores the stock UI and writes why to `log.txt`. Tap Exit and stop. STOP: the device goes dark; follow §7.5.
