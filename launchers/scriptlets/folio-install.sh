@@ -130,7 +130,29 @@ fi
 #   4     EI_CLASS 01 (32-bit)
 #   5     EI_DATA  01 (little-endian)
 #   18-19 e_machine 28 00 (EM_ARM, 0x28, LE)
-hdr=$(od -An -tx1 -N 20 "$NEW" 2>/dev/null | tr -s ' \t\n' ' ')
+# read_elf_hdr <file>: first 20 bytes as space-separated hex. Prefer od; if od
+# is missing or fails, fall back to hexdump. Returns 1 when nothing was read.
+read_elf_hdr() {
+    re_file=$1
+    re_out=
+    if command -v od >/dev/null 2>&1; then
+        if re_out=$(od -An -tx1 -N 20 "$re_file" 2>/dev/null); then :; else re_out=; fi
+    fi
+    re_out=$(printf '%s' "$re_out" | tr -s ' \t\n' ' ')
+    if [ -z "$re_out" ] && command -v hexdump >/dev/null 2>&1; then
+        if re_out=$(hexdump -v -e '1/1 "%02x "' -n 20 "$re_file" 2>/dev/null); then :; else re_out=; fi
+        re_out=$(printf '%s' "$re_out" | tr -s ' \t\n' ' ')
+    fi
+    [ -n "$re_out" ] || return 1
+    printf '%s\n' "$re_out"
+}
+
+hdr=
+if ! hdr=$(read_elf_hdr "$NEW"); then
+    echo "INSTALL FAILED: cannot read ELF header (od missing?)"
+    log "could not read ELF header of $NEW (od/hexdump missing or failed); old binary kept"
+    exit 1
+fi
 elf_ok=$(printf '%s\n' "$hdr" | awk '
     {
         if (tolower($1)=="7f" && tolower($2)=="45" &&
