@@ -143,10 +143,7 @@ impl std::fmt::Display for NameError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             NameError::Empty => write!(f, "Type a name first."),
-            NameError::Invalid => write!(
-                f,
-                "Use letters, digits, spaces and - _ . , ! ( ) @ ' & # + = ; [ ]"
-            ),
+            NameError::Invalid => write!(f, "Not allowed: / \\ : * ? \" < > |"),
             NameError::Reserved => write!(f, "That name is reserved"),
             NameError::TooLong => write!(f, "Up to 40 characters"),
             NameError::TooMany => write!(f, "Too many folders with that name"),
@@ -504,6 +501,10 @@ mod tests {
         for bad in ["a/b", "a\\b", "a:b", ".hidden", "__MACOSX"] {
             assert_eq!(check_folder_name(bad), Err(NameError::Invalid), "{bad}");
         }
+        assert_eq!(
+            NameError::Invalid.to_string(),
+            "Not allowed: / \\ : * ? \" < > |"
+        );
     }
 
     #[test]
