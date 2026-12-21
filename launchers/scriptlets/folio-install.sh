@@ -71,12 +71,12 @@ brun() {
         BR_TO=
         BR_KILL=
         if command -v timeout >/dev/null 2>&1; then
-            if timeout 1 true >/dev/null 2>&1; then
+            if timeout 5 true >/dev/null 2>&1; then
                 BR_TO=timeout
-                if timeout -k 1 1 true >/dev/null 2>&1; then
+                if timeout -k 1 5 true >/dev/null 2>&1; then
                     BR_KILL=1
                 fi
-            elif timeout -t 1 true >/dev/null 2>&1; then
+            elif timeout -t 5 true >/dev/null 2>&1; then
                 BR_TO="timeout -t"
             fi
         fi
