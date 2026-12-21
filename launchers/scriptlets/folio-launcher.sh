@@ -27,7 +27,8 @@ KEEPER_PID=
 mkdir -p "$FOLIO_ROOT/folio"
 
 log() {
-    echo "$(date '+%Y-%m-%d %H:%M:%S') folio: $*" >> "$LOG"
+    # Best effort: a log write must never abort the script or skip a command.
+    echo "$(date '+%Y-%m-%d %H:%M:%S') folio: $*" >> "$LOG" 2>/dev/null || :
 }
 
 # shellcheck disable=SC2329 # called by the EXIT trap, not directly
@@ -45,12 +46,31 @@ restore_ui() {
     fi
     # AGENTS.md: the power button is broken, so the stock UI must never
     # auto-suspend. Set preventScreenSaver 1 before it starts. Ignore failure.
-    lipc-set-prop "$POWERD" preventScreenSaver 1 >> "$LOG" 2>&1 \
+    lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 \
         || log "preventScreenSaver 1 failed (ignored)"
     log "restoring UI: start lab126_gui"
-    start lab126_gui >> "$LOG" 2>&1
-    log "UI restored, exit code $code"
-    echo "Folio stopped (exit $code): UI restored"
+    # First attempt plus up to 3 retries, 2 s apart. The UI being down with
+    # Folio not running leaves the device unreachable (AGENTS.md).
+    attempt=0
+    rc=1
+    while [ "$attempt" -le 3 ]; do
+        start lab126_gui >/dev/null 2>&1
+        rc=$?
+        if [ "$rc" -eq 0 ]; then
+            break
+        fi
+        if [ "$attempt" -lt 3 ]; then
+            sleep 2
+        fi
+        attempt=$((attempt + 1))
+    done
+    if [ "$rc" -eq 0 ]; then
+        log "UI restored, exit code $code"
+        echo "Folio stopped (exit $code): UI restored"
+    else
+        log "UI RESTORE FAILED (start lab126_gui rc=$rc), exit code $code"
+        echo "UI RESTORE FAILED (start lab126_gui rc=$rc)"
+    fi
     exit "$code"
 }
 
@@ -58,7 +78,7 @@ restore_ui() {
 keep_awake_loop() {
     while :; do
         sleep 30
-        lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1
+        lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 || :
     done
 }
 
@@ -77,7 +97,7 @@ fi
 # Keep-awake gate, before the UI is stopped and before the traps are set.
 # The read-back is what powerd actually holds, not what was asked for.
 # (verify) lipc-get-prop preventScreenSaver prints the value on the device.
-lipc-set-prop "$POWERD" preventScreenSaver 1 >> "$LOG" 2>&1
+lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 || :
 readback=$(lipc-get-prop "$POWERD" preventScreenSaver 2>/dev/null | tr -d '[:space:]')
 if [ "$readback" != "1" ]; then
     log "keep-awake not confirmed (read: ${readback:-none}); not stopping the UI"
@@ -85,6 +105,24 @@ if [ "$readback" != "1" ]; then
     exit 3
 fi
 log "keep-awake confirmed (preventScreenSaver 1)"
+
+# Preflight: the binary must exist and run. Checked before the UI is stopped,
+# so a missing or broken binary leaves the stock UI up. --version prints
+# "folio <ver> (<sha>, <date>)".
+if [ ! -x "$FOLIO" ]; then
+    log "binary missing or not executable: $FOLIO"
+    echo "Folio NOT started: binary missing or cannot run"
+    exit 4
+fi
+version=$("$FOLIO" --version 2>/dev/null)
+vrc=$?
+version=$(printf '%s\n' "$version" | head -n 1)
+if [ "$vrc" -ne 0 ] || [ -z "$version" ]; then
+    log "binary cannot run (--version rc=$vrc): $FOLIO"
+    echo "Folio NOT started: binary missing or cannot run"
+    exit 4
+fi
+log "binary ok: $version"
 
 # Traps are set only after the guards above, so an early exit does not
 # start the UI that was never stopped.
@@ -98,10 +136,16 @@ keep_awake_loop &
 KEEPER_PID=$!
 
 log "starting"
-stop lab126_gui >> "$LOG" 2>&1
+stop lab126_gui >/dev/null 2>&1 || log "stop lab126_gui failed"
 sleep 2
 
-"$FOLIO" run >> "$LOG" 2>&1
+# stderr goes to tmpfs, never to $LOG: a failed open of a /mnt/us file
+# must not decide whether the command runs. Its tail is logged after.
+"$FOLIO" run >/dev/null 2>/tmp/folio-stderr.txt
 code=$?
+if [ -s /tmp/folio-stderr.txt ]; then
+    tail -n 20 /tmp/folio-stderr.txt 2>/dev/null | while IFS= read -r l; do log "stderr: $l"; done
+fi
+log "folio exited $code"
 # Exit with Folio's code. The EXIT trap then restores the UI and logs it.
 exit "$code"

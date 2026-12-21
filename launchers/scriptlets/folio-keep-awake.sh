@@ -36,4 +36,5 @@ status=$(lipc-get-prop "$POWERD" status 2>/dev/null)
 echo "battLevel: ${batt:-unknown}"
 echo "status: ${status:-unknown}"
 
-echo "$(date '+%Y-%m-%d %H:%M:%S') $line battLevel=${batt:-unknown} status=${status:-unknown}" >> "$LOG"
+# Best effort: a log write must never change the result or abort the script.
+echo "$(date '+%Y-%m-%d %H:%M:%S') $line battLevel=${batt:-unknown} status=${status:-unknown}" >> "$LOG" 2>/dev/null || :

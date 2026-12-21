@@ -7,9 +7,10 @@
 # mounted. Each run appends a labelled snapshot; compare the two snapshots
 # to see which candidate state node flips DISCONNECTED -> CONFIGURED.
 # Writes only to /mnt/us/folio/usb-probe.txt, or to /tmp/folio-usb-probe.txt
-# when /mnt/us/folio is not writable (while the Mac has the drive mounted,
-# /mnt/us may be unmounted on the device side (verify)); a pending /tmp
-# snapshot is appended to usb-probe.txt on the next writable run.
+# while USB looks attached or /mnt/us/folio is not writable (while the Mac
+# has the drive mounted, /mnt/us may be unmounted on the device side
+# (verify)); a pending /tmp snapshot is appended to usb-probe.txt only on a
+# later unplugged tap. Never writes /mnt/us while USB looks attached.
 # Never writes sysfs, lipc properties, or the USB gadget, and never mounts
 # debugfs (/sys/kernel/debug is not mounted or read here).
 # POSIX sh only: the device runs busybox ash.
@@ -114,20 +115,61 @@ snapshot() {
   echo
 }
 
-# Decide where this snapshot goes. While the Mac has the drive mounted,
-# /mnt/us may be unmounted on the device side and $FOLIO_DIR not writable
-# (verify); then write to /tmp and let the next unplugged run copy it over.
+# USB looks attached? Any gadget state file reads CONFIGURED/CONNECTED, or a
+# power_supply online is 1, or /proc/mounts lacks /mnt/us. Fail safe: when in
+# doubt, treat USB as attached and keep away from /mnt/us.
+usb_attached() {
+  for f in \
+    /sys/devices/virtual/android_usb/android0/state \
+    /sys/devices/virtual/android_usb/*/state \
+    /sys/class/android_usb/*/state \
+    /sys/class/udc/*/state; do
+    [ -f "$f" ] || continue
+    v=$(tr -d '[:space:]' < "$f" 2>/dev/null | tr 'a-z' 'A-Z')
+    case "$v" in
+      CONFIGURED|CONNECTED) return 0 ;;
+    esac
+  done
+  for f in /sys/devices/platform/*usb*/state /sys/devices/platform/*/*usb*/state; do
+    [ -f "$f" ] || continue
+    v=$(tr -d '[:space:]' < "$f" 2>/dev/null | tr 'a-z' 'A-Z')
+    case "$v" in
+      CONFIGURED|CONNECTED) return 0 ;;
+    esac
+  done
+  for f in /sys/class/power_supply/*/online; do
+    [ -f "$f" ] || continue
+    v=$(tr -d '[:space:]' < "$f" 2>/dev/null)
+    if [ "$v" = "1" ]; then
+      return 0
+    fi
+  done
+  if ! grep -q '[[:space:]]/mnt/us[[:space:]]' /proc/mounts 2>/dev/null; then
+    return 0
+  fi
+  return 1
+}
+
+# Decide where this snapshot goes. While USB looks attached, never write
+# /mnt/us; write to /tmp and let a later unplugged run flush it.
 PENDING_NOTE=
 FLUSHED=0
-TARGET=$OUT
+TARGET=$TMP_OUT
+ATTACHED=0
+if usb_attached; then
+  ATTACHED=1
+fi
 mkdir -p "$FOLIO_DIR" 2>/dev/null
-if [ -d "$FOLIO_DIR" ] && [ -w "$FOLIO_DIR" ] && { [ ! -f "$OUT" ] || [ -w "$OUT" ]; }; then
+if [ "$ATTACHED" = 1 ]; then
+  TARGET=$TMP_OUT
+  PENDING_NOTE="note: USB looks attached (state CONFIGURED/CONNECTED, power_supply online 1, or /mnt/us not mounted); writing to $TMP_OUT instead, not /mnt/us"
+elif [ -d "$FOLIO_DIR" ] && [ -w "$FOLIO_DIR" ] && { [ ! -f "$OUT" ] || [ -w "$OUT" ]; }; then
   TARGET=$OUT
   if [ -s "$TMP_OUT" ]; then
     if cat "$TMP_OUT" >> "$OUT" 2>/dev/null; then
       rm -f "$TMP_OUT"
       FLUSHED=1
-      PENDING_NOTE="note: pending snapshot from $TMP_OUT (collected while /mnt/us was unwritable) was appended to $OUT before this snapshot"
+      PENDING_NOTE="note: pending snapshot from $TMP_OUT (collected while USB looked attached) was appended to $OUT before this snapshot"
     else
       TARGET=$TMP_OUT
       PENDING_NOTE="note: could not append pending $TMP_OUT to $OUT; this snapshot also goes to $TMP_OUT"
@@ -138,18 +180,25 @@ else
   PENDING_NOTE="note: $FOLIO_DIR is not writable (drive mounted/exported? (verify)); writing to $TMP_OUT instead"
 fi
 
-snapshot >> "$TARGET" 2>&1
-sync
-
 # Short on-screen summary. (verify) WinterBreak shows scriptlet stdout on
 # screen via FBInk; if not, these lines are the last thing the run prints.
-echo "Folio USB probe snapshot written to $TARGET"
-if [ "$FLUSHED" = 1 ]; then
-  echo "Copied pending $TMP_OUT snapshot to $OUT"
-fi
-if [ "$TARGET" = "$TMP_OUT" ]; then
-  echo "Unplug, then tap Folio USB probe again to copy it to $OUT."
+if snapshot >> "$TARGET" 2>&1; then
+  sync 2>/dev/null || :
+  echo "Folio USB probe snapshot written to $TARGET"
+  if [ "$FLUSHED" = 1 ]; then
+    echo "Copied pending $TMP_OUT snapshot to $OUT"
+  fi
+  if [ "$TARGET" = "$TMP_OUT" ]; then
+    if [ "$ATTACHED" = 1 ]; then
+      echo "USB looks attached: unplug, then tap Folio USB probe again to copy it to $OUT."
+    else
+      echo "Unplug, then tap Folio USB probe again to copy it to $OUT."
+    fi
+  else
+    echo "Tap again plugged into the Mac for the second snapshot."
+    echo "Then plug in USB and copy usb-probe.txt to the Mac."
+  fi
 else
-  echo "Tap again plugged into the Mac for the second snapshot."
-  echo "Then plug in USB and copy usb-probe.txt to the Mac."
+  echo "USB probe write FAILED: $TARGET"
+  sync 2>/dev/null || :
 fi

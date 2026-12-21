@@ -6,8 +6,9 @@
 # The Mac stages two files on the USB drive:
 #   $FOLIO_ROOT/folio/folio.new         the new binary
 #   $FOLIO_ROOT/folio/folio.new.sha256  `shasum -a 256 folio.new` output
-# Then tap this scriptlet. It checks nothing is running, verifies the checksum,
-# keeps the old binary as folio.prev and moves folio.new into place.
+# Then tap this scriptlet. It checks nothing is running, verifies the checksum
+# and the ARM ELF header, keeps the old binary as folio.prev, moves folio.new
+# into place and verifies the installed copy.
 # POSIX sh only: the device runs busybox ash.
 
 set -u
@@ -25,8 +26,33 @@ LOG=$DIR/install.log
 mkdir -p "$DIR"
 
 log() {
-    echo "$(date '+%Y-%m-%d %H:%M:%S') folio-install: $*" >> "$LOG"
+    # Best effort: a log write must never abort the script or skip a command.
+    echo "$(date '+%Y-%m-%d %H:%M:%S') folio-install: $*" >> "$LOG" 2>/dev/null || :
 }
+
+# sha256 of a file, with sha256sum or busybox sha256sum. Prints the raw tool
+# output; empty output means the tool is missing or failed (fail closed).
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" 2>/dev/null
+    elif command -v busybox >/dev/null 2>&1; then
+        busybox sha256sum "$1" 2>/dev/null
+    else
+        return 1
+    fi
+}
+
+# Exactly 64 lowercase hex chars.
+is_sha256() {
+    case "$1" in
+        *[!0-9a-f]*) return 1 ;;
+    esac
+    [ "${#1}" -eq 64 ]
+}
+
+# First and last 8 chars of a hash, for the on-screen line.
+first8() { printf '%s' "$1" | cut -c 1-8; }
+last8() { printf '%s' "$1" | cut -c 57-64; }
 
 # The running binary must not be replaced under its own feet.
 if command -v pidof >/dev/null 2>&1 && pidof folio >/dev/null 2>&1; then
@@ -48,9 +74,48 @@ if [ ! -f "$SUM" ]; then
     exit 1
 fi
 
-# sha256sum prints "<hash>  <file>": keep the hash.
-got=$(sha256sum "$NEW" | cut -d ' ' -f 1)
-want=$(cut -d ' ' -f 1 < "$SUM")
+# ----- checksum -------------------------------------------------------------
+# Strip CR (the Mac may write CRLF). Accept GNU/busybox "<hex>  <name>" and
+# BSD "SHA256 (<name>) = <hex>". Require exactly one valid 64-char lowercase
+# hex hash; an empty, malformed or multi-line file fails closed.
+got_raw=$(sha256_of "$NEW")
+got=$(printf '%s\n' "$got_raw" | cut -d ' ' -f 1 | tr -d '\r')
+if ! is_sha256 "$got"; then
+    echo "INSTALL FAILED: cannot compute the sha256 of folio.new"
+    log "sha256 tool missing or failed for $NEW (got: ${got:-none})"
+    exit 1
+fi
+
+want=
+want_n=0
+bad=0
+while IFS= read -r line || [ -n "$line" ]; do
+    line=$(printf '%s' "$line" | tr -d '\r')
+    [ -n "$line" ] || continue
+    case "$line" in
+        "SHA256 ("*") = "*)
+            h=${line##*= }
+            ;;
+        *)
+            h=${line%%[[:space:]]*}
+            ;;
+    esac
+    h=$(printf '%s' "$h" | tr -d '[:space:]')
+    if is_sha256 "$h"; then
+        want=$h
+        want_n=$((want_n + 1))
+    else
+        bad=$((bad + 1))
+    fi
+done < "$SUM"
+
+if [ "$bad" -ne 0 ] || [ "$want_n" -ne 1 ]; then
+    echo "INSTALL FAILED: checksum file is empty or malformed: $SUM"
+    echo "  expected one 64-char lowercase hex sha256"
+    log "checksum file empty/malformed (valid=$want_n, bad=$bad); old binary kept"
+    exit 1
+fi
+
 if [ "$got" != "$want" ]; then
     echo "INSTALL FAILED: checksum mismatch"
     echo "  new:  $got"
@@ -59,12 +124,77 @@ if [ "$got" != "$want" ]; then
     exit 1
 fi
 
+# ----- verify folio.new is an ARM ELF --------------------------------------
+# Bytes of the first 20 of the ELF header:
+#   0-3   magic 7f 45 4c 46
+#   4     EI_CLASS 01 (32-bit)
+#   5     EI_DATA  01 (little-endian)
+#   18-19 e_machine 28 00 (EM_ARM, 0x28, LE)
+hdr=$(od -An -tx1 -N 20 "$NEW" 2>/dev/null | tr -s ' \t\n' ' ')
+elf_ok=$(printf '%s\n' "$hdr" | awk '
+    {
+        if (tolower($1)=="7f" && tolower($2)=="45" &&
+            tolower($3)=="4c" && tolower($4)=="46" &&
+            tolower($5)=="01" && tolower($6)=="01" &&
+            tolower($19)=="28" && tolower($20)=="00") print "yes"
+    }')
+if [ "$elf_ok" != "yes" ]; then
+    echo "INSTALL FAILED: not an ARM binary"
+    echo "  header: ${hdr:-unreadable}"
+    log "not an ARM ELF binary: $NEW; old binary kept"
+    exit 1
+fi
+
+# ----- install --------------------------------------------------------------
+# Once the old binary has been saved as folio.prev, any later failure puts it
+# back and says so, so a failed install never leaves a broken folio behind.
+has_prev=0
+fail_restore() { # fail_restore <step>
+    step=$1
+    if [ "$has_prev" = 1 ]; then
+        if cp "$PREV" "$DST" 2>/dev/null; then
+            echo "INSTALL FAILED: $step; old binary restored"
+            log "INSTALL FAILED: $step; old binary restored from $PREV"
+        else
+            echo "INSTALL FAILED: $step; COULD NOT RESTORE $PREV"
+            log "INSTALL FAILED: $step; could not restore $PREV to $DST"
+        fi
+    else
+        echo "INSTALL FAILED: $step"
+        log "INSTALL FAILED: $step (no previous binary)"
+    fi
+    exit 1
+}
+
 # Keep one old binary for a rollback.
 if [ -f "$DST" ]; then
-    cp "$DST" "$PREV"
+    if ! cp "$DST" "$PREV" 2>/dev/null; then
+        echo "INSTALL FAILED: could not save $PREV"
+        log "could not save $PREV; old binary kept"
+        exit 1
+    fi
+    has_prev=1
 fi
-mv "$NEW" "$DST"
-chmod +x "$DST"
-sync
-echo "INSTALLED $got"
-log "installed $got (previous kept as $PREV)"
+
+if ! mv "$NEW" "$DST" 2>/dev/null; then
+    fail_restore "could not move folio.new into place"
+fi
+
+if ! chmod 755 "$DST" 2>/dev/null; then
+    fail_restore "chmod 755 failed"
+fi
+
+sync 2>/dev/null || :
+
+if [ ! -x "$DST" ]; then
+    fail_restore "installed binary is not executable"
+fi
+
+got2_raw=$(sha256_of "$DST")
+got2=$(printf '%s\n' "$got2_raw" | cut -d ' ' -f 1 | tr -d '\r')
+if [ "$got2" != "$want" ]; then
+    fail_restore "installed binary checksum mismatch"
+fi
+
+echo "INSTALLED $(first8 "$want")…$(last8 "$want")"
+log "installed $want (previous kept as $PREV)"

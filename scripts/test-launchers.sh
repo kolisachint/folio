@@ -93,6 +93,9 @@ EOF
 cat > "$FAKE_BIN/start" <<'EOF'
 #!/bin/sh
 echo "start $*" >> "$CALL_LOG"
+if [ -f "$EVENTS_DIR/start_always_fail" ]; then exit 1; fi
+if [ -f "$EVENTS_DIR/start_fail_once" ]; then rm -f "$EVENTS_DIR/start_fail_once"; exit 1; fi
+exit 0
 EOF
 
 cat > "$FAKE_BIN/pidof" <<'EOF'
@@ -135,6 +138,10 @@ shift 2
 # Looked up before PATH, and inherited by subshells (the keep-awake loop).
 sleep() { "$FAKE_BIN/sleep" "$@"; }
 pidof() { "$FAKE_BIN/pidof" "$@"; }
+# Optional failing mv for the install rollback test.
+if [ "${FAKE_MV_FAIL:-0}" = 1 ]; then
+    mv() { echo "mv $*" >> "$CALL_LOG"; return 1; }
+fi
 . "$SCRIPTLET"
 EOF
 
@@ -150,6 +157,13 @@ write_folio() {
     cat > "$ROOT/folio/folio" <<'EOF'
 #!/bin/sh
 echo "folio $*" >> "$CALL_LOG"
+case "$1" in
+    --version)
+        if [ "${FOLIO_VERSION_FAIL:-0}" = 1 ]; then exit 1; fi
+        echo "folio 0.0.0 (deadbeef, 2026-01-01)"
+        exit 0
+        ;;
+esac
 case "${FOLIO_TEST_MODE:-exit0}" in
     exit0) exit 0 ;;
     exit42) exit 42 ;;
@@ -176,12 +190,17 @@ new_scenario() { # new_scenario <name>: fresh call log, root and readback
     export CALL_LOG
     : > "$CALL_LOG"
     echo 1 > "$READBACK"
-    rm -f "$WORK/folio_running" "$WORK/folio_started" "$WORK/folio_stop"
+    rm -f "$WORK/folio_running" "$WORK/folio_started" "$WORK/folio_stop" \
+        "$WORK/start_fail_once" "$WORK/start_always_fail"
     rm -rf "$ROOT"
     mkdir -p "$ROOT/folio"
     write_folio
     FOLIO_TEST_MODE=exit0
     export FOLIO_TEST_MODE
+    FOLIO_VERSION_FAIL=0
+    export FOLIO_VERSION_FAIL
+    FAKE_MV_FAIL=0
+    export FAKE_MV_FAIL
 }
 
 run_script() { # run_script <scriptlet-name>: sets OUT and CODE
@@ -216,6 +235,13 @@ sha256_of() {
     else
         /usr/bin/shasum -a 256 "$1" | cut -d ' ' -f 1
     fi
+}
+
+# A tiny file with a valid 32-bit little-endian ARM ELF header (20 bytes +
+# payload), so folio-install.sh's header check accepts it.
+write_arm_elf() {
+    printf '\177ELF\001\001\001\000\000\000\000\000\000\000\000\000\002\000\050\000' > "$1"
+    printf 'ARM binary payload\n' >> "$1"
 }
 
 # ===== launcher: gate passes =====
@@ -376,14 +402,18 @@ check "keep-awake: failed run never starts the UI" log_lacks '^start'
 # ===== folio-install.sh =====
 new_scenario install-match
 printf 'old binary\n' > "$ROOT/folio/folio"
-printf 'new binary\n' > "$ROOT/folio/folio.new"
+write_arm_elf "$ROOT/folio/folio.new"
+cp "$ROOT/folio/folio.new" "$WORK/new.bin"
 sum=$(sha256_of "$ROOT/folio/folio.new")
 printf '%s  folio.new\n' "$sum" > "$ROOT/folio/folio.new.sha256"
 run_script folio-install.sh
 check "install: match exits 0" [ "$CODE" -eq 0 ]
-check "install: match prints INSTALLED" out_has "INSTALLED $sum"
+check "install: match prints INSTALLED" \
+    out_has "INSTALLED $(printf '%s' "$sum" | cut -c 1-8)…$(printf '%s' "$sum" | cut -c 57-64)"
+check "install: match logs the full hash" \
+    file_has "$ROOT/folio/install.log" "$sum"
 check "install: match puts the new binary in place" \
-    [ "$(cat "$ROOT/folio/folio")" = "new binary" ]
+    cmp -s "$ROOT/folio/folio" "$WORK/new.bin"
 check "install: match keeps the old binary as folio.prev" \
     [ "$(cat "$ROOT/folio/folio.prev")" = "old binary" ]
 check "install: match makes the new binary executable" [ -x "$ROOT/folio/folio" ]
@@ -427,6 +457,168 @@ check "install: running refuses" out_has 'folio is running'
 check "install: running leaves the old binary untouched" \
     [ "$(cat "$ROOT/folio/folio")" = "old binary" ]
 check "install: running keeps folio.new" [ -e "$ROOT/folio/folio.new" ]
+
+# ===== launcher: unwritable log must not skip the critical commands =====
+new_scenario launcher-log-unwritable
+rm -f "$ROOT/folio/log.txt"
+mkdir -p "$ROOT/folio/log.txt"
+run_script folio-launcher.sh
+check "launcher: unwritable log exits 0" [ "$CODE" -eq 0 ]
+check "launcher: unwritable log still stops the UI" log_has '^stop lab126_gui$'
+check "launcher: unwritable log still runs folio" log_has '^folio run$'
+check "launcher: unwritable log still restores the UI" log_has '^start lab126_gui$'
+
+new_scenario m1-log-unwritable
+rm -f "$ROOT/folio/log.txt"
+mkdir -p "$ROOT/folio/log.txt"
+run_script folio-m1.sh
+check "m1: unwritable log exits 0" [ "$CODE" -eq 0 ]
+check "m1: unwritable log still stops the UI" log_has '^stop lab126_gui$'
+check "m1: unwritable log still runs m1" log_has '^folio m1$'
+check "m1: unwritable log still restores the UI" log_has '^start lab126_gui$'
+
+# ===== launcher: start lab126_gui retry =====
+new_scenario launcher-start-fails-once
+: > "$WORK/start_fail_once"
+run_script folio-launcher.sh
+check "launcher: start fails once then succeeds exits 0" [ "$CODE" -eq 0 ]
+check "launcher: start fails once then succeeds reports UI restored" \
+    out_has 'UI restored'
+check "launcher: start fails once then succeeds does not report failure" \
+    out_lacks 'UI RESTORE FAILED'
+
+new_scenario m1-start-fails-once
+: > "$WORK/start_fail_once"
+run_script folio-m1.sh
+check "m1: start fails once then succeeds exits 0" [ "$CODE" -eq 0 ]
+check "m1: start fails once then succeeds reports UI restored" \
+    out_has 'UI restored'
+check "m1: start fails once then succeeds does not report failure" \
+    out_lacks 'UI RESTORE FAILED'
+
+new_scenario launcher-start-always-fails
+: > "$WORK/start_always_fail"
+run_script folio-launcher.sh
+check "launcher: start always fails reports UI RESTORE FAILED" \
+    out_has 'UI RESTORE FAILED (start lab126_gui rc=1)'
+n_start=$(grep -c '^start lab126_gui$' "$CALL_LOG")
+check "launcher: start always fails retried (>= 2 attempts)" \
+    [ "$n_start" -ge 2 ]
+check "launcher: start always fails still exits with folio's code" \
+    [ "$CODE" -eq 0 ]
+
+new_scenario m1-start-always-fails
+: > "$WORK/start_always_fail"
+run_script folio-m1.sh
+check "m1: start always fails reports UI RESTORE FAILED" \
+    out_has 'UI RESTORE FAILED (start lab126_gui rc=1)'
+
+# ===== launcher/m1 preflight: bad binary never stops the UI =====
+new_scenario launcher-no-binary
+rm -f "$ROOT/folio/folio"
+run_script folio-launcher.sh
+check "launcher: missing binary exits 4" [ "$CODE" -eq 4 ]
+check "launcher: missing binary message" \
+    out_has 'Folio NOT started: binary missing or cannot run'
+check "launcher: missing binary never stops the UI" log_lacks '^stop'
+check "launcher: missing binary never starts the UI" log_lacks '^start lab126_gui'
+
+new_scenario launcher-not-executable
+chmod -x "$ROOT/folio/folio"
+run_script folio-launcher.sh
+check "launcher: non-executable binary exits 4" [ "$CODE" -eq 4 ]
+check "launcher: non-executable binary message" \
+    out_has 'Folio NOT started: binary missing or cannot run'
+check "launcher: non-executable binary never stops the UI" log_lacks '^stop'
+
+new_scenario launcher-version-fails
+FOLIO_VERSION_FAIL=1
+export FOLIO_VERSION_FAIL
+run_script folio-launcher.sh
+check "launcher: --version failure exits 4" [ "$CODE" -eq 4 ]
+check "launcher: --version failure message" \
+    out_has 'Folio NOT started: binary missing or cannot run'
+check "launcher: --version failure never stops the UI" log_lacks '^stop'
+check "launcher: --version failure never starts the UI" log_lacks '^start lab126_gui'
+
+new_scenario launcher-version-ok
+run_script folio-launcher.sh
+check "launcher: logs the version line" \
+    file_has "$ROOT/folio/log.txt" 'binary ok: folio 0.0.0 (deadbeef, 2026-01-01)'
+
+new_scenario m1-version-fails
+FOLIO_VERSION_FAIL=1
+export FOLIO_VERSION_FAIL
+run_script folio-m1.sh
+check "m1: --version failure exits 4" [ "$CODE" -eq 4 ]
+check "m1: --version failure message" \
+    out_has 'Folio M1 NOT started: binary missing or cannot run'
+check "m1: --version failure never stops the UI" log_lacks '^stop'
+
+# ===== folio-install.sh: checksum formats and atomicity =====
+new_scenario install-bsd-sha
+printf 'old binary\n' > "$ROOT/folio/folio"
+write_arm_elf "$ROOT/folio/folio.new"
+cp "$ROOT/folio/folio.new" "$WORK/new.bin"
+printf 'SHA256 (folio.new) = %s\r\n' "$(sha256_of "$ROOT/folio/folio.new")" \
+    > "$ROOT/folio/folio.new.sha256"
+run_script folio-install.sh
+check "install: BSD sha format (with CRLF) exits 0" [ "$CODE" -eq 0 ]
+check "install: BSD sha format prints INSTALLED" out_has 'INSTALLED '
+check "install: BSD sha format installs the binary" \
+    cmp -s "$ROOT/folio/folio" "$WORK/new.bin"
+
+new_scenario install-empty-sha
+printf 'old binary\n' > "$ROOT/folio/folio"
+write_arm_elf "$ROOT/folio/folio.new"
+: > "$ROOT/folio/folio.new.sha256"
+run_script folio-install.sh
+check "install: empty sha file exits 1" [ "$CODE" -eq 1 ]
+check "install: empty sha file prints INSTALL FAILED" out_has 'INSTALL FAILED'
+check "install: empty sha file leaves the old binary untouched" \
+    [ "$(cat "$ROOT/folio/folio")" = "old binary" ]
+check "install: empty sha file does not print INSTALLED" out_lacks 'INSTALLED'
+check "install: empty sha file keeps folio.new" [ -e "$ROOT/folio/folio.new" ]
+
+new_scenario install-malformed-sha
+printf 'old binary\n' > "$ROOT/folio/folio"
+write_arm_elf "$ROOT/folio/folio.new"
+printf 'not a hash\n' > "$ROOT/folio/folio.new.sha256"
+run_script folio-install.sh
+check "install: malformed sha file exits 1" [ "$CODE" -eq 1 ]
+check "install: malformed sha file prints INSTALL FAILED" out_has 'INSTALL FAILED'
+check "install: malformed sha file leaves the old binary untouched" \
+    [ "$(cat "$ROOT/folio/folio")" = "old binary" ]
+
+new_scenario install-non-arm
+printf 'old binary\n' > "$ROOT/folio/folio"
+printf '#!/bin/sh\necho not an ARM binary\n' > "$ROOT/folio/folio.new"
+sum=$(sha256_of "$ROOT/folio/folio.new")
+printf '%s  folio.new\n' "$sum" > "$ROOT/folio/folio.new.sha256"
+run_script folio-install.sh
+check "install: non-ARM folio.new exits 1" [ "$CODE" -eq 1 ]
+check "install: non-ARM folio.new says not an ARM binary" \
+    out_has 'INSTALL FAILED: not an ARM binary'
+check "install: non-ARM folio.new leaves the old binary untouched" \
+    [ "$(cat "$ROOT/folio/folio")" = "old binary" ]
+check "install: non-ARM folio.new keeps folio.new" [ -e "$ROOT/folio/folio.new" ]
+check "install: non-ARM folio.new writes no folio.prev" \
+    [ ! -e "$ROOT/folio/folio.prev" ]
+
+new_scenario install-mv-fails
+printf 'old binary\n' > "$ROOT/folio/folio"
+write_arm_elf "$ROOT/folio/folio.new"
+printf '%s  folio.new\n' "$(sha256_of "$ROOT/folio/folio.new")" \
+    > "$ROOT/folio/folio.new.sha256"
+FAKE_MV_FAIL=1
+export FAKE_MV_FAIL
+run_script folio-install.sh
+check "install: mv failure exits 1" [ "$CODE" -eq 1 ]
+check "install: mv failure reports the old binary restored" \
+    out_has 'INSTALL FAILED: could not move folio.new into place; old binary restored'
+check "install: mv failure leaves the old binary in place" \
+    [ "$(cat "$ROOT/folio/folio")" = "old binary" ]
+check "install: mv failure does not print INSTALLED" out_lacks 'INSTALLED'
 
 # ===== global: preventScreenSaver is never set to 0 =====
 no_ps0() {
