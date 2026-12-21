@@ -37,6 +37,9 @@ restore_ui() {
     # to this script. Signals call exit first, so this trap runs with the
     # signal's exit code (129, 130, 143).
     code=$?
+    # A signal must not abort the restore loop: the UI being down with Folio
+    # gone leaves the device unreachable (AGENTS.md).
+    trap '' HUP INT TERM
     trap - EXIT
     # Stop the keep-awake guardian first, so it cannot outlive the UI restore.
     if [ -n "$KEEPER_PID" ]; then

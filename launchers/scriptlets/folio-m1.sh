@@ -32,6 +32,9 @@ log() {
 # shellcheck disable=SC2329 # called by the EXIT trap, not directly
 restore_ui() {
     code=$?
+    # A signal must not abort the restore loop: the UI being down with Folio
+    # gone leaves the device unreachable (AGENTS.md).
+    trap '' HUP INT TERM
     trap - EXIT
     # AGENTS.md: never let the stock UI auto-suspend. 1 before it starts.
     lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 \
