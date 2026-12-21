@@ -9,10 +9,10 @@ file is what the binary uses, so fix whichever is wrong.
 
 - UART TX pad voltage (Step 2.9)
 - `preventScreenSaver` "on" value is set to 1 by convention; the device must confirm it (RUNBOOK §7, test 6)
-- USB drive mode is inert until `USB_STATE_PATH` is set (verify). To enable it:
-  1. Plug the Kindle into the Mac with the micro-USB cable, so the Mac mounts `KINDLE`.
-  2. Run `launchers/scriptlets/folio-ssh-probe.sh` on the Kindle, over SSH or from KUAL. It writes `/mnt/us/folio-ssh-probe.txt`. Copy that file to the Mac.
-  3. Find the `cat /sys/devices/virtual/android_usb/android0/state` line. If it reads `CONFIGURED`, set `USB_STATE_PATH` to `Some("/sys/devices/virtual/android_usb/android0/state")` in `crates/folio-hal/src/device_facts.rs`. Any other value: leave it `None`.
+- USB drive mode is inert until `USB_STATE_PATH` is set (verify). It is filled by `launchers/scriptlets/folio-usb-probe.sh` (no SSH needed). To enable it:
+  1. Tap `Folio USB probe` once with the Kindle unplugged, then plug it into the Mac with the micro-USB cable so the Mac mounts `KINDLE`, and tap it again. Each run appends a labelled snapshot to `/mnt/us/folio/usb-probe.txt` (copy that file to the Mac). While the Mac has the drive mounted `/mnt/us` may be unwritable on the device side (verify); then the snapshot goes to `/tmp/folio-usb-probe.txt` instead and is copied into `/mnt/us/folio/usb-probe.txt` on the next unplugged tap.
+  2. How to read it: compare the two snapshots in `usb-probe.txt` and find a candidate `state:` path that reads exactly `DISCONNECTED` unplugged and `CONFIGURED` plugged (the app's parser in `crates/folio-hal/src/usb.rs` accepts only `DISCONNECTED`/`CONNECTED`/`CONFIGURED`, case and space ignored). Candidates printed include `/sys/devices/virtual/android_usb/android0/state`, `/sys/class/udc/*/state` and platform `*usb*` `state` files, plus `power_supply` `online`/`status` and powerd `isCharging` to tell the snapshots apart.
+  3. If a candidate flips `DISCONNECTED` -> `CONFIGURED` like that, set `USB_STATE_PATH` to `Some("<that path>")` in `crates/folio-hal/src/device_facts.rs` (leading candidate: `/sys/devices/virtual/android_usb/android0/state`). Any other wording (e.g. a udc value like `not attached` (verify)) parses as Unknown in the app: leave it `None`.
   Tests 10 to 13 need it. Still to learn: what volumd does to `/mnt/us` while the Mac has it (verify).
 - Cable wake: not used. Folio never suspends the device (RUNBOOK §7, AGENTS.md)
 - Hall cover sensor: unknown. Run the power probe with a magnet (RUNBOOK §7.3). On 2026-10-11, `/proc/bus/input/devices` listed only zforce2 (verify)
@@ -47,6 +47,7 @@ file is what the binary uses, so fix whichever is wrong.
 | Touch device | `/dev/input/event0`, "zforce2", Type B multitouch; 16-byte events | 2026-10-11 | `/proc/bus/input/devices` |
 | upstart version | 0.6.6 | 2026-10-11 | `initctl version` |
 | powerd props | `preventScreenSaver` (rw Int), `rtcWakeup` (w), `deferSuspend` (w), `powerButton` (w), `wakeUp` (w); no suspend event seen | 2026-10-11 | `lipc-probe -v com.lab126.powerd` |
+| powerd lipc events (`POWERD_EVENTS_TO_LOG`) | Not yet seen. Names the app listens for on `com.lab126.powerd`: `goingToScreenSaver`, `outOfScreenSaver`, `resuming`, `charging`, `notCharging` (verify) | | `launchers/scriptlets/folio-power-probe.sh`. How to read it: in `/mnt/us/folio/power-probe.txt` compare `preventScreenSaver` in the `powerd lipc (before)` and `(after)` sections (read only; also `state`, `status`, `battLevel`, `isCharging` and any `deferSuspend`-type props from the `lipc-probe` dump); event lines from the 15 s capture window are in `/mnt/us/folio/hall-probe/lipc-events-powerd.txt` (`com.lab126.powerd`) and `lipc-events-hal.txt` (`com.lab126.hal`) |
 | Wi-Fi props | `com.lab126.wifid enable` and `com.lab126.cmd wirelessEnable` (both rw Int, 0). Folio uses `wifid enable` (1 on, 0 off), as decided in `device_facts.rs` | 2026-10-11 | `lipc-probe -v` |
 | fbink -e | Segfaults (FBInk 1.25.0 from WinterBreak). Not needed | 2026-10-11 | folio-facts |
 | /mnt/us or /tmp exec allowed | `/tmp` yes. `/mnt/us` is fuse with nosuid only (exec not tested) | 2026-10-11 | folio-facts |
