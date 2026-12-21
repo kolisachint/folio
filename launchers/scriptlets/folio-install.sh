@@ -15,6 +15,7 @@ set -u
 
 # Overridable for the host test harness; the device uses /mnt/us.
 FOLIO_ROOT=${FOLIO_ROOT:-/mnt/us}
+FOLIO_TMP=${FOLIO_TMP:-/tmp}
 
 DIR=$FOLIO_ROOT/folio
 NEW=$DIR/folio.new
@@ -22,7 +23,7 @@ SUM=$DIR/folio.new.sha256
 DST=$DIR/folio
 PREV=$DIR/folio.prev
 LOG=$DIR/install.log
-LOCK_DIR=/tmp/folio-launch.lock
+LOCK=${FOLIO_LOCK:-$FOLIO_TMP/folio-launch.lock}
 LOCK_HELD=0
 PROC_ROOT=${PROC_ROOT:-/proc}
 
@@ -119,14 +120,14 @@ brun() {
 # is stale and is stolen once.
 release_lock() {
     if [ "$LOCK_HELD" = 1 ]; then
-        if [ "$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d '[:space:]')" = "$$" ]; then
-            rm -rf "$LOCK_DIR" 2>/dev/null || :
+        if [ "$(cat "$LOCK/pid" 2>/dev/null | tr -d '[:space:]')" = "$$" ]; then
+            rm -rf "$LOCK" 2>/dev/null || :
         fi
         LOCK_HELD=0
     fi
 }
 
-lock_pid() { cat "$LOCK_DIR/pid" 2>/dev/null | tr -d '[:space:]'; }
+lock_pid() { cat "$LOCK/pid" 2>/dev/null | tr -d '[:space:]'; }
 
 pid_is_folio() { # pid_is_folio <pid>: alive and its cmdline mentions folio
     lp_pid=$1
@@ -139,8 +140,8 @@ pid_is_folio() { # pid_is_folio <pid>: alive and its cmdline mentions folio
 }
 
 acquire_lock() {
-    if mkdir "$LOCK_DIR" 2>/dev/null; then
-        echo $$ > "$LOCK_DIR/pid" 2>/dev/null || :
+    if mkdir "$LOCK" 2>/dev/null; then
+        echo $$ > "$LOCK/pid" 2>/dev/null || :
         LOCK_HELD=1
         return 0
     fi
@@ -160,9 +161,9 @@ acquire_lock() {
         return 1
     fi
     # Stale: steal atomically, then re-check the pid we judged stale.
-    lp_stale=$LOCK_DIR.stale.$$
+    lp_stale=$LOCK.stale.$$
     rm -rf "$lp_stale" 2>/dev/null || :
-    if ! mv "$LOCK_DIR" "$lp_stale" 2>/dev/null; then
+    if ! mv "$LOCK" "$lp_stale" 2>/dev/null; then
         return 1
     fi
     holder2=$(cat "$lp_stale/pid" 2>/dev/null | tr -d '[:space:]')
@@ -171,12 +172,12 @@ acquire_lock() {
     esac
     if [ "$holder2" != "$holder" ]; then
         # Someone retook it between our read and the steal: put it back.
-        mv "$lp_stale" "$LOCK_DIR" 2>/dev/null || rm -rf "$lp_stale" 2>/dev/null || :
+        mv "$lp_stale" "$LOCK" 2>/dev/null || rm -rf "$lp_stale" 2>/dev/null || :
         return 1
     fi
     rm -rf "$lp_stale" 2>/dev/null || :
-    if mkdir "$LOCK_DIR" 2>/dev/null; then
-        echo $$ > "$LOCK_DIR/pid" 2>/dev/null || :
+    if mkdir "$LOCK" 2>/dev/null; then
+        echo $$ > "$LOCK/pid" 2>/dev/null || :
         LOCK_HELD=1
         return 0
     fi
@@ -314,7 +315,7 @@ version_of() {
     return 1
 }
 
-CHECK=/tmp/folio-new-check
+CHECK=$FOLIO_TMP/folio-new-check
 rm -f "$CHECK" 2>/dev/null || :
 if ! cp "$NEW" "$CHECK" 2>/dev/null || ! chmod 755 "$CHECK" 2>/dev/null; then
     rm -f "$CHECK" 2>/dev/null || :

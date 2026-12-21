@@ -13,15 +13,16 @@ set -u
 
 # Overridable for the host test harness; the device uses /mnt/us.
 FOLIO_ROOT=${FOLIO_ROOT:-/mnt/us}
+FOLIO_TMP=${FOLIO_TMP:-/tmp}
 
 PATH=/sbin:/usr/sbin:/bin:/usr/bin:$PATH; export PATH
 
 LOG=$FOLIO_ROOT/folio/log.txt
 SRC=$FOLIO_ROOT/folio/folio
-TMP=/tmp/folio
+TMP=$FOLIO_TMP/folio
 SAFE=$FOLIO_ROOT/folio/SAFE
 POWERD=com.lab126.powerd
-LOCK_DIR=/tmp/folio-launch.lock
+LOCK=${FOLIO_LOCK:-$FOLIO_TMP/folio-launch.lock}
 LOCK_HELD=0
 PROC_ROOT=${PROC_ROOT:-/proc}
 RETRY_DELAYS=${FOLIO_RETRY_DELAYS:-"2 2 4 4 8 8 16 16"}
@@ -120,14 +121,14 @@ restore_ui() {
 # is stale and is stolen once.
 release_lock() {
     if [ "$LOCK_HELD" = 1 ]; then
-        if [ "$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d '[:space:]')" = "$$" ]; then
-            rm -rf "$LOCK_DIR" 2>/dev/null || :
+        if [ "$(cat "$LOCK/pid" 2>/dev/null | tr -d '[:space:]')" = "$$" ]; then
+            rm -rf "$LOCK" 2>/dev/null || :
         fi
         LOCK_HELD=0
     fi
 }
 
-lock_pid() { cat "$LOCK_DIR/pid" 2>/dev/null | tr -d '[:space:]'; }
+lock_pid() { cat "$LOCK/pid" 2>/dev/null | tr -d '[:space:]'; }
 
 pid_is_folio() { # pid_is_folio <pid>: alive and its cmdline mentions folio
     lp_pid=$1
@@ -140,8 +141,8 @@ pid_is_folio() { # pid_is_folio <pid>: alive and its cmdline mentions folio
 }
 
 acquire_lock() {
-    if mkdir "$LOCK_DIR" 2>/dev/null; then
-        echo $$ > "$LOCK_DIR/pid" 2>/dev/null || :
+    if mkdir "$LOCK" 2>/dev/null; then
+        echo $$ > "$LOCK/pid" 2>/dev/null || :
         LOCK_HELD=1
         return 0
     fi
@@ -161,9 +162,9 @@ acquire_lock() {
         return 1
     fi
     # Stale: steal atomically, then re-check the pid we judged stale.
-    lp_stale=$LOCK_DIR.stale.$$
+    lp_stale=$LOCK.stale.$$
     rm -rf "$lp_stale" 2>/dev/null || :
-    if ! mv "$LOCK_DIR" "$lp_stale" 2>/dev/null; then
+    if ! mv "$LOCK" "$lp_stale" 2>/dev/null; then
         return 1
     fi
     holder2=$(cat "$lp_stale/pid" 2>/dev/null | tr -d '[:space:]')
@@ -172,12 +173,12 @@ acquire_lock() {
     esac
     if [ "$holder2" != "$holder" ]; then
         # Someone retook it between our read and the steal: put it back.
-        mv "$lp_stale" "$LOCK_DIR" 2>/dev/null || rm -rf "$lp_stale" 2>/dev/null || :
+        mv "$lp_stale" "$LOCK" 2>/dev/null || rm -rf "$lp_stale" 2>/dev/null || :
         return 1
     fi
     rm -rf "$lp_stale" 2>/dev/null || :
-    if mkdir "$LOCK_DIR" 2>/dev/null; then
-        echo $$ > "$LOCK_DIR/pid" 2>/dev/null || :
+    if mkdir "$LOCK" 2>/dev/null; then
+        echo $$ > "$LOCK/pid" 2>/dev/null || :
         LOCK_HELD=1
         return 0
     fi
@@ -237,7 +238,7 @@ fi
 # Single instance: take the lock before the keep-awake gate. Failure exits 0
 # without touching the UI.
 if ! acquire_lock; then
-    log "launch lock $LOCK_DIR held; not starting"
+    log "launch lock $LOCK held; not starting"
     echo "Folio is already starting/running"
     exit 0
 fi
@@ -298,7 +299,7 @@ sleep 2
 log "running folio m1"
 # stderr goes to tmpfs, never to $LOG: a failed open of a /mnt/us file
 # must not decide whether the command runs. Its tail is logged after.
-"$TMP" m1 >/dev/null 2>/tmp/folio-stderr.txt &
+"$TMP" m1 >/dev/null 2>"$FOLIO_TMP/folio-stderr.txt" &
 FOLIO_PID=$!
 # A trapped signal interrupts wait; the loop waits again while Folio lives.
 wait "$FOLIO_PID"
@@ -308,8 +309,8 @@ while kill -0 "$FOLIO_PID" 2>/dev/null; do
     code=$?
 done
 FOLIO_PID=
-if [ -s /tmp/folio-stderr.txt ]; then
-    tail -n 20 /tmp/folio-stderr.txt 2>/dev/null | while IFS= read -r l; do log "stderr: $l"; done
+if [ -s "$FOLIO_TMP/folio-stderr.txt" ]; then
+    tail -n 20 "$FOLIO_TMP/folio-stderr.txt" 2>/dev/null | while IFS= read -r l; do log "stderr: $l"; done
 fi
 log "folio m1 exited $code"
 exit "$code"

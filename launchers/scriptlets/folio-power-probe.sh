@@ -14,6 +14,7 @@
 # FOLIO_ROOT overrides /mnt/us (host dry runs only).
 
 FOLIO_ROOT=${FOLIO_ROOT:-/mnt/us}
+FOLIO_TMP=${FOLIO_TMP:-/tmp}
 FOLIO=$FOLIO_ROOT/folio/folio
 LOG=$FOLIO_ROOT/folio/log.txt
 
@@ -118,7 +119,7 @@ usb_attached() {
 
 # Never write /mnt/us while USB looks attached.
 if usb_attached; then
-  PROBE_DIR=/tmp/folio-probe
+  PROBE_DIR=$FOLIO_TMP/folio-probe
 else
   PROBE_DIR=$FOLIO_ROOT/folio
 fi
@@ -301,7 +302,7 @@ if [ "$write_rc" -eq 0 ] && [ -s "$OUT" ]; then
 else
   echo "Power probe write FAILED: $OUT"
 fi
-if [ "$PROBE_DIR" = /tmp/folio-probe ]; then
+if [ "$PROBE_DIR" = "$FOLIO_TMP/folio-probe" ]; then
   echo "USB looks attached: saved to $OUT; unplug, then copy it or tap again."
 fi
 for ev in lipc-events-powerd.txt lipc-events-hal.txt; do

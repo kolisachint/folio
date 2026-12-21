@@ -17,9 +17,10 @@
 # FOLIO_ROOT overrides /mnt/us (host dry runs only).
 
 FOLIO_ROOT=${FOLIO_ROOT:-/mnt/us}
+FOLIO_TMP=${FOLIO_TMP:-/tmp}
 FOLIO_DIR=$FOLIO_ROOT/folio
 OUT=$FOLIO_DIR/usb-probe.txt
-TMP_OUT=/tmp/folio-usb-probe.txt
+TMP_OUT=$FOLIO_TMP/folio-usb-probe.txt
 
 # brun SECS cmd [args]: run a command with a hard time limit.
 # Returns the command's exit status, or 124 when it timed out.
@@ -217,7 +218,7 @@ PENDING_NOTE=
 if [ "$ATTACHED" = 1 ]; then
   PENDING_NOTE="note: USB looks attached (state CONFIGURED/CONNECTED, power_supply online 1, or /mnt/us not mounted); writing to $TMP_OUT instead, not /mnt/us"
 fi
-SNAP=/tmp/folio-usb-snap.$$
+SNAP=$FOLIO_TMP/folio-usb-snap.$$
 snapshot > "$SNAP" 2>&1
 snap_rc=$?
 

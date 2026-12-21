@@ -4,6 +4,7 @@
 # Read-only probe for RUNBOOK Step 5.1 and Steps 2.3/2.5/2.6.
 # Writes /mnt/us/folio-facts.txt and one temp file in /tmp (removed).
 
+FOLIO_TMP=${FOLIO_TMP:-/tmp}
 FBINK=/mnt/us/libkh/bin/fbink
 
 sec() { echo; echo "=== $1"; }
@@ -104,7 +105,7 @@ usb_attached() {
 
 # Never write /mnt/us while USB looks attached.
 if usb_attached; then
-  OUT=/tmp/folio-facts.txt
+  OUT=$FOLIO_TMP/folio-facts.txt
 else
   OUT=/mnt/us/folio-facts.txt
 fi
@@ -199,7 +200,7 @@ fi
   run ifconfig -a
 
   sec "tmp exec test"
-  T=/tmp/folio-exec-test.sh
+  T=$FOLIO_TMP/folio-exec-test.sh
   printf '#!/bin/sh\necho tmp-exec-ok\n' > "$T" && chmod +x "$T" && "$T"
   echo "[exit $?]"
   rm -f "$T"
@@ -215,7 +216,7 @@ if [ "$write_rc" -eq 0 ]; then
 else
   echo "Folio facts write FAILED: $OUT"
 fi
-if [ "$OUT" = /tmp/folio-facts.txt ]; then
+if [ "$OUT" = "$FOLIO_TMP/folio-facts.txt" ]; then
   echo "USB looks attached: saved to $OUT; unplug, then copy it or tap again."
 fi
 echo "Plug in USB and copy it to the Mac."
