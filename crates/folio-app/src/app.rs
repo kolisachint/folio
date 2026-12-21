@@ -187,6 +187,9 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// Every present attempt, so a toast clear can tell whether the tap that
     /// cleared it already redrew the screen.
     presents: u64,
+    /// `scan_books` calls, counted in tests to prove one scan per tick.
+    #[cfg(test)]
+    scan_count: usize,
     /// True once any frame has been shown.
     shown: bool,
     /// Set when a display failure must stop the app. Taken by `check_display`.
@@ -407,6 +410,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             font_step,
             present_failures: 0,
             presents: 0,
+            #[cfg(test)]
+            scan_count: 0,
             shown: false,
             display_fault: None,
             usb_exported: false,
@@ -1534,7 +1539,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
         // An upload is activity: it keeps the idle soft sleep away.
         self.last_input = Instant::now();
-        for name in names {
+        for name in &names {
             self.log(&format!("uploaded: {name}"));
             if let UploadView::Ready {
                 received, total, ..
@@ -1545,11 +1550,16 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 let excess = received.len().saturating_sub(5);
                 received.drain(..excess);
             }
-            // The library stays current while the Upload screen is up, so
-            // returning to it shows the new book.
-            self.scan_books();
-            self.pending_toast = Some(format!("Uploaded {name}"));
         }
+        // One rescan for the whole drained batch (not one per file), so the
+        // library stays current while the Upload screen is up and returning
+        // to it shows the new books. One toast covers the batch too.
+        self.scan_books();
+        self.pending_toast = Some(if names.len() == 1 {
+            format!("Uploaded {}", names[0])
+        } else {
+            format!("Uploaded {} books", names.len())
+        });
         self.present();
     }
 
@@ -1697,6 +1707,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// Adds any new files to the library, refreshes cached metadata and saves it.
     fn scan_books(&mut self) {
+        #[cfg(test)]
+        {
+            self.scan_count += 1;
+        }
         if let Err(e) = self.lib.scan(&self.paths.books) {
             self.log(&format!("scan: {e}"));
         }
@@ -3667,6 +3681,35 @@ mod tests {
         app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done
         assert_eq!(library_message(&app).as_deref(), Some("Uploaded fresh.txt"));
         assert!(app.listing.iter().any(|i| i.rel() == "fresh.txt"));
+    }
+
+    #[test]
+    fn two_uploads_in_one_tick_scan_once_and_leave_one_toast() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let port = open_upload(&mut app);
+        // Both uploads land (and queue their events) before any tick runs,
+        // so a single tick drains both.
+        post_txt(port, "one.txt", "the first book");
+        post_txt(port, "two.txt", "the second book");
+        let scans_before = app.scan_count;
+
+        app.on_tick();
+        assert_eq!(
+            app.scan_count,
+            scans_before + 1,
+            "one rescan for the drained batch, not one per file"
+        );
+        assert_eq!(app.pending_toast.as_deref(), Some("Uploaded 2 books"));
+        assert_eq!(
+            upload_received(&app),
+            vec!["one.txt".to_string(), "two.txt".to_string()]
+        );
+        assert!(app.lib.books.contains_key("one.txt"));
+        assert!(app.lib.books.contains_key("two.txt"));
+
+        app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done
+        assert_eq!(library_message(&app).as_deref(), Some("Uploaded 2 books"));
     }
 
     #[test]
