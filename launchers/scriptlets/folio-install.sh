@@ -152,13 +152,25 @@ has_prev=0
 fail_restore() { # fail_restore <step>
     step=$1
     if [ "$has_prev" = 1 ]; then
-        if cp "$PREV" "$DST" 2>/dev/null; then
-            echo "INSTALL FAILED: $step; old binary restored"
-            log "INSTALL FAILED: $step; old binary restored from $PREV"
-        else
-            echo "INSTALL FAILED: $step; COULD NOT RESTORE $PREV"
-            log "INSTALL FAILED: $step; could not restore $PREV to $DST"
+        # Restoring means the old binary is executable again and byte-for-byte
+        # the saved copy. Only then is it safe to report it as restored.
+        if cp "$PREV" "$DST" 2>/dev/null &&
+           chmod 755 "$DST" 2>/dev/null &&
+           [ -x "$DST" ]; then
+            prev_hash=$(sha256_of "$PREV")
+            prev_hash=$(printf '%s\n' "$prev_hash" | cut -d ' ' -f 1 | tr -d '\r')
+            dst_hash=$(sha256_of "$DST")
+            dst_hash=$(printf '%s\n' "$dst_hash" | cut -d ' ' -f 1 | tr -d '\r')
+            if [ -n "$prev_hash" ] && is_sha256 "$prev_hash" &&
+               [ "$dst_hash" = "$prev_hash" ]; then
+                echo "INSTALL FAILED: $step; old binary restored"
+                log "INSTALL FAILED: $step; old binary restored from $PREV"
+                exit 1
+            fi
         fi
+        echo "INSTALL FAILED: $step"
+        echo "INSTALL FAILED: COULD NOT RESTORE old binary — do not tap Folio"
+        log "INSTALL FAILED: $step; could not restore $PREV to $DST"
     else
         echo "INSTALL FAILED: $step"
         log "INSTALL FAILED: $step (no previous binary)"
