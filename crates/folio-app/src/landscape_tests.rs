@@ -32,9 +32,12 @@ fn setup(config_text: &str) -> (TempDir, TestApp) {
     fs::create_dir_all(&paths.books).unwrap();
     fs::write(paths.books.join("long.txt"), words(3000)).unwrap();
     fs::write(paths.books.join("short.txt"), words(20)).unwrap();
-    fs::write(
+    // Three pages of body text: trimmed to the text, still taller than the
+    // 800 px landscape width allows in the view.
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    fs::copy(
+        fixtures.join("three-page.pdf"),
         paths.books.join("manual.pdf"),
-        crate::book::sample_pdf("Manual", &["Page one", "Page two", "Page three"]),
     )
     .unwrap();
     fs::write(&paths.config, config_text).unwrap();
@@ -306,33 +309,44 @@ fn landscape_pdf_scrolls_a_screen_then_turns_the_page() {
     let (page, y, lo) = pdf_place(&mut app);
     assert_eq!((page, y), (0, 0));
     assert!(lo < 0, "taller than the view");
-    let step = 488 - PDF_SCROLL_OVERLAP;
+    let step = app.pdf_scroll_state().unwrap().2;
+    assert_eq!(step, app.pdf_view_size().1 as i32 - PDF_SCROLL_OVERLAP);
 
-    app.on_gesture(next);
-    assert_eq!(pdf_place(&mut app), (0, -step, lo), "down one screen");
-    app.on_gesture(next);
-    assert_eq!(pdf_place(&mut app), (0, lo, lo), "down to the bottom");
+    // Down a screen at a time to the page's bottom, then the next page's top.
+    let mut want = 0;
+    while want > lo {
+        want = (want - step).max(lo);
+        app.on_gesture(next);
+        assert_eq!(pdf_place(&mut app), (0, want, lo), "down one screen");
+    }
     app.on_gesture(next);
     assert_eq!(pdf_place(&mut app).0, 1, "next page");
     assert_eq!(pdf_place(&mut app).1, 0, "at its top");
 
+    // Back: the previous page at its bottom, then up a screen at a time.
     app.on_gesture(back);
     let (page, y, lo) = pdf_place(&mut app);
     assert_eq!((page, y), (0, lo), "previous page, at its bottom");
-    app.on_gesture(back);
-    assert_eq!(
-        pdf_place(&mut app),
-        (0, (lo + step).min(0), lo),
-        "up one screen"
-    );
-    app.on_gesture(back);
-    assert_eq!(pdf_place(&mut app), (0, 0, lo), "up to the top");
+    let mut want = lo;
+    while want < 0 {
+        want = (want + step).min(0);
+        app.on_gesture(back);
+        assert_eq!(pdf_place(&mut app), (0, want, lo), "up one screen");
+    }
     app.on_gesture(back);
     assert_eq!(
         pdf_place(&mut app),
         (0, 0, lo),
         "first page: nothing before"
     );
+
+    // 1:1 crisp render at the full width: the raster is exactly 800 wide.
+    let r = app.reader.as_mut().unwrap();
+    let img = r
+        .book
+        .pdf_view_image(0, 800, u32::from(u16::MAX), 100)
+        .unwrap();
+    assert_eq!(img.w, 800, "fit-width raster, no upscaling");
 
     // The page fills the 800 px width: ink near both sides is possible, and
     // the frame is 800 x 600.

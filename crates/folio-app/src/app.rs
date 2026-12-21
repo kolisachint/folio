@@ -426,6 +426,16 @@ fn pdf_fit(landscape: bool, src_w: u32, src_h: u32, vw: u32, vh: u32, zoom: u32)
     }
 }
 
+/// View height to render a PDF page for. Landscape fits the width only, so
+/// the page is rendered for an unbounded height: 1:1 at the 800 px width.
+fn pdf_render_h(landscape: bool, vh: u32) -> u32 {
+    if landscape {
+        u32::from(u16::MAX)
+    } else {
+        vh
+    }
+}
+
 /// The pan to draw with. A landscape page with no pan starts at its top,
 /// not centred.
 fn pdf_pan(landscape: bool, pan: Option<(i32, i32)>) -> Option<(i32, i32)> {
@@ -1247,13 +1257,17 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let Some(r) = self.reader.as_mut() else {
             return;
         };
-        let idx = r.chapter_idx;
-        let Some(img) = r.book.pdf_image(idx) else {
+        let (idx, zoom, pan) = (r.chapter_idx, pdf_view::ZOOMS[r.zoom], r.pan);
+        // Rendered for this view and zoom, so `draw` copies it 1:1.
+        let Some(img) = r
+            .book
+            .pdf_view_image(idx, vw, pdf_render_h(landscape, vh), zoom)
+        else {
             return;
         };
-        let f = pdf_fit(landscape, img.w, img.h, vw, vh, pdf_view::ZOOMS[r.zoom]);
-        let off = pdf_view::offset(f, vw, vh, pdf_pan(landscape, r.pan));
-        pdf_view::draw(&img, f, off, vw, vh, PDF_VIEW_TOP, c);
+        let f = pdf_fit(landscape, img.w, img.h, vw, vh, zoom);
+        let off = pdf_view::offset(f, vw, vh, pdf_pan(landscape, pan));
+        pdf_view::draw(img, f, off, vw, vh, PDF_VIEW_TOP, c);
     }
 
     /// The PDF content area: the full width, between the top and bottom margins.
@@ -1274,8 +1288,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if r.book.format != Format::Pdf || r.zoom != 0 {
             return None;
         }
-        let img = r.book.pdf_image(r.chapter_idx)?;
-        let f = pdf_fit(true, img.w, img.h, vw, vh, pdf_view::ZOOMS[0]);
+        let zoom = pdf_view::ZOOMS[0];
+        let img = r
+            .book
+            .pdf_view_image(r.chapter_idx, vw, pdf_render_h(true, vh), zoom)?;
+        let f = pdf_fit(true, img.w, img.h, vw, vh, zoom);
         let (_, y) = pdf_view::offset(f, vw, vh, pdf_pan(true, r.pan));
         let lo = (vh as f32 - f.h).floor().min(0.0) as i32;
         let step = (vh as i32 - PDF_SCROLL_OVERLAP).max(1);
@@ -2608,7 +2625,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     r.pan = None;
                 } else {
                     let pan = r.pan;
-                    r.pan = Some(match r.book.pdf_image(r.chapter_idx) {
+                    let page = r.book.pdf_view_image(
+                        r.chapter_idx,
+                        vw,
+                        pdf_render_h(landscape, vh),
+                        pdf_view::ZOOMS[next],
+                    );
+                    r.pan = Some(match page {
                         Some(img) => {
                             let f = pdf_fit(landscape, img.w, img.h, vw, vh, pdf_view::ZOOMS[next]);
                             pdf_view::zoomed_pan(
@@ -2644,10 +2667,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let Some(r) = self.reader.as_mut() else {
             return;
         };
-        let Some(img) = r.book.pdf_image(r.chapter_idx) else {
+        let zoom = pdf_view::ZOOMS[r.zoom];
+        let Some(img) = r
+            .book
+            .pdf_view_image(r.chapter_idx, vw, pdf_render_h(landscape, vh), zoom)
+        else {
             return;
         };
-        let f = pdf_fit(landscape, img.w, img.h, vw, vh, pdf_view::ZOOMS[r.zoom]);
+        let f = pdf_fit(landscape, img.w, img.h, vw, vh, zoom);
         r.pan = Some(pdf_view::panned(f, vw, vh, r.pan, dx, dy));
         self.present();
     }

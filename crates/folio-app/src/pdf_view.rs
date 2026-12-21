@@ -3,6 +3,11 @@
 //! The page is scaled and cropped here, not in the layout, so zoom and pan
 //! work on any rendered page. Pan is clamped to the page edges. At 100% the
 //! page is fitted to the view and centred.
+//!
+//! The view size is a parameter everywhere, so any view (portrait or
+//! landscape) works. The book renders each page for its view and zoom
+//! (`Book::pdf_view_image`), so the scale here is normally 1 and `draw`
+//! copies pixels; resampling is only for rasters past the memory cap.
 
 use folio_layout::{Canvas, GrayImage};
 
@@ -105,6 +110,10 @@ pub fn draw(
     top: u32,
     canvas: &mut Canvas,
 ) {
+    if (f.scale - 1.0).abs() < ONE_TO_ONE {
+        copy(img, (ox, oy), view_w, view_h, top, canvas);
+        return;
+    }
     for vy in 0..view_h as i32 {
         let cy = top as i32 + vy;
         if cy < 0 || cy >= canvas.height as i32 {
@@ -115,8 +124,9 @@ pub fn draw(
             if cx >= canvas.width as i32 {
                 continue;
             }
-            let sx = (vx - ox) as f32 / f.scale;
-            let sy = (vy - oy) as f32 / f.scale;
+            // Sample at the view pixel's centre.
+            let sx = ((vx - ox) as f32 + 0.5) / f.scale;
+            let sy = ((vy - oy) as f32 + 0.5) / f.scale;
             let v = if sx < 0.0 || sy < 0.0 || sx >= img.w as f32 || sy >= img.h as f32 {
                 255
             } else if f.scale < 1.0 {
@@ -126,6 +136,36 @@ pub fn draw(
             };
             canvas.pixels[(cy as u32 * canvas.width + cx as u32) as usize] = v;
         }
+    }
+}
+
+/// Scales this close to 1 draw the raster pixel for pixel: a page rendered
+/// for the view is within a pixel or two of it, and resampling would blur.
+const ONE_TO_ONE: f32 = 0.01;
+
+/// Draw a raster rendered for the view, one pixel per view pixel.
+fn copy(img: &GrayImage, (ox, oy): (i32, i32), view_w: u32, view_h: u32, top: u32, c: &mut Canvas) {
+    let w = view_w.min(c.width) as i32;
+    for vy in 0..view_h as i32 {
+        let cy = top as i32 + vy;
+        if cy < 0 || cy >= c.height as i32 {
+            continue;
+        }
+        let row = &mut c.pixels[(cy as u32 * c.width) as usize..][..w as usize];
+        row.fill(255);
+        let sy = vy - oy;
+        if sy < 0 || sy >= img.h as i32 {
+            continue;
+        }
+        // View columns x0..x1 show source columns x0-ox..x1-ox.
+        let x0 = ox.max(0);
+        let x1 = (ox + img.w as i32).min(w);
+        if x0 >= x1 {
+            continue;
+        }
+        let src = (sy as u32 * img.w) as usize;
+        let s0 = src + (x0 - ox) as usize;
+        row[x0 as usize..x1 as usize].copy_from_slice(&img.pixels[s0..s0 + (x1 - x0) as usize]);
     }
 }
 

@@ -452,10 +452,12 @@ fn zoomed_pdf_shows_the_top_of_a_page_with_text_only_at_the_top() {
     bar_larger(&mut app);
     assert_eq!(reader(&app).zoom, 2, "Zoom+ twice from 100% is 150%");
     hide_bar(&mut app);
+    // The one-line page trims to a box shorter than the view, so it is
+    // centred vertically; across, the view starts at the left.
     assert_eq!(
-        reader(&app).pan,
-        Some((0, 0)),
-        "view starts at the top left"
+        reader(&app).pan.map(|p| p.0),
+        Some(0),
+        "view starts at the left"
     );
     let shown = content_ink(&app);
     assert!(
