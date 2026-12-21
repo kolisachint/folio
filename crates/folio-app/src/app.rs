@@ -1445,8 +1445,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.present();
     }
 
-    /// Called about every 500 ms by the main loop while awake. Does nothing
-    /// while asleep: the loop blocks on input then, so there are no redraws.
+    /// Called about every 500 ms by the main loop while awake and about every
+    /// 2 s while soft-asleep. While asleep only keep-awake, USB polling and the
+    /// resume check run: there are no redraws then.
     pub fn on_tick(&mut self) {
         // Before any early return: keep-awake is re-asserted while soft-asleep
         // and while the Mac has the drive too. lipc writes nothing to /mnt/us.
