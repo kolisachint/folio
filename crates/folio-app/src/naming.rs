@@ -101,6 +101,8 @@ pub enum NameError {
     Empty,
     /// A character outside the safe set, a leading dot or `__MACOSX`.
     Invalid,
+    /// A DOS reserved device name (CON, NUL, COM1 and so on).
+    Reserved,
     TooLong,
 }
 
@@ -112,9 +114,21 @@ impl std::fmt::Display for NameError {
                 f,
                 "Use letters, digits, spaces and - _ . , ! ( ) @ ' & # + = ; [ ]"
             ),
+            NameError::Reserved => write!(f, "That name is reserved"),
             NameError::TooLong => write!(f, "Up to 40 characters"),
         }
     }
+}
+
+/// True for DOS reserved device names: bare or with any extension, any case,
+/// and with trailing spaces before the first dot (Windows ignores those).
+fn is_reserved_device_name(name: &str) -> bool {
+    let base = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let upper = base.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && matches!(upper.as_bytes()[3], b'1'..=b'9'))
 }
 
 /// True for a character a folder name may contain: letters, digits, space and
@@ -161,6 +175,9 @@ pub fn check_folder_name(name: &str) -> Result<String, NameError> {
     }
     if name.starts_with('.') || name == "__MACOSX" || !name.chars().all(is_folder_char) {
         return Err(NameError::Invalid);
+    }
+    if is_reserved_device_name(name) {
+        return Err(NameError::Reserved);
     }
     Ok(name.to_string())
 }
@@ -395,6 +412,34 @@ mod tests {
     fn check_folder_name_refuses_only_dots_and_spaces() {
         for bad in ["", "   ", ".", "..", " . . ", "..."] {
             assert_eq!(check_folder_name(bad), Err(NameError::Empty), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn check_folder_name_refuses_reserved_device_names() {
+        let reserved = [
+            "CON",
+            "con",
+            "Con.epub",
+            "CON.txt",
+            "CON .txt",
+            "PRN",
+            "AUX",
+            "NUL",
+            "nul",
+            "NUL .txt",
+            "COM1",
+            "com9.txt",
+            "COM1 .md",
+            "LPT1",
+            "lpt9.epub",
+        ];
+        for bad in reserved {
+            assert_eq!(check_folder_name(bad), Err(NameError::Reserved), "{bad:?}");
+        }
+        assert_eq!(NameError::Reserved.to_string(), "That name is reserved");
+        for ok in ["CONSOLE", "COM0", "LPT0", "COM10", "conx", "mycon"] {
+            assert!(check_folder_name(ok).is_ok(), "{ok:?}");
         }
     }
 
