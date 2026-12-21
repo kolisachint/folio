@@ -139,7 +139,7 @@ This test is safe to fail: the stock UI is running, and plugging USB into the Ma
 
 3. **The moment ANY screensaver image appears, or the screen stops responding, plug the USB cable into the Mac straight away.** Do not wait to see if it goes further. That is the confirmed recovery path from the stock-UI screensaver. Record the minute it happened and what was on the screen.
 
-Pass: 25 minutes with the home screen still up and touch responding (a tap opens the item you tapped). If-fail: a screensaver appeared, or the screen stopped responding; plug the USB into the Mac (step 3), record the minute and photograph the screen. STOP: no Folio runs this session.
+Pass: 25 minutes with the home screen still up and touch responding (a tap opens the item you tapped). If-fail: a screensaver appeared, or the screen stopped responding; plug the USB into the Mac (step 3), record the minute and photograph the screen. Leave it on the Mac cable; do not unplug this session. STOP: no Folio runs this session.
 
 Note: a screensaver appearing at all means keep-awake failed. STOP; no Folio this session.
 
