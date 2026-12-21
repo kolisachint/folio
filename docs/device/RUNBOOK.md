@@ -131,29 +131,44 @@ Note: a screensaver appearing at all means keep-awake failed. STOP; no Folio thi
 
 ### Phase F: read-only probes
 
-1. **Tap "Folio power probe"** (§7.3). It only reads. It writes `/mnt/us/folio/power-probe.txt` and runs the 15 s magnet capture.
+1. **Tap "Folio power probe"** (§7.3). It only reads. It writes `/mnt/us/folio/power-probe.txt` and runs the 15 s magnet capture (slide a weak fridge magnet along the right and bottom bezel when the console prompts). The capture now records both powerd (`com.lab126.powerd`) and hal (`com.lab126.hal`) lipc events in `/mnt/us/folio/hall-probe/`.
 
    Pass: the screen says the probe file was written (verify the wording). If-fail: note what the screen says. STOP: none; this step only reads.
 
-2. **Tap "Folio SSH probe"** with the USB cable plugged into the Mac, so the USB gadget state is read with the Mac on the other end. It writes `/mnt/us/folio-ssh-probe.txt`.
+2. **Tap "Folio USB probe"** with the Kindle unplugged. It only reads and appends the first snapshot to `/mnt/us/folio/usb-probe.txt`. This fills `USB_STATE_PATH` (FACTS.md).
 
-   If the stock UI is locked in USB drive mode while the Mac has the drive, eject on the Mac first (the cable stays plugged) and note it: the state may then read `CONNECTED` instead of `CONFIGURED`. Record the state line either way.
+   Pass: the screen says the snapshot was written. If-fail: note what the screen says. STOP: none; this step only reads.
 
-   Pass: the screen says the probe file was written. If-fail: note what the screen says. STOP: none; this step only reads.
+3. **Plug the Kindle into the Mac** so the drive mounts. If the stock UI still accepts taps while the drive is mounted, tap "Folio USB probe" again. While the Mac has the drive, `/mnt/us` may be unwritable on the device, so the snapshot goes to `/tmp/folio-usb-probe.txt` instead; the next unplugged tap copies it into `usb-probe.txt`.
 
-3. **Copy both files to the Mac** and look at the gadget state:
+   If the screen does not accept taps while the drive is mounted, record that. The snapshots taken after eject still help.
+
+   Pass: the second snapshot is written (or queued in `/tmp`), or you noted that taps do not work while mounted. STOP: none; this step only reads.
+
+4. **Eject on the Mac, then tap "Folio USB probe" a third time.** That flushes any pending `/tmp` snapshot into `usb-probe.txt`.
 
    ```sh
-   mkdir -p ~/kindle-logs
-   D=$(date +%F)
-   cp /Volumes/KINDLE/folio/power-probe.txt ~/kindle-logs/folio-power-probe-$D.txt
-   cp /Volumes/KINDLE/folio-ssh-probe.txt ~/kindle-logs/folio-ssh-probe-$D.txt
-   cp -R /Volumes/KINDLE/folio/hall-probe ~/kindle-logs/folio-hall-probe-$D 2>/dev/null
    diskutil eject /Volumes/KINDLE
-   grep -A1 'android_usb/android0/state' ~/kindle-logs/folio-ssh-probe-$D.txt
    ```
 
-   Pass: both files are in `~/kindle-logs/`. If the `state` line reads `CONFIGURED`, set `USB_STATE_PATH` as in FACTS.md (then tests 10 to 13 can run). Any other value: leave it `None`. If-fail: the files are missing; repeat steps 1 and 2. STOP: none.
+   Pass: the screen says the snapshot was written and, if there was a pending one, `Copied pending /tmp/folio-usb-probe.txt snapshot to /mnt/us/folio/usb-probe.txt`. STOP: none.
+
+5. **Pull the probes to the Mac** (plug the Kindle back into the Mac):
+
+   ```sh
+   scripts/copy-to-kindle.sh --pull-logs
+   diskutil eject /Volumes/KINDLE
+   ```
+
+   It copies `usb-probe.txt`, `power-probe.txt`, `hall-probe/` and any `folio` logs to `~/kindle-logs/<UTC date>/` and prints the folder.
+
+   Pass: `usb-probe.txt`, `power-probe.txt` and `hall-probe/` are in `~/kindle-logs/<UTC date>/`. In `usb-probe.txt`, compare the snapshots and look for a `state` path that reads `DISCONNECTED` unplugged and `CONFIGURED` plugged (the leading candidate is `/sys/devices/virtual/android_usb/android0/state`):
+
+   ```sh
+   grep -A1 'android_usb/android0/state' ~/kindle-logs/*/usb-probe.txt
+   ```
+
+   If it reads `CONFIGURED`, set `USB_STATE_PATH` as in FACTS.md (then tests 10 to 13 can run). Any other value: leave it `None`. If-fail: a file is missing; repeat the taps above. STOP: none.
 
 ### Phase G: Folio, only after Phase E passed
 
