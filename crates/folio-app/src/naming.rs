@@ -238,12 +238,10 @@ pub fn unique_new_folder_name(dir: &Path, name: &str) -> Result<String, NameErro
 /// A name for an item moved into `dir` that does not clash: ` 2`, ` 3` and so
 /// on, the same rule as a new folder. A folder keeps its dots (`My.Book` becomes
 /// `My.Book 2`); a book puts the number before the extension (`Moby.epub`
-/// becomes `Moby 2.epub`). Uploads keep [`unique_name`]'s ` (2)` form.
-pub fn unique_moved_name(
-    dir: &Path,
-    name: &str,
-    is_folder: bool,
-) -> Result<String, NameError> {
+/// becomes `Moby 2.epub`). Uploads keep [`unique_name`]'s ` (2)` form. Names
+/// stay within [`MAX_NAME_BYTES`], cutting the stem on a char boundary to make
+/// room for the number.
+pub fn unique_moved_name(dir: &Path, name: &str, is_folder: bool) -> Result<String, NameError> {
     let existing = dir_names_lower(dir);
     if !existing.contains(&name.to_lowercase()) {
         return Ok(name.to_string());
@@ -255,11 +253,7 @@ pub fn unique_moved_name(
     };
     for n in 2..=MAX_CLASH_NUMBER {
         let suffix = format!(" {n}");
-        let candidate = if is_folder {
-            compose_chars(stem, &suffix, MAX_FOLDER_CHARS)
-        } else {
-            compose_with_suffix(stem, &suffix, ext, MAX_NAME_BYTES)
-        };
+        let candidate = compose_with_suffix(stem, &suffix, ext, MAX_NAME_BYTES);
         if !existing.contains(&candidate.to_lowercase()) {
             return Ok(candidate);
         }
@@ -627,6 +621,29 @@ mod tests {
         let out = unique_moved_name(dir.path(), &name, false).unwrap();
         assert!(out.len() <= MAX_NAME_BYTES, "len {}", out.len());
         assert!(out.ends_with(" 2.epub"));
+    }
+
+    #[test]
+    fn unique_moved_folder_name_is_not_capped_at_40_characters() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = "c".repeat(45);
+        std::fs::create_dir(dir.path().join(&name)).unwrap();
+        let out = unique_moved_name(dir.path(), &name, true).unwrap();
+        assert_eq!(out, format!("{name} 2"));
+        assert!(out.chars().count() > 40);
+        assert!(out.len() <= MAX_NAME_BYTES);
+    }
+
+    #[test]
+    fn unique_moved_folder_name_cuts_on_a_char_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        // 70 two-byte letters is 140 bytes; the stem must be cut for " 2".
+        let name = "é".repeat(70);
+        std::fs::create_dir(dir.path().join(&name)).unwrap();
+        let out = unique_moved_name(dir.path(), &name, true).unwrap();
+        assert!(out.len() <= MAX_NAME_BYTES, "len {}", out.len());
+        assert!(out.ends_with(" 2"));
+        assert!(out.starts_with('é'));
     }
 
     #[test]
