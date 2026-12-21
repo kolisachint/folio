@@ -856,6 +856,9 @@ mod tests {
                         covered[x as usize] = true;
                     }
                 }
+                for (x, seen) in covered.iter().enumerate() {
+                    assert!(*seen, "row {r} gap at {x}");
+                }
             }
         }
     }
