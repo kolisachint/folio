@@ -145,7 +145,7 @@ Note: a screensaver appearing at all means keep-awake failed. STOP; no Folio thi
 
 ### Phase F: read-only probes
 
-1. **Tap "Folio power probe"** (§7.3). It only reads. It writes `/mnt/us/folio/power-probe.txt` and runs the 15 s magnet capture (slide a weak fridge magnet along the right and bottom bezel when the console prompts). The capture now records both powerd (`com.lab126.powerd`) and hal (`com.lab126.hal`) lipc events in `/mnt/us/folio/hall-probe/`.
+1. **Tap "Folio power probe"** (§7.3). It only reads. It writes `/mnt/us/folio/power-probe.txt` and runs the 15 s magnet capture (slide a weak fridge magnet along the right and bottom bezel when the console prompts). If the screen goes to sleep during the capture, take the magnet away; if it stays asleep, plug the Kindle into the Mac (§7.5 step 2). Record the result. The capture now records both powerd (`com.lab126.powerd`) and hal (`com.lab126.hal`) lipc events in `/mnt/us/folio/hall-probe/`.
 
    Pass: the screen says the probe file was written (verify the wording). If-fail: note what the screen says. STOP: none; this step only reads.
 
@@ -894,6 +894,8 @@ Run it when the device is awake and in any state. It only reads.
 The file has the Folio binary hash, `/proc/bus/input/devices`, powerd's lipc properties (`status`, `preventScreenSaver`, `deferSuspend`, `powerButton`), which lipc tools are on PATH, input wakeup flags, and the last 200 lines of `log.txt`.
 
 **Hall magnet test (optional, part of the same probe):** the probe runs a 15 s read-only capture of `/dev/input` and lipc events. When the console prompts, slide a weak fridge magnet slowly along the right and bottom bezel. Captures go to `/mnt/us/folio/hall-probe/`. Copy that folder to the Mac with `power-probe.txt`. The probe reads only, so it never suspends the device.
+
+If the screen goes to sleep during the magnet test, take the magnet away. If it stays asleep, plug the Kindle into the Mac (§7.5 step 2). Record the result in the session notes: whether it slept, when, and whether the magnet was near the bezel.
 
 ### 7.4 On-device acceptance test
 
