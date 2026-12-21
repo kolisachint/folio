@@ -39,12 +39,45 @@ mod opens {
 
 #[cfg(test)]
 pub use opens::{get as open_count, reset as reset_open_count};
-/// Longer side of a rasterized PDF page. `fit` shrinks it to the 600x800
-/// page box; rendering at 2x keeps text sharp on e-ink.
-const PDF_RENDER_SIDE: u32 = 1200;
-/// Rendered PDF pages kept around the current one. A page renders once
-/// per visit instead of once per layout pass.
+
+#[cfg(test)]
+mod renders {
+    use std::cell::Cell;
+
+    thread_local! {
+        static RENDERS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn bump() {
+        RENDERS.with(|c| c.set(c.get() + 1));
+    }
+
+    pub(super) fn get() -> usize {
+        RENDERS.with(|c| c.get())
+    }
+}
+
+/// The PDF view box of the portrait reader (600 wide, between the bars).
+/// Used until the app asks for another view.
+pub const PDF_DEFAULT_VIEW: (u32, u32) = (600, 688);
+/// Most pixels in one rasterised PDF page (8-bit gray, so also bytes).
+/// Past this the page renders at the largest scale that fits and the view
+/// enlarges it. 16 MP is a 300% view of a large page; the KT3 has 512 MB.
+const PDF_MAX_RASTER_PX: u64 = 16_000_000;
+/// Rendered PDF pages kept around the current one, at most
+/// `PDF_CACHE_ENTRIES` rasters and `PDF_CACHE_BYTES` in all (the newest is
+/// always kept). Turning back a page, or panning, does not render again.
 const PDF_CACHE_RADIUS: usize = 2;
+const PDF_CACHE_ENTRIES: usize = 4;
+const PDF_CACHE_BYTES: usize = 40_000_000;
+/// Aspect (width / height) assumed for a PDF page not rendered yet: US
+/// Letter. A wrong guess only costs a second render when it changes which
+/// side of the view the page fits to.
+const PDF_GUESS_ASPECT: f32 = 612.0 / 792.0;
+/// Tone curve for rendered PDF pages on 16-level e-ink: out = in^GAMMA.
+/// Above 1 it darkens the anti-aliased midtones so thin strokes read as
+/// solid black, while pure white stays white and black stays black.
+const PDF_GAMMA: f32 = 1.6;
 /// Images with more pixels than this are refused before decoding.
 const MAX_PIXELS: u64 = 12_000_000;
 /// Largest side, and most bytes the decoder may allocate at once.
@@ -141,9 +174,23 @@ enum Store {
     Pdf {
         doc: PdfDoc,
         pages: usize,
-        /// Rasterized pages around the current one (page index to image).
-        rendered: HashMap<usize, GrayImage>,
+        /// Rasterised pages, newest first. Each is rendered 1:1 for its view.
+        rendered: Vec<(PdfView, GrayImage)>,
+        /// Page aspect (width / height), known once a page has rendered.
+        aspects: HashMap<usize, f32>,
+        /// The view last asked for: `(view_w, view_h, zoom_pct)`. Layout
+        /// (`pdf:` images) and `pdf_image` use it.
+        view: (u32, u32, u32),
     },
+}
+
+/// A rasterised PDF page: page index, view size and zoom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PdfView {
+    page: usize,
+    view_w: u32,
+    view_h: u32,
+    zoom: u32,
 }
 
 impl Book {
@@ -250,39 +297,120 @@ impl Book {
         }
     }
 
-    /// Renders PDF page `i` into the page box, caching its neighbours.
-    /// Rasterised PDF page `i` (see `pdf_page`). `None` for other formats.
+    /// PDF page `i` rasterised for the view last asked for (see
+    /// [`Book::pdf_view_image`]). `None` for other formats.
     pub fn pdf_image(&mut self, i: usize) -> Option<GrayImage> {
-        self.pdf_page(i)
+        let (w, h, zoom) = match &self.store {
+            Store::Pdf { view, .. } => *view,
+            _ => return None,
+        };
+        self.pdf_view_image(i, w, h, zoom).cloned()
     }
 
-    fn pdf_page(&mut self, i: usize) -> Option<GrayImage> {
-        let pages = match &self.store {
-            Store::Pdf { pages, .. } => *pages,
-            _ => return None,
+    /// PDF page `i` rasterised for a `view_w` x `view_h` view at
+    /// `zoom_pct`, so one raster pixel is one screen pixel: `pdf_view::fit`
+    /// of the result at `zoom_pct` has scale 1. A raster past
+    /// `PDF_MAX_RASTER_PX` is rendered smaller and the view enlarges it.
+    /// Tone-mapped for e-ink and quantised to 16 grays. Cached: the same
+    /// page and view (any pan) never renders twice in a row.
+    pub fn pdf_view_image(
+        &mut self,
+        i: usize,
+        view_w: u32,
+        view_h: u32,
+        zoom_pct: u32,
+    ) -> Option<&GrayImage> {
+        let Store::Pdf {
+            doc,
+            pages,
+            rendered,
+            aspects,
+            view,
+        } = &mut self.store
+        else {
+            return None;
         };
-        if i >= pages {
+        if i >= *pages {
             return None;
         }
-        if let Store::Pdf { rendered, .. } = &self.store {
-            if let Some(img) = rendered.get(&i) {
-                return Some(img.clone());
-            }
-        }
-        let gray = match &self.store {
-            Store::Pdf { doc, .. } => doc.render_page(i, PDF_RENDER_SIDE).ok()?,
-            _ => return None,
+        *view = (view_w, view_h, zoom_pct);
+        let key = PdfView {
+            page: i,
+            view_w,
+            view_h,
+            zoom: zoom_pct,
         };
-        let img = fit(GrayImage {
-            w: gray.w,
-            h: gray.h,
-            pixels: gray.gray,
-        });
-        if let Store::Pdf { rendered, .. } = &mut self.store {
-            rendered.insert(i, img.clone());
-            rendered.retain(|&k, _| k.abs_diff(i) <= PDF_CACHE_RADIUS);
+        if let Some(at) = rendered.iter().position(|(k, _)| *k == key) {
+            let hit = rendered.remove(at);
+            rendered.insert(0, hit);
+            return rendered.first().map(|(_, img)| img);
         }
-        Some(img)
+        let guess = aspects
+            .get(&i)
+            .or_else(|| aspects.values().next())
+            .copied()
+            .unwrap_or(PDF_GUESS_ASPECT);
+        let side = |aspect| pdf_render_side(aspect, view_w, view_h, zoom_pct, PDF_MAX_RASTER_PX);
+        let mut img = render_pdf(doc, i, side(guess))?;
+        let aspect = img.w as f32 / img.h as f32;
+        aspects.insert(i, aspect);
+        // The guessed aspect fitted the page to the wrong side: once more.
+        if side(aspect).abs_diff(side(guess)) > 1 {
+            img = render_pdf(doc, i, side(aspect))?;
+        }
+        tone_map(&mut img.pixels);
+        rendered.insert(0, (key, img));
+        rendered.retain(|(k, _)| k.page.abs_diff(i) <= PDF_CACHE_RADIUS);
+        let mut bytes = 0;
+        let mut kept = 0;
+        rendered.retain(|(_, img)| {
+            bytes += img.pixels.len();
+            kept += 1;
+            kept == 1 || (kept <= PDF_CACHE_ENTRIES && bytes <= PDF_CACHE_BYTES)
+        });
+        rendered.first().map(|(_, img)| img)
+    }
+}
+
+/// Rasterises page `i` with its longer side `side` pixels.
+fn render_pdf(doc: &PdfDoc, i: usize, side: u32) -> Option<GrayImage> {
+    #[cfg(test)]
+    renders::bump();
+    let gray = doc.render_page(i, side).ok()?;
+    Some(GrayImage {
+        w: gray.w,
+        h: gray.h,
+        pixels: gray.gray,
+    })
+}
+
+/// Longer side, in pixels, of a page of `aspect` (width / height) fitted
+/// into `view_w` x `view_h` and zoomed to `zoom_pct`, so it renders 1:1.
+/// Shrunk so the raster has at most `max_px` pixels.
+fn pdf_render_side(aspect: f32, view_w: u32, view_h: u32, zoom_pct: u32, max_px: u64) -> u32 {
+    let aspect = if aspect.is_finite() && aspect > 0.0 {
+        aspect
+    } else {
+        PDF_GUESS_ASPECT
+    };
+    let z = zoom_pct.max(1) as f64 / 100.0;
+    let h = (view_h.max(1) as f64).min(view_w.max(1) as f64 / aspect as f64) * z;
+    let w = h * aspect as f64;
+    let shrink = (max_px as f64 / (w * h)).sqrt().min(1.0);
+    // Floor so the capped raster stays under `max_px`; hayro floors too.
+    ((w.max(h) * shrink).floor() as u32).clamp(1, u16::MAX as u32)
+}
+
+/// Applies `PDF_GAMMA` and quantises to the 16 grays the panel shows
+/// (multiples of 17). No dithering: text edges stay clean, with no noise.
+fn tone_map(pixels: &mut [u8]) {
+    let mut lut = [0u8; 256];
+    for (v, out) in lut.iter_mut().enumerate() {
+        let toned = (v as f32 / 255.0).powf(PDF_GAMMA) * 15.0;
+        *out = (toned.round() as u8) * 17;
+    }
+    for p in pixels {
+        *p = lut[*p as usize];
     }
 }
 
@@ -294,7 +422,8 @@ pub struct BookImages<'a> {
 impl ImageSource for BookImages<'_> {
     fn load(&mut self, src: &str) -> Option<GrayImage> {
         if let Some(page) = src.strip_prefix("pdf:") {
-            return self.book.pdf_page(page.parse().ok()?);
+            // Layout only sizes the page; the app draws it via `pdf_view_image`.
+            return self.book.pdf_image(page.parse().ok()?).map(fit);
         }
         let bytes = self.book.image_bytes(src)?;
         decode(&bytes)
@@ -473,7 +602,9 @@ fn open_pdf(path: &Path, rel: &str, name: &str) -> Result<Book, BookError> {
         store: Store::Pdf {
             doc,
             pages,
-            rendered: HashMap::new(),
+            rendered: Vec::new(),
+            aspects: HashMap::new(),
+            view: (PDF_DEFAULT_VIEW.0, PDF_DEFAULT_VIEW.1, 100),
         },
     })
 }
@@ -691,6 +822,7 @@ pub fn sample_pdf(title: &str, page_texts: &[&str]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use folio_layout::Canvas;
     use tempfile::tempdir;
 
     fn write(dir: &Path, rel: &str, data: &[u8]) {
@@ -715,6 +847,135 @@ mod tests {
         assert_eq!(b.title, "Hello Title");
         assert_eq!(b.author.as_deref(), Some("Folio Test"));
         assert_eq!(page_count(d.path(), "doc.pdf"), Some(2));
+    }
+
+    fn fixture_pdf() -> (tempfile::TempDir, Book) {
+        let d = tempdir().unwrap();
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/three-page.pdf");
+        fs::copy(src, d.path().join("three.pdf")).unwrap();
+        let b = Book::open(d.path(), "three.pdf").unwrap();
+        (d, b)
+    }
+
+    /// View pixels that are neither paper nor ink: the blur around strokes.
+    fn mid_grays(c: &Canvas) -> usize {
+        c.pixels
+            .iter()
+            .filter(|&&v| (40..=215).contains(&v))
+            .count()
+    }
+
+    #[test]
+    fn pdf_renders_one_to_one_at_300_percent_and_sharper_than_upscaling() {
+        use crate::pdf_view;
+        let (vw, vh) = PDF_DEFAULT_VIEW;
+        let (_d, mut b) = fixture_pdf();
+        let fit100 = b.pdf_view_image(0, vw, vh, 100).unwrap();
+        let (w100, h100) = (fit100.w, fit100.h);
+        assert_eq!(h100.abs_diff(vh), 0, "portrait page fits the view height");
+        let img = b.pdf_view_image(0, vw, vh, 300).unwrap().clone();
+        // Rendered at scale: 3x the fitted page, so the view copies it 1:1.
+        assert!(img.w.abs_diff(3 * w100) <= 3, "w {} vs {}", img.w, 3 * w100);
+        assert!(img.h.abs_diff(3 * h100) <= 3, "h {} vs {}", img.h, 3 * h100);
+        let f = pdf_view::fit(img.w, img.h, vw, vh, 300);
+        assert!((f.scale - 1.0).abs() < 0.01, "scale {}", f.scale);
+        // Tone-mapped to the 16 panel grays.
+        assert!(img.pixels.iter().all(|&v| v % 17 == 0));
+        let mut new = Canvas::new(vw, vh);
+        pdf_view::draw(&img, f, (0, 0), vw, vh, 0, &mut new);
+        assert!(new.pixels.iter().any(|&v| v < 64), "text ink in view");
+
+        // The old path: one 1200 px raster, fitted, then enlarged 3x.
+        let doc = PdfDoc::open(fs::read(_d.path().join("three.pdf")).unwrap()).unwrap();
+        let p = doc.render_page(0, 1200).unwrap();
+        let old_img = fit(GrayImage {
+            w: p.w,
+            h: p.h,
+            pixels: p.gray,
+        });
+        let of = pdf_view::fit(old_img.w, old_img.h, vw, vh, 300);
+        let mut old = Canvas::new(vw, vh);
+        pdf_view::draw(&old_img, of, (0, 0), vw, vh, 0, &mut old);
+        let (n, o) = (mid_grays(&new), mid_grays(&old));
+        assert!(n * 3 < o, "blur pixels: rendered {n}, upscaled {o}");
+    }
+
+    #[test]
+    fn pdf_cache_renders_each_page_and_view_once() {
+        let (vw, vh) = PDF_DEFAULT_VIEW;
+        let (_d, mut b) = fixture_pdf();
+        let start = renders::get();
+        b.pdf_view_image(0, vw, vh, 200).unwrap();
+        let first = renders::get() - start;
+        assert!(first >= 1);
+        // Again (a pan, a redraw): no render.
+        b.pdf_view_image(0, vw, vh, 200).unwrap();
+        assert_eq!(renders::get() - start, first);
+        // Turn forward and back at the same zoom: one new render.
+        b.pdf_view_image(1, vw, vh, 200).unwrap();
+        assert_eq!(renders::get() - start, first + 1, "aspect is known now");
+        b.pdf_view_image(0, vw, vh, 200).unwrap();
+        assert_eq!(renders::get() - start, first + 1);
+        // Layout and `pdf_image` use the view last asked for.
+        b.images().load("pdf:0").unwrap();
+        b.pdf_image(1).unwrap();
+        assert_eq!(renders::get() - start, first + 1);
+        // Another zoom or view size renders again.
+        b.pdf_view_image(0, vw, vh, 300).unwrap();
+        assert_eq!(renders::get() - start, first + 2);
+        b.pdf_view_image(0, 800, 552, 300).unwrap();
+        assert_eq!(renders::get() - start, first + 3);
+        let Store::Pdf { rendered, .. } = &b.store else {
+            unreachable!()
+        };
+        assert!(rendered.len() <= PDF_CACHE_ENTRIES);
+        let bytes: usize = rendered.iter().map(|(_, i)| i.pixels.len()).sum();
+        assert!(bytes <= PDF_CACHE_BYTES);
+    }
+
+    #[test]
+    fn pdf_render_side_fits_the_view_and_caps_pixels() {
+        let letter = 612.0 / 792.0;
+        // Portrait view: the page fits the height.
+        assert_eq!(
+            pdf_render_side(letter, 600, 688, 100, PDF_MAX_RASTER_PX),
+            688
+        );
+        assert_eq!(
+            pdf_render_side(letter, 600, 688, 300, PDF_MAX_RASTER_PX),
+            2064
+        );
+        // Landscape view: a whole portrait page still fits the height.
+        assert_eq!(
+            pdf_render_side(letter, 800, 552, 100, PDF_MAX_RASTER_PX),
+            552
+        );
+        // A landscape page in a portrait view fits the width.
+        let wide = 792.0 / 612.0;
+        let side = pdf_render_side(wide, 600, 688, 100, PDF_MAX_RASTER_PX);
+        assert!(side.abs_diff(600) <= 1, "side {side}");
+        // Past the cap the raster shrinks to fit it.
+        for (vw, vh, z) in [(800, 552, 300), (4000, 4000, 300), (600, 688, 300)] {
+            let cap = 1_000_000;
+            let side = pdf_render_side(letter, vw, vh, z, cap) as f64;
+            let px = side * (side * letter as f64);
+            assert!(px <= cap as f64, "{px} px > {cap}");
+            assert!(px > cap as f64 * 0.98, "{px} px, cap not used");
+        }
+        let big = pdf_render_side(letter, 4000, 4000, 300, PDF_MAX_RASTER_PX) as f64;
+        assert!(big * big * letter as f64 <= PDF_MAX_RASTER_PX as f64);
+    }
+
+    #[test]
+    fn tone_map_keeps_white_and_black_and_darkens_midtones() {
+        let mut px: Vec<u8> = (0..=255).collect();
+        tone_map(&mut px);
+        assert_eq!(px[0], 0);
+        assert_eq!(px[255], 255);
+        assert_eq!(px[250], 255, "near-white paper stays white");
+        assert!(px[128] < 128, "midtone darkened: {}", px[128]);
+        assert!(px.iter().all(|&v| v % 17 == 0), "16 levels");
+        assert!(px.windows(2).all(|w| w[0] <= w[1]), "monotonic");
     }
 
     #[test]
