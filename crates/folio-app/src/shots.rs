@@ -9,14 +9,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use folio_hal::mock::{MockDisplay, MockPower, MockUsb, MockWifi};
-use folio_hal::Gesture;
+use folio_hal::{Gesture, Rotation};
 
 use crate::app::{App, Screen};
 use crate::book::sample_pdf;
-use crate::config::Config;
+use crate::config::{Config, Orientation};
 use crate::library;
 use crate::storage::Paths;
-use crate::zones::{LIB_ACTION_W, LIB_LIST_TOP, LIB_ROW_H};
+use crate::zones::{Geom, LIB_ACTION_W, LIB_LIST_TOP, LIB_ROW_H};
+
+type MockApp = App<MockDisplay, MockPower, MockWifi, MockUsb>;
 
 /// Sample text used for the seeded `.txt` books.
 fn lorem(title: &str, paragraphs: usize) -> String {
@@ -59,15 +61,14 @@ fn seed(root: &Path) -> Result<Paths, String> {
     Ok(paths)
 }
 
-/// Writes the display's last frame as a grey PNG.
-fn snap(
-    app: &App<MockDisplay, MockPower, MockWifi, MockUsb>,
-    out: &Path,
-    name: &str,
-    made: &mut Vec<PathBuf>,
-) -> Result<(), String> {
-    let frame = app.display.last_frame().to_vec();
-    let img = image::GrayImage::from_raw(600, 800, frame).ok_or("frame size")?;
+/// Writes the display's last frame as a grey PNG, the way the reader sees
+/// it (in landscape, turned back from the panel's layout).
+fn snap(app: &MockApp, out: &Path, name: &str, made: &mut Vec<PathBuf>) -> Result<(), String> {
+    let frame = app
+        .logical_frame(app.display.last_frame())
+        .ok_or("frame size")?;
+    let (w, h) = app.screen_size();
+    let img = image::GrayImage::from_raw(w, h, frame).ok_or("frame size")?;
     let path = out.join(format!("{name}.png"));
     img.save(&path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -100,11 +101,7 @@ fn action(i: i32) -> Gesture {
 }
 
 /// Opens a root-level book by file name: pages to its page, then taps its row.
-fn open_book(
-    app: &mut App<MockDisplay, MockPower, MockWifi, MockUsb>,
-    root: &Path,
-    name: &str,
-) -> Result<(), String> {
+fn open_book(app: &mut MockApp, root: &Path, name: &str) -> Result<(), String> {
     let items = library::list_folder(&root.join("books"), "").map_err(|e| e.to_string())?;
     let index = items
         .iter()
@@ -292,5 +289,122 @@ pub fn render_formats(out: &Path) -> Result<Vec<PathBuf>, String> {
         }
         app.on_gesture(back);
     }
+    Ok(made)
+}
+
+/// A tap at logical `(x, y)` on a landscape screen, as the panel reports it.
+fn ltap(x: i32, y: i32) -> Gesture {
+    let (px, py) = Rotation::Clockwise.logical_to_panel(x, y, 600, 800);
+    Gesture::Tap { x: px, y: py }
+}
+
+/// Opens a root-level book by file name on the landscape Library.
+fn open_book_landscape(app: &mut MockApp, root: &Path, name: &str) -> Result<(), String> {
+    let g = Geom::LANDSCAPE;
+    let items = library::list_folder(&root.join("books"), "").map_err(|e| e.to_string())?;
+    let index = items
+        .iter()
+        .position(|i| i.rel() == name)
+        .ok_or_else(|| format!("{name} not in the library"))?;
+    let want = index / g.lib_rows();
+    let cur = match app.screen() {
+        Screen::Library { page, .. } => *page,
+        _ => 0,
+    };
+    let nav_y = (g.lib_nav_top() + g.h) / 2;
+    for _ in cur..want {
+        app.on_gesture(ltap(g.w - 50, nav_y));
+    }
+    for _ in want..cur {
+        app.on_gesture(ltap(50, nav_y));
+    }
+    let on_page = (index % g.lib_rows()) as i32;
+    app.on_gesture(ltap(400, LIB_LIST_TOP + on_page * LIB_ROW_H + 50));
+    Ok(())
+}
+
+/// `folio render --landscape DIR`: the main screens in landscape (800 x 600),
+/// written as the reader sees them.
+pub fn render_landscape(out: &Path) -> Result<Vec<PathBuf>, String> {
+    fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let root = out.join("landscape-root");
+    let paths = seed(&root)?;
+    let mut made = Vec::new();
+    let mut config = Config::default();
+    config.display.orientation = Orientation::Landscape;
+    let mut app = App::new(
+        MockDisplay::new(600, 800),
+        MockPower::default(),
+        MockWifi::default(),
+        MockUsb::default(),
+        paths,
+        config,
+    );
+    app.upload_addr = "127.0.0.1:0".to_string();
+    app.start().map_err(|e| format!("start: {e:?}"))?;
+    let g = Geom::LANDSCAPE;
+    let action = |i: i32| ltap(i * g.lib_action_w() + 75, 140);
+    snap(&app, out, "library", &mut made)?;
+
+    app.on_gesture(ltap(50, LIB_LIST_TOP + 2 * LIB_ROW_H + 50)); // select row 2
+    snap(&app, out, "library-selected", &mut made)?;
+    app.on_gesture(action(2)); // Move
+    snap(&app, out, "move", &mut made)?;
+    app.on_gesture(ltap(50, 300)); // outside: cancel
+    app.on_gesture(action(3)); // Delete
+    snap(&app, out, "delete", &mut made)?;
+    app.on_gesture(ltap(20, 300)); // outside: cancel
+    app.on_gesture(action(1)); // + Folder
+    snap(&app, out, "newfolder", &mut made)?;
+    let kb_row4 = g.kb_top() + 3 * g.kb_row_h() + 10;
+    app.on_gesture(ltap(500, kb_row4)); // Cancel
+
+    open_book_landscape(&mut app, &root, "sample.md")?;
+    app.on_gesture(ltap(750, 300)); // next page
+    snap(&app, out, "reader", &mut made)?;
+    app.on_gesture(ltap(400, 300)); // menu
+    snap(&app, out, "reader-menu", &mut made)?;
+    app.on_gesture(ltap(200, 40)); // Library
+
+    app.wifi.address = Some(Ipv4Addr::new(192, 168, 1, 50));
+    app.on_gesture(ltap(g.lib_wifi_x() + 50, 40));
+    for _ in 0..5 {
+        app.on_tick();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    snap(&app, out, "upload", &mut made)?;
+    app.on_gesture(ltap(g.w - 60, 40)); // Done
+
+    app.wifi.address = None;
+    app.wifi_timeout = Duration::ZERO;
+    app.on_gesture(ltap(g.lib_wifi_x() + 50, 40));
+    for _ in 0..3 {
+        app.on_tick();
+    }
+    snap(&app, out, "nowifi", &mut made)?;
+    app.on_gesture(ltap(g.w - 60, 40)); // Done
+
+    app.on_gesture(ltap(10, 10));
+    snap(&app, out, "sleep", &mut made)?;
+    app.on_gesture(ltap(400, 300));
+
+    open_book_landscape(&mut app, &root, "short.txt")?;
+    for _ in 0..400 {
+        if matches!(app.screen(), Screen::EndOfBook) {
+            break;
+        }
+        app.on_gesture(ltap(750, 300));
+    }
+    snap(&app, out, "end", &mut made)?;
+    let (bx0, by0, _, _) = g.end_button();
+    app.on_gesture(ltap(bx0 + 20, by0 + 20)); // Library
+
+    open_book_landscape(&mut app, &root, "Manual.pdf")?;
+    snap(&app, out, "pdf", &mut made)?;
+    app.on_gesture(ltap(750, 300)); // scroll down
+    snap(&app, out, "pdf-scrolled", &mut made)?;
+    app.on_gesture(ltap(400, 300)); // menu
+    snap(&app, out, "pdf-menu", &mut made)?;
+    app.on_gesture(ltap(400, 300)); // hide the menu
     Ok(made)
 }

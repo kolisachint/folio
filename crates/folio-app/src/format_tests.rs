@@ -9,7 +9,7 @@
 //! This module is a child of `app`, so it can read the reader's state.
 
 use super::*;
-use crate::zones::{LIB_LIST_TOP, LIB_ROW_H, PAD_CELL, PAD_X0, PAD_Y0};
+use crate::zones::{LIB_LIST_TOP, LIB_ROWS_PER_PAGE, LIB_ROW_H, PAD_CELL, PAD_X0, PAD_Y0};
 use folio_doc::Block;
 use folio_hal::mock::{MockDisplay, MockPower, MockUsb, MockWifi};
 use folio_layout::ImageSource;
