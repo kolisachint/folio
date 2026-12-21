@@ -1,0 +1,156 @@
+name: Release
+
+# Tag-driven release: push a vX.Y.Z tag (scripts/release.sh makes it locally
+# and prints the push command) and this workflow:
+#   1. verifies the tag matches the Cargo workspace version and CHANGELOG.md
+#      has a section for it,
+#   2. re-runs the full CI gate via ci.yml (workflow_call),
+#   3. builds the ARM binary, verifies it, and stages the device kit with
+#      scripts/stage-device-kit.sh --no-build,
+#   4. creates a DRAFT GitHub release with the CHANGELOG section as notes
+#      and uploads the kit, the bare binary and SHA256SUMS.
+#
+# The draft stays a draft until the owner publishes it by hand after a
+# device session passes the RUNBOOK acceptance checklist
+# (docs/device/RELEASE.md). "Device-verified" means that manual step, not
+# this workflow going green.
+
+on:
+  push:
+    tags: ["v*"]
+
+# One release at a time; never cancel one in flight.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  gates:
+    name: CI gates
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  release:
+    name: Draft release ${{ github.ref_name }}
+    needs: gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify tag, Cargo version and CHANGELOG
+        id: verify
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=${TAG#v}
+          echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
+            || { echo "::error::tag $TAG is not vX.Y.Z"; exit 1; }
+          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$cargo_version" != "$version" ]; then
+            echo "::error::tag $TAG says $version but Cargo.toml says $cargo_version"
+            exit 1
+          fi
+          # The CHANGELOG section for this version becomes the release
+          # notes, verbatim. No section (or an empty one) means no release.
+          awk -v v="$version" '
+            $0 ~ "^## \\[" v "\\]" { on = 1; next }
+            /^## / { if (on) exit }
+            on { print }
+          ' CHANGELOG.md > release-notes.md
+          # Trim leading/trailing blank lines; refuse an empty section.
+          python3 -c 'import pathlib,sys; p=pathlib.Path(sys.argv[1]); t=p.read_text().strip("\n"); p.write_text(t + "\n" if t else "")' release-notes.md
+          [ -s release-notes.md ] \
+            || { echo "::error::CHANGELOG.md has no (or an empty) [$version] section"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag matches Cargo $cargo_version; notes from CHANGELOG [$version]:"
+          cat release-notes.md
+
+      - name: Install pinned toolchain
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: armv7-release
+
+      - name: Build ARM binary
+        run: cargo build --release --locked --target armv7-unknown-linux-musleabi -p folio-app
+
+      - name: Verify static ARM soft-float binary
+        run: scripts/verify-arm-binary.sh target/armv7-unknown-linux-musleabi/release/folio
+
+      # Reuses the Mac staging script unchanged: documents/, folio/folio.new
+      # (+ .sha256), folio/books/ fixtures and MANIFEST.txt under
+      # ~/kindle-stage/<date>-<short sha>/, with ~/kindle-stage/latest
+      # pointing at it.
+      - name: Stage the device kit
+        run: scripts/stage-device-kit.sh --no-build
+
+      - name: Package kit, binary and SHA256SUMS
+        id: pkg
+        env:
+          VERSION: ${{ steps.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          kit=$(cd "$HOME/kindle-stage/latest" && pwd -P)
+          echo "kit: $kit"; find "$kit" -type f | sort
+          mkdir -p dist
+          tar -czf "dist/folio-kit-$VERSION.tar.gz" -C "$kit" \
+            documents folio/folio.new folio/folio.new.sha256 folio/books MANIFEST.txt
+          cp target/armv7-unknown-linux-musleabi/release/folio "dist/folio-armv7-$VERSION"
+          chmod +x "dist/folio-armv7-$VERSION"
+          (cd dist && sha256sum "folio-kit-$VERSION.tar.gz" "folio-armv7-$VERSION" > SHA256SUMS)
+          cat dist/SHA256SUMS
+          {
+            echo "## folio $VERSION (draft)"
+            echo
+            echo "- commit: \`$GITHUB_SHA\`"
+            echo "- kit: \`folio-kit-$VERSION.tar.gz\` (documents/, folio/folio.new + .sha256, folio/books/, MANIFEST.txt)"
+            echo "- binary: \`folio-armv7-$VERSION\` — see SHA256SUMS"
+            echo "- draft only: publish after the on-device acceptance checklist passes (docs/device/RELEASE.md)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "files=dist/folio-kit-$VERSION.tar.gz dist/folio-armv7-$VERSION dist/SHA256SUMS" >> "$GITHUB_OUTPUT"
+
+      - name: Create draft GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.verify.outputs.version }}
+        run: |
+          gh release create "$TAG" \
+            --verify-tag \
+            --draft \
+            --title "Folio $VERSION" \
+            --notes-file release-notes.md
+
+      # Retry transient GitHub API errors (pattern from hoocode binaries.yml).
+      - name: Upload kit, binary and SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          FILES: ${{ steps.pkg.outputs.files }}
+        run: |
+          # shellcheck disable=SC2086 # FILES is a deliberate word list
+          for attempt in 1 2 3 4 5; do
+            echo "gh release upload attempt $attempt/5"
+            if gh release upload "$TAG" $FILES --clobber; then
+              # Confirm the draft really carries the assets, at local sizes.
+              gh release view "$TAG" --json isDraft,assets \
+                --jq '"draft=\(.isDraft) assets=\([.assets[].name] | sort | join(" "))"'
+              exit 0
+            fi
+            [ "$attempt" -lt 5 ] && sleep $((5 * 2 ** (attempt - 1)))
+          done
+          echo "::error::gh release upload failed after 5 attempts"
+          exit 1

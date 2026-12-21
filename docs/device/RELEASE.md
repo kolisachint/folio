@@ -1,0 +1,128 @@
+# Releasing Folio
+
+How a version gets from a clean checkout to a published GitHub release.
+There are two halves and they are deliberately separate:
+
+1. **CI makes a draft.** Pushing a `vX.Y.Z` tag runs
+   `.github/workflows/release.yml`, which runs the full CI gate, builds the
+   ARM binary, stages the device kit, and creates a **draft** GitHub
+   release with the kit attached.
+2. **The owner publishes it by hand**, only after the kit has been through
+   a device session that passes the on-device acceptance checklist
+   (RUNBOOK §7.4). A release is only ever marked **device-verified** after
+   that session — CI going green does not mean the binary ran on the
+   Kindle, and nothing in this flow auto-publishes or auto-installs.
+
+> Hard rule (AGENTS.md): the power button is physically broken. Every step
+> below must keep `preventScreenSaver` at 1 and must never let the device
+> suspend. If the device goes dark at any point, stop, plug in the charger
+> and follow RUNBOOK §7.5. Never rely on the power button to recover it.
+
+## 1. Write the changelog entry
+
+Edit `CHANGELOG.md` and write what changed under `## [Unreleased]`.
+`scripts/release.sh` refuses to cut a release from an empty section, and
+the release workflow refuses a tag with no matching
+`## [<version>] - <date>` section — the section becomes the draft's
+release notes verbatim.
+
+## 2. Rehearse
+
+    scripts/release.sh patch --dry-run
+
+This bumps the version, moves the changelog, runs
+`scripts/check-scriptlets.sh` and the host tests, prints the new changelog
+section, then restores every file it touched. Nothing is committed.
+
+## 3. Cut the release locally
+
+From a clean tree on `main` or a `folio-*` branch:
+
+    scripts/release.sh patch        # or: minor | major | 0.2.0
+
+That bumps the one workspace version in the root `Cargo.toml` (every crate
+inherits it), moves `[Unreleased]` into `## [<new>] - <date>`, refreshes
+`Cargo.lock`, runs the scriptlet guards and the host tests, commits
+`release: vX.Y.Z` and creates the annotated local tag. **It does not push
+anything.** It prints the two commands to run when ready:
+
+    git push origin <branch>
+    git push origin vX.Y.Z
+
+## 4. Let the workflow draft the release
+
+Pushing the tag starts `.github/workflows/release.yml`, which:
+
+1. checks the tag matches the Cargo workspace version and that
+   `CHANGELOG.md` has a section for it;
+2. re-runs the full CI gate (`ci.yml` via `workflow_call`: host
+   fmt/clippy/tests, scriptlet guards, ARM build, cargo deny, `ci-ok`);
+3. builds `folio` for `armv7-unknown-linux-musleabi` and verifies it with
+   `scripts/verify-arm-binary.sh` (static ARM EABI5 soft-float, no INTERP);
+4. stages the device kit with `scripts/stage-device-kit.sh --no-build`;
+5. creates a **draft** release titled `Folio X.Y.Z` with the changelog
+   section as notes, and uploads:
+   - `folio-kit-<ver>.tar.gz` — `documents/` (scriptlets),
+     `folio/folio.new` + `folio/folio.new.sha256`, `folio/books/`
+     (fixtures), `MANIFEST.txt`;
+   - `folio-armv7-<ver>` — the bare binary;
+   - `SHA256SUMS` — sha256 of both files above.
+
+Leave the draft unpublished until step 7 passes.
+
+## 5. Download and check the kit
+
+    gh release download vX.Y.Z --pattern 'folio-kit-*' --pattern 'SHA256SUMS' --dir ~/folio-vX.Y.Z
+    cd ~/folio-vX.Y.Z && shasum -a 256 -c SHA256SUMS
+    tar xzf folio-kit-X.Y.Z.tar.gz
+
+The extracted folder has the same layout as a locally staged kit
+(`~/kindle-stage/latest`), so point the copy script at it with
+`KINDLE_STAGE`. The binary's `folio --version` output is
+`folio <version> (<short sha>, <build date>)`; the same line is the first
+thing Folio logs on start, so `log.txt` after the session proves which
+build actually ran.
+
+## 6. Device session (no SSH)
+
+Installs happen over USB: `folio.new` + `folio.new.sha256` onto the drive,
+then tap the "Folio install" scriptlet. There is no working SSH on this
+Kindle; logs come back over USB too. Full session procedure: RUNBOOK
+("Next session, in order", §5.2, §7.4).
+
+    # charge to at least 50% first; plug the Kindle in and wait for the drive
+    KINDLE_STAGE=~/folio-vX.Y.Z/<extracted kit> scripts/copy-to-kindle.sh --dry-run
+    KINDLE_STAGE=~/folio-vX.Y.Z/<extracted kit> scripts/copy-to-kindle.sh
+    diskutil eject /Volumes/Kindle        # copy-to-kindle.sh prints this
+
+On the Kindle: tap **Folio install**, then tap **Folio**. Run the probes
+that the session needs (power probe before/after anything power-related),
+then run the RUNBOOK §7.4 acceptance checklist on this binary and record
+the date, firmware and per-test results in `docs/device/FACTS.md`. Note
+the checklist's SSH steps predate the no-SSH session: pull `log.txt` and
+probe output over USB (`scripts/copy-to-kindle.sh --pull-logs`) instead.
+
+    # after eject/remount, before or after the session checks:
+    scripts/copy-to-kindle.sh --pull-logs
+
+## 7. Publish — only after the checklist passes
+
+If every §7.4 test passes:
+
+1. Publish the draft (GitHub web UI, or: `gh release edit vX.Y.Z --draft=false`).
+2. Mark it device-verified: append a line to the release notes, e.g.
+   `Device-verified on KT3, firmware <x>, <date>: RUNBOOK §7.4 passed
+   (docs/device/FACTS.md).` — and make sure FACTS.md has the matching entry.
+
+If anything fails: **do not publish.** Leave the draft as a draft, fix on
+the branch, and cut a new version (the failed tag stays untagged-by-
+release; its draft can be deleted). A suspended/dark device is a stop
+everything event — plug in the charger and follow RUNBOOK §7.5.
+
+## Local iterations are not releases
+
+For a quick device try without a tag, `scripts/stage-device-kit.sh` +
+`scripts/copy-to-kindle.sh` stage the same kit layout from the working
+tree (`--allow-dirty` for uncommitted builds). That binary's MANIFEST
+records the git sha and the tree was dirty — fine for testing, but it is
+not a release and must never be described as one.

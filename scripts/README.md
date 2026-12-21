@@ -49,6 +49,39 @@ Copies `<vol>/folio/{log.txt,keep-awake.log,install.log,usb-probe.txt,power-prob
 and `<vol>/folio/hall-probe/` to `~/kindle-logs/<UTC date>/`. Add `--dry-run`
 to list what would be pulled.
 
+## 4. Check the launchers and scripts
+
+    scripts/check-scriptlets.sh
+
+Syntax-checks (`sh -n`, `bash -n` where the shebang says so) every script
+under `launchers/` and `scripts/`, runs shellcheck `-s sh` on the launchers
+when it is installed (busybox ash on the device; skipped with a notice
+otherwise — CI installs it), and enforces the AGENTS.md power-safety
+guards: no launcher may set `preventScreenSaver 0`, write
+`/sys/power/state`, call a suspend (`lipc-set-prop com.lab126.powerd ...
+suspend`, `powerd_test -p`, `echo mem`), or run `start lab126_gui` without
+an earlier `preventScreenSaver 1` in the same function/file. The power
+button is broken, so these fail the build rather than warn.
+
+## 5. Verify an ARM binary
+
+    scripts/verify-arm-binary.sh <path-to-binary>
+
+Checks a built `folio` is a static ARM EABI5 soft-float binary with no
+INTERP segment. `stage-device-kit.sh` and CI share this one script so the
+checks cannot drift apart.
+
+## 6. Cut a release
+
+    scripts/release.sh patch --dry-run   # rehearse: bump, check, restore
+    scripts/release.sh patch             # commit "release: vX.Y.Z", tag locally
+
+From a clean tree on `main` or a `folio-*` branch: bumps the workspace
+version, moves CHANGELOG.md `[Unreleased]` into the new version, refreshes
+the lockfile, runs `check-scriptlets.sh` and the host tests, commits and
+tags locally. It never pushes; it prints the push commands. Pushing the
+tag runs the draft-release workflow. Full flow: `docs/device/RELEASE.md`.
+
 ## Typical session
 
     scripts/stage-device-kit.sh
