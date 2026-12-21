@@ -1,5 +1,7 @@
 //! File and folder naming rules (design §7.8).
 
+use std::collections::HashSet;
+use std::fs;
 use std::path::Path;
 
 /// Longest file or folder name kept, in bytes.
@@ -93,18 +95,35 @@ pub fn unique_folder_name(dir: &Path, name: &str) -> String {
 }
 
 fn unique_with(dir: &Path, name: &str, split: bool) -> String {
-    if !dir.join(name).exists() {
+    let existing = dir_names_lower(dir);
+    if !existing.contains(&name.to_lowercase()) {
         return name.to_string();
     }
     let (stem, ext) = if split { split_ext(name) } else { (name, "") };
     for n in 2u64.. {
         let suffix = format!(" ({n})");
         let candidate = compose_with_suffix(stem, &suffix, ext, MAX_NAME_BYTES);
-        if !dir.join(&candidate).exists() {
+        if !existing.contains(&candidate.to_lowercase()) {
             return candidate;
         }
     }
     unreachable!("u64 counter cannot run out")
+}
+
+/// Highest clash number tried before giving up.
+const MAX_CLASH_NUMBER: u64 = 9999;
+
+/// The names in `dir`, Unicode-lowercased, for a case-insensitive clash
+/// check that does not depend on the file system's case folding.
+fn dir_names_lower(dir: &Path) -> HashSet<String> {
+    fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().to_lowercase())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Why a folder name was refused.
@@ -116,6 +135,8 @@ pub enum NameError {
     /// A DOS reserved device name (CON, NUL, COM1 and so on).
     Reserved,
     TooLong,
+    /// Too many clashing names were tried (the clash search is bounded).
+    TooMany,
 }
 
 impl std::fmt::Display for NameError {
@@ -128,6 +149,7 @@ impl std::fmt::Display for NameError {
             ),
             NameError::Reserved => write!(f, "That name is reserved"),
             NameError::TooLong => write!(f, "Up to 40 characters"),
+            NameError::TooMany => write!(f, "Too many folders with that name"),
         }
     }
 }
@@ -199,44 +221,50 @@ pub fn check_folder_name(name: &str) -> Result<String, NameError> {
 /// Adds ` 2`, ` 3` and so on (space and number, no brackets), so `Fiction`
 /// becomes `Fiction 2`. Books keep the ` (2)` form from [`unique_name`].
 /// Folder names stay within [`MAX_FOLDER_CHARS`].
-pub fn unique_new_folder_name(dir: &Path, name: &str) -> String {
-    if !dir.join(name).exists() {
-        return name.to_string();
+pub fn unique_new_folder_name(dir: &Path, name: &str) -> Result<String, NameError> {
+    let existing = dir_names_lower(dir);
+    if !existing.contains(&name.to_lowercase()) {
+        return Ok(name.to_string());
     }
-    for n in 2u64.. {
+    for n in 2..=MAX_CLASH_NUMBER {
         let candidate = compose_chars(name, &format!(" {n}"), MAX_FOLDER_CHARS);
-        if !dir.join(&candidate).exists() {
-            return candidate;
+        if !existing.contains(&candidate.to_lowercase()) {
+            return Ok(candidate);
         }
     }
-    unreachable!("u64 counter cannot run out")
+    Err(NameError::TooMany)
 }
 
 /// A name for an item moved into `dir` that does not clash: ` 2`, ` 3` and so
 /// on, the same rule as a new folder. A folder keeps its dots (`My.Book` becomes
 /// `My.Book 2`); a book puts the number before the extension (`Moby.epub`
 /// becomes `Moby 2.epub`). Uploads keep [`unique_name`]'s ` (2)` form.
-pub fn unique_moved_name(dir: &Path, name: &str, is_folder: bool) -> String {
-    if !dir.join(name).exists() {
-        return name.to_string();
+pub fn unique_moved_name(
+    dir: &Path,
+    name: &str,
+    is_folder: bool,
+) -> Result<String, NameError> {
+    let existing = dir_names_lower(dir);
+    if !existing.contains(&name.to_lowercase()) {
+        return Ok(name.to_string());
     }
     let (stem, ext) = if is_folder {
         (name, "")
     } else {
         split_ext(name)
     };
-    for n in 2u64.. {
+    for n in 2..=MAX_CLASH_NUMBER {
         let suffix = format!(" {n}");
         let candidate = if is_folder {
             compose_chars(stem, &suffix, MAX_FOLDER_CHARS)
         } else {
             compose_with_suffix(stem, &suffix, ext, MAX_NAME_BYTES)
         };
-        if !dir.join(&candidate).exists() {
-            return candidate;
+        if !existing.contains(&candidate.to_lowercase()) {
+            return Ok(candidate);
         }
     }
-    unreachable!("u64 counter cannot run out")
+    Err(NameError::TooMany)
 }
 
 /// Join `stem` + `suffix` within `cap` characters, cutting the stem first.
@@ -506,11 +534,39 @@ mod tests {
     #[test]
     fn unique_new_folder_name_counts_with_a_space() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(unique_new_folder_name(dir.path(), "Fiction"), "Fiction");
+        assert_eq!(
+            unique_new_folder_name(dir.path(), "Fiction").unwrap(),
+            "Fiction"
+        );
         std::fs::create_dir(dir.path().join("Fiction")).unwrap();
-        assert_eq!(unique_new_folder_name(dir.path(), "Fiction"), "Fiction 2");
+        assert_eq!(
+            unique_new_folder_name(dir.path(), "Fiction").unwrap(),
+            "Fiction 2"
+        );
         std::fs::create_dir(dir.path().join("Fiction 2")).unwrap();
-        assert_eq!(unique_new_folder_name(dir.path(), "Fiction"), "Fiction 3");
+        assert_eq!(
+            unique_new_folder_name(dir.path(), "Fiction").unwrap(),
+            "Fiction 3"
+        );
+    }
+
+    #[test]
+    fn unique_new_folder_name_ignores_case() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("Fiction")).unwrap();
+        assert_eq!(
+            unique_new_folder_name(dir.path(), "fiction").unwrap(),
+            "fiction 2"
+        );
+        assert_eq!(
+            unique_new_folder_name(dir.path(), "FICTION").unwrap(),
+            "FICTION 2"
+        );
+        std::fs::create_dir(dir.path().join("Ünïcode")).unwrap();
+        assert_eq!(
+            unique_new_folder_name(dir.path(), "ünïcode").unwrap(),
+            "ünïcode 2"
+        );
     }
 
     #[test]
@@ -518,7 +574,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let name = "c".repeat(40);
         std::fs::create_dir(dir.path().join(&name)).unwrap();
-        let out = unique_new_folder_name(dir.path(), &name);
+        let out = unique_new_folder_name(dir.path(), &name).unwrap();
         assert_eq!(out.chars().count(), 40);
         assert!(out.ends_with(" 2"));
     }
@@ -529,8 +585,23 @@ mod tests {
         std::fs::write(dir.path().join("Moby.epub"), b"x").unwrap();
         std::fs::write(dir.path().join("Moby 2.epub"), b"x").unwrap();
         assert_eq!(
-            unique_moved_name(dir.path(), "Moby.epub", false),
+            unique_moved_name(dir.path(), "Moby.epub", false).unwrap(),
             "Moby 3.epub"
+        );
+    }
+
+    #[test]
+    fn unique_moved_name_ignores_case() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("Fiction")).unwrap();
+        assert_eq!(
+            unique_moved_name(dir.path(), "fiction", true).unwrap(),
+            "fiction 2"
+        );
+        std::fs::write(dir.path().join("Moby.epub"), b"x").unwrap();
+        assert_eq!(
+            unique_moved_name(dir.path(), "moby.EPUB", false).unwrap(),
+            "moby 2.EPUB"
         );
     }
 
@@ -538,8 +609,14 @@ mod tests {
     fn unique_moved_name_keeps_folder_dots() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("My.Book")).unwrap();
-        assert_eq!(unique_moved_name(dir.path(), "My.Book", true), "My.Book 2");
-        assert_eq!(unique_moved_name(dir.path(), "Other", true), "Other");
+        assert_eq!(
+            unique_moved_name(dir.path(), "My.Book", true).unwrap(),
+            "My.Book 2"
+        );
+        assert_eq!(
+            unique_moved_name(dir.path(), "Other", true).unwrap(),
+            "Other"
+        );
     }
 
     #[test]
@@ -547,7 +624,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let name = format!("{}.epub", "c".repeat(115));
         std::fs::write(dir.path().join(&name), b"x").unwrap();
-        let out = unique_moved_name(dir.path(), &name, false);
+        let out = unique_moved_name(dir.path(), &name, false).unwrap();
         assert!(out.len() <= MAX_NAME_BYTES, "len {}", out.len());
         assert!(out.ends_with(" 2.epub"));
     }

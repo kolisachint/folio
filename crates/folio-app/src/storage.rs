@@ -118,7 +118,7 @@ pub fn check_space(needed: u64, free: u64) -> Result<(), StorageFull> {
 /// Why a folder operation was refused.
 #[derive(Debug)]
 pub enum OpError {
-    /// The typed folder name is not usable.
+    /// The folder name is not usable.
     Name(NameError),
     /// The new folder would be nested deeper than `library::MAX_DEPTH`.
     TooDeep,
@@ -164,7 +164,7 @@ pub fn create_folder(paths: &Paths, parent: &str, name: &str) -> Result<String, 
     if library::depth_of(parent) + 1 > library::MAX_DEPTH {
         return Err(OpError::TooDeep);
     }
-    let unique = naming::unique_new_folder_name(&parent_dir, &name);
+    let unique = naming::unique_new_folder_name(&parent_dir, &name).map_err(OpError::Name)?;
     fs::create_dir(parent_dir.join(&unique))?;
     Ok(library::join_rel(parent, &unique))
 }
@@ -211,7 +211,8 @@ pub fn move_item(
         }
     }
 
-    let unique = naming::unique_moved_name(&dest_dir, &name, meta.is_dir());
+    let unique =
+        naming::unique_moved_name(&dest_dir, &name, meta.is_dir()).map_err(OpError::Name)?;
     let new_rel = library::join_rel(dest, &unique);
     fs::rename(&src, dest_dir.join(&unique))?;
     lib.rekey(rel, &new_rel);
