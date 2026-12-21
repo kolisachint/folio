@@ -313,7 +313,13 @@ fi
 version=$(brun 10 "$FOLIO" --version 2>/dev/null)
 vrc=$?
 version=$(printf '%s\n' "$version" | head -n 1)
-if [ "$vrc" -ne 0 ] || [ -z "$version" ]; then
+version_ok=0
+if [ "$vrc" -eq 0 ]; then
+    case "$version" in
+        "folio "*) version_ok=1 ;;
+    esac
+fi
+if [ "$version_ok" -ne 1 ]; then
     log "binary cannot run (--version rc=$vrc): $FOLIO"
     echo "Folio NOT started: binary missing or cannot run"
     release_lock
