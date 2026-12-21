@@ -64,6 +64,8 @@ check() { # check <name> <command...>
         pass=$((pass + 1))
     else
         echo "FAIL $name"
+        # Context for a flaky failure: the scriptlet's exit code and output.
+        echo "    code=${CODE:-} out: $(printf '%s' "${OUT:-}" | head -n 3 | tr '\n' '|')"
         fail=$((fail + 1))
     fi
 }
