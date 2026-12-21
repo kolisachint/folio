@@ -111,9 +111,11 @@ How this session works:
 
    Pass: the screen shows `KEEP-AWAKE OK: preventScreenSaver = 1`. Photograph the screen. If-fail: `KEEP-AWAKE FAILED ...` on the screen. Photograph it. STOP: no Folio runs this session. Keep the log for the Mac.
 
-2. **Tap "Folio install"**. It checks `folio.new` against `folio.new.sha256`, keeps the old binary as `folio.prev`, and installs `folio.new` as `folio`.
+2. **Tap "Folio install"**. It checks `folio.new` against `folio.new.sha256`, checks that `folio.new` is an ARM binary, keeps the old binary as `folio.prev`, and installs `folio.new` as `folio`.
 
-   Pass: the screen shows `INSTALLED <hash>` and the hash matches the sha256 you wrote down in Phase A (first 8 and last 8 hex chars, from `~/kindle-stage/latest/folio/folio.new.sha256`). If-fail: `INSTALL FAILED ...` on the screen; read the message (missing file, or checksum mismatch). Plug the Kindle into the Mac, run `scripts/copy-to-kindle.sh`, eject, and retry once. STOP: it fails again; do not tap **Folio**.
+   Pass: the screen shows `INSTALLED <first8>…<last8>`, and those match the first 8 and last 8 hex chars you wrote down in Phase A (from `~/kindle-stage/latest/folio/folio.new.sha256`). If-fail: `INSTALL FAILED ...` on the screen; read the message (missing file, or checksum mismatch). Plug the Kindle into the Mac, run `scripts/copy-to-kindle.sh`, eject, and retry once. STOP: it fails again; do not tap **Folio**.
+
+   **Two messages to know before the first launch.** If **Folio** shows `Folio NOT started: binary missing or cannot run` (exit 4), the launcher ran the binary with `--version` before stopping the UI and refused to start. STOP all Folio tests this session. Do not tap **Folio** again. Photograph the screen, plug in, pull the logs (Phase H step 2), eject, and send the logs back. If an exit shows `UI RESTORE FAILED` instead of `UI restored`, plug the USB into the Mac to see if the drive mounts. Do not unplug it. Wait. This is the recovery case: follow §7.5. Photograph the screen and note the time.
 
 ### Phase E: stock-UI keep-awake proof (recoverable)
 
@@ -180,7 +182,7 @@ Do not start this phase if Phase E failed.
 
 1. **Tap "Folio"** in the library. The launcher sets `preventScreenSaver` 1 and reads it back. It stops the stock UI only if the read-back is 1. While Folio runs, a guardian loop sets it to 1 again every 30 s. Folio also re-asserts it every 60 s (and while soft-asleep), reads it back, and logs each result. If Folio cannot confirm it, the screen shows the toast "Keep-awake not confirmed. Tap Exit." Tap Exit.
 
-   Pass: Folio draws the Library and the launcher log has the read-back as 1. If-fail: the launcher restores the stock UI and writes why to `log.txt`. Tap Exit and stop. STOP: the device goes dark; follow §7.5.
+   Pass: Folio draws the Library and the launcher log has the read-back as 1. If the screen shows `Folio NOT started: binary missing or cannot run` (exit 4), STOP all Folio tests this session: do not tap **Folio** again. Photograph the screen, plug in, pull the logs (Phase H step 2), eject, and send the logs back. If-fail (other): the launcher restores the stock UI and writes why to `log.txt`. Tap Exit and stop. STOP: the device goes dark; follow §7.5.
 
 2. **Acceptance tests** (§7.4), short tests first: 1, 3, then 2, 4, 6.
    - Test 3 needs `sleep_after_minutes = 1` in `config.toml`. Set it over USB BEFORE tapping **Folio**. To restore it after the test: tap **Exit** first, wait for the stock UI, then plug in and edit `config.toml` from the Mac back to 10. Eject, then relaunch Folio if more tests remain.
@@ -206,7 +208,7 @@ Do not start this phase if Phase E failed.
 
 1. **Exit to the stock UI.** Tap Exit to Kindle in the Library bar. `preventScreenSaver` stays 1, so the stock UI does not auto-sleep either.
 
-   Pass: the stock UI comes back. If-fail: tap Exit again once. STOP: the screen stays on Folio; plug in the charger and wait, then note it.
+   Pass: the screen says `UI restored` and the stock UI comes back. If it says `UI RESTORE FAILED`: plug the USB into the Mac to see if the drive mounts. Do not unplug it. Wait. This is the recovery case: follow §7.5. Photograph the screen and note the time. If-fail (other): tap Exit again once. STOP: the screen stays on Folio; plug in the charger and wait, then note it.
 
 2. **Pull the logs to the Mac** (plug the Kindle into the Mac first):
 
