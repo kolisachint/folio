@@ -203,6 +203,7 @@ Before the first Folio launch, check that the stock UI home screen is showing an
    - `Folio NOT started: battery N% (charge to 50% first)`: the battery is below 20%. The stock UI was not touched, so the stock home screen is still up. Do not tap **Folio** again until it is charged: plug in the Mac cable, charge to at least 50%, then tap **Folio** once.
    - `Folio NOT started: keep-awake not confirmed (read: …)`: the stock UI was not stopped. Do not tap **Folio** again. STOP: pull the logs (Phase H step 2) and send them back.
    - `Folio NOT started: binary missing or cannot run` (exit 4): STOP all Folio tests this session: do not tap **Folio** again. Photograph the screen, plug in, pull the logs (Phase H step 2), eject, and send the logs back.
+   - `Folio NOT started: could not stop the UI` (exit 6): `stop lab126_gui` failed and the stock UI is still running, so Folio did not start. The stock UI stays usable. STOP Folio tests this session, pull the logs and send them back.
    - Folio not started, and `log.txt` says `stop lab126_gui failed`: the stock UI stayed up. Folio did not start. STOP: pull the logs (Phase H step 2) and send them back.
 
    **Exit rules (Folio does these by itself).** Every exit first draws "Returning to Kindle…", then returns to the stock UI.
