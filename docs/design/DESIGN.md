@@ -530,7 +530,7 @@ Idle: with `[power] sleep_after_minutes` (default 10, 0 = never), Folio soft-sle
 
 **Low battery:** the launcher refuses to start Folio below 20% battery, with `Folio NOT started: battery N% (charge to 50% first)`, and does not touch the stock UI. In Folio, a toast `Battery low: N%. Charge soon.` shows at 15% or below. At 8% or below Folio exits to the stock UI by itself.
 
-**UI restore:** every exit first draws "Returning to Kindle…". If every start of the stock UI fails (about 60 s of retries), the launcher reboots the Kindle. The stock UI comes back after the reboot, which is not a suspend. If `eips` exists, the launcher draws `UI RESTORE FAILED - see RUNBOOK 7.5` on the screen. The outcome is written to `log.txt`, so the on-screen text is not relied on for the pass check. Recovery is RUNBOOK §7.5.
+**UI restore:** every exit first draws "Returning to Kindle…". The launcher retries starting the stock UI for about 2½ minutes, then reboots the Kindle; wait up to 4 minutes for the stock home screen (a reboot takes about a minute). The stock UI comes back after the reboot, which is not a suspend. If `eips` exists, the launcher draws `UI RESTORE FAILED - see RUNBOOK 7.5` on the screen. The outcome is written to `log.txt`, so the on-screen text is not relied on for the pass check. Recovery is RUNBOOK §7.5.
 
 **Resume detection:** on every awake tick, Folio compares `CLOCK_BOOTTIME` with `CLOCK_MONOTONIC`. If boottime pulled ahead by more than 5 s, the device was suspended by something else: Folio logs it and redraws the current screen (or the sleep frame) with a full refresh.
 
