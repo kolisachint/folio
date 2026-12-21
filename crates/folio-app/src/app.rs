@@ -228,6 +228,9 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     battery_bucket: Option<u8>,
     /// True once an unreadable battery level has been logged, so it is logged once.
     battery_error_logged: bool,
+    /// True once the "Returning to Kindle…" frame has been shown, so the
+    /// second `shutdown` (Exit button, then the caller) does not redraw it.
+    exit_frame_drawn: bool,
 }
 
 /// The font step nearest to a configured size in pixels.
@@ -446,6 +449,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             pending_battery_toast: None,
             battery_bucket: None,
             battery_error_logged: false,
+            exit_frame_drawn: false,
         }
     }
 
@@ -1829,10 +1833,25 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.assert_keep_awake("config reload");
     }
 
-    /// Saves the reading position and the library, stops the upload server and
-    /// turns Wi-Fi off. `folio run` calls this on every exit: the Exit button,
-    /// a stop signal, a display or input error, and a panic (DESIGN §7.9).
+    /// Shows the "Returning to Kindle…" frame, unless the Mac has the drive.
+    /// Runs once: `folio run` calls `shutdown` again after the Exit button's
+    /// own shutdown, and the frame must not refresh twice.
+    fn show_exit_frame(&mut self) {
+        if self.usb_exported || self.exit_frame_drawn {
+            return;
+        }
+        self.exit_frame_drawn = true;
+        let mut canvas = Canvas::new(600, 800);
+        ui::draw_exit(&mut self.fonts, &mut canvas);
+        self.push(&canvas);
+    }
+
+    /// Shows the exit frame, saves the reading position and the library, stops
+    /// the upload server and turns Wi-Fi off. `folio run` calls this on every
+    /// exit: the Exit button, a stop signal, keep-awake or battery exit, a
+    /// display or input error, and a panic (DESIGN §7.9).
     pub fn shutdown(&mut self) {
+        self.show_exit_frame();
         if matches!(self.screen, Screen::Reader { .. } | Screen::EndOfBook) {
             self.save_position();
         }
@@ -3897,6 +3916,39 @@ mod tests {
         app.start().unwrap();
         let outcome = app.on_gesture(Gesture::Tap { x: 550, y: 40 });
         assert_eq!(outcome, Outcome::Exit);
+    }
+
+    #[test]
+    fn exit_button_and_shutdown_show_the_exit_frame_once() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let presents = app.display.present_count();
+        // The Exit button's shutdown shows "Returning to Kindle…".
+        assert_eq!(
+            app.on_gesture(Gesture::Tap { x: 550, y: 40 }),
+            Outcome::Exit
+        );
+        assert_eq!(app.display.present_count(), presents + 1);
+        // The caller's second shutdown (main.rs) must not refresh it again.
+        app.shutdown();
+        assert_eq!(app.display.present_count(), presents + 1);
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn shutdown_draws_no_exit_frame_while_the_mac_has_the_drive() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        plug_in(&mut app);
+        assert!(app.usb_exported);
+        let presents = app.display.present_count();
+        app.shutdown();
+        assert_eq!(
+            app.display.present_count(),
+            presents,
+            "the drive belongs to the Mac: no frame, and no writes"
+        );
+        assert_eq!(app.power.suspend_count, 0);
     }
 
     /// Sends one `.txt` file to the upload server as a multipart POST.

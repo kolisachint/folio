@@ -1598,6 +1598,12 @@ pub fn draw_message(fonts: &mut Fonts, c: &mut Canvas, text_in: &str) {
     );
 }
 
+/// Shown as Folio leaves, for any reason, so the user sees the app is
+/// returning control to the stock Kindle UI.
+pub fn draw_exit(fonts: &mut Fonts, c: &mut Canvas) {
+    draw_message(fonts, c, "Returning to Kindle…");
+}
+
 /// End of book (demo `viewEOB`): "The End", the file name, and [Library].
 pub fn draw_end_of_book(fonts: &mut Fonts, c: &mut Canvas, title: &str) {
     let w = c.width as i32;
