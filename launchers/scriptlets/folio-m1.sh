@@ -245,7 +245,7 @@ fi
 
 # Keep-awake gate, before the UI is stopped and before the traps are set.
 # (verify) lipc-get-prop preventScreenSaver prints the value on the device.
-lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 || :
+brun 5 lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 || :
 readback=$(brun 5 lipc-get-prop "$POWERD" preventScreenSaver 2>/dev/null | tr -d '[:space:]')
 if [ "$readback" != "1" ]; then
     log "keep-awake not confirmed (read: ${readback:-none}); not stopping the UI"
