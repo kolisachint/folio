@@ -24,6 +24,7 @@ POWERD=com.lab126.powerd
 LOCK_DIR=/tmp/folio-launch.lock
 LOCK_HELD=0
 PROC_ROOT=${PROC_ROOT:-/proc}
+FOLIO_PID=
 
 mkdir -p "$FOLIO_ROOT/folio"
 
@@ -195,6 +196,25 @@ acquire_lock() {
     return 1
 }
 
+# Signal path: stop Folio first, then exit with 129/130/143 so the EXIT
+# trap restores the UI. TERM, a 5 s poll, then KILL.
+on_signal() {
+    os_code=$1
+    trap '' HUP INT TERM
+    if [ -n "$FOLIO_PID" ]; then
+        kill -TERM "$FOLIO_PID" 2>/dev/null
+        os_wait=0
+        while [ "$os_wait" -lt 5 ] && kill -0 "$FOLIO_PID" 2>/dev/null; do
+            sleep 1
+            os_wait=$((os_wait + 1))
+        done
+        kill -9 "$FOLIO_PID" 2>/dev/null
+        wait "$FOLIO_PID" 2>/dev/null
+        FOLIO_PID=
+    fi
+    exit "$os_code"
+}
+
 if [ -e "$SAFE" ]; then
     log "SAFE file present, aborting"
     exit 0
@@ -258,9 +278,9 @@ fi
 log "binary ok: $version"
 
 trap restore_ui EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'on_signal 129' HUP
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
 
 log "stopping UI"
 brun 30 stop lab126_gui >/dev/null 2>&1 || log "stop lab126_gui failed"
@@ -269,8 +289,16 @@ sleep 2
 log "running folio m1"
 # stderr goes to tmpfs, never to $LOG: a failed open of a /mnt/us file
 # must not decide whether the command runs. Its tail is logged after.
-"$TMP" m1 >/dev/null 2>/tmp/folio-stderr.txt
+"$TMP" m1 >/dev/null 2>/tmp/folio-stderr.txt &
+FOLIO_PID=$!
+# A trapped signal interrupts wait; the loop waits again while Folio lives.
+wait "$FOLIO_PID"
 code=$?
+while kill -0 "$FOLIO_PID" 2>/dev/null; do
+    wait "$FOLIO_PID"
+    code=$?
+done
+FOLIO_PID=
 if [ -s /tmp/folio-stderr.txt ]; then
     tail -n 20 /tmp/folio-stderr.txt 2>/dev/null | while IFS= read -r l; do log "stderr: $l"; done
 fi
