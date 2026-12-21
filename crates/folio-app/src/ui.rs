@@ -10,6 +10,7 @@
 //! Modals clear the screen too (the demo's scrim), so the library does not
 //! show through them.
 
+use folio_layout::layout::fit;
 use folio_layout::{Canvas, Face, Fonts};
 
 use crate::icons::{self, Dir};
@@ -113,22 +114,6 @@ fn draw_qr(c: &mut Canvas, x: i32, y: i32, max_size: i32, data: &str) -> Option<
         }
     }
     Some(size)
-}
-
-/// Truncate `text` with "…" so it fits within `max_w` at the given size.
-fn fit(fonts: &mut Fonts, face: Face, px: f32, text: &str, max_w: f32) -> String {
-    if fonts.measure_text(face, px, text) <= max_w {
-        return text.to_string();
-    }
-    let mut chars: Vec<char> = text.chars().collect();
-    while chars.pop().is_some() {
-        let kept: String = chars.iter().collect();
-        let cand = format!("{}…", kept.trim_end());
-        if fonts.measure_text(face, px, &cand) <= max_w {
-            return cand;
-        }
-    }
-    "…".to_string()
 }
 
 /// Greedy word wrap. Each line is then fitted, so a single long word is truncated.

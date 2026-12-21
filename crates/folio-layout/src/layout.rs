@@ -687,7 +687,7 @@ pub fn draw_footer(
 /// label. Width grows with the kept prefix, so binary-search the
 /// largest kept prefix (in chars) whose trimmed form plus `…` fits;
 /// this returns the same string as the linear scan for normal text.
-fn fit(fonts: &mut Fonts, face: Face, px: f32, text: &str, max_w: f32) -> String {
+pub fn fit(fonts: &mut Fonts, face: Face, px: f32, text: &str, max_w: f32) -> String {
     if fonts.measure_text(face, px, text) <= max_w {
         return text.to_string();
     }
