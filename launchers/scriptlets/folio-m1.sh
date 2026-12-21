@@ -24,6 +24,7 @@ POWERD=com.lab126.powerd
 LOCK_DIR=/tmp/folio-launch.lock
 LOCK_HELD=0
 PROC_ROOT=${PROC_ROOT:-/proc}
+RETRY_DELAYS=${FOLIO_RETRY_DELAYS:-"2 2 4 4 8 8 16 16"}
 FOLIO_PID=
 
 mkdir -p "$FOLIO_ROOT/folio"
@@ -101,21 +102,8 @@ restore_ui() {
     brun 5 lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 \
         || log "preventScreenSaver 1 failed (ignored)"
     log "restoring UI: start lab126_gui"
-    # First attempt plus up to 3 retries, 2 s apart. The UI being down with
-    # Folio not running leaves the device unreachable (AGENTS.md).
-    attempt=0
-    rc=1
-    while [ "$attempt" -le 3 ]; do
-        brun 30 start lab126_gui >/dev/null 2>&1
-        rc=$?
-        if [ "$rc" -eq 0 ]; then
-            break
-        fi
-        if [ "$attempt" -lt 3 ]; then
-            sleep 2
-        fi
-        attempt=$((attempt + 1))
-    done
+    start_ui
+    rc=$?
     if [ "$rc" -eq 0 ]; then
         log "UI restored, exit code $code"
         echo "Folio M1 stopped (exit $code): UI restored"
@@ -194,6 +182,21 @@ acquire_lock() {
         return 0
     fi
     return 1
+}
+
+# Start the stock UI with bounded attempts and backoff (2,2,4,4,8,8,16,16 s
+# by default, about 60 s). FOLIO_RETRY_DELAYS overrides it for the host tests.
+# The UI being down with Folio not running leaves the device unreachable.
+start_ui() {
+    brun 30 start lab126_gui >/dev/null 2>&1
+    su_rc=$?
+    for su_delay in $RETRY_DELAYS; do
+        [ "$su_rc" -eq 0 ] && break
+        sleep "$su_delay"
+        brun 30 start lab126_gui >/dev/null 2>&1
+        su_rc=$?
+    done
+    return "$su_rc"
 }
 
 # Signal path: stop Folio first, then exit with 129/130/143 so the EXIT
