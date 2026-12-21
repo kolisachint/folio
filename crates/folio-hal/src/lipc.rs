@@ -456,13 +456,11 @@ mod tests {
     }
 
     #[test]
-    fn kindle_power_battery_stays_unverified_until_probed() {
-        // POWERD_BATT_LEVEL_PROP is None (probe pending), so nothing is spawned.
+    fn kindle_power_battery_runs_lipc_get_prop() {
+        // lipc-get-prop is missing on the Mac: the read is an Io error, which
+        // the app logs once and ignores.
         let mut p = KindlePower;
-        assert!(matches!(
-            p.battery_percent(),
-            Err(HalError::Unverified("POWERD_BATT_LEVEL_PROP"))
-        ));
+        assert!(matches!(p.battery_percent(), Err(HalError::Io(_))));
     }
 
     #[test]
