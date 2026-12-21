@@ -207,6 +207,14 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// The read-back turned to not-confirmed but the toast could not be shown
     /// yet (another screen, soft sleep, or the Mac has the drive).
     pending_keep_awake: bool,
+    /// Consecutive start/periodic keep-awake checks whose read-back did not
+    /// confirm. Reset by any confirmed check. At 2, Folio leaves (AGENTS.md):
+    /// staying could mean a suspend with no way to wake the device.
+    keep_awake_failures: u32,
+    /// Set when Folio must exit to the stock UI (keep-awake lost twice, or a
+    /// critically low battery). The run loop checks it after `on_tick` and
+    /// returns, so `shutdown` runs and the launcher restores the stock UI.
+    exit_requested: bool,
 }
 
 /// The font step nearest to a configured size in pixels.
@@ -420,13 +428,15 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             keep_awake_ok: None,
             keep_awake_at: None,
             pending_keep_awake: false,
+            keep_awake_failures: 0,
+            exit_requested: false,
         }
     }
 
     /// Sets `preventScreenSaver 1` (never 0, AGENTS.md) and reads it back. Logs
-    /// the first result and every change of result. A failed set or a read-back
-    /// that is not `true` is a warning, never a stop: the owner still needs the
-    /// device reachable.
+    /// the first result and every change of result. One unconfirmed start or
+    /// periodic check is a warning (toast); two in a row request exit to the
+    /// stock UI, because staying could mean an unwakeable suspend.
     fn assert_keep_awake(&mut self, why: &str) {
         if !self.config.power.keep_awake {
             return;
@@ -441,6 +451,19 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let changed = self.keep_awake_ok != Some(ok);
         self.keep_awake_ok = Some(ok);
         self.keep_awake_at = Some(Instant::now());
+        // Two consecutive unconfirmed start/periodic checks mean keep-awake
+        // may really be gone. Leaving beats risking a suspend nobody can wake
+        // (AGENTS.md); the stock UI is reachable by USB. This runs while
+        // soft-asleep and while the Mac has the drive too.
+        if ok {
+            self.keep_awake_failures = 0;
+        } else if matches!(why, "start" | "periodic") {
+            self.keep_awake_failures += 1;
+            if self.keep_awake_failures >= 2 && !self.exit_requested {
+                self.exit_requested = true;
+                self.log("keep awake lost twice: exiting to the stock UI");
+            }
+        }
         if !changed {
             return;
         }
@@ -501,6 +524,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             *message = Some(KEEP_AWAKE_TOAST.to_string());
             self.pending_keep_awake = false;
         }
+    }
+
+    /// True when `on_tick` (or a keep-awake check it ran) asked the run loop
+    /// to exit to the stock UI. The loop checks this and returns, so the
+    /// caller runs `shutdown` and the launcher restores the stock UI.
+    pub fn exit_requested(&self) -> bool {
+        self.exit_requested
     }
 
     /// Re-asserts keep-awake every `KEEP_AWAKE_EVERY`. `now` is a parameter so
@@ -1506,6 +1536,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         // Before any early return: keep-awake is re-asserted while soft-asleep
         // and while the Mac has the drive too. lipc writes nothing to /mnt/us.
         self.keep_awake_tick_at(Instant::now());
+        if self.exit_requested {
+            return;
+        }
         // First, so a plug-in wakes a soft sleep before anything else runs.
         self.usb_poll();
         if self.resume_check() {
@@ -3519,6 +3552,104 @@ mod tests {
             "calls were {:?}",
             app.power.screensaver_calls
         );
+    }
+
+    #[test]
+    fn keep_awake_lost_twice_requests_exit_after_the_first_toast() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.power.readback_lies = true;
+        let base = app.keep_awake_at.unwrap();
+
+        // First unconfirmed periodic check: toast only, Folio stays.
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert!(!app.exit_requested());
+        assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
+
+        // Second in a row: leave for the stock UI (AGENTS.md).
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        assert!(app.exit_requested());
+        assert!(
+            log_text(&app).contains("keep awake lost twice: exiting to the stock UI"),
+            "log was {}",
+            log_text(&app)
+        );
+        assert_eq!(app.power.suspend_count, 0);
+        assert!(app.power.screensaver_calls.iter().all(|&on| on));
+    }
+
+    #[test]
+    fn keep_awake_start_failure_counts_toward_the_exit() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        fs::create_dir_all(&paths.books).unwrap();
+        let power = MockPower {
+            readback_lies: true,
+            ..MockPower::default()
+        };
+        let mut app = App::new(
+            MockDisplay::new(600, 800),
+            power,
+            MockWifi::default(),
+            MockUsb::default(),
+            paths,
+            Config::default(),
+        );
+        app.start().unwrap();
+        assert!(!app.exit_requested(), "start alone is only the first check");
+        let base = app.keep_awake_at.unwrap();
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert!(app.exit_requested(), "start + one periodic check is two");
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn keep_awake_recovery_resets_the_failure_count() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let base = app.keep_awake_at.unwrap();
+        app.power.readback_lies = true;
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        app.power.readback_lies = false;
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        app.power.readback_lies = true;
+        app.keep_awake_tick_at(base + 3 * KEEP_AWAKE_EVERY);
+        assert!(!app.exit_requested(), "the confirmed check reset the count");
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn keep_awake_lost_twice_exits_even_while_soft_asleep() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        assert!(app.sleeping);
+        let presents = app.display.present_count();
+        app.power.readback_lies = true;
+        let base = app.keep_awake_at.unwrap();
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert!(!app.exit_requested());
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        assert!(app.exit_requested());
+        assert!(app.sleeping, "exit does not wake/redraw the sleep frame");
+        assert_eq!(app.display.present_count(), presents);
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn keep_awake_lost_twice_exits_even_while_the_mac_has_the_drive() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let base = app.keep_awake_at.unwrap();
+        plug_in(&mut app);
+        assert!(app.usb_exported);
+        app.power.readback_lies = true;
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        assert!(app.exit_requested());
+        assert!(app.usb_exported);
+        assert_eq!(app.power.suspend_count, 0);
+        assert!(app.power.screensaver_calls.iter().all(|&on| on));
     }
 
     #[test]

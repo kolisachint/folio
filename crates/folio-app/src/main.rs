@@ -259,6 +259,9 @@ fn run_loop(
             app.note("stop signal: saving and exiting");
             return 0;
         }
+        if app.exit_requested() {
+            return 0;
+        }
         if let Some(p) = powerd {
             while let Some(line) = p.try_next() {
                 app.on_powerd_line(&line);
@@ -278,6 +281,9 @@ fn run_loop(
             }
         }
         app.on_tick();
+        if app.exit_requested() {
+            return 0;
+        }
         if let Err(e) = app.check_display() {
             eprintln!("folio run: display: {e}");
             return 2;
