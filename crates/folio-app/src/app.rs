@@ -1512,12 +1512,22 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 }
             }
             Hit::LibAction(1) => {
-                self.set_modal(Some(Modal::NewFolder {
-                    name: DEFAULT_FOLDER_NAME.to_string(),
-                    numeric: false,
-                    fresh: true,
-                    error: None,
-                }));
+                if library::depth_of(folder) + 1 > library::MAX_DEPTH {
+                    // No modal: the deepest folder says why.
+                    self.go_library(
+                        folder.to_string(),
+                        page,
+                        selected,
+                        Some("Folders nest 3 levels deep at most".to_string()),
+                    );
+                } else {
+                    self.set_modal(Some(Modal::NewFolder {
+                        name: DEFAULT_FOLDER_NAME.to_string(),
+                        numeric: false,
+                        fresh: true,
+                        error: None,
+                    }));
+                }
             }
             Hit::LibAction(2) => {
                 if let Some(rel) = selected {
@@ -2408,6 +2418,26 @@ mod tests {
         }
         assert_eq!(folder_modal_name(&app), typed);
         assert_eq!(keyboard::validate(typed), Ok(typed.to_string()));
+    }
+
+    #[test]
+    fn new_folder_at_max_depth_shows_a_toast_instead_of_the_modal() {
+        let (_dir, mut app) = setup();
+        fs::create_dir_all(app.paths.books.join("A/B/C")).unwrap();
+        app.start().unwrap();
+        app.go_library("A/B".to_string(), 0, None, None);
+        app.on_gesture(action(1));
+        assert!(matches!(library_modal(&app), Some(Modal::NewFolder { .. })));
+        app.on_gesture(key_tap(Key::Cancel, false));
+
+        app.go_library("A/B/C".to_string(), 0, None, None);
+        app.on_gesture(action(1));
+        assert_eq!(library_modal(&app), None, "no modal at depth 3");
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Folders nest 3 levels deep at most")
+        );
+        assert_eq!(library_folder(&app), "A/B/C", "still in the folder");
     }
 
     #[test]
