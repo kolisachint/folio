@@ -233,6 +233,11 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// minute). Only a downward bucket change queues it again. Reset when
     /// the charge rises above `BATTERY_LOW_PCT`.
     battery_toast_bucket: Option<u8>,
+    /// Consecutive battery readings at or below `BATTERY_CRITICAL_PCT`.
+    /// Reset by any reading above it (or an unreadable one). At 2, Folio
+    /// leaves for the stock UI, like keep-awake lost twice: one spurious
+    /// reading must not exit.
+    battery_critical_readings: u32,
     /// True once an unreadable battery level has been logged, so it is logged once.
     battery_error_logged: bool,
     /// True once the "Returning to Kindle…" frame has been shown, so the
@@ -460,6 +465,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             pending_battery_toast: None,
             battery_bucket: None,
             battery_toast_bucket: None,
+            battery_critical_readings: 0,
             battery_error_logged: false,
             exit_frame_drawn: false,
             start_note: None,
@@ -581,13 +587,15 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     self.log(&format!("battery: {pct}%"));
                 }
                 if pct <= BATTERY_CRITICAL_PCT {
-                    if !self.exit_requested {
+                    self.battery_critical_readings += 1;
+                    if self.battery_critical_readings >= 2 && !self.exit_requested {
                         self.exit_requested = true;
                         self.log(&format!(
                             "battery critical: {pct}%: exiting to the stock UI"
                         ));
                     }
                 } else if pct <= BATTERY_LOW_PCT {
+                    self.battery_critical_readings = 0;
                     // Queue only on a downward bucket change: a dismissed
                     // toast stays dismissed at the same bucket.
                     let downward = self.battery_toast_bucket.is_none_or(|prev| bucket < prev);
@@ -596,11 +604,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                         self.queue_battery_toast(pct);
                     }
                 } else {
+                    self.battery_critical_readings = 0;
                     self.battery_toast_bucket = None;
                     self.clear_battery_toast();
                 }
             }
             Err(e) => {
+                self.battery_critical_readings = 0;
                 if !self.battery_error_logged {
                     self.battery_error_logged = true;
                     self.log(&format!("battery: cannot read level ({e:?}); ignoring"));
@@ -4096,12 +4106,33 @@ mod tests {
         let base = app.keep_awake_at.unwrap();
         app.power.battery = Some(8);
         app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert!(!app.exit_requested(), "one critical reading is not enough");
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
         assert!(app.exit_requested());
         assert!(
             log_text(&app).contains("battery critical: 8%: exiting to the stock UI"),
             "log was {}",
             log_text(&app)
         );
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn single_spurious_critical_battery_reading_does_not_exit() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let base = app.keep_awake_at.unwrap();
+        app.power.battery = Some(0);
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert!(!app.exit_requested());
+        // A normal reading next resets the count.
+        app.power.battery = Some(50);
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        assert!(!app.exit_requested());
+        // And a later single critical reading still does not exit.
+        app.power.battery = Some(0);
+        app.keep_awake_tick_at(base + 3 * KEEP_AWAKE_EVERY);
+        assert!(!app.exit_requested());
         assert_eq!(app.power.suspend_count, 0);
     }
 
