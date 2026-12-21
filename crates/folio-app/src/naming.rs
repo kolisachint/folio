@@ -40,9 +40,12 @@ pub fn kind_of(name: &str) -> Option<Kind> {
 
 /// Make a name safe for the Kindle file system.
 ///
-/// Keeps letters, digits, spaces and `.-_()`; other characters become `_`.
-/// Leading dots and spaces are trimmed. An empty result becomes `book`.
-/// Names longer than 120 bytes are cut, keeping the extension.
+/// Keeps letters, digits, spaces and `.-_()`; other characters (including
+/// path separators) become `_`. Leading and trailing dots and spaces are
+/// trimmed, and the stem's trailing dots and spaces are trimmed too. DOS
+/// reserved device names (CON, NUL, COM1, ...) get a leading `_`. An empty
+/// result becomes `file`. Names longer than 120 bytes are cut, keeping the
+/// extension.
 pub fn sanitize(name: &str) -> String {
     let mapped: String = name
         .chars()
@@ -57,12 +60,21 @@ pub fn sanitize(name: &str) -> String {
             }
         })
         .collect();
-    let trimmed = mapped.trim_start_matches(['.', ' ']);
+    let trimmed = mapped.trim_matches(['.', ' ']);
     if trimmed.is_empty() {
-        return "book".to_string();
+        return "file".to_string();
     }
     let (stem, ext) = split_ext(trimmed);
-    compose(stem, ext, MAX_NAME_BYTES)
+    let stem = stem.trim_end_matches(['.', ' ']);
+    if stem.is_empty() {
+        return "file".to_string();
+    }
+    let stem = if is_reserved_device_name(stem) {
+        format!("_{stem}")
+    } else {
+        stem.to_string()
+    };
+    compose(&stem, ext, MAX_NAME_BYTES)
 }
 
 /// A name for `name` inside `dir` that does not clash with an existing entry.
@@ -307,10 +319,30 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_empty_becomes_book() {
-        assert_eq!(sanitize(""), "book");
-        assert_eq!(sanitize("..."), "book");
-        assert_eq!(sanitize("   "), "book");
+    fn sanitize_trims_trailing_dots_and_spaces_from_the_stem() {
+        assert_eq!(sanitize("book .epub"), "book.epub");
+        assert_eq!(sanitize("book...epub"), "book.epub");
+        assert_eq!(sanitize("pack..zip"), "pack.zip");
+        assert_eq!(sanitize("Notes..."), "Notes");
+        assert_eq!(sanitize("Notes . . "), "Notes");
+    }
+
+    #[test]
+    fn sanitize_renames_reserved_device_names() {
+        assert_eq!(sanitize("CON.epub"), "_CON.epub");
+        assert_eq!(sanitize("nul"), "_nul");
+        assert_eq!(sanitize("com1.TXT"), "_com1.TXT");
+        assert_eq!(sanitize("LPT9 .md"), "_LPT9.md");
+        assert_eq!(sanitize("console.epub"), "console.epub");
+    }
+
+    #[test]
+    fn sanitize_empty_becomes_file() {
+        assert_eq!(sanitize(""), "file");
+        assert_eq!(sanitize("..."), "file");
+        assert_eq!(sanitize("   "), "file");
+        assert_eq!(sanitize(" .epub"), "epub");
+        assert_eq!(sanitize(" . "), "file");
         assert_eq!(sanitize("///"), "___");
     }
 
