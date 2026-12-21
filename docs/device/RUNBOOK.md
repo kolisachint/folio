@@ -117,11 +117,17 @@ How this session works:
 
 ### Phase E: stock-UI keep-awake proof (recoverable)
 
-1. **Unplug the Kindle from the Mac.** Leave it on battery (it was charged to at least 50% in Phase B). Leave the stock UI in its normal home screen, untouched, for 20 minutes or more. That is longer than its screensaver timeout.
+This test is safe to fail: the stock UI is running, and plugging USB into the Mac wakes it from the screensaver (owner-confirmed). That is why it comes before any Folio run.
 
-   Pass: after 20+ minutes the stock UI is still on its last screen, with no screensaver, and a tap opens the item you tapped. If-fail: the screensaver came up, the screen went dark, or touch does nothing. Plug the USB cable into the Mac. It wakes the stock UI (owner-confirmed). Record the time and what you saw. STOP: no Folio runs this session.
+1. **Unplug the Kindle from the Mac.** Leave it on battery (it was charged to at least 50% in Phase B). Leave the stock UI on its normal home screen.
 
-This test is safe to fail: the stock UI is running, and plugging USB into the Mac wakes it from the screensaver. That is why it comes before any Folio run.
+2. **Stay with the device and watch it.** Check the screen every 2 minutes for at least 25 minutes. Do not leave it alone.
+
+3. **The moment ANY screensaver image or a dark screen appears, plug the USB cable into the Mac straight away.** Do not wait to see if it goes further. That is the confirmed recovery path from the stock-UI screensaver. Record the minute it happened and what was on the screen.
+
+Pass: 25 minutes with the home screen still up and touch responding (a tap opens the item you tapped). If-fail: a screensaver or dark screen appeared; plug the USB into the Mac (step 3), record the minute and photograph the screen. STOP: no Folio runs this session.
+
+Note: a screensaver appearing at all means keep-awake failed. STOP; no Folio this session.
 
 ### Phase F: read-only probes
 
