@@ -17,6 +17,13 @@
 #      - runs `start lab126_gui` without an earlier
 #        `lipc-set-prop com.lab126.powerd preventScreenSaver 1` in the same
 #        function (or earlier in the file, for top-level code)
+#      - sends a suspend-like event with `lipc-send-event` to powerd
+#      - sets any com.lab126.powerd prop other than preventScreenSaver 1
+#        (allowlist)
+#      - attaches a `>> "$LOG"` redirect to a critical command (`start
+#        lab126_gui`, `stop lab126_gui`, `lipc-set-prop`, `"$FOLIO"`): in
+#        sh, a failed redirect skips the command, leaving the UI stopped or
+#        the device asleep
 #
 # Comment-only lines are ignored by the grep guards. Exit 1 on any failure.
 
@@ -101,6 +108,55 @@ guard_grep "powerd_test -p (AGENTS.md: never suspend)" \
     'powerd_test[[:space:]]+(-p|.*-p\b)'
 guard_grep "echo mem (AGENTS.md: never write mem to /sys/power/state)" \
     'echo[[:space:]]+mem([^[:alnum:]_]|$)'
+guard_grep "lipc-send-event powerd suspend-like event (AGENTS.md: never suspend)" \
+    'lipc-send-event[^#]*(com\.lab126\.powerd|\$\{?POWERD\}?)[^#]*([Ss]uspend|[Ss]creen[Ss]aver|[Pp]ower[Bb]utton)'
+
+# Any lipc-set-prop on com.lab126.powerd must set exactly preventScreenSaver 1
+# (allowlist). Trailing redirects, `|| :`, `# comment` are fine.
+echo "== powerd lipc-set-prop allowlist"
+while IFS= read -r f; do
+    violations=$(awk '
+        /^[[:space:]]*#/ { next }
+        /^[[:space:]]*POWERD="?com\.lab126\.powerd"?[[:space:]]*$/ { powerd_var = 1 }
+        /lipc-set-prop[[:space:]]+/ {
+            line = $0
+            if (line !~ /com\.lab126\.powerd/ && !(powerd_var && line ~ /\$\{?POWERD\}?/)) next
+            rest = line
+            sub(/.*lipc-set-prop[[:space:]]+[^[:space:]]+[[:space:]]*/, "", rest)
+            if (rest ~ /^preventScreenSaver[[:space:]]+1([[:space:]]|$)/) {
+                tail = rest
+                sub(/^preventScreenSaver[[:space:]]+1/, "", tail)
+                sub(/^[[:space:]]+/, "", tail)
+                if (tail == "" || tail ~ /^([0-9]*>|2>|\|\||;|&&|#)/) next
+            }
+            printf "%s:%d: lipc-set-prop com.lab126.powerd other than preventScreenSaver 1\n", FILENAME, NR
+        }
+    ' "$f")
+    if [ -n "$violations" ]; then
+        say_fail "$f:"
+        printf '%s\n' "$violations" | sed 's/^/    /' >&2
+    fi
+done <<EOF
+$(find launchers -name '*.sh' -type f | LC_ALL=C sort)
+EOF
+
+# In sh a redirection that fails to open means the command is not run, so a
+# critical command must never carry `>> "$LOG"` (run it and call log after).
+echo "== no log redirect on critical commands"
+while IFS= read -r f; do
+    violations=$(awk '
+        /^[[:space:]]*#/ { next }
+        /(start[[:space:]]+lab126_gui|stop[[:space:]]+lab126_gui|lipc-set-prop|[$]FOLIO|[$]TMP)/ && />>[[:space:]]*"?[$]\{?LOG\}?"?/ {
+            printf "%s:%d: critical command with >> \"$LOG\" redirect\n", FILENAME, NR
+        }
+    ' "$f")
+    if [ -n "$violations" ]; then
+        say_fail "$f:"
+        printf '%s\n' "$violations" | sed 's/^/    /' >&2
+    fi
+done <<EOF
+$(find launchers -name '*.sh' -type f | LC_ALL=C sort)
+EOF
 
 # Every `start lab126_gui` command line (leading word only, so a log line
 # mentioning it does not count) needs an earlier preventScreenSaver 1 in
