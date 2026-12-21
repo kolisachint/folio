@@ -258,13 +258,17 @@ scale_secs() {
 }
 timeout() {
     t_cmd=
+    t_limit=
     while [ $# -gt 0 ]; do
         case "$1" in
             -k) t_cmd="$t_cmd -k $(scale_secs "$2")"; shift 2 ;;
             -t) t_cmd="$t_cmd -t"; shift ;;
-            *) t_cmd="$t_cmd $(scale_secs "$1")"; shift; break ;;
+            *) t_limit=$1; t_cmd="$t_cmd $(scale_secs "$1")"; shift; break ;;
         esac
     done
+    # Record the unscaled limit and the command word so the tests can see
+    # which brun limit each call used (the limit itself is scaled below).
+    echo "timeout-limit $t_limit ${1:-}" >> "$CALL_LOG"
     # shellcheck disable=SC2086
     "$T_TIMEOUT" $t_cmd "$@"
 }
@@ -459,6 +463,8 @@ new_scenario() { # new_scenario <name>: isolated root, lock, tmp, events, log
     export FOLIO_VERSION_BAD
     FOLIO_RETRY_DELAYS=
     export FOLIO_RETRY_DELAYS
+    FOLIO_UI_START_BUDGET=150
+    export FOLIO_UI_START_BUDGET
     FAKE_MV_FAIL=0
     export FAKE_MV_FAIL
     NEW_VERSION_FAIL=0
@@ -535,6 +541,9 @@ wait_log() {
     done
     return 0
 }
+
+# between <n> <lo> <hi>: true when lo <= n <= hi.
+between() { [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; }
 
 # wait_count <regex> <n> [tenths]: bounded polling until n log lines match.
 wait_count() {
@@ -1009,6 +1018,43 @@ new_scenario m1-start-always-fails
 run_script folio-m1.sh
 check "m1: start always fails reports UI RESTORE FAILED" \
     out_has 'UI RESTORE FAILED (start lab126_gui rc=1)'
+
+# ===== item 1: first start attempt 90 s, retries 30 s, total cap =====
+new_scenario launcher-start-limits
+: > "$EVENTS_DIR/start_always_fail"
+FOLIO_RETRY_DELAYS="0 0"
+export FOLIO_RETRY_DELAYS
+run_script folio-launcher.sh
+check "launcher: only the first start attempt uses brun 90" \
+    [ "$(grep -c '^timeout-limit 90 start$' "$CALL_LOG")" -eq 1 ]
+check "launcher: start retries use brun 30" \
+    [ "$(grep -c '^timeout-limit 30 start$' "$CALL_LOG")" -ge 1 ]
+
+new_scenario m1-start-limits
+: > "$EVENTS_DIR/start_always_fail"
+FOLIO_RETRY_DELAYS="0 0"
+export FOLIO_RETRY_DELAYS
+run_script folio-m1.sh
+check "m1: only the first start attempt uses brun 90" \
+    [ "$(grep -c '^timeout-limit 90 start$' "$CALL_LOG")" -eq 1 ]
+check "m1: start retries use brun 30" \
+    [ "$(grep -c '^timeout-limit 30 start$' "$CALL_LOG")" -ge 1 ]
+
+new_scenario launcher-wedged-start-budget
+: > "$EVENTS_DIR/wedge_start"
+FOLIO_RETRY_DELAYS="0 0 0 0 0 0 0 0"
+export FOLIO_RETRY_DELAYS
+FOLIO_UI_START_BUDGET=1
+export FOLIO_UI_START_BUDGET
+run_script folio-launcher.sh
+n_budget=$(grep -c '^start lab126_gui$' "$CALL_LOG")
+check "launcher: wedged start capped by the UI budget (not all 9 attempts)" \
+    between "$n_budget" 1 3
+check "launcher: wedged start under budget reports UI RESTORE FAILED" \
+    out_has 'UI RESTORE FAILED (start lab126_gui rc=124)'
+check "launcher: wedged start under budget reaches the reboot fallback" \
+    file_has "$ROOT/folio/log.txt" 'UI restore failed; rebooting'
+check "launcher: wedged start under budget calls reboot" log_has '^reboot'
 
 # ===== item 1: upstart status decides UI start success =====
 # `start` exits 1 on an already-running job: status start/ must count as
