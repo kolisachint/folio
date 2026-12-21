@@ -8,7 +8,7 @@
 | Version | Summary |
 |---------|---------|
 | v1 | KOReader plan written for the wrong model (7th gen). |
-| v2 | KOReader plan corrected for the 8th gen. Archived at `docs/archive/DESIGN-v2-koreader.md`. |
+| v2 | KOReader plan corrected for the 8th gen. Archived at `docs/design/archive/DESIGN-v2-koreader.md`. |
 | v3 | Replaces Amazon's software with an owner-built Rust stack. Amazon's kernel and drivers stay. |
 | v4 | Owner answered §11 questions; MIT licensing constraints added; Dropbox moved to v1.1. |
 | v5 | Languages set (English, Hindi, Marathi); Devanagari text pipeline; .txt support added. |
@@ -29,14 +29,13 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 
 **v1 must:**
 
-- Read EPUB, Markdown (`.md`) and plain text (`.txt`) files in English.
+- Read EPUB, PDF, Markdown (`.md`) and plain text (`.txt`) files in English. (PDF joined v1 by owner decision, 2026-10-12.)
 - Receive files over Wi-Fi from an iPhone (upload page).
 - Soft sleep via a corner tap or idle time. The power button is broken, so it does not start sleep. Any tap wakes. The charger cable is not relied on (AGENTS.md).
 
 **Non-goals for v1:**
 
 - Hindi and Marathi (v1.1; see §14).
-- PDF.
 - Audio.
 - Bluetooth.
 - DRM-protected books.
@@ -56,9 +55,9 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 | Markdown with images opens | Upload a `.md` folder with an `images/` subfolder; images show in the reader |
 | Plain text opens | Open a `.txt` file; turn pages to the end |
 | Files arrive from iPhone | Upload from iPhone Safari to the on-device page; file appears in the library |
-| Corner-tap sleep works | Tap the top-left corner on any screen; device sleeps via powerd |
+| Corner-tap sleep works | Tap the top-left corner on any screen; the sleep frame shows. Soft sleep only: the device never suspends |
 | Wake without the button | Plugging in the charger cable wakes the device (verify; see Section 10) |
-| Boot into Folio | Folio starts from KUAL (S3). At boot after about a week of use (S4), Folio starts in place of the Amazon UI |
+| Boot into Folio | Folio starts from the library scriptlet (S3). At boot after about a week of use (S4), Folio starts in place of the Amazon UI |
 | Remove a book | Long-press a book in Library, confirm; file and position are gone |
 | Exit to Kindle | "Exit to Kindle" in the Library bar returns to the Amazon UI (S3 and S4) |
 
@@ -97,7 +96,7 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 | Sleep | Soft sleep (§7.9): the top-left corner tap, the power button, or `[power] sleep_after_minutes` (default 10) of no input. Any tap wakes. Folio never suspends the device. | The power button is broken. Only the charger wakes a suspended device, so Folio must never suspend it. |
 | Keep awake | Folio sets powerd `preventScreenSaver` to 1 at start and never resets it. The launchers set it to 1 again before they start the stock UI. Config `[power] keep_awake` (default true). | The stock UI must not auto-suspend either. The values are unverified on the device (RUNBOOK acceptance test). |
 | Idle exit to stock UI | Not used. Returning to the stock UI is never how long sleep is handled. | Sleep stays inside Folio, where Folio controls it. |
-| Boot | One upstart job starts Folio at boot. Enabled after about a week of running Folio from KUAL. | Gives a trial period before Folio replaces the boot path. |
+| Boot | One upstart job starts Folio at boot. Enabled after about a week of running Folio from the scriptlet. | Gives a trial period before Folio replaces the boot path. |
 | Crates | Five workspace crates (§7.2). External crates are listed in §13. | Smaller build, smaller licence review. |
 | .txt | Supported in v1 | Owner choice; cheap. |
 
@@ -190,7 +189,7 @@ v1 is stages S0–S4. S5 and S6 are v1.1 and are kept here for reference.
 | S1. Jailbreak | WinterBreak first. LanguageBreak as fallback (wipes). Install hotfix, KUAL, MRPI and USBNetwork. Block OTA (`renameotabin`, plus airplane mode). | Device runs custom code from KUAL. OTA blocked. Airplane mode off; wlan0 comes up. | Fallback to LanguageBreak (wipes device) |
 | S2. Safety net | Over SSH, `dd` every eMMC partition (whole `mmcblk0` and each `pN`) to the Mac. Checksum each image. Test the USB recovery path: `uuu` SDP (VID 15a2, PID 0063) loads a patched u-boot (MollySophia `imx6_android_u-boot_kindle`, `mx6sl_heisenberg`). Then `fastboot` (VID 1949, PID d0d0). Test reaching fastboot only. Do not flash. | All images checksummed. Recovery reaches fastboot. | Not applicable |
 | S3. Folio from scriptlet | Folio runs from a WinterBreak scriptlet in `documents/`. The scriptlet stops the Amazon UI (`stop lab126_gui`) and restores it on exit. Test whether wifid reconnects to the saved network (§3.1). | Folio starts and exits cleanly from the library. Amazon UI restored on exit. | Reboot restores stock UI |
-| S4. Folio at boot | One upstart job (`folio.conf`) starts Folio in place of `lab126_gui`. Amazon UI and services are disabled with override files and stay on disk (§4). Safe-mode rule applies (Section 6). Enable the job after about a week of running Folio from KUAL. | Device boots into Folio. Safe mode tested. | Remove `folio.conf`, or create the safe-mode file. Remove the override files to re-enable Amazon services. |
+| S4. Folio at boot | One upstart job (`folio.conf`) starts Folio in place of `lab126_gui`. Amazon UI and services are disabled with override files and stay on disk (§4). Safe-mode rule applies (Section 6). Enable the job after about a week of running Folio from the scriptlet. | Device boots into Folio. Safe mode tested. | Remove `folio.conf`, or create the safe-mode file. Remove the override files to re-enable Amazon services. |
 | S5. Own Wi-Fi and power (v1.1) | Replace `wifid` and `powerd` with Folio-owned code. | One week of daily use with no failures. | Re-enable `wifid` and `powerd` |
 | S6. Strip (v1.1) | Remount root read-write. Delete Amazon UI, store and services per Section 4. Keep a list of deleted paths. Compare free space. | Device boots and runs Folio after the strip. | Restore system partition image from S2 |
 
@@ -509,7 +508,7 @@ Root cause that set this design (RUNBOOK, 2026-10-20): the power button is broke
 1. Save position and library.
 2. Stop the upload server and turn Wi-Fi off.
 3. Draw the sleep frame ("Sleeping", "Tap anywhere to wake") with a full refresh.
-4. Wait for input with no redraws. The loop blocks with a 60 s timeout, which only lets powerd events and the resume check run.
+4. Wait for input with no redraws. The input wait is bounded to 2 s, so a USB plug-in is seen, and a tap ends it at once. Between waits, powerd events and the resume check run.
 
 Folio never calls powerd suspend or writes `/sys/power/state`. `KindlePower::suspend` stays in the HAL unused, with its event name `None`. Wiring it up is forbidden while the button is broken (AGENTS.md).
 
@@ -539,7 +538,7 @@ Idle: with `[power] sleep_after_minutes` (default 10, 0 = never), Folio soft-sle
 **Exit and crashes:**
 
 - "Exit to Kindle": save, turn Wi-Fi off, exit with code 0.
-- S3: the KUAL launcher script runs `start lab126_gui` when Folio exits for any reason.
+- S3: the scriptlet launcher (`launchers/scriptlets/folio-launcher.sh`) runs `start lab126_gui` when Folio exits for any reason.
 - S4: `folio.conf` uses `normal exit 0` so a clean exit is not respawned. Its `post-stop` runs `start lab126_gui` on a clean exit or once the respawn limit is hit (verify upstart stanzas).
 - A panic hook writes the message to `log.txt` and exits non-zero.
 
@@ -569,7 +568,7 @@ Step-by-step commands for S0, S1, S2, Mac setup and M1: see `docs/device/RUNBOOK
 | Licence check | Mac and CI | `cargo-deny` in CI (Section 13). |
 | Cross-compile | Mac | `cargo build --target armv7-unknown-linux-musleabi --release` |
 | ABI check | Device | `readelf -A` on device binaries before first run (verify) |
-| Deploy | Mac to device | `scp` over USBNetwork SSH, or copy to `/mnt/us/folio/` over USB |
+| Deploy | Mac to device | Copy to `/mnt/us/folio/` over USB, then tap **Folio install**. SSH is not available on this device (RUNBOOK Step 2.5) |
 | Run | Device | From a scriptlet during S3; at boot after S4 |
 | Debug open | Device | M3 and M4 come before the Library (M5). A `[debug] open = "books/x.epub"` key opens that file directly. The code path is removed after M5. |
 | Logs | Device | `/mnt/us/folio/log.txt` |
@@ -606,9 +605,9 @@ There is no desktop window simulator in v1. The UI is checked on the device.
 | M3. .txt and Markdown reader | Markdown and .txt feed layout, opened through `[debug] open`. Includes images. Footer and End of book page. English sample text renders correctly. |
 | M4. EPUB reader | Spine order, CSS subset, spine next/prev (no TOC). DRM rejection. |
 | M5. Library and upload | Library screen with bars, delete and Exit to Kindle. Upload page works from iPhone Safari; Wi-Fi on/off around it. `library.json` positions. |
-| M6. Boot into Folio (S4) | Folio runs from KUAL for about a week. Then the `folio.conf` job is enabled and the device boots into Folio. |
+| M6. Boot into Folio (S4) | Folio runs from the scriptlet for about a week. Then the `folio.conf` job is enabled and the device boots into Folio. |
 
-**Stage gates:** M1 needs S1 and S2 done. M1 runs over SSH by hand (stop lab126_gui first, §7.9 S3 steps); M2–M5 run from KUAL (S3). M6 is S4.
+**Stage gates:** M1 needs S1 and S2 done. M1 runs from the **Folio M1** scriptlet, which stops `lab126_gui` first (SSH is not available; RUNBOOK Step 2.5); M2–M5 run from the scriptlets (S3). M6 is S4.
 
 v1.1 work is listed in Section 14.
 
@@ -653,7 +652,7 @@ v1.1 work is listed in Section 14.
 | 8 | Do you also want plain .txt support in v1? | Yes. |
 | 9 | Does v1 cover Hindi and Marathi? | No. English only. Devanagari design kept in §14. |
 | 10 | Does v1 delete Amazon software? | No. v1 ends with Amazon UI and services disabled (override files), not deleted. |
-| 11 | Does v1 boot into Folio? | Yes, through one upstart job, enabled after about a week of running Folio from KUAL. |
+| 11 | Does v1 boot into Folio? | Yes, through one upstart job, enabled after about a week of running Folio from the scriptlet. |
 | 12 | Refresh strategy | Full GC16 refresh on every page turn. Partial refresh in v1.1. |
 | 13 | Sleep gesture | Fixed corner tap (top-left) on any screen. Any tap wakes (soft sleep). Cable wake is not relied on (AGENTS.md). |
 | 14 | Navigation between screens | Centre tap in Reader shows a top bar; Library has its own bar (§7.7). |

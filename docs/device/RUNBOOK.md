@@ -4,6 +4,10 @@ How to build and run Folio. Decisions: [../design/DESIGN.md](../design/DESIGN.md
 **(verify)** = not confirmed yet. Check it before you rely on it.
 KINDLE_IP = USBNetwork address (set up in Step 2.5).
 KINDLE_USER = SSH user (verify, probably root).
+SSH is NOT available on this device. The 2026-10-11 probe found the stock
+`dropbear` and `usbnetd` binaries missing (Step 2.5). Skip every SSH step
+until it is set up. The device is reached by touch, by scriptlets in
+`/mnt/us/documents/`, and by copying files over USB.
 Mac = your MacBook. Kindle = the device.
 
 ## Status
@@ -745,49 +749,45 @@ If any framebuffer, mxcfb ioctl or waveform row is empty, do not run M1.
 
 ### Step 5.2: Copy the binary to the Kindle
 
-Two ways:
+SSH is not available on this device (Step 2.5). The only way is over USB, with the **Folio install** scriptlet.
 
-**A) Over SSH (if you set it up in Step 2.5):**
-
-```sh
-scp target/armv7-unknown-linux-musleabi/release/folio \
-  KINDLE_USER@KINDLE_IP:/tmp/folio
-ssh KINDLE_USER@KINDLE_IP "chmod +x /tmp/folio"
-ssh KINDLE_USER@KINDLE_IP "ls -l /tmp/folio"
-```
-
-If scp fails with an SFTP error, add `-O` after `scp`.
-
-**B) Over USB (no SSH):**
-
-1. Copy the binary into the Kindle's USB drive:
+1. Write down the SHA-256 of the Mac binary:
 
 ```sh
-cp target/armv7-unknown-linux-musleabi/release/folio /Volumes/KINDLE/folio/
+shasum -a 256 target/armv7-unknown-linux-musleabi/release/folio
 ```
 
-2. Eject the Kindle.
-3. Tap **Folio install** in the library. It copies `/mnt/us/folio/folio` into place and chmods it.
+2. Copy the binary and its checksum into the Kindle's USB drive, with the binary named `folio.new`:
 
-Check: the size matches the Mac file and the binary is executable.
+```sh
+cp target/armv7-unknown-linux-musleabi/release/folio /Volumes/KINDLE/folio/folio.new
+(cd /Volumes/KINDLE/folio && shasum -a 256 folio.new > folio.new.sha256)
+```
+
+Run `shasum` inside the folder, so the file name in `folio.new.sha256` is just `folio.new`.
+3. Eject the Kindle properly: `diskutil eject /Volumes/KINDLE`.
+4. Tap **Folio install** in the library. It checks `folio.new` against `folio.new.sha256`, keeps the current binary as `folio.prev`, and installs `folio.new` as `/mnt/us/folio/folio`.
+5. It prints `INSTALLED <hash>` on the screen, or `INSTALL FAILED ...`.
+
+Check: the hash on the screen matches the Mac hash from step 1, and `/mnt/us/folio/folio` is the new binary. If it fails: the `INSTALL FAILED` message says why (missing `folio.new`, or checksum mismatch). Copy `folio.new` and `folio.new.sha256` again and retry once. Do not tap **Folio** until the install passes.
 
 ### Step 5.3: Stop the Amazon UI
 
 M1 must have the screen to itself.
 
-If using SSH:
+Over SSH (not available: Step 2.5):
 
 ```sh
 ssh KINDLE_USER@KINDLE_IP "stop lab126_gui"
 ```
 
-If using the scriptlet, the scriptlet stops it for you.
+With the scriptlet, the scriptlet stops it for you.
 
 Check: the Amazon UI disappears. If not, ask the owner. Do not run M1.
 
 ### Step 5.4: Run the test
 
-If using SSH:
+Over SSH (not available: Step 2.5):
 
 ```sh
 mkdir -p ~/kindle-logs
@@ -795,7 +795,7 @@ ssh KINDLE_USER@KINDLE_IP "/tmp/folio m1 2>&1" \
   | tee ~/kindle-logs/m1-$(date +%F-%H%M).log
 ```
 
-If using the scriptlet, tap **Folio M1** in the library. The scriptlet:
+With the scriptlet, tap **Folio M1** in the library. The scriptlet:
 - stops the Amazon UI,
 - copies the binary to `/tmp/folio`,
 - runs `/tmp/folio m1`,
@@ -806,7 +806,7 @@ Check: the test text is visible on the screen (look, not only the log). If not, 
 
 ### Step 5.5: Restore the Amazon UI
 
-If using SSH:
+Over SSH (not available: Step 2.5):
 
 ```sh
 ssh KINDLE_USER@KINDLE_IP "start lab126_gui"
@@ -860,8 +860,8 @@ Read AGENTS.md first. Hard rule: the power button is broken, so the device must 
 
 Run it when the device is awake and in any state. It only reads.
 
-1. Copy `launchers/scriptlets/folio-power-probe.sh` to `/mnt/us/folio/` over USB.
-2. Run it over SSH (Step 2.5), or from a KUAL item: `sh /mnt/us/folio/folio-power-probe.sh`.
+1. Copy `launchers/scriptlets/folio-power-probe.sh` to the Kindle's `documents/` folder over USB (`/Volumes/KINDLE/documents/`).
+2. Eject. Tap **Folio power probe** in the library. The scriptlet runs itself and its output shows on the screen (verify). No SSH or KUAL is needed.
 3. Plug in USB and copy `/mnt/us/folio/power-probe.txt` to the Mac.
 
 The file has the Folio binary hash, `/proc/bus/input/devices`, powerd's lipc properties (`status`, `preventScreenSaver`, `deferSuspend`, `powerButton`), which lipc tools are on PATH, input wakeup flags, and the last 200 lines of `log.txt`.
@@ -871,6 +871,8 @@ The file has the Folio binary hash, `/proc/bus/input/devices`, powerd's lipc pro
 ### 7.4 On-device acceptance test
 
 Run this on the new binary before the device is trusted again. Record the date, the firmware and the result of each step in FACTS.md. The power button is broken, so button tests are not run. The code path is covered by unit tests.
+
+SSH is not available (Step 2.5). Tests 7 and 8 need SSH: mark them "skipped: no SSH". Tests 10 to 13 need `USB_STATE_PATH`: mark them "skipped until set" until the SSH probe shows `CONFIGURED` (FACTS.md).
 
 **Safety for every test:** charge to at least 50% first. If the device goes dark at any point, stop and plug in the charger, then wait for it to boot (§7.5). Note the time and the step in FACTS.md.
 
@@ -882,9 +884,9 @@ Run this on the new binary before the device is trusted again. Record the date, 
 | 4 | Upload then sleep | Open Upload. Send one file from the iPhone. Tap the corner. Check the upload page from the iPhone. Tap anywhere. | The upload page is unreachable while asleep (Wi-Fi off). The new file is in the Library after the tap. |
 | 5 | Cable plug while in Folio | Plug in the charger while Folio is awake. Plug in the USB cable while Folio is awake. Unplug the cable. | Folio keeps running and does not exit. The charger does not change the screen. The USB cable shows the USB screen (test 10). Eject returns to the Library. Never suspends. |
 | 6 | Stock UI does not suspend | Tap Exit to Kindle. Leave the stock UI idle for longer than its screensaver timeout (at least 30 min). Touch the screen. | The stock UI responds to touch with no reboot. `/mnt/us/folio/power-probe.txt` shows `preventScreenSaver` 1. |
-| 7 | kill -9 Folio | Start Folio from the launcher. Over SSH, `kill -9` the `folio` process. Wait 5 s. | The stock UI comes back (the launcher restores it). Leave it idle past its timeout, then touch it: it responds. |
-| 8 | Stop signal | Start Folio. Over SSH, `kill <pid>` (SIGTERM). | `log.txt` shows `stop signal: saving and exiting`. The stock UI comes back. Wi-Fi is off. |
-| 9 | Probe | Run the probe (§7.3). | The file is written, and its `log.txt` tail shows the events from tests 1 to 8. |
+| 7 | kill -9 Folio | Needs SSH: skipped until SSH works. Start Folio from the launcher. Over SSH, `kill -9` the `folio` process. Wait 5 s. | The stock UI comes back (the launcher restores it). Leave it idle past its timeout, then touch it: it responds. |
+| 8 | Stop signal | Needs SSH: skipped until SSH works. Start Folio. Over SSH, `kill <pid>` (SIGTERM). | `log.txt` shows `stop signal: saving and exiting`. The stock UI comes back. Wi-Fi is off. |
+| 9 | Probe | Tap **Folio power probe** in the library (§7.3). | The file is written, and its `log.txt` tail shows the events from the tests that ran (1 to 6). |
 | 10 | USB plug into the Mac while asleep | Corner-sleep Folio. Plug the USB cable into the Mac. | Within about 2 s the screen shows "USB connected. Eject on the Mac to continue.". Tap does not navigate. Needs `USB_STATE_PATH` filled in first (§6). |
 | 11 | Copy a book and edit config over USB, then eject | Plug in. On the Mac, copy a `.txt` into `KINDLE/folio/books/` and set `size = 30` in `[reader]` of `config.toml`. Eject. | After eject the Library shows the new book and the reader uses size 30. `log.txt` has `USB: ejected; rescanning books and config`. Nothing was written to the drive while it was plugged in. |
 | 12 | Upload refused while connected | Open Upload and note the address. Plug in. From the iPhone, try to send a file to the address. Eject. Open Upload again. | While plugged in, the upload page does not load and no file lands in `books/`. After eject, Upload starts again and accepts a file. |

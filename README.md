@@ -28,12 +28,13 @@ The branch `claude/folio-v1-prod` is the v1 candidate. What it has:
 - **Sleep.** Soft sleep and keep-awake, as above.
 - **CI.** See the CI section.
 
-Test status (`cargo test --workspace` on this branch): **428 passed, 0 failed, 1 ignored**. The ignored test is a dev dump that writes PGM screens to `/tmp/folio-ui` (`cargo test -p folio-app -- --ignored`), not a check. `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` are clean.
+Test status: run `cargo test --workspace` (see CI for the current counts). One test is ignored by default: a dev dump that writes PGM screens to `/tmp/folio-ui` (`cargo test -p folio-app -- --ignored`), not a check. `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` must be clean.
 
 On the device:
 
-- The last binary run on the Kindle was from 2026-10-12. It covered the library, Upload, Wi-Fi, reading and PDF. The owner confirmed Upload and exit to the stock UI.
-- Folders, Move, zoom and pan, the menu changes, soft sleep, keep-awake and USB drive mode are host-tested and screenshot-checked only. They need the device acceptance steps in RUNBOOK §7.4 and "Next steps" below.
+- The last binary run on the Kindle was from 2026-10-12. It covered the library, Upload, Wi-Fi and reading. The owner confirmed Upload and exit to the stock UI. A later build with PDF was never copied to the device (RUNBOOK).
+- The device still holds that old binary at `/mnt/us/folio/folio`. Do not run it: it has no keep-awake, and the device suspended under it once already (RUNBOOK §7.1).
+- PDF, folders, Move, zoom and pan, the menu changes, soft sleep, keep-awake and USB drive mode are host-tested and screenshot-checked only. They need the device acceptance steps in RUNBOOK §7.4 and the plug-in procedure below.
 - The ARM build must be made from this commit. Its size and SHA-256 are recorded in the build record for the commit, not in this file.
 
 The facts live in `crates/folio-hal/src/device_facts.rs`. Screen, touch and Wi-Fi facts are filled from the device. The remaining `None`s fail closed by design.
@@ -116,15 +117,18 @@ KUAL is not installed on this device (WinterBreak runs scriptlets instead). The 
 
 ## Next steps
 
-The owner's list is in RUNBOOK "Next session, in order". In short:
+The owner's full procedure is RUNBOOK "Next session / next steps (owner: plug in and tap, no SSH)". It has Pass, If-fail and STOP rules for each step. In short:
 
-1. Build or download the ARM binary and check its SHA-256.
-2. Copy it to the Kindle (RUNBOOK §5.2).
-3. Run the read-only power probe and send back `power-probe.txt`.
-4. Run the on-device power acceptance checklist (RUNBOOK §7.4).
-5. Reading tests for EPUB, PDF, TXT and Markdown, with the fixtures in `crates/folio-app/tests/fixtures`.
-6. Wi-Fi upload from the phone, including folder select.
-7. Device-gated items: touch calibration and long-press timing, the eMMC backup gate before M6, the upstart job for M6, and the UART check (Step 2.9).
+1. On the Mac: host checks green, ARM build, static and soft-float check, SHA-256, and stage `~/kindle-stage/`.
+2. Plug into the Mac (the only charger) and let the stock UI charge to at least 50%.
+3. Copy the scriptlets to `documents/`, the new binary and its checksum to `folio/`, and the fixtures to `folio/books/`. Eject.
+4. Tap **Folio keep awake** (must print OK), then **Folio install** (must print INSTALLED with the Mac's hash).
+5. With the cable unplugged, leave the stock UI idle 20+ minutes. If a screensaver appears, stop: no Folio runs.
+6. Tap the read-only probes (**Folio power probe**, **Folio SSH probe**) and copy their files back.
+7. Only after step 5 passes: tap **Folio** and run the acceptance tests (§7.4), the reading tests and the Wi-Fi upload tests. SSH-dependent tests are skipped.
+8. Exit to the stock UI and copy the logs back.
+
+Still open: touch calibration and long-press timing, the eMMC backup gate before M6, the upstart job for M6, the UART check (Step 2.9), SSH (not available), and `USB_STATE_PATH`.
 
 ## Scriptlets
 
