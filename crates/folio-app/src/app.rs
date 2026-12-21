@@ -82,6 +82,15 @@ pub enum Modal {
     },
 }
 
+/// Where the Upload screen was opened from. Done goes back there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UploadFrom {
+    /// The library, in `folder` on `page`.
+    Library { folder: String, page: usize },
+    /// The reader, on the open book's page. The menu is hidden on return.
+    Reader,
+}
+
 /// Default name in the New folder field.
 const DEFAULT_FOLDER_NAME: &str = "New folder";
 /// Font sizes the reader's Aa buttons step through, in pixels (spec).
@@ -153,6 +162,8 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     upload: Option<UploadServer>,
     upload_view: UploadView,
     upload_since: Option<Instant>,
+    /// Where the Upload screen was opened from, for Done.
+    upload_from: UploadFrom,
     /// Address the upload server binds to.
     pub upload_addr: String,
     /// Wi-Fi interface whose IPv4 address is shown on the Upload screen.
@@ -346,6 +357,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             upload: None,
             upload_view: UploadView::TurningOn,
             upload_since: None,
+            upload_from: UploadFrom::Library {
+                folder: String::new(),
+                page: 0,
+            },
             upload_addr: "0.0.0.0:8080".to_string(),
             wifi_iface: "wlan0".to_string(),
             wifi_timeout: Duration::from_secs(30),
@@ -1219,6 +1234,20 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if self.usb_exported {
             return;
         }
+        // A retry on the Upload screen keeps the origin of the first entry.
+        if !matches!(self.screen, Screen::Upload) {
+            self.upload_from = match &self.screen {
+                Screen::Library { folder, page, .. } => UploadFrom::Library {
+                    folder: folder.clone(),
+                    page: *page,
+                },
+                Screen::Reader { .. } => UploadFrom::Reader,
+                _ => UploadFrom::Library {
+                    folder: String::new(),
+                    page: 0,
+                },
+            };
+        }
         self.screen = Screen::Upload;
         self.upload_view = UploadView::TurningOn;
         self.present();
@@ -1472,10 +1501,19 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.save_library();
     }
 
+    /// Done on the Upload screen: Wi-Fi off, server stopped, and back to
+    /// where Upload was opened from (the same library folder and page, or the
+    /// book page with the menu hidden).
     fn leave_upload(&mut self) {
         self.stop_upload();
         self.scan_books();
-        self.go_library(String::new(), 0, None, None);
+        match self.upload_from.clone() {
+            UploadFrom::Library { folder, page } => self.go_library(folder, page, None, None),
+            UploadFrom::Reader => {
+                self.screen = Screen::Reader { bar: false };
+                self.present();
+            }
+        }
     }
 
     // ----- Gesture dispatch per screen -----
@@ -2931,6 +2969,65 @@ mod tests {
         assert!(!app.wifi.enabled);
         assert!(app.upload.is_none());
         assert!(app.listing.iter().any(|i| i.rel() == "new.txt"));
+    }
+
+    #[test]
+    fn upload_done_returns_to_the_library_folder_and_page() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        fs::create_dir_all(app.paths.books.join("F")).unwrap();
+        for i in 0..6 {
+            fs::write(app.paths.books.join(format!("F/b{i}.txt")), words(3)).unwrap();
+        }
+        app.start().unwrap();
+        app.on_gesture(tap_row(&app, "F"));
+        app.on_gesture(Gesture::Tap { x: 550, y: 750 }); // Next page
+        assert!(matches!(
+            app.screen(),
+            Screen::Library { folder, page: 1, .. } if folder == "F"
+        ));
+
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 }); // Wi-Fi Upload
+        assert_eq!(*app.screen(), Screen::Upload);
+        app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done
+        assert!(
+            matches!(
+                app.screen(),
+                Screen::Library { folder, page: 1, .. } if folder == "F"
+            ),
+            "back in F on page 2: {:?}",
+            app.screen()
+        );
+        assert!(!app.wifi.enabled);
+        assert!(app.upload.is_none());
+    }
+
+    #[test]
+    fn upload_done_from_the_reader_returns_to_the_book_page_menu_hidden() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.start().unwrap();
+        app.open_book("long.txt");
+        for _ in 0..3 {
+            app.on_gesture(next());
+        }
+        let page = app.reader.as_ref().unwrap().page;
+        app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // menu
+        assert_eq!(*app.screen(), Screen::Reader { bar: true });
+
+        app.on_gesture(Gesture::Tap { x: 350, y: 40 }); // Wi-Fi Upload
+        assert_eq!(*app.screen(), Screen::Upload);
+        assert!(app.reader.is_some(), "the open book is kept");
+
+        app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done
+        assert_eq!(*app.screen(), Screen::Reader { bar: false });
+        let r = app.reader.as_ref().unwrap();
+        assert_eq!(r.rel, "long.txt");
+        assert_eq!(r.page, page);
     }
 
     #[test]
