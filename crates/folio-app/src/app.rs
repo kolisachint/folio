@@ -1130,19 +1130,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let Some(r) = self.reader.as_mut() else {
             return;
         };
-        let idx = r.chapter_idx;
-        let Some(img) = r.book.pdf_image(idx) else {
+        let (idx, zoom, pan) = (r.chapter_idx, pdf_view::ZOOMS[r.zoom], r.pan);
+        // Rendered for this view and zoom, so `draw` copies it 1:1.
+        let Some(img) = r.book.pdf_view_image(idx, PDF_VIEW_W, PDF_VIEW_H, zoom) else {
             return;
         };
-        let f = pdf_view::fit(
-            img.w,
-            img.h,
-            PDF_VIEW_W,
-            PDF_VIEW_H,
-            pdf_view::ZOOMS[r.zoom],
-        );
-        let off = pdf_view::offset(f, PDF_VIEW_W, PDF_VIEW_H, r.pan);
-        pdf_view::draw(&img, f, off, PDF_VIEW_W, PDF_VIEW_H, PDF_VIEW_TOP, c);
+        let f = pdf_view::fit(img.w, img.h, PDF_VIEW_W, PDF_VIEW_H, zoom);
+        let off = pdf_view::offset(f, PDF_VIEW_W, PDF_VIEW_H, pan);
+        pdf_view::draw(img, f, off, PDF_VIEW_W, PDF_VIEW_H, PDF_VIEW_TOP, c);
     }
 
     fn reader_title(&self) -> String {
@@ -2386,7 +2381,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     r.pan = None;
                 } else {
                     let pan = r.pan;
-                    r.pan = Some(match r.book.pdf_image(r.chapter_idx) {
+                    let page = r.book.pdf_view_image(
+                        r.chapter_idx,
+                        PDF_VIEW_W,
+                        PDF_VIEW_H,
+                        pdf_view::ZOOMS[next],
+                    );
+                    r.pan = Some(match page {
                         Some(img) => {
                             let f = pdf_view::fit(
                                 img.w,
@@ -2426,16 +2427,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let Some(r) = self.reader.as_mut() else {
             return;
         };
-        let Some(img) = r.book.pdf_image(r.chapter_idx) else {
+        let zoom = pdf_view::ZOOMS[r.zoom];
+        let Some(img) = r
+            .book
+            .pdf_view_image(r.chapter_idx, PDF_VIEW_W, PDF_VIEW_H, zoom)
+        else {
             return;
         };
-        let f = pdf_view::fit(
-            img.w,
-            img.h,
-            PDF_VIEW_W,
-            PDF_VIEW_H,
-            pdf_view::ZOOMS[r.zoom],
-        );
+        let f = pdf_view::fit(img.w, img.h, PDF_VIEW_W, PDF_VIEW_H, zoom);
         r.pan = Some(pdf_view::panned(f, PDF_VIEW_W, PDF_VIEW_H, r.pan, dx, dy));
         self.present();
     }

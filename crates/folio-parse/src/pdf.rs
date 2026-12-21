@@ -11,10 +11,13 @@
 
 use std::fmt;
 
+use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::LoadPdfError;
 use hayro::hayro_syntax::Pdf;
+use hayro::kurbo::Affine;
 use hayro::vello_cpu::color::palette::css::WHITE;
+use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 
 /// A PDF that parsed. Owns the file bytes.
@@ -86,21 +89,82 @@ impl PdfDoc {
                 bg_color: WHITE,
             },
         );
-        let w = u32::from(pix.width());
-        let h = u32::from(pix.height());
-        if w == 0 || h == 0 {
-            return Err(PdfError::Invalid);
-        }
-        let rgba = pix.data_as_u8_slice();
-        if rgba.len() != w as usize * h as usize * 4 {
-            return Err(PdfError::Invalid);
-        }
-        Ok(PdfPage {
-            w,
-            h,
-            gray: over_white_to_luma(rgba),
-        })
+        to_page(&pix)
     }
+
+    /// Size of page `index` in points (crop box, rotation applied): the
+    /// size [`PdfDoc::render_page`] scales.
+    pub fn page_size(&self, index: usize) -> Result<(f32, f32), PdfError> {
+        let pages = self.pdf.pages();
+        let page = pages.get(index).ok_or(PdfError::Invalid)?;
+        let (pw, ph) = page.render_dimensions();
+        if !pw.is_finite() || !ph.is_finite() || pw <= 0.0 || ph <= 0.0 {
+            return Err(PdfError::Invalid);
+        }
+        Ok((pw, ph))
+    }
+
+    /// Renders only a `w` x `h` region of page `index` scaled by `scale`
+    /// (pixels per point). `(x, y)` is the region's top-left in pixels of
+    /// the whole scaled page. Lets a zoomed or trimmed view render just
+    /// what it shows.
+    pub fn render_region(
+        &self,
+        index: usize,
+        scale: f32,
+        (x, y): (f32, f32),
+        (w, h): (u32, u32),
+    ) -> Result<PdfPage, PdfError> {
+        let pages = self.pdf.pages();
+        let page = pages.get(index).ok_or(PdfError::Invalid)?;
+        let (w, h) = (
+            u16::try_from(w).map_err(|_| PdfError::Invalid)?,
+            u16::try_from(h).map_err(|_| PdfError::Invalid)?,
+        );
+        if w == 0 || h == 0 || !(scale.is_finite() && scale > 0.0) {
+            return Err(PdfError::Invalid);
+        }
+        let mut ctx = RenderContext::new(w, h);
+        let transform = Affine::translate((-f64::from(x), -f64::from(y)))
+            * Affine::scale(f64::from(scale))
+            * page.initial_transform(true).to_kurbo();
+        hayro::render_into(
+            page,
+            &RenderCache::new(),
+            &InterpreterSettings::default(),
+            &RenderSettings::default(),
+            &mut ctx,
+            transform,
+        );
+        ctx.flush();
+        let mut pix = Pixmap::new(w, h);
+        ctx.render_with(
+            &mut pix,
+            &mut Resources::default(),
+            RasterizerSettings {
+                target_init: TargetInit::Clear(WHITE),
+                ..Default::default()
+            },
+        );
+        to_page(&pix)
+    }
+}
+
+fn to_page(pix: &Pixmap) -> Result<PdfPage, PdfError> {
+    let w = u32::from(pix.width());
+    let h = u32::from(pix.height());
+    if w == 0 || h == 0 {
+        return Err(PdfError::Invalid);
+    }
+    let rgba = pix.data_as_u8_slice();
+    if rgba.len() != w as usize * h as usize * 4 {
+        return Err(PdfError::Invalid);
+    }
+    Ok(PdfPage {
+        w,
+        h,
+        gray: over_white_to_luma(rgba),
+    })
 }
 
 /// Premultiplied RGBA over the white background, down to Rec. 601 luma.
@@ -268,6 +332,28 @@ mod tests {
         let p = doc.render_page(0, 1200).unwrap();
         assert!((925..=930).contains(&p.w), "w {}", p.w);
         assert!((1198..=1202).contains(&p.h), "h {}", p.h);
+    }
+
+    #[test]
+    fn region_matches_the_same_part_of_the_whole_page() {
+        let doc = PdfDoc::open(sample_pdf("T", &["Hello region"])).unwrap();
+        let (pw, ph) = doc.page_size(0).unwrap();
+        assert_eq!((pw, ph), (612.0, 792.0));
+        let full = doc.render_page(0, 792).unwrap();
+        // Scale 1: the text line near the top-left, 72 pt in.
+        let r = doc.render_region(0, 1.0, (50.0, 40.0), (300, 60)).unwrap();
+        assert_eq!((r.w, r.h), (300, 60));
+        let mut diff = 0u64;
+        for y in 0..60 {
+            for x in 0..300 {
+                let a = r.gray[(y * 300 + x) as usize] as i64;
+                let b = full.gray[((y + 40) * full.w + x + 50) as usize] as i64;
+                diff += a.abs_diff(b);
+            }
+        }
+        assert!(r.gray.iter().any(|&v| v < 128), "region has the text");
+        assert!(diff < 300 * 60, "region differs from the page: {diff}");
+        assert!(doc.render_region(0, 1.0, (0.0, 0.0), (0, 10)).is_err());
     }
 
     #[test]
