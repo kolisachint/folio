@@ -1,8 +1,8 @@
 # Agent notes for Folio
 
 Folio is a Rust e-reader for a jailbroken Kindle 8th gen (KT3, kernel 3.10,
-firmware 5.x). Read `README.md` for the project, `docs/DESIGN.md` for the
-design and `docs/RUNBOOK.md` for the device procedures and the on-device
+firmware 5.x). Read `README.md` for the project, `docs/design/DESIGN.md` for the
+design and `docs/device/RUNBOOK.md` for the device procedures and the on-device
 acceptance checklist.
 
 ## Hardware constraint (read first)
@@ -32,10 +32,10 @@ Therefore:
 - Always keep a way to reach the device: touch, the Wi-Fi upload page, and
   SSH or USB as described in RUNBOOK.
 
-Any change that touches power, the launcher scripts (`scriptlets/`,
-`kual/folio/run.sh`), `lab126_gui` start or stop, or Wi-Fi must keep this
+Any change that touches power, the launcher scripts (`launchers/scriptlets/`,
+`launchers/kual/folio/run.sh`), `lab126_gui` start or stop, or Wi-Fi must keep this
 guarantee. It must also be covered by the on-device acceptance checklist in
-`docs/RUNBOOK.md`.
+`docs/device/RUNBOOK.md`.
 
 ## Layout
 
@@ -46,7 +46,11 @@ guarantee. It must also be covered by the on-device acceptance checklist in
   `folio` binary (`main.rs` is the run loop).
 - `crates/folio-doc`, `folio-parse`, `folio-layout`: document model, parsers
   and layout.
-- `scriptlets/` and `kual/folio/`: device launchers and read-only probes.
+- `launchers/scriptlets/` and `launchers/kual/folio/`: device launchers and
+  read-only probes.
+- `docs/design/`: DESIGN.md, the UI prototypes (`prototype/`, v2 is current)
+  and the archive. `docs/device/`: RUNBOOK.md and FACTS.md.
+  `docs/sessions/`: dated session notes.
 
 ## Build and test
 
@@ -60,7 +64,7 @@ Both host checks must stay green at every commit. Do not skip or ignore tests.
 
 ## Conventions
 
-- Scripts in `scriptlets/` and `kual/` are POSIX `sh` (the device runs busybox ash).
+- Scripts in `launchers/` are POSIX `sh` (the device runs busybox ash).
 - Device-only behaviour that has not been seen on the Kindle is marked
   `(verify)` in comments and in `device_facts.rs`.
 - Do not push or open a PR unless the owner asks.

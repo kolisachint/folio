@@ -9,7 +9,7 @@ Its power button is broken, so Folio never suspends the device. Instead:
 - **Soft sleep.** Folio shows a sleep frame, turns Wi-Fi off, stops the upload server and waits for input. The corner tap, a power press and idle time (`[power] sleep_after_minutes`, default 10) start it. Any tap wakes it, and so does a USB plug-in.
 - **Keep-awake.** Folio sets powerd's `preventScreenSaver` to 1 at start and never resets it. The launchers set it to 1 again before they start the stock UI, so the stock UI does not auto-suspend either (`[power] keep_awake`, default true).
 
-- **USB drive mode.** Plug the Mac in and Folio wakes from soft sleep and shows "USB connected. Eject on the Mac to continue." While the Mac has the drive, Folio writes nothing to `/mnt/us`, and uploads in flight stop writing. The upload server stays off after eject until Upload is reopened. Eject, and Folio rescans `books/` and re-reads `config.toml`. The feature is inert until the USB state node is set on the Kindle (`USB_STATE_PATH`, verify; RUNBOOK §6).
+- **USB drive mode.** Plug the Mac in and Folio wakes from soft sleep and shows "USB connected. Eject on the Mac to continue." While the Mac has the drive, Folio writes nothing to `/mnt/us`, and uploads in flight stop writing. The upload server stays off after eject until Upload is reopened. Eject, and Folio rescans `books/` and re-reads `config.toml`. The feature is inert until the USB state node is set on the Kindle (`USB_STATE_PATH`, verify; docs/device/FACTS.md).
 
 The rules are in AGENTS.md. Do not weaken them.
 
@@ -83,7 +83,7 @@ Then check the binary with `readelf` and `sha256sum`. See RUNBOOK §4 and §5.2.
 
 ## CI
 
-The workflow is staged at `ci/github-actions-ci.yml`. It is not active yet, because it is not under `.github/workflows/`. It runs on pull requests and on pushes to `main`:
+The workflow is `.github/workflows/ci.yml`. It becomes active on GitHub once this branch is pushed by someone with workflow permission. It runs on pull requests and on pushes to `main`:
 
 - **fmt check.** Runs `cargo fmt --all -- --check`.
 - **test (host).** Clippy with warnings denied, then `cargo test --workspace --locked`.
@@ -92,11 +92,11 @@ The workflow is staged at `ci/github-actions-ci.yml`. It is not active yet, beca
 
 The toolchain is pinned by `rust-toolchain.toml`, which the jobs install with `rustup show`.
 
-To enable it, a maintainer with workflow permission moves the file to `.github/workflows/ci.yml`. In the GitHub web UI, open `ci/github-actions-ci.yml`, choose edit, and change the path to `.github/workflows/ci.yml`. Or run `git mv ci/github-actions-ci.yml .github/workflows/ci.yml` and push. Until then, run the checks locally.
+Until it runs on GitHub, run the same checks locally.
 
 ## KUAL launcher
 
-The launcher lives in `kual/`. See [kual/README.md](kual/README.md).
+KUAL is not installed on this device (WinterBreak runs scriptlets instead). The unused KUAL launcher lives in `launchers/kual/`. See [launchers/kual/README.md](launchers/kual/README.md).
 
 ## Licences
 
@@ -106,10 +106,13 @@ The launcher lives in `kual/`. See [kual/README.md](kual/README.md).
 
 ## Docs
 
-- Design: [docs/DESIGN.md](docs/DESIGN.md) (Draft v9)
-- Runbook: [docs/RUNBOOK.md](docs/RUNBOOK.md)
+- Design: [docs/design/DESIGN.md](docs/design/DESIGN.md) (Draft v9)
+- UI prototype (current, v2): [docs/design/prototype/folio-v2.html](docs/design/prototype/folio-v2.html). Earlier: `folio-v1-ui.html` in the same folder.
+- Runbook: [docs/device/RUNBOOK.md](docs/device/RUNBOOK.md)
+- Device facts log: [docs/device/FACTS.md](docs/device/FACTS.md)
+- Session notes: [docs/sessions/](docs/sessions/)
 - Agent notes and the power rule: [AGENTS.md](AGENTS.md)
-- Archived earlier plan (KOReader): [docs/archive/DESIGN-v2-koreader.md](docs/archive/DESIGN-v2-koreader.md)
+- Archived earlier plan (KOReader): [docs/design/archive/DESIGN-v2-koreader.md](docs/design/archive/DESIGN-v2-koreader.md)
 
 ## Next steps
 
@@ -125,7 +128,7 @@ The owner's list is in RUNBOOK "Next session, in order". In short:
 
 ## Scriptlets
 
-`scriptlets/` holds `.sh` files for the Kindle's `documents/` folder.
+`launchers/scriptlets/` holds `.sh` files for the Kindle's `documents/` folder.
 WinterBreak lists each one as a book. Tap it to run it.
 
 - `folio-facts.sh`: read-only device facts. Writes `/mnt/us/folio-facts.txt`.

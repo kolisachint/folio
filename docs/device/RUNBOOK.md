@@ -1,133 +1,23 @@
 # Folio Runbook
 
-How to build and run Folio. Decisions: DESIGN.md ("DESIGN §5" = its section 5).
+How to build and run Folio. Decisions: [../design/DESIGN.md](../design/DESIGN.md) ("DESIGN §5" = its section 5).
 **(verify)** = not confirmed yet. Check it before you rely on it.
 KINDLE_IP = USBNetwork address (set up in Step 2.5).
 KINDLE_USER = SSH user (verify, probably root).
 Mac = your MacBook. Kindle = the device.
 
-## Status (2026-10-20)
+## Status
 
-Session 2026-10-20 (code and docs, on the Mac):
-
-- Merged `claude/folio-formats` (format fixtures, end-to-end tests, parser fixes, `folio render --formats`) into `claude/folio-v1-prod`. One conflict, in `shots.rs`, kept both sides.
-- Fixed the reader menu: the title strip no longer leaves a half-cut line below its rule.
-- `cargo test --workspace`: 405 passed, 1 ignored. fmt and clippy clean.
-- The ARM binary is not on the device yet. The owner's next steps are in "Next session / next steps" below.
-
-## Status (2026-10-11, earlier)
-
-Done:
-
-- [x] §1 S0 Prep: all four steps.
-- [x] Step 2.1 WinterBreak: jailbroken, no wipe.
-  - Proof: `documents/JAILBROKEN.txt` says "You are jailbroken! (jb.sh v2.2.1)".
-  - `libkh/bin/fbink` appeared on the drive.
-- [x] Step 2.2: skipped (not needed).
-- [x] Step 5.1 facts, read with `scriptlets/folio-facts.sh` (2026-10-11).
-  - Copy kept at `~/kindle-logs/folio-facts-2026-10-11-*.txt`.
-  - mxcfb values from Amazon's GPL kernel for this device:
-    `~/kindle-backup/gpl/Kindle_src_5.16.2.1.1_4097490002.tar.gz`
-    ("Kindle (8th Generation)", SHA-256 in the `.sha256` beside it).
-    FBInk's `mxcfb-kindle.h` agrees.
-  - `device_facts.rs`: 6 left `None`, all lipc (M2 and M5).
-- [x] Step 2.3 hotfix: present. `/var/local/kmc/` and `/etc/upstart/kmc.conf` exist.
-- [x] Step 2.4: no KUAL. Launch from scriptlets in `documents/`.
-- [x] Step 2.6 check: OTA looks blocked. `/usr/bin/otaupd.bck` and
-  `/usr/bin/otav3.bck` are renamed. `fill_disk/` not deleted yet.
-
-- [x] SSH probe, read with `scriptlets/folio-ssh-probe.sh` (2026-10-11).
-  - Copy kept at `~/kindle-logs/folio-ssh-probe-2026-10-11-2202.txt`.
-  - Result: **the stock SSH path cannot work as shipped.** Details in Step 2.5.
-
-Found 2026-10-11 (kindlemodding.org):
-
-- WinterBreak runs any `.sh` in `documents/` as a tappable "book" (scriptlet).
-  Output shows on screen through FBInk. So device facts do not need SSH.
-- SSH option: UsbNetLite (`notmarek/kindle-usbnetlite` 1.0.M, user `root`,
-  password `kindle`). Its install says MRPI + KUAL, which WinterBreak lacks. Not tried.
-- KPM official repo has only KOReader, KOmpanion, KPM, kTerm. No SSH package.
-
-Code and docs on the Mac (2026-10-11):
-
-- `device_facts.rs`: screen and touch facts filled. 6 lipc facts still `None`.
-- `fb.rs`: update struct fixed to the KT3 layout (72 bytes, size-checked).
-- `cargo test --workspace` passes. ARM `cargo check` passes.
-- ARM binary built (Steps 4.3–4.6, 2026-10-11): static, soft-float.
-  `cargo zigbuild` fails to link; `.cargo/config.toml` uses `rust-lld` instead.
-- Clippy (host and ARM): no warnings.
-- Nothing committed.
-
-State on the device now (updated 2026-10-12):
-
-- `fill_disk/` deleted; USB drive now has 2.5 GB free.
-- Airplane mode is on.
-- OTA still looks blocked (`/usr/bin/otaupd.bck`, `/usr/bin/otav3.bck` from facts).
-- WinterBreak files are still at the drive root (`apps/`, `mesquito/`, `.active_content_sandbox/`).
-- Folio scriptlets in `documents/`: "Folio facts", "Folio SSH probe", "Folio install",
-  "Folio", "Folio M1". The install/launcher/M1 scriptlets are new.
-- Folio binary copied to `/Volumes/KINDLE/folio/folio`.
-- **M1 launch succeeded.** Tapping "Folio" from the library runs the binary, draws the
-  library screen, and the Amazon UI restores on exit.
-- **Upload screen was blocked** because the Wi-Fi lipc facts were unverified.
-  Probed 2026-10-12: `com.lab126.wifid enable` is `rw Int`, 0 = off, 1 = on.
-  Facts filled and binary rebuilt.
-- No `/mnt/us/emergency.sh` exists yet (good: it would run at every boot).
-
-Session 2026-10-12 summary:
-
-- Deleted `fill_disk/` (owner OK); USB drive went from 3 GB used to 546 MB used.
-- Built ARM binary with `rust-lld` (zigbuild still broken).
-- Created WinterBreak scriptlets: Folio install, Folio, Folio M1.
-- First launch succeeded: tapping "Folio" in the library draws the library screen
-  and restores the Amazon UI on exit.
-- Probed Wi-Fi lipc: `com.lab126.wifid enable` is `rw Int`, 0 = off, 1 = on.
-- Filled `WIFI_*` device facts and rebuilt binary.
-- Added sample book (`folio/books/README.md`) for offline reading tests.
-- Latest binary copied to Kindle, ready to test Upload screen and reading.
-
-Session 2026-10-12 (evening):
-
-- **Upload works** (owner-tested): Wi-Fi on/off, IP shown, web upload
-  from iPhone Safari. Back to Library and exit to Kindle UI both work.
-- **PDF joined v1** (owner decision). Engine: hayro 0.8 (pure Rust,
-  no `unsafe`, MIT/Apache; `cargo deny` ok). Fit-page raster at 1200 px
-  long side through the existing image path; `Pg n/m` progress;
-  32 MB cap; encrypted files refused with a password note.
-- Prototype reworked to the v1 target: flat library + Recent/A–Z sort,
-  fixed PDF page view, no folders/landscape/pan. Logic smoke-tested
-  with node (`/tmp/prototest.js`, not kept).
-  Files: `prototype/folio-v1-ui.html`, `prototype/ui-review.html`.
-- Restored accidentally deleted `docs/DESIGN.md`.
-- Upgraded `quick-xml` 0.37.5 → 0.41.0 to close
-  `RUSTSEC-2026-0194` and `RUSTSEC-2026-0195`; updated EPUB parser
-  for the new `GeneralRef` event model.
-- Added shared `crates/folio-app/src/limits.rs` so upload cap and
-  book opener agree per format.
-- Added in-memory metadata cache so the Library does not reopen every
-  PDF on every redraw.
-- 274 host tests passed on that date (now 405); clippy clean host + ARM; `cargo deny` ok;
-  ARM release rebuilt:
-  8,705,828 bytes, static, soft-float (`e_flags` 0x05000200),
-  SHA-256 `f444872b17b70bfacad4d932bf4e25349f19ee0c933aed9f3d2e599dd18bd706…`. **Not yet copied to the device.**
-
-Power problem (2026-10-12 incident, analysed 2026-10-20):
-
-- The owner was using Folio. The Kindle suspended and only the charger
-  woke it. The power button is broken, so nothing else can. The root
-  cause and the fix are in §7 (Power and sleep). Do not follow the older
-  "Exit on power press" or "idle exit to the stock UI" plans from
-  2026-10-12: both were withdrawn.
-- Recovery when the device is dark: leave it unplugged until the battery
-  drains, then plug it into a charger or Mac USB and wait for it to boot.
+Session notes live in [../sessions/](../sessions/). The latest is
+[../sessions/2026-10.md](../sessions/2026-10.md).
 
 ## Next session / next steps (owner, in order)
 
-Updated 2026-10-20 for the v1 candidate on `claude/folio-v1-prod`. Do them in order. Record each result in §6 or the session notes.
+Updated 2026-10-20 for the v1 candidate on `claude/folio-v1-prod`. Do them in order. Record each result in FACTS.md or the session notes.
 
 1. **Build or download the ARM binary and check its SHA-256.** Either build it locally with `cargo build --release --locked --target armv7-unknown-linux-musleabi -p folio-app` (§4.4), or take the `folio-armv7` artifact from CI once CI runs on the branch (see README "CI"). Check the file is ARM and static (§4.6) and that `sha256sum` matches the build record for the commit.
 2. **Copy it to the Kindle** over USB, as in §5.2.
-3. **Run the read-only power probe** (`scriptlets/folio-power-probe.sh`, §7.3). Copy `/mnt/us/folio/power-probe.txt` to the Mac and send it back.
+3. **Run the read-only power probe** (`launchers/scriptlets/folio-power-probe.sh`, §7.3). Copy `/mnt/us/folio/power-probe.txt` to the Mac and send it back.
 4. **Run the on-device power acceptance checklist** (§7.4, tests 1 to 9). Charge to at least 50% first. If the device goes dark, follow §7.5.
 5. **Reading tests** for EPUB, PDF, TXT and Markdown, with the fixtures in `crates/folio-app/tests/fixtures`. Copy into the Folio books folder: `alice-epub2.epub`, `moby-epub3.epub`, `three-page.pdf`, `utf8-long.txt`, `latin1.txt`, `crlf.txt`, `sample.md`. Check page turns, the footer counts, PDF zoom and pan (Fit recentres), the reader menu, and that an empty file shows its message.
 6. **Wi-Fi upload from the phone**, including folder select: open Upload, pick a folder, send a file, and check it lands in that folder. Send one more with the root selected.
@@ -274,14 +164,14 @@ WinterBreak note (2026-10-11): it uses the newer "hdnext" stack.
 
 This affects Folio.
 
-- DESIGN S3 and `kual/` assume KUAL.
+- DESIGN S3 and `launchers/kual/` assume KUAL.
 - 2026-10-11: no `extensions/` or `mrpackages/` on the drive. KUAL is not installed.
 - Scriptlets work: `folio-facts.sh` and `folio-ssh-probe.sh` both ran from the library.
-- **Decision for v1: launch Folio from a scriptlet.** Files live in `scriptlets/` and are copied to `documents/` on the Kindle.
+- **Decision for v1: launch Folio from a scriptlet.** Files live in `launchers/scriptlets/` and are copied to `documents/` on the Kindle.
   - `folio-install.sh` copies the binary from `/mnt/us/folio/folio`.
   - `folio-launcher.sh` runs `folio run` and restores the UI on exit.
   - `folio-m1.sh` runs the M1 display test.
-- Then update DESIGN S1/S3 and `kual/` to match.
+- Then update DESIGN S1/S3 and `launchers/kual/` to match.
 
 Check: tapping the scriptlet in the library runs it. If it fails: stop. Note the error.
 
@@ -337,7 +227,7 @@ WinterBreak note: the disable-OTA page says "You may skip this if you jailbroke 
 - Then delete `fill_disk/` and any `.bin` or `update*.partial` files in the drive root, and empty the Mac Trash for the drive.
 
 1. Check the root filesystem is writable (verify how, e.g. `mount` output over SSH).
-2. Before renaming anything, write the original path of each file in §6.
+2. Before renaming anything, write the original path of each file in FACTS.md.
 3. Run the `renameotabin` step from the WinterBreak or hotfix instructions (exact command and path: verify).
 
 Rollback: rename each file back to its recorded original path.
@@ -381,7 +271,7 @@ Check: wlan0 shows state UP (verify output format). If `ip` is missing, use `ifc
 1. Multimeter on DC volts. Black probe on GND pad, red probe on TX pad (pad positions: verify). Read with the Kindle on (verify).
 2. Connect a UART adapter only if TX reads about 1.8 V AND the adapter is 1.8 V (check its label). Otherwise connect nothing.
 
-Check: the TX voltage is written in §6. If it fails: reading not about 1.8 V → connect nothing. Stop and ask the owner.
+Check: the TX voltage is written in FACTS.md. If it fails: reading not about 1.8 V → connect nothing. Stop and ask the owner.
 
 Note: safe mode (`SAFE` file) is only active from S4 (DESIGN §6.2).
 
@@ -652,7 +542,7 @@ M1 draws text on /dev/fb0 (full GC16). Run it only after the Amazon UI is stoppe
 
 ### Step 5.1: Read device facts first (BEFORE M1 code)
 
-Already done (RUNBOOK Status, 2026-10-11). The facts are in §6.
+Already done (RUNBOOK Status, 2026-10-11). The facts are in FACTS.md.
 If any framebuffer, mxcfb ioctl or waveform row is empty, do not run M1.
 
 ### Step 5.2: Copy the binary to the Kindle
@@ -739,52 +629,8 @@ Exit: every Check passes, the M1 text was seen on screen, and the Amazon UI is r
 
 ## 6. Device facts log
 
-Write each fact here when you learn it.
-### Open items
+Moved to [FACTS.md](FACTS.md).
 
-- UART TX pad voltage (Step 2.9)
-- `preventScreenSaver` "on" value is set to 1 by convention; the device must confirm it (§7, test 6)
-- USB drive mode is inert until `USB_STATE_PATH` is set (verify). To enable it:
-  1. Plug the Kindle into the Mac with the micro-USB cable, so the Mac mounts `KINDLE`.
-  2. Run `scriptlets/folio-ssh-probe.sh` on the Kindle, over SSH or from KUAL. It writes `/mnt/us/folio-ssh-probe.txt`. Copy that file to the Mac.
-  3. Find the `cat /sys/devices/virtual/android_usb/android0/state` line. If it reads `CONFIGURED`, set `USB_STATE_PATH` to `Some("/sys/devices/virtual/android_usb/android0/state")` in `crates/folio-hal/src/device_facts.rs`. Any other value: leave it `None`.
-  Tests 10 to 13 need it. Still to learn: what volumd does to `/mnt/us` while the Mac has it (verify).
-- Cable wake: not used. Folio never suspends the device (§7, AGENTS.md)
-- Hall cover sensor: unknown. Run the power probe with a magnet (§7.3). On 2026-10-11, `/proc/bus/input/devices` listed only zforce2 (verify)
-
-| Fact | Value | Date (YYYY-MM-DD) | Source |
-|---|---|---|---|
-| Firmware version | 5.16.2.1.1 (last for KT3) | 2026-10-11 | Settings > Device Info (1.2) |
-| Battery at start | 100% | 2026-10-11 | Settings (1.1) |
-| USB drive name | `KINDLE` (FAT, 3.0 GiB) | 2026-10-11 | `ls /Volumes/` (1.4) |
-| Restart without power button | Settings > ⋮ > Restart works | 2026-10-11 | On device |
-| Power button | Does nothing at all | 2026-10-11 | Owner |
-| Jailbreak method | WinterBreak v2.1.0, worked first try (no wipe) | 2026-10-11 | Step 2.1 |
-| Storage fill | `fill_disk/`, 26 files, about 2.5 GB, about 70 MB free | 2026-10-11 | Before 2.1 |
-| USBNetwork IP | Not set up. Stock `dropbear` and `usbnetd` binaries are missing | 2026-10-11 | folio-ssh-probe (2.5) |
-| USBNetwork user | `root` (shell `/bin/sh`); password unknown | 2026-10-11 | `/etc/passwd` (2.5) |
-| Root from scriptlets | `/var/local/kmc/kindlepw2/bin/su` (gandalf, setuid root) | 2026-10-11 | folio-ssh-probe |
-| Emergency hatch | `/mnt/us/emergency.sh` runs at boot from `/etc/upstart/kmc.conf` | 2026-10-11 | folio-ssh-probe (2.7) |
-| USB copy file count | 1073; 2 damaged Ikigai `.kfx`/`.sdr` entries unreadable on the device, accepted | 2026-10-11 | Step 1.4 |
-| Rootfs writable | No: `/dev/root` ext3 `ro`, 38 MB free | 2026-10-11 | `mount`, `df` (folio-facts) |
-| OTA binaries | `/usr/bin/otaupd.bck`, `/usr/bin/otav3.bck` (renamed by the jailbreak) | 2026-10-11 | `ls /usr/bin` (folio-facts) |
-| Cable wake works | | | Plug in USB while off (§0, tested in M2) |
-| UART TX pad voltage | | | Step 2.9 |
-| Partition list | mmcblk0 3817472 KiB: p1 460800 (root), p2 65536 (`/usr/share/nh`), p3 65536 (`/var/local`), p4 3192832 (user store). Also boot0, boot1, rpmb 4096 each | 2026-10-11 | `/proc/partitions` (folio-facts) |
-| sha256sum on device | Yes (also md5sum) | 2026-10-11 | `command -v` (folio-facts) |
-| Partition checksums | | | Step 3.6 |
-| fb bits per pixel | 8, `GRAYSCALE_8BIT` (0 = black), driver `mxc_epdc_fb`, rotate 3 | 2026-10-11 | sysfs, `fbset`, GPL kernel |
-| fb virtual size | 608 × 10752, stride 608, visible 600 × 800 | 2026-10-11 | sysfs, `fbset` |
-| Waveform IDs | GC16 = 2, DU = 1, A2 = 4, GL16 = 5, REAGL = 8, AUTO = 257; FULL = 1; TEMP_USE_AMBIENT = 0x1000 | 2026-10-11 | GPL kernel `uapi/linux/mxcfb.h` + FBInk |
-| mxcfb ioctl numbers | SEND_UPDATE 0x4048462E (72-byte struct), WAIT_FOR_UPDATE_COMPLETE 0xC008462F | 2026-10-11 | GPL kernel `uapi/linux/mxcfb.h` + FBInk |
-| Kernel version | 3.10.53-lab126 #8 PREEMPT, 2023-08-01; board Heisenberg; i.MX6 SoloLite | 2026-10-11 | `uname -a`, `/etc/version.txt` |
-| Binary ABI | Soft-float EABI5 (`e_flags` 0x05000202, `/lib/ld-linux.so.3`) | 2026-10-11 | `/bin/busybox` header |
-| Touch device | `/dev/input/event0`, "zforce2", Type B multitouch; 16-byte events | 2026-10-11 | `/proc/bus/input/devices` |
-| upstart version | 0.6.6 | 2026-10-11 | `initctl version` |
-| powerd props | `preventScreenSaver` (rw Int), `rtcWakeup` (w), `deferSuspend` (w), `powerButton` (w), `wakeUp` (w); no suspend event seen | 2026-10-11 | `lipc-probe -v com.lab126.powerd` |
-| Wi-Fi props | `com.lab126.wifid enable` and `com.lab126.cmd wirelessEnable` (both rw Int, 0). Folio uses `wifid enable` (1 on, 0 off), as decided in `device_facts.rs` | 2026-10-11 | `lipc-probe -v` |
-| fbink -e | Segfaults (FBInk 1.25.0 from WinterBreak). Not needed | 2026-10-11 | folio-facts |
-| /mnt/us or /tmp exec allowed | `/tmp` yes. `/mnt/us` is fuse with nosuid only (exec not tested) | 2026-10-11 | folio-facts |
 
 ---
 
@@ -816,7 +662,7 @@ Read AGENTS.md first. Hard rule: the power button is broken, so the device must 
 
 Run it when the device is awake and in any state. It only reads.
 
-1. Copy `scriptlets/folio-power-probe.sh` to `/mnt/us/folio/` over USB.
+1. Copy `launchers/scriptlets/folio-power-probe.sh` to `/mnt/us/folio/` over USB.
 2. Run it over SSH (Step 2.5), or from a KUAL item: `sh /mnt/us/folio/folio-power-probe.sh`.
 3. Plug in USB and copy `/mnt/us/folio/power-probe.txt` to the Mac.
 
@@ -826,9 +672,9 @@ The file has the Folio binary hash, `/proc/bus/input/devices`, powerd's lipc pro
 
 ### 7.4 On-device acceptance test
 
-Run this on the new binary before the device is trusted again. Record the date, the firmware and the result of each step in §6. The power button is broken, so button tests are not run. The code path is covered by unit tests.
+Run this on the new binary before the device is trusted again. Record the date, the firmware and the result of each step in FACTS.md. The power button is broken, so button tests are not run. The code path is covered by unit tests.
 
-**Safety for every test:** charge to at least 50% first. If the device goes dark at any point, stop and plug in the charger, then wait for it to boot (§7.5). Note the time and the step in §6.
+**Safety for every test:** charge to at least 50% first. If the device goes dark at any point, stop and plug in the charger, then wait for it to boot (§7.5). Note the time and the step in FACTS.md.
 
 | # | Test | Steps | Pass when |
 |---|------|-------|-----------|
@@ -846,7 +692,7 @@ Run this on the new binary before the device is trusted again. Record the date, 
 | 12 | Upload refused while connected | Open Upload and note the address. Plug in. From the iPhone, try to send a file to the address. Eject. Open Upload again. | While plugged in, the upload page does not load and no file lands in `books/`. After eject, Upload starts again and accepts a file. |
 | 13 | Device never suspends during plug and unplug | Plug and unplug the USB cable 5 times, once while awake and once while asleep. Then leave the cable in for 15 min. | Folio never goes dark. Each plug shows the USB screen and each eject returns to the Library. `power-probe.txt` shows `preventScreenSaver` 1. |
 
-If any test shows the device suspended (no response to touch, screen not changing, or the device off): do not repeat it. Plug in the charger, wait for boot, and record the step in §6. Then check `keep_awake` in `config.toml`, the launcher's `preventScreenSaver` line, and whether the value `1` is right for this firmware (`device_facts.rs`, `POWERD_PREVENT_SCREENSAVER_VALUES`).
+If any test shows the device suspended (no response to touch, screen not changing, or the device off): do not repeat it. Plug in the charger, wait for boot, and record the step in FACTS.md. Then check `keep_awake` in `config.toml`, the launcher's `preventScreenSaver` line, and whether the value `1` is right for this firmware (`device_facts.rs`, `POWERD_PREVENT_SCREENSAVER_VALUES`).
 
 ### 7.5 Recovery when the device is dark
 

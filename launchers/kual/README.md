@@ -3,11 +3,11 @@
 Files:
 
 - `folio/config.xml` and `folio/menu.json`: the KUAL extension and its one menu item, "Folio".
-- `folio/run.sh`: stops the Amazon UI, runs `folio run`, and always starts the UI again on exit.
+- `folio/run.sh`: a thin wrapper that runs `/mnt/us/documents/folio-launcher.sh` (the "Folio" scriptlet from `launchers/scriptlets/`). All launch logic, keep-awake included, lives in that one script.
 
 Where they go on the Kindle:
 
-- Copy the `kual/folio` folder to `/mnt/us/extensions/folio`.
+- Copy the `launchers/kual/folio` folder to `/mnt/us/extensions/folio`.
 - Copy the `folio` binary to `/mnt/us/folio/folio` and make it executable.
 
 Status: the device commands (`stop`, `start`, `lab126_gui`) are marked `(verify)` and are not yet checked on a device.
@@ -59,7 +59,7 @@ Run these on the Kindle when you test the launcher. Items marked RISKY need the 
   You should see `EXIT-RAN`.
 - [ ] **V5** `/mnt/us` and `/tmp` allow exec (no `noexec`).
   `mount | grep -E 'mnt/us|/tmp'`
-  On the Mac, `git ls-files -s kual/folio/run.sh` should show `100755`.
+  On the Mac, `git ls-files -s launchers/kual/folio/run.sh` should show `100755`.
 - [ ] **V6** The Folio folder exists.
   `ls -ld /mnt/us/folio`
 - [ ] **V7** The config matches a working extension.

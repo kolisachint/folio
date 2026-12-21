@@ -3,7 +3,7 @@
 Clickable mockup of the Folio reader UI for a 7-inch e-ink screen.
 
 - File: `folio-v1-ui.html` (single file, needs network for the Tailwind CDN).
-- Open it: `open prototype/folio-v1-ui.html` on the Mac.
+- Open it: `open docs/design/prototype/folio-v1-ui.html` on the Mac.
 - It is a **mockup, not the device UI**. The real UI is drawn in
   `crates/folio-app/src/ui.rs` + `zones.rs` (Rust, GC16 full refresh).
 

@@ -115,7 +115,7 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 | Storage | 4 GB eMMC | Owner's device |
 | Display | 6", 600x800, 167 ppi, e-ink | Owner's device |
 | Framebuffer | `/dev/fb0` via the mxcfb driver | Bit depth (verify) |
-| Touch | Infrared. zforce2 (`/dev/input/event0`, Type B multitouch, 16-byte events). | Read on the device 2026-10-11 (RUNBOOK §6). Calibration is still to check (RUNBOOK, "Next session / next steps", item 7). |
+| Touch | Infrared. zforce2 (`/dev/input/event0`, Type B multitouch, 16-byte events). | Read on the device 2026-10-11 (docs/device/FACTS.md). Calibration is still to check (RUNBOOK, "Next session / next steps", item 7). |
 | Input device | `/dev/input/eventN` | Check `/proc/bus/input/devices` on device |
 | Wi-Fi | 802.11n. Chip unknown. Interface `wlan0`. | Chip (verify) |
 | Bluetooth | 4.2, audio only. Not used. | Owner's device |
@@ -129,7 +129,7 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 
 These are unknowns. Each one has a check and a stage or milestone where it is needed.
 
-Status 2026-10-11: the first five rows and the upstart version are answered (RUNBOOK §6).
+Status 2026-10-11: the first five rows and the upstart version are answered (docs/device/FACTS.md).
 They were read on the device by scriptlet, and checked against Amazon's GPL kernel for 5.16.2.1.1.
 The update struct is the Lab126 pre-Zelda layout (72 bytes). Upstart is 0.6.6.
 The powerd and wifid rows have candidate properties, still to test.
@@ -147,7 +147,7 @@ The powerd and wifid rows have candidate properties, still to test.
 | Power button and powerd events | Broken button (known). Optional `lipc-wait-event` log and read-only probe (`folio-power-probe.sh`) | Diagnostics only |
 | Long-press on IR touch | Log down/up times and movement; tune 800 ms / 20 px | M2 |
 | wifid reconnects to saved network without the framework UI | Stop the framework UI; check whether wifid reconnects on its own (verify) | S3 |
-| wifid on/off by lipc | Resolved 2026-10-12: `com.lab126.wifid enable` (rw Int, 1 on, 0 off). See RUNBOOK §6 | M5 (done) |
+| wifid on/off by lipc | Resolved 2026-10-12: `com.lab126.wifid enable` (rw Int, 1 on, 0 off). See docs/device/FACTS.md | M5 (done) |
 | lipc property for setting the Wi-Fi network from `[wifi]` (verify) | Find the wifid property that sets the saved network (verify) | S3 |
 | USB drive mode | What volumd does to `/mnt/us` while the Mac has it mounted (verify). Folio reads the gadget state from `USB_STATE_PATH`, which stays `None` until the sysfs node is read on the device | M5 |
 | upstart `normal exit` and `post-stop` | Check the device's upstart version supports them (verify) | M6 |
@@ -517,7 +517,7 @@ Waking: any tap, or a power press while asleep, redraws the screen that was up w
 
 Idle: with `[power] sleep_after_minutes` (default 10, 0 = never), Folio soft-sleeps after that many minutes with no touch and no upload activity.
 
-**Keep awake (`preventScreenSaver`):** Folio sets powerd `preventScreenSaver` to 1 at start (`[power] keep_awake`, default true) and never sets it to 0. The launchers (`scriptlets/folio-launcher.sh`, `kual/folio/run.sh`) set it to 1 again before `start lab126_gui`, ignoring failure, so the stock UI does not auto-sleep either. The values are a convention from common Kindle tooling and are unverified on this device (RUNBOOK acceptance test).
+**Keep awake (`preventScreenSaver`):** Folio sets powerd `preventScreenSaver` to 1 at start (`[power] keep_awake`, default true) and never sets it to 0. The launchers (`launchers/scriptlets/folio-launcher.sh`, `launchers/kual/folio/run.sh`) set it to 1 again before `start lab126_gui`, ignoring failure, so the stock UI does not auto-sleep either. The values are a convention from common Kindle tooling and are unverified on this device (RUNBOOK acceptance test).
 
 **Resume detection:** on every awake tick, Folio compares `CLOCK_BOOTTIME` with `CLOCK_MONOTONIC`. If boottime pulled ahead by more than 5 s, the device was suspended by something else: Folio logs it and redraws the current screen (or the sleep frame) with a full refresh.
 
@@ -527,7 +527,7 @@ Idle: with `[power] sleep_after_minutes` (default 10, 0 = never), Folio soft-sle
 
 **Stop signals and exit:** SIGHUP, SIGINT and SIGTERM set a stop flag. The loop checks it and returns, and so does every other exit: the Exit button, an input or display error, and a caught panic. All of them run `App::shutdown`: save position and library, Wi-Fi off, upload stopped. A `kill -9` cannot be caught. The launcher then restores the stock UI, and `preventScreenSaver` stays 1, so the stock UI still does not suspend.
 
-**USB drive mode (implemented 2026-10-21, host-tested; device behaviour (verify)):** `folio-hal::usb` reads the gadget state from the sysfs node in `device_facts::USB_STATE_PATH` (candidate `/sys/devices/virtual/android_usb/android0/state`). `CONFIGURED` means the Mac has the drive. `CONNECTED` and `DISCONNECTED` mean it does not. Any other text, or an unreadable node, is unknown: Folio keeps the state it had and logs the first unknown read once. `USB_STATE_PATH` stays `None` until the node is read on the Kindle (`folio-ssh-probe.sh` prints it; RUNBOOK §6). Until then every read fails with `Unverified`, so the feature is inert and USB is never seen as connected. The app polls the state on every tick. While awake that is every 500 ms. While asleep the input wait is bounded to 2 s, so a plug-in is seen within about 2 s, and a tap still ends the wait at once. The state never triggers a redraw by itself.
+**USB drive mode (implemented 2026-10-21, host-tested; device behaviour (verify)):** `folio-hal::usb` reads the gadget state from the sysfs node in `device_facts::USB_STATE_PATH` (candidate `/sys/devices/virtual/android_usb/android0/state`). `CONFIGURED` means the Mac has the drive. `CONNECTED` and `DISCONNECTED` mean it does not. Any other text, or an unreadable node, is unknown: Folio keeps the state it had and logs the first unknown read once. `USB_STATE_PATH` stays `None` until the node is read on the Kindle (`folio-ssh-probe.sh` prints it; docs/device/FACTS.md). Until then every read fails with `Unverified`, so the feature is inert and USB is never seen as connected. The app polls the state on every tick. While awake that is every 500 ms. While asleep the input wait is bounded to 2 s, so a plug-in is seen within about 2 s, and a tap still ends the wait at once. The state never triggers a redraw by itself.
 
 - **Connect (`CONFIGURED`):** a soft sleep wakes. Folio drops the open book, stops the Upload server and turns Wi-Fi off. It shows "USB connected. Eject on the Mac to continue.". Taps only redraw that screen. The power press, the corner tap and idle time do not sleep the device.
 - **Uploads stop on connect.** A request in flight checks the stop flag before each write, create and rename. That covers the body stream, the temp file and zip extraction into `tmp/`, which checks per entry, per directory and per write. A stopped request writes and deletes nothing more, and nothing reaches `books/`. Any temp files it left are cleared on eject.
@@ -561,7 +561,7 @@ Idle: with `[power] sleep_after_minutes` (default 10, 0 = never), Folio soft-sle
 
 ## 8. Development workflow
 
-Step-by-step commands for S0, S1, S2, Mac setup and M1: see `docs/RUNBOOK.md`.
+Step-by-step commands for S0, S1, S2, Mac setup and M1: see `docs/device/RUNBOOK.md`.
 
 | Step | Where | How |
 |------|-------|-----|
