@@ -228,6 +228,11 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// Last logged battery bucket (percent / 5), so the log gains a line only
     /// when the level crosses a 5% bucket.
     battery_bucket: Option<u8>,
+    /// Bucket (percent / 5) of the last low-battery toast queued, so a
+    /// dismissed toast is not re-queued every tick (a full GC16 flash a
+    /// minute). Only a downward bucket change queues it again. Reset when
+    /// the charge rises above `BATTERY_LOW_PCT`.
+    battery_toast_bucket: Option<u8>,
     /// True once an unreadable battery level has been logged, so it is logged once.
     battery_error_logged: bool,
     /// True once the "Returning to Kindle…" frame has been shown, so the
@@ -454,6 +459,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             exit_requested: false,
             pending_battery_toast: None,
             battery_bucket: None,
+            battery_toast_bucket: None,
             battery_error_logged: false,
             exit_frame_drawn: false,
             start_note: None,
@@ -582,8 +588,15 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                         ));
                     }
                 } else if pct <= BATTERY_LOW_PCT {
-                    self.queue_battery_toast(pct);
+                    // Queue only on a downward bucket change: a dismissed
+                    // toast stays dismissed at the same bucket.
+                    let downward = self.battery_toast_bucket.is_none_or(|prev| bucket < prev);
+                    if downward {
+                        self.battery_toast_bucket = Some(bucket);
+                        self.queue_battery_toast(pct);
+                    }
                 } else {
+                    self.battery_toast_bucket = None;
                     self.clear_battery_toast();
                 }
             }
@@ -609,7 +622,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if self.pending_battery_toast.as_deref() == Some(msg.as_str()) {
             return;
         }
+        // Never replace the keep-awake toast (safety first): stay pending
+        // behind it, shown or still waiting to be shown.
+        let keep_awake_up = self.pending_keep_awake
+            || matches!(&self.screen, Screen::Library { message: Some(m), .. } if m == KEEP_AWAKE_TOAST);
         self.pending_battery_toast = Some(msg);
+        if keep_awake_up {
+            return;
+        }
         if !self.shown || self.sleeping || self.usb_exported {
             return;
         }
@@ -647,6 +667,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             return;
         }
         if let Screen::Library { message, .. } = &mut self.screen {
+            // `present` shows a pending keep-awake toast first; the battery
+            // toast must never overwrite it and stays pending behind it.
+            if message.as_deref() == Some(KEEP_AWAKE_TOAST) {
+                return;
+            }
             if let Some(msg) = self.pending_battery_toast.take() {
                 *message = Some(msg);
             }
@@ -4035,6 +4060,64 @@ mod tests {
             Some("Battery low: 12%. Charge soon.")
         );
         assert_eq!(app.display.present_count(), presents + 1);
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn dismissed_battery_toast_stays_dismissed_until_a_lower_bucket() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let base = app.keep_awake_at.unwrap();
+        app.power.battery = Some(15);
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Battery low: 15%. Charge soon.")
+        );
+
+        // The user dismisses it with a tap; the next ticks at the same
+        // level must not flash it again.
+        assert!(app.clear_library_toast());
+        let presents = app.display.present_count();
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        assert_eq!(library_message(&app), None);
+        assert_eq!(app.pending_battery_toast, None);
+        assert_eq!(app.display.present_count(), presents);
+
+        // A lower 5% bucket (14% is bucket 2, 15% is bucket 3) re-shows it.
+        app.power.battery = Some(14);
+        app.keep_awake_tick_at(base + 3 * KEEP_AWAKE_EVERY);
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Battery low: 14%. Charge soon.")
+        );
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn battery_toast_never_replaces_the_keep_awake_toast() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.open_book("long.txt");
+        let base = app.keep_awake_at.unwrap();
+        // Both toasts go pending while the reader is up.
+        app.power.readback_lies = true;
+        app.power.battery = Some(12);
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert!(app.pending_keep_awake);
+        assert_eq!(
+            app.pending_battery_toast.as_deref(),
+            Some("Battery low: 12%. Charge soon.")
+        );
+
+        // Safety first: keep-awake is shown, the battery toast stays pending.
+        app.return_to_library();
+        assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
+        assert!(!app.pending_keep_awake);
+        assert_eq!(
+            app.pending_battery_toast.as_deref(),
+            Some("Battery low: 12%. Charge soon.")
+        );
         assert_eq!(app.power.suspend_count, 0);
     }
 
