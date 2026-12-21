@@ -39,49 +39,25 @@ How this session works:
 
    Pass: all three end with no errors. If-fail: fix or stop. STOP: a red tree; do not take a binary from it.
 
-2. **Build the ARM binary** (§4.4):
+2. **Stage the device kit** with the Mac script. Run inside the repo, on a clean committed tree ([scripts/README.md](../../scripts/README.md)):
 
    ```sh
-   cargo build --release --locked --target armv7-unknown-linux-musleabi -p folio-app
+   scripts/stage-device-kit.sh
    ```
 
-   Pass: the build ends with no errors. If-fail: read the first error. Do not switch to `musleabihf`. STOP: no binary, no device step.
+   It builds `folio-app` for `armv7-unknown-linux-musleabi` through `cargo-locked.sh` (locked), checks the binary is static ARM EABI5 soft-float, and stages `~/kindle-stage/latest` (a symlink to `~/kindle-stage/<UTC date>-<short sha>/`) with `folio/folio.new`, `folio/folio.new.sha256`, `documents/` (the scriptlets from `launchers/scriptlets/`), `folio/books/` (the reading fixtures) and `MANIFEST.txt` (sha256 of every staged file).
 
-3. **Check static and soft-float** (§4.5, §4.6) with `readelf`. Pass: no `NEEDED` lines and no `Tag_ABI_VFP_args: VFP registers`. If-fail: fix the build. STOP: do not copy a binary that fails this check.
+   Pass: the script ends by printing `staged: ...`, `latest: ...`, `8 scriptlets` and `15 fixtures`. If-fail: read the first error. The script refuses a dirty tree (commit, or pass `--allow-dirty`) and refuses a binary that is not static soft-float ARM. Do not switch to `musleabihf`. STOP: no staged kit, no device step.
 
-4. **Record the SHA-256:**
+   A draft GitHub release kit (documented in `docs/device/RELEASE.md`, being written) is an alternative source for the same contents.
+
+3. **Write down the binary hash.** Read the first 8 and last 8 hex characters of `folio.new`'s sha256 from `~/kindle-stage/latest/MANIFEST.txt` (or from `folio/folio.new.sha256`):
 
    ```sh
-   shasum -a 256 target/armv7-unknown-linux-musleabi/release/folio
+   cat ~/kindle-stage/latest/folio/folio.new.sha256
    ```
 
-   Pass: a hash, written in the session notes. If-fail: the file is missing; redo step 2. STOP: none; this step only reads.
-
-5. **Stage the files** in `~/kindle-stage/`. Run inside the repo:
-
-   ```sh
-   STAGE=~/kindle-stage
-   rm -rf "$STAGE"
-   mkdir -p "$STAGE/documents" "$STAGE/folio/books"
-   cp target/armv7-unknown-linux-musleabi/release/folio "$STAGE/folio/folio.new"
-   (cd "$STAGE/folio" && shasum -a 256 folio.new > folio.new.sha256)
-   cp launchers/scriptlets/folio-launcher.sh launchers/scriptlets/folio-m1.sh \
-      launchers/scriptlets/folio-install.sh launchers/scriptlets/folio-keep-awake.sh \
-      launchers/scriptlets/folio-power-probe.sh launchers/scriptlets/folio-ssh-probe.sh \
-      "$STAGE/documents/"
-   cp crates/folio-app/tests/fixtures/alice-epub2.epub \
-      crates/folio-app/tests/fixtures/moby-epub3.epub \
-      crates/folio-app/tests/fixtures/three-page.pdf \
-      crates/folio-app/tests/fixtures/utf8-long.txt \
-      crates/folio-app/tests/fixtures/latin1.txt \
-      crates/folio-app/tests/fixtures/crlf.txt \
-      crates/folio-app/tests/fixtures/sample.md \
-      "$STAGE/folio/books/"
-   ```
-
-   Run `shasum` inside the folder, so the file name in `folio.new.sha256` is just `folio.new`.
-
-   Pass: `ls ~/kindle-stage/documents` shows six `.sh` files, `ls ~/kindle-stage/folio` shows `folio.new` and `folio.new.sha256`, and `ls ~/kindle-stage/folio/books` shows seven files. If-fail: rerun the step from `rm -rf`. STOP: a file is missing from the repo; fix on the Mac first.
+   Pass: the first 8 and last 8 hex chars are written in the session notes. Phase D compares the on-screen hash to them after the drive is ejected. If-fail: the file is missing; redo step 2. STOP: none; this step only reads.
 
 ### Phase B: plug in and charge
 
@@ -138,7 +114,7 @@ How this session works:
 
 2. **Tap "Folio install"**. It checks `folio.new` against `folio.new.sha256`, keeps the old binary as `folio.prev`, and installs `folio.new` as `folio`.
 
-   Pass: the screen shows `INSTALLED <hash>` and the hash is the same as `cat ~/kindle-stage/folio/folio.new.sha256`. If-fail: `INSTALL FAILED ...` on the screen; read the message (missing file, or checksum mismatch). Copy `folio.new` and `folio.new.sha256` again from the stage folder and retry once. STOP: it fails again; do not tap **Folio**.
+   Pass: the screen shows `INSTALLED <hash>` and the hash matches the sha256 you wrote down in Phase A (first 8 and last 8 hex chars, from `~/kindle-stage/latest/folio/folio.new.sha256`). If-fail: `INSTALL FAILED ...` on the screen; read the message (missing file, or checksum mismatch). Plug the Kindle into the Mac, run `scripts/copy-to-kindle.sh`, eject, and retry once. STOP: it fails again; do not tap **Folio**.
 
 ### Phase E: stock-UI keep-awake proof (recoverable)
 
