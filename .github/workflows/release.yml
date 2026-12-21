@@ -159,19 +159,36 @@ jobs:
           echo "files=dist/folio-kit-$VERSION.tar.gz dist/folio-armv7-$VERSION dist/SHA256SUMS" >> "$GITHUB_OUTPUT"
 
       # Idempotent: a re-run of a failed workflow reuses the existing draft
-      # instead of failing on "release already exists".
+      # instead of failing on "release already exists". An existing release
+      # that is not a draft is refused: only a draft may be reused/uploaded.
       - name: Create draft GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 \
-            || gh release create "$TAG" \
-              --verify-tag \
-              --draft \
-              --title "Folio $VERSION" \
-              --notes-file "$RUNNER_TEMP/release-notes.md"
+          set -euo pipefail
+          existing=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null) || existing=
+          case "$existing" in
+            true)
+              echo "draft release $TAG already exists; reusing it"
+              ;;
+            false)
+              echo "::error::release $TAG exists and is published, not a draft; refusing to reuse it"
+              exit 1
+              ;;
+            '')
+              gh release create "$TAG" \
+                --verify-tag \
+                --draft \
+                --title "Folio $VERSION" \
+                --notes-file "$RUNNER_TEMP/release-notes.md"
+              ;;
+            *)
+              echo "::error::could not read release $TAG state (isDraft=$existing)"
+              exit 1
+              ;;
+          esac
 
       # Retry transient GitHub API errors (pattern from hoocode binaries.yml).
       - name: Upload kit, binary and SHA256SUMS
