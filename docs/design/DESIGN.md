@@ -1,7 +1,7 @@
 # Folio: Own Software on a Kindle 8th Gen — Design Doc
 
-**Status:** Draft v9
-**Date:** 2026-10-20
+**Status:** Draft v10
+**Date:** 2026-12-21
 
 **Revision history:**
 
@@ -15,7 +15,8 @@
 | v6 | Complexity cut: English-only v1; v1 ends with Amazon disabled (not deleted); 5 crates; full refresh per page; corner-tap sleep. Devanagari, Dropbox, own Wi-Fi/power and strip move to v1.1. |
 | v7 | Screens and interaction (§7.7), storage and data (§7.8), runtime rules (§7.9). Owner decisions: centre-tap bar, Wi-Fi only while Upload is open, long-press delete, " (2)" on name clash, sleep frame, Exit to Kindle, sleep corner moved to top-left, positions keyed by path (known limit). Fixed: airplane mode vs Upload, fonts embedded (not mmap), lipc via CLI tools, M3/M4 open a debug path. Runbook split out (docs/RUNBOOK.md); pre-jailbreak USB copy, wipe risk accepted. |
 | v8 | v1 UI update: folders and Move, reader menu with font steps and PDF zoom, Upload with a folder picker, restyled sleep and end screens (§7.7). Landscape is deferred. |
-| v9 | v1 candidate update (2026-10-20): format fixtures and end-to-end tests for EPUB, PDF, TXT and Markdown; EPUB whole-book page counts; the reader menu blanks the band under its title strip, so no half-cut line shows (§7.7); `folio render --formats`; soft sleep and keep-awake, as the power button is broken (§7.9); CI workflow described in README (staged at `ci/github-actions-ci.yml`, not yet under `.github/workflows/`). Touch confirmed as zforce2 on the device. Cable wake is no longer relied on. |
+| v9 | v1 candidate update (2026-10-20): format fixtures and end-to-end tests for EPUB, PDF, TXT and Markdown; EPUB whole-book page counts; the reader menu blanks the band under its title strip, so no half-cut line shows (§7.7); `folio render --formats`; soft sleep and keep-awake, as the power button is broken (§7.9); CI workflow under `.github/workflows/`. Touch confirmed as zforce2 on the device. Cable wake is no longer relied on. |
+| v10 | v2 UI (2026-12-21): the v2 prototype `docs/design/prototype/folio-v2.html` is adopted, with the owner decisions in §7.7 (GC16 everywhere, toasts until the next tap, FAT-safe keyboard). Repo reorganised: docs under `docs/design`, `docs/device` and `docs/sessions`; launchers under `launchers/`. Keep-awake now has a read-back, a launcher guardian loop and a launcher gate (§7.9). SSH is unavailable on the device, so the procedures use scriptlets and USB copy (RUNBOOK). |
 
 "Folio" is a working name.
 
@@ -441,6 +442,15 @@ Moving a folder is refused if it would go into itself or below itself, or past t
 
 Only encrypted content documents count as DRM. Font obfuscation entries in `META-INF/encryption.xml` are ignored.
 
+**v2 changes (2026-12-21):** the v2 prototype `docs/design/prototype/folio-v2.html` is adopted. The spec here and `zones.rs` stay the pixel source of truth.
+
+- **Keyboard:** no Shift key. Letters are typed in capitals, and the symbol page offers FAT-safe symbols only.
+- **Toasts:** `Created “X”`, `Moved to <folder>`, `Deleted “X”`, and "Folders nest 3 levels deep at most" when a new folder or a move would pass the limit. A folder or move name clash gets the " 2" suffix (then " 3" and so on).
+- **Upload:** Done returns to where you came from (Library or reader). The Library rescans on each upload and shows `Uploaded X`.
+- **PDF:** a page turn resets pan. A zoom keeps pan proportional.
+- **Reader footer:** the chapter title on the left.
+- **Owner decisions:** full GC16 refresh everywhere (partial refresh is deferred to v1.1). Toasts stay until the next tap (no timers).
+
 ### 7.8 Storage and data
 
 **Layout:**
@@ -516,7 +526,7 @@ Waking: any tap, or a power press while asleep, redraws the screen that was up w
 
 Idle: with `[power] sleep_after_minutes` (default 10, 0 = never), Folio soft-sleeps after that many minutes with no touch and no upload activity.
 
-**Keep awake (`preventScreenSaver`):** Folio sets powerd `preventScreenSaver` to 1 at start (`[power] keep_awake`, default true) and never sets it to 0. The launchers (`launchers/scriptlets/folio-launcher.sh`, `launchers/kual/folio/run.sh`) set it to 1 again before `start lab126_gui`, ignoring failure, so the stock UI does not auto-sleep either. The values are a convention from common Kindle tooling and are unverified on this device (RUNBOOK acceptance test).
+**Keep awake (`preventScreenSaver`):** Folio sets powerd `preventScreenSaver` to 1 at start (`[power] keep_awake`, default true) and never sets it to 0. Every 60 s, and while soft-asleep, it re-asserts the value, reads it back and logs the result. If it cannot confirm the value, it shows the toast "Keep-awake not confirmed. Tap Exit." The launchers (`launchers/scriptlets/folio-launcher.sh`, `launchers/kual/folio/run.sh`) set it to 1 and read it back before they stop the stock UI: if the read-back is not 1, they do not stop it. While Folio runs, a guardian loop in the launcher re-sets it to 1 every 30 s. Before `start lab126_gui` they set it again, ignoring failure, so the stock UI does not auto-sleep either. The value 1 is a convention from common Kindle tooling and is unverified on this device (RUNBOOK acceptance test).
 
 **Resume detection:** on every awake tick, Folio compares `CLOCK_BOOTTIME` with `CLOCK_MONOTONIC`. If boottime pulled ahead by more than 5 s, the device was suspended by something else: Folio logs it and redraws the current screen (or the sleep frame) with a full refresh.
 

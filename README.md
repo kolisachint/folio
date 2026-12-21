@@ -107,7 +107,7 @@ KUAL is not installed on this device (WinterBreak runs scriptlets instead). The 
 
 ## Docs
 
-- Design: [docs/design/DESIGN.md](docs/design/DESIGN.md) (Draft v9)
+- Design: [docs/design/DESIGN.md](docs/design/DESIGN.md) (Draft v10)
 - UI prototype (current, v2): [docs/design/prototype/folio-v2.html](docs/design/prototype/folio-v2.html). Earlier: `folio-v1-ui.html` in the same folder.
 - Runbook: [docs/device/RUNBOOK.md](docs/device/RUNBOOK.md)
 - Device facts log: [docs/device/FACTS.md](docs/device/FACTS.md)
