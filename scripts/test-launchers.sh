@@ -218,6 +218,13 @@ sha256_of() {
     fi
 }
 
+# A tiny file with a valid 32-bit little-endian ARM ELF header (20 bytes +
+# payload), so folio-install.sh's header check accepts it.
+write_arm_elf() {
+    printf '\177ELF\001\001\001\000\000\000\000\000\000\000\000\000\002\000\050\000' > "$1"
+    printf 'ARM binary payload\n' >> "$1"
+}
+
 # ===== launcher: gate passes =====
 new_scenario launcher-gate-pass
 run_script folio-launcher.sh
@@ -376,14 +383,18 @@ check "keep-awake: failed run never starts the UI" log_lacks '^start'
 # ===== folio-install.sh =====
 new_scenario install-match
 printf 'old binary\n' > "$ROOT/folio/folio"
-printf 'new binary\n' > "$ROOT/folio/folio.new"
+write_arm_elf "$ROOT/folio/folio.new"
+cp "$ROOT/folio/folio.new" "$WORK/new.bin"
 sum=$(sha256_of "$ROOT/folio/folio.new")
 printf '%s  folio.new\n' "$sum" > "$ROOT/folio/folio.new.sha256"
 run_script folio-install.sh
 check "install: match exits 0" [ "$CODE" -eq 0 ]
-check "install: match prints INSTALLED" out_has "INSTALLED $sum"
+check "install: match prints INSTALLED" \
+    out_has "INSTALLED $(printf '%s' "$sum" | cut -c 1-8)…$(printf '%s' "$sum" | cut -c 57-64)"
+check "install: match logs the full hash" \
+    file_has "$ROOT/folio/install.log" "$sum"
 check "install: match puts the new binary in place" \
-    [ "$(cat "$ROOT/folio/folio")" = "new binary" ]
+    cmp -s "$ROOT/folio/folio" "$WORK/new.bin"
 check "install: match keeps the old binary as folio.prev" \
     [ "$(cat "$ROOT/folio/folio.prev")" = "old binary" ]
 check "install: match makes the new binary executable" [ -x "$ROOT/folio/folio" ]
