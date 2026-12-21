@@ -207,8 +207,8 @@ Before the first Folio launch, check that the stock UI home screen is showing an
    - Folio not started, and `log.txt` says `stop lab126_gui failed`: the stock UI stayed up. Folio did not start. STOP: pull the logs (Phase H step 2) and send them back.
 
    **Exit rules (Folio does these by itself).** Every exit first draws "Returning to Kindle…", then returns to the stock UI.
-   - Battery 15% or below: the toast `Battery low: N%. Charge soon.` shows. Keep reading, but charge soon.
-   - Battery 8% or below: Folio exits to the stock UI. Wait for the stock home screen, then charge on the Mac cable.
+   - Battery 15% or below: the toast `Battery low: N%. Charge soon.` shows once per 5% step. Keep reading, but charge soon.
+   - Battery 8% or below on two readings in a row: Folio exits to the stock UI. Wait for the stock home screen, then charge on the Mac cable.
    - Keep-awake not confirmed twice in a row (about 2 minutes): Folio exits to the stock UI. Wait for the stock home screen, then pull the logs (Phase H step 2).
 
    **If every try to start the stock UI fails** (about 2½ minutes of retries), the launcher reboots the Kindle; wait up to 4 minutes for the stock home screen (a reboot takes about a minute). The stock UI comes back after the reboot. A reboot is not a suspend. If the Kindle rebooted (boot screen, then the stock home screen), tap **Folio keep awake** at once and check it prints KEEP-AWAKE OK. If it still does not come back within 4 minutes, follow §7.5.
