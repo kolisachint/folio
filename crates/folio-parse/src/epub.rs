@@ -5,7 +5,7 @@
 //! literal. DRM'd or encrypted content is rejected; font obfuscation in
 //! `META-INF/encryption.xml` is ignored (DESIGN §7.7).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{Read, Seek};
 
@@ -17,6 +17,17 @@ use quick_xml::Reader;
 pub const MAX_CHAPTER_BYTES: u64 = 10 << 20;
 /// Largest resource (image) read into memory.
 pub const MAX_RESOURCE_BYTES: u64 = 16 << 20;
+/// Most TOC entries read from one nav or NCX document. EPUBs are
+/// untrusted and the device has ~100 MB usable RAM, so a nav naming
+/// 100k chapters must not turn into 100k stored labels.
+pub const MAX_TOC_ENTRIES: usize = 4096;
+/// Longest TOC label stored, in chars. A footer shows one line; a
+/// longer label is truncated (which `layout::fit` would cut anyway).
+pub const MAX_TOC_LABEL_CHARS: usize = 200;
+/// Raw label text kept while streaming a TOC entry. Entities decode to
+/// fewer bytes than their spelling, so this allows generous headroom
+/// over `MAX_TOC_LABEL_CHARS` while bounding one runaway label.
+const MAX_LABEL_RAW_BYTES: usize = 8192;
 
 const FONT_OBFUSCATION: [&str; 2] = [
     "http://www.idpf.org/2008/embedding",
@@ -358,6 +369,46 @@ fn add_item(
     manifest.insert(id, href);
 }
 
+/// Collapse whitespace, trim, and cap a TOC label at
+/// `MAX_TOC_LABEL_CHARS` chars (on a char boundary).
+fn tidy_label(raw: &str) -> String {
+    let collapsed = collapse(&decode_entities(raw));
+    let cut: String = collapsed.trim().chars().take(MAX_TOC_LABEL_CHARS).collect();
+    cut.trim_end().to_string()
+}
+
+/// Append streamed label text, keeping at most `MAX_LABEL_RAW_BYTES`.
+fn push_label_text(dst: &mut String, chunk: &str) {
+    for c in chunk.chars() {
+        if dst.len() + c.len_utf8() > MAX_LABEL_RAW_BYTES {
+            return;
+        }
+        dst.push(c);
+    }
+}
+
+/// Store one TOC label if its href resolves to a spine document that
+/// has no label yet. Non-spine hrefs are dropped here, while streaming,
+/// so no unbounded entry list is ever built.
+fn insert_label(
+    labels: &mut HashMap<String, String>,
+    spine: &HashSet<&str>,
+    dir: &str,
+    href: &str,
+    raw_label: &str,
+) {
+    let Some(path) = join_path(dir, &percent_decode(href)) else {
+        return;
+    };
+    if !spine.contains(path.as_str()) || labels.contains_key(&path) {
+        return;
+    }
+    let label = tidy_label(raw_label);
+    if !label.is_empty() {
+        labels.insert(path, label);
+    }
+}
+
 /// TOC labels for each spine document: the EPUB 3 nav first, else the NCX.
 /// A label is matched to a spine document by its resolved zip path, so
 /// `href` fragments and `../` in the TOC do not matter.
@@ -367,24 +418,16 @@ fn toc_titles<R: Read + Seek>(
     ncx: Option<&str>,
     spine: &[String],
 ) -> Vec<Option<String>> {
+    let spine_set: HashSet<&str> = spine.iter().map(String::as_str).collect();
     let mut labels: HashMap<String, String> = HashMap::new();
-    let mut read = |path: &str, ncx: bool| -> bool {
+    let mut read = |path: &str, is_ncx: bool| -> bool {
         let Ok(text) = read_text(zip, path, MAX_CHAPTER_BYTES) else {
             return false;
         };
-        let entries = if ncx {
-            ncx_entries(&text)
+        if is_ncx {
+            collect_ncx_labels(&text, parent_dir(path), &spine_set, &mut labels);
         } else {
-            nav_entries(&text)
-        };
-        for (href, label) in entries {
-            if let Some(p) = join_path(parent_dir(path), &percent_decode(&href)) {
-                let label = collapse(&decode_entities(&label));
-                let label = label.trim();
-                if !label.is_empty() {
-                    labels.entry(p).or_insert_with(|| label.to_string());
-                }
-            }
+            collect_nav_labels(&text, parent_dir(path), &spine_set, &mut labels);
         }
         !labels.is_empty()
     };
@@ -397,17 +440,41 @@ fn toc_titles<R: Read + Seek>(
     spine.iter().map(|p| labels.get(p).cloned()).collect()
 }
 
-/// `(href, label)` pairs from an EPUB 3 nav document, in document order.
-/// When a nav is marked as the `toc`, only its links are used; otherwise
-/// the links of every nav are.
-fn nav_entries(xhtml: &str) -> Vec<(String, String)> {
+/// True if any `<nav>` carries an `epub:type` attribute.
+fn nav_has_typed_nav(xhtml: &str) -> bool {
     let mut r = reader(xhtml);
-    // href, label, whether the link is inside the toc nav.
-    let mut all: Vec<(String, String, bool)> = Vec::new();
-    let mut nav_stack: Vec<bool> = Vec::new();
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+                if local(e.name().as_ref()) == b"nav" && attr(&e, b"type").is_some() {
+                    return true;
+                }
+            }
+            Ok(Event::Eof) | Err(_) => return false,
+            _ => {}
+        }
+    }
+}
+
+/// Stream an EPUB 3 nav document into `labels`, in document order (the
+/// first label for a spine document wins). At most `MAX_TOC_ENTRIES`
+/// entries are read. When any nav is typed (`epub:type` present), only
+/// the `toc` nav's links count — page-list and landmarks navs name
+/// pages and landmarks, not chapters; an untyped nav (legacy books)
+/// still counts on its own.
+fn collect_nav_labels(
+    xhtml: &str,
+    dir: &str,
+    spine: &HashSet<&str>,
+    labels: &mut HashMap<String, String>,
+) {
+    let typed = nav_has_typed_nav(xhtml);
+    let mut r = reader(xhtml);
+    let mut nav_stack: Vec<bool> = Vec::new(); // is-toc, per open nav
     let mut href: Option<String> = None;
     let mut label = String::new();
-    loop {
+    let mut entries = 0usize;
+    'outer: loop {
         match r.read_event() {
             Ok(Event::Start(e)) => match local(e.name().as_ref()) {
                 b"nav" => {
@@ -422,16 +489,25 @@ fn nav_entries(xhtml: &str) -> Vec<(String, String)> {
                 _ => {}
             },
             Ok(Event::Text(t)) if href.is_some() => {
-                label.push_str(&String::from_utf8_lossy(&t));
+                push_label_text(&mut label, &String::from_utf8_lossy(&t));
             }
-            Ok(Event::GeneralRef(r)) if href.is_some() => {
-                label.push_str(&format!("&{};", String::from_utf8_lossy(&r)));
+            Ok(Event::CData(t)) if href.is_some() => {
+                push_label_text(&mut label, &String::from_utf8_lossy(&t));
+            }
+            Ok(Event::GeneralRef(rr)) if href.is_some() => {
+                push_label_text(&mut label, &format!("&{};", String::from_utf8_lossy(&rr)));
             }
             Ok(Event::End(e)) => match local(e.name().as_ref()) {
                 b"a" => {
                     if let Some(h) = href.take() {
+                        entries += 1;
                         let in_toc = nav_stack.iter().any(|&t| t);
-                        all.push((h, std::mem::take(&mut label), in_toc));
+                        if !typed || in_toc {
+                            insert_label(labels, spine, dir, &h, &label);
+                        }
+                        if entries >= MAX_TOC_ENTRIES {
+                            break 'outer;
+                        }
                     }
                 }
                 b"nav" => {
@@ -443,47 +519,74 @@ fn nav_entries(xhtml: &str) -> Vec<(String, String)> {
             _ => {}
         }
     }
-    let any_toc = all.iter().any(|e| e.2);
-    all.into_iter()
-        .filter(|e| !any_toc || e.2)
-        .map(|(h, l, _)| (h, l))
-        .collect()
 }
 
-/// `(src, label)` pairs from an EPUB 2 NCX, in document order. Nested
-/// navPoints are flattened; each `content` takes the last `navLabel` text.
-fn ncx_entries(xml: &str) -> Vec<(String, String)> {
+/// Stream an EPUB 2 NCX into `labels`, in document order (the first
+/// label for a spine document wins). Nested navPoints are flattened;
+/// each `content` takes the last `navLabel` text. Only entries inside
+/// `<navMap>` count: `<pageList>` and `<navList>` entries name pages
+/// and landmarks, not chapters. At most `MAX_TOC_ENTRIES` entries are
+/// read, and only spine paths are stored.
+fn collect_ncx_labels(
+    xml: &str,
+    dir: &str,
+    spine: &HashSet<&str>,
+    labels: &mut HashMap<String, String>,
+) {
     let mut r = reader(xml);
-    let mut out = Vec::new();
+    let mut in_nav_map = 0usize;
+    // Counters only move on Start: a self-closing `<text/>` or
+    // `<navLabel/>` has no text and no matching End to balance it.
     let mut in_label = 0usize;
     let mut in_text = 0usize;
     let mut label = String::new();
     let mut last_label = String::new();
-    loop {
+    let mut entries = 0usize;
+    'outer: loop {
         match r.read_event() {
-            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => match local(e.name().as_ref()) {
-                b"navLabel" => {
+            Ok(Event::Start(e)) => match local(e.name().as_ref()) {
+                b"navMap" => in_nav_map += 1,
+                b"navLabel" if in_nav_map > 0 => {
                     in_label += 1;
                     label.clear();
                 }
                 b"text" if in_label > 0 => in_text += 1,
-                b"content" => {
+                b"content" if in_nav_map > 0 => {
                     if let Some(src) = attr(&e, b"src") {
-                        out.push((src, last_label.clone()));
+                        entries += 1;
+                        insert_label(labels, spine, dir, &src, &last_label);
+                        if entries >= MAX_TOC_ENTRIES {
+                            break 'outer;
+                        }
                     }
                 }
                 _ => {}
             },
-            Ok(Event::Text(t)) if in_text > 0 => {
-                label.push_str(&String::from_utf8_lossy(&t));
+            Ok(Event::Empty(e)) => {
+                if in_nav_map > 0 && local(e.name().as_ref()) == b"content" {
+                    if let Some(src) = attr(&e, b"src") {
+                        entries += 1;
+                        insert_label(labels, spine, dir, &src, &last_label);
+                        if entries >= MAX_TOC_ENTRIES {
+                            break 'outer;
+                        }
+                    }
+                }
             }
-            Ok(Event::GeneralRef(r)) if in_text > 0 => {
-                label.push_str(&format!("&{};", String::from_utf8_lossy(&r)));
+            Ok(Event::Text(t)) if in_text > 0 => {
+                push_label_text(&mut label, &String::from_utf8_lossy(&t));
+            }
+            Ok(Event::CData(t)) if in_text > 0 => {
+                push_label_text(&mut label, &String::from_utf8_lossy(&t));
+            }
+            Ok(Event::GeneralRef(rr)) if in_text > 0 => {
+                push_label_text(&mut label, &format!("&{};", String::from_utf8_lossy(&rr)));
             }
             Ok(Event::End(e)) => match local(e.name().as_ref()) {
+                b"navMap" => in_nav_map = in_nav_map.saturating_sub(1),
                 b"text" => in_text = in_text.saturating_sub(1),
-                b"navLabel" => {
-                    in_label = in_label.saturating_sub(1);
+                b"navLabel" if in_label > 0 => {
+                    in_label -= 1;
                     last_label = std::mem::take(&mut label);
                 }
                 _ => {}
@@ -492,7 +595,6 @@ fn ncx_entries(xml: &str) -> Vec<(String, String)> {
             _ => {}
         }
     }
-    out
 }
 
 fn parent_dir(path: &str) -> &str {
@@ -1395,6 +1497,156 @@ mod tests {
         assert_eq!(e.chapter_title(0).as_deref(), Some("Beta"));
         // The first entry for a document wins over its nested sub-entries.
         assert_eq!(e.chapter_title(1).as_deref(), Some("Alpha"));
+    }
+
+    #[test]
+    fn ncx_page_list_and_nav_list_give_no_titles() {
+        // pageList/navList entries before the navMap must not win the
+        // title for c1; the navMap entry does.
+        let ncx = r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+            <pageList><navPoint><navLabel><text>Cover Page</text></navLabel><content src="text/c1.xhtml"/></navPoint></pageList>
+            <navList><navPoint><navLabel><text>Cover Nav</text></navLabel><content src="text/c1.xhtml"/></navPoint></navList>
+            <navMap>
+              <navPoint><navLabel><text>Alpha</text></navLabel><content src="text/c1.xhtml"/></navPoint>
+              <navPoint><navLabel><text>Beta</text></navLabel><content src="text/c%202.xhtml"/></navPoint>
+            </navMap></ncx>"#;
+        let e = toc_book(None, Some(ncx));
+        assert_eq!(e.chapter_title(1).as_deref(), Some("Alpha"));
+        assert_eq!(e.chapter_title(0).as_deref(), Some("Beta"));
+        // With no navMap at all, pageList/navList alone give no titles.
+        let only_lists = r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+            <pageList><navPoint><navLabel><text>Cover Page</text></navLabel><content src="text/c1.xhtml"/></navPoint></pageList>
+            <navList><navPoint><navLabel><text>Cover Nav</text></navLabel><content src="text/c%202.xhtml"/></navPoint></navList>
+        </ncx>"#;
+        let e = toc_book(None, Some(only_lists));
+        assert_eq!(e.chapter_title(0), None);
+        assert_eq!(e.chapter_title(1), None);
+    }
+
+    #[test]
+    fn ncx_self_closing_text_does_not_open_a_label() {
+        // `<text/>` is Empty, not Start: it must not leave `in_text` stuck
+        // open capturing the bare text that follows it.
+        let ncx = r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>
+            <navPoint><navLabel><text/>Ghost</navLabel><content src="text/c1.xhtml"/></navPoint>
+            <navPoint><navLabel><text>Real</text><text/></navLabel><content src="text/c%202.xhtml"/></navPoint>
+        </navMap></ncx>"#;
+        let e = toc_book(None, Some(ncx));
+        assert_eq!(
+            e.chapter_title(1),
+            None,
+            "bare text after <text/> is no label"
+        );
+        assert_eq!(e.chapter_title(0).as_deref(), Some("Real"));
+    }
+
+    #[test]
+    fn nav_with_10000_entries_is_capped() {
+        // Directly: 10k distinct spine hrefs store at most the cap.
+        let mut doc = String::from(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol>"#,
+        );
+        for i in 0..10_000 {
+            doc.push_str(&format!("<li><a href=\"text/g{i}.xhtml\">G{i}</a></li>"));
+        }
+        doc.push_str("</ol></nav></body></html>");
+        let paths: Vec<String> = (0..10_000)
+            .map(|i| format!("OEBPS/text/g{i}.xhtml"))
+            .collect();
+        let spine: HashSet<&str> = paths.iter().map(String::as_str).collect();
+        let mut labels = HashMap::new();
+        collect_nav_labels(&doc, "OEBPS", &spine, &mut labels);
+        assert_eq!(labels.len(), MAX_TOC_ENTRIES);
+        assert!(labels.contains_key("OEBPS/text/g0.xhtml"));
+        assert!(!labels.contains_key("OEBPS/text/g9999.xhtml"));
+        // Through the public API a 10k-entry nav neither panics nor
+        // loses the first labels.
+        let mut nav = String::from(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol>"#,
+        );
+        for i in 0..10_000 {
+            let href = if i % 2 == 0 {
+                "text/c1.xhtml"
+            } else {
+                "text/c%202.xhtml"
+            };
+            nav.push_str(&format!("<li><a href=\"{href}\">L{i}</a></li>"));
+        }
+        nav.push_str("</ol></nav></body></html>");
+        let e = toc_book(Some(&nav), None);
+        assert_eq!(e.chapter_title(1).as_deref(), Some("L0"));
+        assert_eq!(e.chapter_title(0).as_deref(), Some("L1"));
+    }
+
+    #[test]
+    fn ncx_with_10000_entries_is_capped() {
+        let mut doc = String::from(r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>"#);
+        for i in 0..10_000 {
+            doc.push_str(&format!(
+                "<navPoint><navLabel><text>G{i}</text></navLabel><content src=\"text/g{i}.xhtml\"/></navPoint>"
+            ));
+        }
+        doc.push_str("</navMap></ncx>");
+        let paths: Vec<String> = (0..10_000)
+            .map(|i| format!("OEBPS/text/g{i}.xhtml"))
+            .collect();
+        let spine: HashSet<&str> = paths.iter().map(String::as_str).collect();
+        let mut labels = HashMap::new();
+        collect_ncx_labels(&doc, "OEBPS", &spine, &mut labels);
+        assert_eq!(labels.len(), MAX_TOC_ENTRIES);
+    }
+
+    #[test]
+    fn typed_nav_without_toc_gives_no_titles_and_falls_back_to_ncx() {
+        // epub:type is present (page-list only): its links are not
+        // chapter titles, so the NCX is used instead.
+        let nav = r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body>
+            <nav epub:type="page-list"><ol><li><a href="text/c1.xhtml">Page 1</a></li></ol></nav>
+        </body></html>"#;
+        let ncx = r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>
+            <navPoint><navLabel><text>Alpha</text></navLabel><content src="text/c1.xhtml"/></navPoint>
+        </navMap></ncx>"#;
+        let e = toc_book(Some(nav), Some(ncx));
+        assert_eq!(e.chapter_title(1).as_deref(), Some("Alpha"));
+        // An untyped nav (legacy) still counts.
+        let untyped = r#"<html xmlns="http://www.w3.org/1999/xhtml"><body><nav><ol>
+            <li><a href="text/c1.xhtml">Plain</a></li></ol></nav></body></html>"#;
+        let e = toc_book(Some(untyped), None);
+        assert_eq!(e.chapter_title(1).as_deref(), Some("Plain"));
+    }
+
+    #[test]
+    fn toc_labels_are_tidied_and_capped_at_200_chars() {
+        assert_eq!(tidy_label("  a \n\t  b   &amp;  c "), "a b & c");
+        let long = "\u{e9}".repeat(300); // 2-byte chars: cut on a boundary
+        let tidied = tidy_label(&long);
+        assert_eq!(tidied.chars().count(), MAX_TOC_LABEL_CHARS);
+        assert_eq!(tidied, "\u{e9}".repeat(MAX_TOC_LABEL_CHARS));
+        // A 10 KB label in a real nav is stored at most 200 chars.
+        let big = "x".repeat(10_000);
+        let nav = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol><li><a href="text/c1.xhtml">{big}</a></li></ol></nav></body></html>"#
+        );
+        let e = toc_book(Some(&nav), None);
+        let title = e.chapter_title(1).expect("label stored");
+        assert_eq!(title.chars().count(), MAX_TOC_LABEL_CHARS);
+        assert_eq!(title, "x".repeat(MAX_TOC_LABEL_CHARS));
+    }
+
+    #[test]
+    fn empty_or_unreadable_nav_falls_back_to_ncx_and_dotdot_resolves() {
+        let ncx = r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>
+            <navPoint><navLabel><text>Alpha</text></navLabel><content src="text/../text/c1.xhtml"/></navPoint>
+            <navPoint><navLabel><text>Beta</text></navLabel><content src="./text/c%202.xhtml"/></navPoint>
+        </navMap></ncx>"#;
+        // Empty nav document.
+        let e = toc_book(Some(""), Some(ncx));
+        assert_eq!(e.chapter_title(1).as_deref(), Some("Alpha"));
+        assert_eq!(e.chapter_title(0).as_deref(), Some("Beta"));
+        // Nav named by the OPF but absent from the zip (unreadable).
+        let e = toc_book(None, Some(ncx));
+        assert_eq!(e.chapter_title(1).as_deref(), Some("Alpha"));
+        assert_eq!(e.chapter_title(0).as_deref(), Some("Beta"));
     }
 
     #[test]
