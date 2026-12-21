@@ -25,7 +25,8 @@ POWERD=com.lab126.powerd
 mkdir -p "$FOLIO_ROOT/folio"
 
 log() {
-    echo "$(date '+%Y-%m-%d %H:%M:%S') folio-m1: $*" >> "$LOG"
+    # Best effort: a log write must never abort the script or skip a command.
+    echo "$(date '+%Y-%m-%d %H:%M:%S') folio-m1: $*" >> "$LOG" 2>/dev/null || :
 }
 
 # shellcheck disable=SC2329 # called by the EXIT trap, not directly
@@ -33,10 +34,10 @@ restore_ui() {
     code=$?
     trap - EXIT
     # AGENTS.md: never let the stock UI auto-suspend. 1 before it starts.
-    lipc-set-prop "$POWERD" preventScreenSaver 1 >> "$LOG" 2>&1 \
+    lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 \
         || log "preventScreenSaver 1 failed (ignored)"
     log "restoring UI: start lab126_gui"
-    start lab126_gui >> "$LOG" 2>&1
+    start lab126_gui >/dev/null 2>&1 || log "start lab126_gui failed"
     log "UI restored, exit code $code"
     exit "$code"
 }
@@ -53,7 +54,7 @@ fi
 
 # Keep-awake gate, before the UI is stopped and before the traps are set.
 # (verify) lipc-get-prop preventScreenSaver prints the value on the device.
-lipc-set-prop "$POWERD" preventScreenSaver 1 >> "$LOG" 2>&1
+lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 || :
 readback=$(lipc-get-prop "$POWERD" preventScreenSaver 2>/dev/null | tr -d '[:space:]')
 if [ "$readback" != "1" ]; then
     log "keep-awake not confirmed (read: ${readback:-none}); not stopping the UI"
@@ -68,7 +69,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 log "stopping UI"
-stop lab126_gui >> "$LOG" 2>&1
+stop lab126_gui >/dev/null 2>&1 || log "stop lab126_gui failed"
 sleep 2
 
 log "copying binary to /tmp"
@@ -76,7 +77,7 @@ cp "$SRC" "$TMP"
 chmod +x "$TMP"
 
 log "running folio m1"
-"$TMP" m1 >> "$LOG" 2>&1
+"$TMP" m1 >/dev/null 2>&1
 code=$?
 log "folio m1 exited $code"
 exit "$code"

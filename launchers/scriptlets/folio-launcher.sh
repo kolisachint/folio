@@ -27,7 +27,8 @@ KEEPER_PID=
 mkdir -p "$FOLIO_ROOT/folio"
 
 log() {
-    echo "$(date '+%Y-%m-%d %H:%M:%S') folio: $*" >> "$LOG"
+    # Best effort: a log write must never abort the script or skip a command.
+    echo "$(date '+%Y-%m-%d %H:%M:%S') folio: $*" >> "$LOG" 2>/dev/null || :
 }
 
 # shellcheck disable=SC2329 # called by the EXIT trap, not directly
@@ -45,10 +46,10 @@ restore_ui() {
     fi
     # AGENTS.md: the power button is broken, so the stock UI must never
     # auto-suspend. Set preventScreenSaver 1 before it starts. Ignore failure.
-    lipc-set-prop "$POWERD" preventScreenSaver 1 >> "$LOG" 2>&1 \
+    lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 \
         || log "preventScreenSaver 1 failed (ignored)"
     log "restoring UI: start lab126_gui"
-    start lab126_gui >> "$LOG" 2>&1
+    start lab126_gui >/dev/null 2>&1 || log "start lab126_gui failed"
     log "UI restored, exit code $code"
     echo "Folio stopped (exit $code): UI restored"
     exit "$code"
@@ -58,7 +59,7 @@ restore_ui() {
 keep_awake_loop() {
     while :; do
         sleep 30
-        lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1
+        lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 || :
     done
 }
 
@@ -77,7 +78,7 @@ fi
 # Keep-awake gate, before the UI is stopped and before the traps are set.
 # The read-back is what powerd actually holds, not what was asked for.
 # (verify) lipc-get-prop preventScreenSaver prints the value on the device.
-lipc-set-prop "$POWERD" preventScreenSaver 1 >> "$LOG" 2>&1
+lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 || :
 readback=$(lipc-get-prop "$POWERD" preventScreenSaver 2>/dev/null | tr -d '[:space:]')
 if [ "$readback" != "1" ]; then
     log "keep-awake not confirmed (read: ${readback:-none}); not stopping the UI"
@@ -98,10 +99,11 @@ keep_awake_loop &
 KEEPER_PID=$!
 
 log "starting"
-stop lab126_gui >> "$LOG" 2>&1
+stop lab126_gui >/dev/null 2>&1 || log "stop lab126_gui failed"
 sleep 2
 
-"$FOLIO" run >> "$LOG" 2>&1
+"$FOLIO" run >/dev/null 2>&1
 code=$?
+log "folio exited $code"
 # Exit with Folio's code. The EXIT trap then restores the UI and logs it.
 exit "$code"

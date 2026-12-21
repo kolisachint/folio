@@ -25,7 +25,8 @@ LOG=$DIR/install.log
 mkdir -p "$DIR"
 
 log() {
-    echo "$(date '+%Y-%m-%d %H:%M:%S') folio-install: $*" >> "$LOG"
+    # Best effort: a log write must never abort the script or skip a command.
+    echo "$(date '+%Y-%m-%d %H:%M:%S') folio-install: $*" >> "$LOG" 2>/dev/null || :
 }
 
 # The running binary must not be replaced under its own feet.
