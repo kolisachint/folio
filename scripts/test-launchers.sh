@@ -36,6 +36,10 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/folio-launcher-test.XXXXXX") || exit 1
 FAKE_BIN=$WORK/bin
 ROOT=$WORK/us
 CALL_DIR=$WORK/calls
+PROC_ROOT=$WORK/proc
+mkdir -p "$PROC_ROOT"
+# Before the fake bin is prepended: a real sleep for a live lock holder.
+REAL_SLEEP=$(command -v sleep)
 TMP_FOLIO_EXISTED=0
 [ -e /tmp/folio ] && TMP_FOLIO_EXISTED=1
 
@@ -209,7 +213,7 @@ FOLIO_ROOT=$ROOT
 EVENTS_DIR=$WORK
 READBACK=$WORK/readback
 CALL_LOG=$CALL_DIR/none.log
-export PATH FOLIO_ROOT EVENTS_DIR READBACK CALL_LOG
+export PATH FOLIO_ROOT EVENTS_DIR READBACK CALL_LOG PROC_ROOT
 
 # A stand-in for the folio binary. FOLIO_TEST_MODE picks its exit path.
 write_folio() {
@@ -269,6 +273,8 @@ new_scenario() { # new_scenario <name>: fresh call log, root and readback
         "$WORK/chmod_failed_once" "$WORK/sleep_slow_retry" \
         "$WORK/in_retry_sleep"
     rm -rf /tmp/folio-launch.lock /tmp/folio-new-check
+    rm -rf "$PROC_ROOT"
+    mkdir -p "$PROC_ROOT"
     rm -rf "$ROOT"
     mkdir -p "$ROOT/folio"
     write_folio
@@ -293,6 +299,19 @@ new_scenario() { # new_scenario <name>: fresh call log, root and readback
 run_script() { # run_script <scriptlet-name>: sets OUT and CODE
     OUT=$(sh "$WORK/runner.sh" "$FAKE_BIN" "$SCRIPTLETS/$1" 2>&1)
     CODE=$?
+}
+
+# A live process for the lock tests. Its fake /proc cmdline decides whether
+# pid_is_folio treats it as Folio or as a foreign holder.
+start_holder() { # start_holder [cmdline]
+    "$REAL_SLEEP" 60 &
+    HOLDER_PID=$!
+    mkdir -p "$PROC_ROOT/$HOLDER_PID"
+    printf '%s' "${1:-folio holder}" > "$PROC_ROOT/$HOLDER_PID/cmdline"
+}
+stop_holder() {
+    kill "$HOLDER_PID" 2>/dev/null
+    wait "$HOLDER_PID" 2>/dev/null
 }
 
 # ----- predicates on the current scenario -----
@@ -401,8 +420,9 @@ check "launcher: already running does not run folio" log_lacks '^folio'
 
 # ===== single-instance lock =====
 new_scenario launcher-lock-live
+start_holder
 mkdir -p /tmp/folio-launch.lock
-echo $$ > /tmp/folio-launch.lock/pid
+echo "$HOLDER_PID" > /tmp/folio-launch.lock/pid
 run_script folio-launcher.sh
 check "launcher: live lock exits 0" [ "$CODE" -eq 0 ]
 check "launcher: live lock message" out_has 'Folio is already starting/running'
@@ -410,6 +430,7 @@ check "launcher: live lock stops nothing" log_lacks '^stop'
 check "launcher: live lock starts nothing" log_lacks '^start'
 check "launcher: live lock does not run folio" log_lacks '^folio'
 check "launcher: live lock is left in place" [ -f /tmp/folio-launch.lock/pid ]
+stop_holder
 rm -rf /tmp/folio-launch.lock
 
 new_scenario launcher-lock-stale
@@ -515,14 +536,16 @@ check "m1: read-back 0 releases the launch lock" \
     [ ! -e /tmp/folio-launch.lock ]
 
 new_scenario m1-lock-live
+start_holder
 mkdir -p /tmp/folio-launch.lock
-echo $$ > /tmp/folio-launch.lock/pid
+echo "$HOLDER_PID" > /tmp/folio-launch.lock/pid
 run_script folio-m1.sh
 check "m1: live lock exits 0" [ "$CODE" -eq 0 ]
 check "m1: live lock message" out_has 'Folio is already starting/running'
 check "m1: live lock stops nothing" log_lacks '^stop'
 check "m1: live lock starts nothing" log_lacks '^start'
 check "m1: live lock does not run m1" log_lacks '^folio'
+stop_holder
 rm -rf /tmp/folio-launch.lock
 
 new_scenario m1-lock-stale

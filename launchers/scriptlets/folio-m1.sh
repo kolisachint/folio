@@ -23,6 +23,7 @@ SAFE=$FOLIO_ROOT/folio/SAFE
 POWERD=com.lab126.powerd
 LOCK_DIR=/tmp/folio-launch.lock
 LOCK_HELD=0
+PROC_ROOT=${PROC_ROOT:-/proc}
 
 mkdir -p "$FOLIO_ROOT/folio"
 
@@ -126,13 +127,27 @@ restore_ui() {
 }
 
 # Single-instance lock, shared with folio-launcher.sh. mkdir is atomic on
-# tmpfs. A live pid in the lock means another launch is starting/running; a
-# dead pid is a stale lock from a killed run, removed and retaken once.
+# tmpfs. A live pid whose command line mentions folio holds it; anything else
+# is stale and is stolen once.
 release_lock() {
     if [ "$LOCK_HELD" = 1 ]; then
-        rm -rf "$LOCK_DIR" 2>/dev/null || :
+        if [ "$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d '[:space:]')" = "$$" ]; then
+            rm -rf "$LOCK_DIR" 2>/dev/null || :
+        fi
         LOCK_HELD=0
     fi
+}
+
+lock_pid() { cat "$LOCK_DIR/pid" 2>/dev/null | tr -d '[:space:]'; }
+
+pid_is_folio() { # pid_is_folio <pid>: alive and its cmdline mentions folio
+    lp_pid=$1
+    kill -0 "$lp_pid" 2>/dev/null || return 1
+    lp_cmd=$(tr '\000' ' ' < "$PROC_ROOT/$lp_pid/cmdline" 2>/dev/null)
+    case "$lp_cmd" in
+        *folio*) return 0 ;;
+    esac
+    return 1
 }
 
 acquire_lock() {
@@ -141,27 +156,42 @@ acquire_lock() {
         LOCK_HELD=1
         return 0
     fi
-    holder=
-    if [ -f "$LOCK_DIR/pid" ]; then
-        holder=$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d '[:space:]')
-    fi
+    holder=$(lock_pid)
+    lp_try=0
+    # An empty pid can be the instant between mkdir and writing the pid file:
+    # re-read a few times before calling it stale.
+    while [ -z "$holder" ] && [ "$lp_try" -lt 3 ]; do
+        sleep 1
+        lp_try=$((lp_try + 1))
+        holder=$(lock_pid)
+    done
     case "$holder" in
         ''|*[!0-9]*) holder= ;;
     esac
-    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
-        log "lock $LOCK_DIR held by live pid $holder; not starting"
-        echo "Folio is already starting/running"
+    if [ -n "$holder" ] && pid_is_folio "$holder"; then
         return 1
     fi
-    log "stale lock in $LOCK_DIR (pid ${holder:-none}); removing"
-    rm -rf "$LOCK_DIR" 2>/dev/null || :
+    # Stale: steal atomically, then re-check the pid we judged stale.
+    lp_stale=$LOCK_DIR.stale.$$
+    rm -rf "$lp_stale" 2>/dev/null || :
+    if ! mv "$LOCK_DIR" "$lp_stale" 2>/dev/null; then
+        return 1
+    fi
+    holder2=$(cat "$lp_stale/pid" 2>/dev/null | tr -d '[:space:]')
+    case "$holder2" in
+        ''|*[!0-9]*) holder2= ;;
+    esac
+    if [ "$holder2" != "$holder" ]; then
+        # Someone retook it between our read and the steal: put it back.
+        mv "$lp_stale" "$LOCK_DIR" 2>/dev/null || rm -rf "$lp_stale" 2>/dev/null || :
+        return 1
+    fi
+    rm -rf "$lp_stale" 2>/dev/null || :
     if mkdir "$LOCK_DIR" 2>/dev/null; then
         echo $$ > "$LOCK_DIR/pid" 2>/dev/null || :
         LOCK_HELD=1
         return 0
     fi
-    log "could not take lock $LOCK_DIR after clearing stale lock"
-    echo "Folio is already starting/running"
     return 1
 }
 
@@ -184,6 +214,8 @@ fi
 # Single instance: take the lock before the keep-awake gate. Failure exits 0
 # without touching the UI.
 if ! acquire_lock; then
+    log "launch lock $LOCK_DIR held; not starting"
+    echo "Folio is already starting/running"
     exit 0
 fi
 
