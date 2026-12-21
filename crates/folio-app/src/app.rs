@@ -1333,19 +1333,37 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.stop_upload();
         self.save_library();
         if matches!(self.screen, Screen::Upload) {
-            // Wake up on the Library, not on a dead Upload screen. Building
-            // that Library consumes the pending upload toast, so it shows
-            // once on wake and never again.
+            // Wake up where Upload was opened from, not on a dead Upload
+            // screen. Building that Library consumes the pending upload
+            // toast, so it shows once on wake and never again; returning to
+            // the reader leaves the toast pending for the next Library visit.
             self.scan_books();
-            let message = self.pending_toast.take();
-            self.screen = Screen::Library {
-                folder: String::new(),
-                page: 0,
-                selected: None,
-                message,
-                modal: None,
-            };
-            self.refresh_listing("");
+            self.scanned_upload_total = 0;
+            match self.upload_from.clone() {
+                UploadFrom::Library { folder, page } => {
+                    let message = self.pending_toast.take();
+                    let (folder, message) = if self.refresh_listing(&folder) {
+                        (folder, message)
+                    } else {
+                        self.refresh_listing("");
+                        (
+                            String::new(),
+                            message.or_else(|| Some("That folder is gone.".to_string())),
+                        )
+                    };
+                    let page = page.min(self.page_count() - 1);
+                    self.screen = Screen::Library {
+                        folder,
+                        page,
+                        selected: None,
+                        message,
+                        modal: None,
+                    };
+                }
+                UploadFrom::Reader => {
+                    self.screen = Screen::Reader { bar: false };
+                }
+            }
         }
         self.sleeping = true;
         self.show_sleep_frame();
@@ -1922,7 +1940,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 mut name,
                 mut numeric,
                 mut fresh,
-                error,
+                error: _,
             } => match zones::newfolder_hit(x, y, numeric) {
                 Hit::Key(Key::Toggle) => {
                     numeric = !numeric;
@@ -1930,7 +1948,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                         name,
                         numeric,
                         fresh,
-                        error,
+                        error: None,
                     }));
                 }
                 Hit::Key(Key::Cancel) => self.set_modal(None),
@@ -2809,6 +2827,65 @@ mod tests {
         app.on_gesture(action(1));
         app.on_gesture(key_tap(Key::Back, false));
         assert_eq!(folder_modal_name(&app), "");
+    }
+
+    #[test]
+    fn new_folder_toggle_clears_the_error() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(action(1));
+        type_text(&mut app, &"x".repeat(41));
+        assert!(matches!(
+            library_modal(&app),
+            Some(Modal::NewFolder {
+                error: Some(_),
+                numeric: false,
+                ..
+            })
+        ));
+        app.on_gesture(key_tap(Key::Toggle, false));
+        assert!(matches!(
+            library_modal(&app),
+            Some(Modal::NewFolder {
+                numeric: true,
+                error: None,
+                ..
+            })
+        ));
+        app.on_gesture(key_tap(Key::Toggle, true));
+        assert!(matches!(
+            library_modal(&app),
+            Some(Modal::NewFolder {
+                numeric: false,
+                error: None,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn soft_sleep_on_upload_from_the_reader_wakes_back_to_the_reader() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.start().unwrap();
+        app.open_book("long.txt");
+        for _ in 0..2 {
+            app.on_gesture(next());
+        }
+        let page = app.reader.as_ref().unwrap().page;
+        app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // menu
+        app.on_gesture(Gesture::Tap { x: 350, y: 40 }); // Wi-Fi Upload
+        assert_eq!(*app.screen(), Screen::Upload);
+        app.on_gesture(Gesture::Power); // soft sleep from Upload
+        assert!(app.sleeping);
+        app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // wake
+        assert!(!app.sleeping);
+        assert_eq!(*app.screen(), Screen::Reader { bar: false });
+        let r = app.reader.as_ref().unwrap();
+        assert_eq!(r.rel, "long.txt");
+        assert_eq!(r.page, page);
     }
 
     #[test]
