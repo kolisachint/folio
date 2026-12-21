@@ -373,11 +373,7 @@ fn add_item(
 /// `MAX_TOC_LABEL_CHARS` chars (on a char boundary).
 fn tidy_label(raw: &str) -> String {
     let collapsed = collapse(&decode_entities(raw));
-    let cut: String = collapsed
-        .trim()
-        .chars()
-        .take(MAX_TOC_LABEL_CHARS)
-        .collect();
+    let cut: String = collapsed.trim().chars().take(MAX_TOC_LABEL_CHARS).collect();
     cut.trim_end().to_string()
 }
 
@@ -1536,7 +1532,11 @@ mod tests {
             <navPoint><navLabel><text>Real</text><text/></navLabel><content src="text/c%202.xhtml"/></navPoint>
         </navMap></ncx>"#;
         let e = toc_book(None, Some(ncx));
-        assert_eq!(e.chapter_title(1), None, "bare text after <text/> is no label");
+        assert_eq!(
+            e.chapter_title(1),
+            None,
+            "bare text after <text/> is no label"
+        );
         assert_eq!(e.chapter_title(0).as_deref(), Some("Real"));
     }
 
@@ -1547,12 +1547,12 @@ mod tests {
             r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol>"#,
         );
         for i in 0..10_000 {
-            doc.push_str(&format!(
-                "<li><a href=\"text/g{i}.xhtml\">G{i}</a></li>"
-            ));
+            doc.push_str(&format!("<li><a href=\"text/g{i}.xhtml\">G{i}</a></li>"));
         }
         doc.push_str("</ol></nav></body></html>");
-        let paths: Vec<String> = (0..10_000).map(|i| format!("OEBPS/text/g{i}.xhtml")).collect();
+        let paths: Vec<String> = (0..10_000)
+            .map(|i| format!("OEBPS/text/g{i}.xhtml"))
+            .collect();
         let spine: HashSet<&str> = paths.iter().map(String::as_str).collect();
         let mut labels = HashMap::new();
         collect_nav_labels(&doc, "OEBPS", &spine, &mut labels);
@@ -1565,7 +1565,11 @@ mod tests {
             r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol>"#,
         );
         for i in 0..10_000 {
-            let href = if i % 2 == 0 { "text/c1.xhtml" } else { "text/c%202.xhtml" };
+            let href = if i % 2 == 0 {
+                "text/c1.xhtml"
+            } else {
+                "text/c%202.xhtml"
+            };
             nav.push_str(&format!("<li><a href=\"{href}\">L{i}</a></li>"));
         }
         nav.push_str("</ol></nav></body></html>");
@@ -1576,16 +1580,16 @@ mod tests {
 
     #[test]
     fn ncx_with_10000_entries_is_capped() {
-        let mut doc = String::from(
-            r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>"#,
-        );
+        let mut doc = String::from(r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>"#);
         for i in 0..10_000 {
             doc.push_str(&format!(
                 "<navPoint><navLabel><text>G{i}</text></navLabel><content src=\"text/g{i}.xhtml\"/></navPoint>"
             ));
         }
         doc.push_str("</navMap></ncx>");
-        let paths: Vec<String> = (0..10_000).map(|i| format!("OEBPS/text/g{i}.xhtml")).collect();
+        let paths: Vec<String> = (0..10_000)
+            .map(|i| format!("OEBPS/text/g{i}.xhtml"))
+            .collect();
         let spine: HashSet<&str> = paths.iter().map(String::as_str).collect();
         let mut labels = HashMap::new();
         collect_ncx_labels(&doc, "OEBPS", &spine, &mut labels);

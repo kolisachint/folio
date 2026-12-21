@@ -561,7 +561,11 @@ fn pdf_zoom_keeps_pan_proportional_and_page_turn_resets_it() {
     prev(&mut app);
     assert_eq!(at(&app), (0, 0));
     assert_eq!(reader(&app).zoom, 4, "zoom kept across the turn back");
-    assert_eq!(reader(&app).pan, Some((0, 0)), "pan reset across the turn back");
+    assert_eq!(
+        reader(&app).pan,
+        Some((0, 0)),
+        "pan reset across the turn back"
+    );
     // Zooming back down to Fit centres again (no pan).
     for _ in 0..4 {
         bar_smaller(&mut app);
@@ -598,8 +602,16 @@ fn menu_chapter_step_on_a_zoomed_pdf_resets_the_pan() {
     assert_ne!(panned, (0, 0), "panned away from the top-left");
     app.chapter_step(-1); // Previous chapter
     assert_eq!(at(&app), (0, 0));
-    assert_eq!(reader(&app).zoom, 3, "zoom kept across the chapter step back");
-    assert_eq!(reader(&app).pan, Some((0, 0)), "pan reset by Previous chapter");
+    assert_eq!(
+        reader(&app).zoom,
+        3,
+        "zoom kept across the chapter step back"
+    );
+    assert_eq!(
+        reader(&app).pan,
+        Some((0, 0)),
+        "pan reset by Previous chapter"
+    );
 }
 
 /// An EPUB whose nav document is `nav` (`None` = absent from the zip),
@@ -643,7 +655,10 @@ fn empty_or_missing_nav_falls_back_to_ncx_with_dotdot_hrefs() {
     // An empty nav document, and a nav document missing from the zip,
     // both fall back to the NCX; its `../text/...` hrefs (the NCX sits
     // in text/) resolve to the spine documents.
-    for (name, nav) in [("fallback-empty.epub", Some("")), ("fallback-missing.epub", None)] {
+    for (name, nav) in [
+        ("fallback-empty.epub", Some("")),
+        ("fallback-missing.epub", None),
+    ] {
         let dir = tempdir().unwrap();
         let books = Paths::new(dir.path()).books;
         fs::create_dir_all(&books).unwrap();

@@ -692,14 +692,11 @@ fn fit(fonts: &mut Fonts, face: Face, px: f32, text: &str, max_w: f32) -> String
         return text.to_string();
     }
     // Byte end of the prefix holding k chars, for each k.
-    let ends: Vec<usize> = text
-        .char_indices()
-        .map(|(i, c)| i + c.len_utf8())
-        .collect();
+    let ends: Vec<usize> = text.char_indices().map(|(i, c)| i + c.len_utf8()).collect();
     let mut lo = 0usize; // kept count known/believed to fit (0 = just "…")
     let mut hi = ends.len();
     while lo < hi {
-        let mid = (lo + hi + 1) / 2;
+        let mid = (lo + hi).div_ceil(2);
         let cand = format!("{}…", text[..ends[mid - 1]].trim_end());
         if fonts.measure_text(face, px, &cand) <= max_w {
             lo = mid;
