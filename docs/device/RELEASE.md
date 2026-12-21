@@ -64,7 +64,8 @@ Pushing the tag starts `.github/workflows/release.yml`, which:
    section as notes, and uploads:
    - `folio-kit-<ver>.tar.gz` — `documents/` (scriptlets),
      `folio/folio.new` + `folio/folio.new.sha256`, `folio/books/`
-     (fixtures), `MANIFEST.txt`;
+     (fixtures), `licenses/` (`LICENSE`, `OFL.txt` for the embedded Noto
+     fonts, `THIRD_PARTY_LICENSES`), `MANIFEST.txt`;
    - `folio-armv7-<ver>` — the bare binary;
    - `SHA256SUMS` — sha256 of both files above.
 

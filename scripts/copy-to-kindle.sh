@@ -10,6 +10,8 @@
 #   folio/folio.new.sha256  -> <vol>/folio/folio.new.sha256
 #   folio/books/*           -> <vol>/folio/books/   (existing books are kept unless --force)
 #
+# licenses/ in the kit is never copied to the Kindle.
+#
 # Never writes <vol>/folio/folio: the device "Folio install" scriptlet copies
 # folio.new into place. Verifies every copied file against MANIFEST.txt, then
 # runs sync and tells you to eject (only ejects automatically with --eject).
@@ -141,6 +143,7 @@ manifest_sha() {
 }
 
 # Build the copy list: "<source relative path>|<destination path>|<skip if exists>".
+# Only these three groups are copied; licenses/ in the kit is left alone.
 PLAN=()
 for f in "$STAGE"/documents/*.sh; do
     [ -f "$f" ] || continue

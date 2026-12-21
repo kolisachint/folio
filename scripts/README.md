@@ -16,6 +16,9 @@ static ARM EABI5 soft-float, and writes:
       folio/folio.new.sha256     sha256 of folio.new
       documents/*.sh             the scriptlets from launchers/scriptlets/
       folio/books/*              reading fixtures (epub, pdf, txt, md)
+      licenses/LICENSE           Folio's MIT licence
+      licenses/OFL.txt           the embedded Noto fonts' OFL 1.1
+      licenses/THIRD_PARTY_LICENSES  crate name, version and licence
       MANIFEST.txt               git sha, branch, date, size, sha256 of every file
     ~/kindle-stage/latest        symlink to the newest kit
 
@@ -31,7 +34,8 @@ Plug the Kindle in, wait for the drive, then:
 
 It copies `documents/*.sh` to `<vol>/documents/`, `folio/folio.new` and its
 `.sha256` to `<vol>/folio/`, and the books to `<vol>/folio/books/` (existing
-books are kept unless `--force`). It never writes `<vol>/folio/folio`: the
+books are kept unless `--force`). `licenses/` stays on the Mac. It never
+writes `<vol>/folio/folio`: the
 "Folio install" scriptlet installs the binary on the device. Every copied file
 is checked against `MANIFEST.txt`, then it prints
 `Now eject: diskutil eject <vol>` (add `--eject` to eject automatically).

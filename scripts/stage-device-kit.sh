@@ -12,6 +12,10 @@
 #   folio/folio.new.sha256     shasum -a 256 of folio.new
 #   documents/*.sh             the scriptlets from launchers/scriptlets/
 #   folio/books/*              the reading fixtures (epub, pdf, txt, md)
+#   licenses/LICENSE           Folio's MIT licence
+#   licenses/OFL.txt           the embedded Noto fonts' OFL 1.1
+#   licenses/THIRD_PARTY_LICENSES  crate name, version and licence
+#                              (scripts/third-party-licenses.sh)
 #   MANIFEST.txt               sha256 of every staged file
 #
 # ~/kindle-stage/latest is a symlink to the newest kit.
@@ -89,7 +93,7 @@ fi
 STAGE_ROOT="$HOME/kindle-stage"
 DEST="$STAGE_ROOT/$UTC_DATE-$SHORT"
 rm -rf "$DEST"
-mkdir -p "$DEST/folio/books" "$DEST/documents"
+mkdir -p "$DEST/folio/books" "$DEST/documents" "$DEST/licenses"
 
 cp "$BIN" "$DEST/folio/folio.new"
 chmod 755 "$DEST/folio/folio.new"
@@ -105,6 +109,13 @@ for f in "$FIXTURES"/*.epub "$FIXTURES"/*.pdf "$FIXTURES"/*.txt "$FIXTURES"/*.md
     [ -f "$f" ] || continue
     cp "$f" "$DEST/folio/books/"
 done
+
+# Licences: Folio's MIT LICENSE, the Noto fonts' OFL (they are embedded in
+# the binary), and the third-party crate list. copy-to-kindle.sh does not
+# copy licenses/ to the Kindle.
+cp "$REPO/LICENSE" "$DEST/licenses/LICENSE"
+cp "$REPO/assets/fonts/OFL.txt" "$DEST/licenses/OFL.txt"
+"$REPO/scripts/third-party-licenses.sh" > "$DEST/licenses/THIRD_PARTY_LICENSES"
 
 BIN_SIZE=$(wc -c < "$DEST/folio/folio.new" | tr -d ' ')
 {
@@ -128,3 +139,4 @@ echo "latest: $STAGE_ROOT/latest -> $DEST"
 echo "binary: $BIN_SIZE bytes, sha256 $(awk '{print $1}' "$DEST/folio/folio.new.sha256")"
 echo "documents: $(ls "$DEST/documents" | wc -l | tr -d ' ') scriptlets"
 echo "books: $(ls "$DEST/folio/books" | wc -l | tr -d ' ') fixtures"
+echo "licenses: $(ls "$DEST/licenses" | tr '\n' ' ' | sed 's/ $//')"

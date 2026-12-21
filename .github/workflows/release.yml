@@ -95,7 +95,8 @@ jobs:
         run: scripts/verify-arm-binary.sh target/armv7-unknown-linux-musleabi/release/folio
 
       # Reuses the Mac staging script unchanged: documents/, folio/folio.new
-      # (+ .sha256), folio/books/ fixtures and MANIFEST.txt under
+      # (+ .sha256), folio/books/ fixtures, licenses/ (LICENSE, OFL.txt,
+      # THIRD_PARTY_LICENSES) and MANIFEST.txt under
       # ~/kindle-stage/<date>-<short sha>/, with ~/kindle-stage/latest
       # pointing at it.
       - name: Stage the device kit
@@ -111,7 +112,7 @@ jobs:
           echo "kit: $kit"; find "$kit" -type f | sort
           mkdir -p dist
           tar -czf "dist/folio-kit-$VERSION.tar.gz" -C "$kit" \
-            documents folio/folio.new folio/folio.new.sha256 folio/books MANIFEST.txt
+            documents folio/folio.new folio/folio.new.sha256 folio/books licenses MANIFEST.txt
           cp target/armv7-unknown-linux-musleabi/release/folio "dist/folio-armv7-$VERSION"
           chmod +x "dist/folio-armv7-$VERSION"
           (cd dist && sha256sum "folio-kit-$VERSION.tar.gz" "folio-armv7-$VERSION" > SHA256SUMS)
@@ -120,7 +121,7 @@ jobs:
             echo "## folio $VERSION (draft)"
             echo
             echo "- commit: \`$GITHUB_SHA\`"
-            echo "- kit: \`folio-kit-$VERSION.tar.gz\` (documents/, folio/folio.new + .sha256, folio/books/, MANIFEST.txt)"
+            echo "- kit: \`folio-kit-$VERSION.tar.gz\` (documents/, folio/folio.new + .sha256, folio/books/, licenses/, MANIFEST.txt)"
             echo "- binary: \`folio-armv7-$VERSION\` — see SHA256SUMS"
             echo "- draft only: publish after the on-device acceptance checklist passes (docs/device/RELEASE.md)"
           } >> "$GITHUB_STEP_SUMMARY"
