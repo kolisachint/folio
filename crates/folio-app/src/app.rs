@@ -1062,13 +1062,22 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         selected: Option<String>,
         message: Option<String>,
     ) {
-        // A toast from an upload shows the first time the Library is back.
-        let message = message.or_else(|| self.pending_toast.take());
+        // Building a Library screen always consumes the pending upload
+        // toast: an explicit message is newer and wins (the pending one is
+        // dropped), otherwise the pending toast is the one shown. It must
+        // never resurface on a later, unrelated visit.
+        let pending = self.pending_toast.take();
+        let message = message.or(pending);
         let (folder, message) = if self.refresh_listing(&folder) {
             (folder, message)
         } else {
             self.refresh_listing("");
-            (String::new(), Some("That folder is gone.".to_string()))
+            // A failed listing does not discard the toast: it is shown at
+            // Home instead of the folder notice.
+            (
+                String::new(),
+                message.or_else(|| Some("That folder is gone.".to_string())),
+            )
         };
         let selected = selected.filter(|rel| self.listing.iter().any(|i| i.rel() == rel));
         let page = page.min(self.page_count() - 1);
@@ -1308,13 +1317,16 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.stop_upload();
         self.save_library();
         if matches!(self.screen, Screen::Upload) {
-            // Wake up on the Library, not on a dead Upload screen.
+            // Wake up on the Library, not on a dead Upload screen. Building
+            // that Library consumes the pending upload toast, so it shows
+            // once on wake and never again.
             self.scan_books();
+            let message = self.pending_toast.take();
             self.screen = Screen::Library {
                 folder: String::new(),
                 page: 0,
                 selected: None,
-                message: None,
+                message,
                 modal: None,
             };
             self.refresh_listing("");
@@ -1335,6 +1347,16 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.last_input = Instant::now();
         // Resume detection is not needed here: the redraw happens either way.
         self.clock_last = (self.clock_source)();
+        // Waking onto the Library is building a Library screen, so it
+        // consumes the pending upload toast like `go_library` does: it
+        // fills an empty message slot and is dropped behind a newer one.
+        // On any other screen it stays pending for the next Library visit.
+        if let Screen::Library { message, .. } = &mut self.screen {
+            let pending = self.pending_toast.take();
+            if message.is_none() {
+                *message = pending;
+            }
+        }
         self.present();
     }
 
@@ -3685,6 +3707,132 @@ mod tests {
         // The toast is shown once: the next library action clears it.
         app.on_gesture(select_box(&app, "long.txt"));
         assert_eq!(library_message(&app), None);
+    }
+
+    /// Opens the Upload screen on the loopback server and returns its port.
+    fn open_upload(app: &mut TestApp) -> u16 {
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 });
+        let url = match &app.upload_view {
+            UploadView::Ready { url, .. } => url.clone(),
+            _ => panic!("expected Ready"),
+        };
+        url.rsplit(':').next().unwrap().parse().unwrap()
+    }
+
+    /// Ticks until an upload received on the server leaves its pending toast.
+    fn tick_until_upload_toast(app: &mut TestApp) {
+        for _ in 0..100 {
+            app.on_tick();
+            if app.pending_toast.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(app.pending_toast.is_some(), "the upload left a toast");
+    }
+
+    #[test]
+    fn upload_then_soft_sleep_on_upload_then_wake_shows_the_toast_once() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let port = open_upload(&mut app);
+        post_txt(port, "sleepy.txt", "a book uploaded before sleep");
+        tick_until_upload_toast(&mut app);
+
+        app.on_gesture(Gesture::Power); // soft sleep from the Upload screen
+        assert!(app.sleeping);
+        // do_sleep built the Library, consuming the pending toast into it.
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Uploaded sleepy.txt")
+        );
+        assert_eq!(app.pending_toast, None);
+
+        app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // wake
+        assert!(!app.sleeping);
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Uploaded sleepy.txt")
+        );
+
+        // Shown once: the next tap clears it and it never comes back.
+        app.on_gesture(Gesture::Tap { x: 300, y: 750 });
+        assert_eq!(library_message(&app), None);
+        app.go_library(String::new(), 0, None, None);
+        assert_eq!(library_message(&app), None);
+    }
+
+    #[test]
+    fn usb_eject_after_an_upload_shows_the_eject_message_not_the_stale_toast() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let port = open_upload(&mut app);
+        post_txt(port, "ejected.txt", "a book uploaded before the cable");
+        tick_until_upload_toast(&mut app);
+
+        plug_in(&mut app);
+        assert_eq!(*app.screen(), Screen::Usb);
+        unplug(&mut app);
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("USB ejected. Library updated.")
+        );
+        assert_eq!(app.pending_toast, None, "the upload toast was dropped");
+
+        // And it does not surface on the next Library visit either.
+        app.go_library(String::new(), 0, None, None);
+        assert_eq!(library_message(&app), None);
+    }
+
+    #[test]
+    fn go_library_with_its_own_message_drops_the_pending_upload_toast() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.pending_toast = Some("Uploaded stale.txt".to_string());
+        app.go_library(
+            String::new(),
+            0,
+            None,
+            Some("USB ejected. Library updated.".to_string()),
+        );
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("USB ejected. Library updated.")
+        );
+        assert_eq!(app.pending_toast, None);
+        app.go_library(String::new(), 0, None, None);
+        assert_eq!(library_message(&app), None);
+    }
+
+    #[test]
+    fn a_failed_listing_keeps_the_pending_toast_at_home() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.pending_toast = Some("Uploaded kept.txt".to_string());
+        app.go_library("no-such-folder".to_string(), 0, None, None);
+        assert_eq!(library_folder(&app), "");
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Uploaded kept.txt"),
+            "the toast is not discarded when the folder is gone"
+        );
+        assert_eq!(app.pending_toast, None);
+    }
+
+    #[test]
+    fn wake_onto_the_library_consumes_the_pending_upload_toast() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 }); // soft sleep
+        assert!(app.sleeping);
+        app.pending_toast = Some("Uploaded woke.txt".to_string());
+        app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // wake
+        assert!(!app.sleeping);
+        assert_eq!(library_message(&app).as_deref(), Some("Uploaded woke.txt"));
+        assert_eq!(app.pending_toast, None);
     }
 
     #[test]
