@@ -1630,6 +1630,22 @@ mod tests {
     }
 
     #[test]
+    fn empty_or_unreadable_nav_falls_back_to_ncx_and_dotdot_resolves() {
+        let ncx = r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>
+            <navPoint><navLabel><text>Alpha</text></navLabel><content src="text/../text/c1.xhtml"/></navPoint>
+            <navPoint><navLabel><text>Beta</text></navLabel><content src="./text/c%202.xhtml"/></navPoint>
+        </navMap></ncx>"#;
+        // Empty nav document.
+        let e = toc_book(Some(""), Some(ncx));
+        assert_eq!(e.chapter_title(1).as_deref(), Some("Alpha"));
+        assert_eq!(e.chapter_title(0).as_deref(), Some("Beta"));
+        // Nav named by the OPF but absent from the zip (unreadable).
+        let e = toc_book(None, Some(ncx));
+        assert_eq!(e.chapter_title(1).as_deref(), Some("Alpha"));
+        assert_eq!(e.chapter_title(0).as_deref(), Some("Beta"));
+    }
+
+    #[test]
     fn no_toc_means_no_titles() {
         let e = book("<p>x</p>", &[]).unwrap();
         assert_eq!(e.chapter_title(0), None);
