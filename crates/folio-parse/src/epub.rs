@@ -5,6 +5,7 @@
 //! literal. DRM'd or encrypted content is rejected; font obfuscation in
 //! `META-INF/encryption.xml` is ignored (DESIGN §7.7).
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{Read, Seek};
@@ -71,12 +72,17 @@ impl From<zip::result::ZipError> for Error {
 }
 
 pub struct Epub<R: Read + Seek> {
-    zip: zip::ZipArchive<R>,
+    zip: RefCell<zip::ZipArchive<R>>,
     meta: Meta,
     /// Full zip paths of the spine documents, in reading order.
     spine: Vec<String>,
+    /// Zip path of the EPUB 3 nav and EPUB 2 NCX, if the OPF named them.
+    nav: Option<String>,
+    ncx: Option<String>,
     /// TOC label per spine document (EPUB 3 nav or EPUB 2 NCX), if any.
-    titles: Vec<Option<String>>,
+    /// Built on the first [`chapter_title`](Epub::chapter_title) call:
+    /// opening a book for its library metadata must not parse the TOC.
+    titles: RefCell<Option<Vec<Option<String>>>>,
 }
 
 impl<R: Read + Seek> Epub<R> {
@@ -105,12 +111,13 @@ impl<R: Read + Seek> Epub<R> {
         if spine.is_empty() {
             return Err(Error::Damaged("empty spine".into()));
         }
-        let titles = toc_titles(&mut zip, nav.as_deref(), ncx.as_deref(), &spine);
         Ok(Epub {
-            zip,
+            zip: RefCell::new(zip),
             meta,
             spine,
-            titles,
+            nav,
+            ncx,
+            titles: RefCell::new(None),
         })
     }
 
@@ -124,7 +131,29 @@ impl<R: Read + Seek> Epub<R> {
 
     /// The TOC label for spine document `idx` (EPUB 3 `nav` or EPUB 2 NCX).
     pub fn chapter_title(&self, idx: usize) -> Option<String> {
-        self.titles.get(idx).and_then(|t| t.clone())
+        self.load_titles();
+        let titles = self.titles.borrow();
+        titles
+            .as_ref()
+            .and_then(|t| t.get(idx).and_then(|label| label.clone()))
+    }
+
+    /// Parse the nav or NCX once and cache its labels.
+    fn load_titles(&self) {
+        let loaded = self.titles.borrow().is_some();
+        if loaded {
+            return;
+        }
+        let built = {
+            let mut zip = self.zip.borrow_mut();
+            toc_titles(
+                &mut zip,
+                self.nav.as_deref(),
+                self.ncx.as_deref(),
+                &self.spine,
+            )
+        };
+        *self.titles.borrow_mut() = Some(built);
     }
 
     /// Parse one spine document. A document the spine names but the zip does
@@ -136,7 +165,7 @@ impl<R: Read + Seek> Epub<R> {
             .get(idx)
             .ok_or_else(|| Error::Damaged("no such chapter".into()))?
             .clone();
-        let xhtml = match read_text(&mut self.zip, &path, MAX_CHAPTER_BYTES) {
+        let xhtml = match read_text(&mut *self.zip.borrow_mut(), &path, MAX_CHAPTER_BYTES) {
             Ok(t) => t,
             Err(Error::Damaged(_)) => return Ok(missing_chapter()),
             Err(e) => return Err(e),
@@ -149,7 +178,7 @@ impl<R: Read + Seek> Epub<R> {
 
     /// Read a resource (for images), by full zip path.
     pub fn read_resource(&mut self, path: &str) -> Result<Vec<u8>, Error> {
-        read_bytes(&mut self.zip, path, MAX_RESOURCE_BYTES)
+        read_bytes(&mut *self.zip.borrow_mut(), path, MAX_RESOURCE_BYTES)
     }
 }
 
@@ -396,17 +425,24 @@ fn insert_label(
     dir: &str,
     href: &str,
     raw_label: &str,
-) {
+) -> bool {
     let Some(path) = join_path(dir, &percent_decode(href)) else {
-        return;
+        return false;
     };
     if !spine.contains(path.as_str()) || labels.contains_key(&path) {
-        return;
+        return false;
     }
     let label = tidy_label(raw_label);
-    if !label.is_empty() {
-        labels.insert(path, label);
+    if label.is_empty() {
+        return false;
     }
+    labels.insert(path, label);
+    true
+}
+
+#[cfg(test)]
+thread_local! {
+    static TOC_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// TOC labels for each spine document: the EPUB 3 nav first, else the NCX.
@@ -418,6 +454,8 @@ fn toc_titles<R: Read + Seek>(
     ncx: Option<&str>,
     spine: &[String],
 ) -> Vec<Option<String>> {
+    #[cfg(test)]
+    TOC_PARSES.with(|c| c.set(c.get() + 1));
     let spine_set: HashSet<&str> = spine.iter().map(String::as_str).collect();
     let mut labels: HashMap<String, String> = HashMap::new();
     let mut read = |path: &str, is_ncx: bool| -> bool {
@@ -500,13 +538,12 @@ fn collect_nav_labels(
             Ok(Event::End(e)) => match local(e.name().as_ref()) {
                 b"a" => {
                     if let Some(h) = href.take() {
-                        entries += 1;
                         let in_toc = nav_stack.iter().any(|&t| t);
-                        if !typed || in_toc {
-                            insert_label(labels, spine, dir, &h, &label);
-                        }
-                        if entries >= MAX_TOC_ENTRIES {
-                            break 'outer;
+                        if (!typed || in_toc) && insert_label(labels, spine, dir, &h, &label) {
+                            entries += 1;
+                            if entries >= MAX_TOC_ENTRIES {
+                                break 'outer;
+                            }
                         }
                     }
                 }
@@ -546,6 +583,7 @@ fn collect_ncx_labels(
         match r.read_event() {
             Ok(Event::Start(e)) => match local(e.name().as_ref()) {
                 b"navMap" => in_nav_map += 1,
+                b"navPoint" => last_label.clear(),
                 b"navLabel" if in_nav_map > 0 => {
                     in_label += 1;
                     label.clear();
@@ -1579,6 +1617,63 @@ mod tests {
     }
 
     #[test]
+    fn nav_counts_only_inserted_labels_toward_the_cap() {
+        let spine: HashSet<&str> = ["OEBPS/text/c1.xhtml", "OEBPS/text/c 2.xhtml"]
+            .into_iter()
+            .collect();
+        // A typed page-list before the toc: its links are not chapters.
+        let mut doc = String::from(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="page-list"><ol>"#,
+        );
+        for i in 0..MAX_TOC_ENTRIES + 100 {
+            doc.push_str(&format!(
+                "<li><a href=\"text/p{i}.xhtml\">Page {i}</a></li>"
+            ));
+        }
+        doc.push_str(
+            r#"</ol></nav><nav epub:type="toc"><ol><li><a href="text/c1.xhtml">First</a></li><li><a href="text/c%202.xhtml">Second</a></li></ol></nav></body></html>"#,
+        );
+        let mut labels = HashMap::new();
+        collect_nav_labels(&doc, "OEBPS", &spine, &mut labels);
+        assert_eq!(
+            labels.get("OEBPS/text/c1.xhtml").map(String::as_str),
+            Some("First")
+        );
+        assert_eq!(
+            labels.get("OEBPS/text/c 2.xhtml").map(String::as_str),
+            Some("Second")
+        );
+
+        // Non-spine links in an untyped nav are dropped and do not fill the cap.
+        let mut doc = String::from("<html><body><nav><ol>");
+        for i in 0..MAX_TOC_ENTRIES + 100 {
+            doc.push_str(&format!("<li><a href=\"text/n{i}.xhtml\">N{i}</a></li>"));
+        }
+        doc.push_str("<li><a href=\"text/c1.xhtml\">Plain</a></li></ol></nav></body></html>");
+        let mut labels = HashMap::new();
+        collect_nav_labels(&doc, "OEBPS", &spine, &mut labels);
+        assert_eq!(
+            labels.get("OEBPS/text/c1.xhtml").map(String::as_str),
+            Some("Plain")
+        );
+    }
+
+    #[test]
+    fn ncx_navpoint_without_a_label_does_not_inherit_the_previous_one() {
+        let ncx = r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>
+            <navPoint><navLabel><text>Alpha</text></navLabel><content src="text/c1.xhtml"/></navPoint>
+            <navPoint><content src="text/c%202.xhtml"/></navPoint>
+        </navMap></ncx>"#;
+        let e = toc_book(None, Some(ncx));
+        assert_eq!(e.chapter_title(1).as_deref(), Some("Alpha"));
+        assert_eq!(
+            e.chapter_title(0),
+            None,
+            "the unlabeled navPoint does not inherit Alpha"
+        );
+    }
+
+    #[test]
     fn ncx_with_10000_entries_is_capped() {
         let mut doc = String::from(r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>"#);
         for i in 0..10_000 {
@@ -1653,6 +1748,33 @@ mod tests {
     fn no_toc_means_no_titles() {
         let e = book("<p>x</p>", &[]).unwrap();
         assert_eq!(e.chapter_title(0), None);
+    }
+
+    #[test]
+    fn toc_is_parsed_lazily_on_the_first_title_lookup() {
+        let parses = || super::TOC_PARSES.with(|c| c.get());
+        let nav = r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body>
+            <nav epub:type="toc"><ol>
+              <li><a href="text/c1.xhtml">First</a></li>
+              <li><a href="text/c%202.xhtml">Second</a></li>
+            </ol></nav>
+        </body></html>"#;
+        let before = parses();
+        let e = toc_book(Some(nav), None);
+        assert_eq!(parses(), before, "open does not parse the nav");
+        assert_eq!(e.chapter_title(1).as_deref(), Some("First"));
+        assert_eq!(parses(), before + 1, "the first title lookup parses once");
+        assert_eq!(e.chapter_title(0).as_deref(), Some("Second"));
+        assert_eq!(parses(), before + 1, "later lookups use the cache");
+
+        let ncx = r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>
+            <navPoint><navLabel><text>Alpha</text></navLabel><content src="text/c1.xhtml"/></navPoint>
+        </navMap></ncx>"#;
+        let before = parses();
+        let e = toc_book(None, Some(ncx));
+        assert_eq!(parses(), before, "open does not parse the NCX");
+        assert_eq!(e.chapter_title(1).as_deref(), Some("Alpha"));
+        assert_eq!(parses(), before + 1);
     }
 
     #[test]

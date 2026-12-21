@@ -10,6 +10,7 @@
 //! Modals clear the screen too (the demo's scrim), so the library does not
 //! show through them.
 
+use folio_layout::layout::fit;
 use folio_layout::{Canvas, Face, Fonts};
 
 use crate::icons::{self, Dir};
@@ -115,22 +116,6 @@ fn draw_qr(c: &mut Canvas, x: i32, y: i32, max_size: i32, data: &str) -> Option<
     Some(size)
 }
 
-/// Truncate `text` with "…" so it fits within `max_w` at the given size.
-fn fit(fonts: &mut Fonts, face: Face, px: f32, text: &str, max_w: f32) -> String {
-    if fonts.measure_text(face, px, text) <= max_w {
-        return text.to_string();
-    }
-    let mut chars: Vec<char> = text.chars().collect();
-    while chars.pop().is_some() {
-        let kept: String = chars.iter().collect();
-        let cand = format!("{}…", kept.trim_end());
-        if fonts.measure_text(face, px, &cand) <= max_w {
-            return cand;
-        }
-    }
-    "…".to_string()
-}
-
 /// Greedy word wrap. Each line is then fitted, so a single long word is truncated.
 fn wrap(fonts: &mut Fonts, face: Face, px: f32, text: &str, max_w: f32) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
@@ -156,6 +141,27 @@ fn wrap(fonts: &mut Fonts, face: Face, px: f32, text: &str, max_w: f32) -> Vec<S
         out.push(fit(fonts, face, px, line, max_w));
     }
     out
+}
+
+/// Wrap `text` into at most `max_lines` lines, ending the last kept line with
+/// an ellipsis when more text was cut.
+fn wrap_capped(
+    fonts: &mut Fonts,
+    face: Face,
+    px: f32,
+    text: &str,
+    max_w: f32,
+    max_lines: usize,
+) -> Vec<String> {
+    let mut lines = wrap(fonts, face, px, text, max_w);
+    if lines.len() > max_lines {
+        lines.truncate(max_lines);
+        if let Some(last) = lines.last_mut() {
+            let cut = format!("{last}…");
+            *last = fit(fonts, face, px, &cut, max_w);
+        }
+    }
+    lines
 }
 
 /// Text at `x` on `baseline`, in `ink` (0 black, 136 grey, 255 white on black).
@@ -534,7 +540,7 @@ pub fn draw_library(fonts: &mut Fonts, c: &mut Canvas, view: &LibraryView) {
     );
     match view.toast {
         Some(msg) => {
-            let lines = wrap(fonts, Face::SansBold, 20.0, msg, 180.0);
+            let lines = wrap_capped(fonts, Face::SansBold, 20.0, msg, 180.0, DIALOG_MAX_LINES);
             lines_centred(
                 fonts,
                 c,
@@ -1643,6 +1649,7 @@ pub fn draw_end_of_book(fonts: &mut Fonts, c: &mut Canvas, title: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::naming::NameError;
 
     fn blank() -> Canvas {
         let mut c = Canvas::new(600, 800);
@@ -1786,32 +1793,72 @@ mod tests {
             draw_move_picker(&mut fonts, &mut c, &labels, page, pages);
             assert!(has_ink(&c));
         }
+        let real_errors: Vec<Option<String>> = [
+            NameError::Empty,
+            NameError::Invalid,
+            NameError::LeadingDot,
+            NameError::Reserved,
+            NameError::TooLong,
+            NameError::TooMany,
+        ]
+        .into_iter()
+        .map(|e| Some(e.to_string()))
+        .collect();
         for numeric in [false, true] {
-            for err in [
-                None,
-                Some("Use letters, digits, spaces and - _ . , ! ( ) @ ' & # + = ; [ ]"),
-                Some("Up to 40 characters"),
-            ] {
+            for err in std::iter::once(None).chain(real_errors.clone()) {
                 let mut c = blank();
-                draw_new_folder(&mut fonts, &mut c, "New folder", numeric, err);
+                draw_new_folder(&mut fonts, &mut c, "New folder", numeric, err.as_deref());
                 assert!(has_ink(&c));
                 let mut c = blank();
-                draw_new_folder(&mut fonts, &mut c, "Notes", numeric, err);
+                draw_new_folder(&mut fonts, &mut c, "Notes", numeric, err.as_deref());
                 assert!(has_ink(&c));
             }
         }
     }
 
     #[test]
-    fn new_folder_hint_names_the_limit() {
-        assert_eq!(NEW_FOLDER_HINT, "Up to 40 characters.");
-        // The hint is drawn in the card's hint line, above the keyboard.
+    fn new_folder_hint_and_real_errors_fit_the_hint_line() {
         let mut fonts = Fonts::new();
+        const HINT_MAX_W: f32 = 464.0;
+        let hint_w = fonts.measure_text(Face::Sans, 20.0, NEW_FOLDER_HINT);
+        assert!(
+            hint_w <= HINT_MAX_W,
+            "the hint is {hint_w} px wide, over {HINT_MAX_W}"
+        );
+
+        // Draw every real NameError string in the hint line: it must be
+        // drawn, and nothing may spill past the line's right edge.
+        for err in [
+            NameError::Empty,
+            NameError::Invalid,
+            NameError::LeadingDot,
+            NameError::Reserved,
+            NameError::TooLong,
+            NameError::TooMany,
+        ] {
+            let msg = err.to_string();
+            let w = fonts.measure_text(Face::SansBold, 20.0, &msg);
+            assert!(w <= HINT_MAX_W, "{msg:?} is {w} px wide");
+            let mut c = blank();
+            draw_new_folder(&mut fonts, &mut c, "Notes", false, Some(&msg));
+            let mut ink = 0;
+            for y in 325..380 {
+                for x in 60..550 {
+                    if px(&c, x, y) < 128 {
+                        ink += 1;
+                        assert!(x < 533, "{msg:?} draws past the hint line at {x},{y}");
+                    }
+                }
+            }
+            assert!(ink > 0, "{msg:?} is drawn in the hint line");
+        }
+
+        // With no error the hint itself is drawn in the same line.
         let mut c = blank();
         draw_new_folder(&mut fonts, &mut c, "New folder", false, None);
         let mut ink = 0;
-        for y in 330..365 {
-            for x in 68..532 {
+        for y in 325..380 {
+            for x in 60..550 {
                 if px(&c, x, y) < 200 {
                     ink += 1;
                 }
@@ -1978,6 +2025,51 @@ mod tests {
         }
         assert_eq!(px(&c, 300, 148), BLACK, "the rule stays");
         assert_eq!(px(&c, 300, 120), WHITE, "the strip stays white");
+    }
+
+    #[test]
+    fn toast_is_capped_at_three_lines_with_an_ellipsis() {
+        let mut fonts = Fonts::new();
+        let name = format!("{}.epub", "book ".repeat(23));
+        assert_eq!(name.len(), 120);
+        let msg = format!("Uploaded {name}");
+        let lines = wrap_capped(
+            &mut fonts,
+            Face::SansBold,
+            20.0,
+            &msg,
+            180.0,
+            DIALOG_MAX_LINES,
+        );
+        assert_eq!(lines.len(), DIALOG_MAX_LINES);
+        assert!(lines.last().unwrap().ends_with('…'));
+        for line in &lines {
+            assert!(fonts.measure_text(Face::SansBold, 20.0, line) <= 180.0);
+        }
+    }
+
+    #[test]
+    fn long_toast_stays_inside_the_toast_cell() {
+        let mut fonts = Fonts::new();
+        let name = format!("{}.epub", "book ".repeat(23));
+        let msg = format!("Uploaded {name}");
+        let mut plain = blank();
+        draw_library(&mut fonts, &mut plain, &view(&rows(5), 0, 1, None));
+        let mut toast = blank();
+        draw_library(&mut fonts, &mut toast, &view(&rows(5), 0, 1, Some(&msg)));
+        let mut changed = 0;
+        for y in 0..800 {
+            for x in 0..600 {
+                if px(&plain, x, y) != px(&toast, x, y) {
+                    changed += 1;
+                    assert!(
+                        (200..400).contains(&x) && (692..800).contains(&y),
+                        "toast ink at {x},{y} is outside its cell"
+                    );
+                }
+            }
+        }
+        assert!(changed > 0, "the toast drew something");
     }
 
     #[test]

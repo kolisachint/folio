@@ -15,6 +15,30 @@ use folio_doc::{Block, Chapter, Meta};
 use folio_layout::{GrayImage, ImageSource};
 use folio_parse::pdf::{PdfDoc, PdfError};
 use folio_parse::{markdown, Epub};
+
+#[cfg(test)]
+mod opens {
+    use std::cell::Cell;
+
+    thread_local! {
+        static OPENS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn bump() {
+        OPENS.with(|c| c.set(c.get() + 1));
+    }
+
+    pub fn reset() {
+        OPENS.with(|c| c.set(0));
+    }
+
+    pub fn get() -> usize {
+        OPENS.with(|c| c.get())
+    }
+}
+
+#[cfg(test)]
+pub use opens::{get as open_count, reset as reset_open_count};
 /// Longer side of a rasterized PDF page. `fit` shrinks it to the 600x800
 /// page box; rendering at 2x keeps text sharp on e-ink.
 const PDF_RENDER_SIDE: u32 = 1200;
@@ -125,6 +149,8 @@ enum Store {
 impl Book {
     /// Opens `books_dir/rel`. `rel` may be a file or a folder (a zip upload).
     pub fn open(books_dir: &Path, rel: &str) -> Result<Book, BookError> {
+        #[cfg(test)]
+        opens::bump();
         let path = books_dir.join(rel);
         let name = display_name(rel);
         let meta = fs::metadata(&path)?;

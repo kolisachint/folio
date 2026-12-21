@@ -190,7 +190,7 @@ mod tests {
         assert_eq!(validate(""), Err(NameError::Empty));
         assert_eq!(validate("   "), Err(NameError::Empty));
         assert_eq!(validate("..."), Err(NameError::Empty));
-        assert_eq!(validate(".hidden"), Err(NameError::Invalid));
+        assert_eq!(validate(".hidden"), Err(NameError::LeadingDot));
         assert_eq!(validate("__MACOSX"), Err(NameError::Invalid));
         assert_eq!(validate("a:b"), Err(NameError::Invalid));
         assert_eq!(

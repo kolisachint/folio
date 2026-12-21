@@ -115,6 +115,12 @@ const MAX_CLASH_NUMBER: u64 = 9999;
 
 /// The names in `dir`, Unicode-lowercased, for a case-insensitive clash
 /// check that does not depend on the file system's case folding.
+///
+/// Known limitation: names are not NFC-normalised, so two spellings that
+/// differ only by composition (for example `é` and `e` + U+0301) are not
+/// seen as a clash. Full Unicode normalisation needs large tables; folding
+/// just ASCII or a hand-picked subset would miss most scripts, so this is
+/// left until a normalisation crate is worth its size.
 fn dir_names_lower(dir: &Path) -> HashSet<String> {
     fs::read_dir(dir)
         .map(|entries| {
@@ -130,8 +136,10 @@ fn dir_names_lower(dir: &Path) -> HashSet<String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameError {
     Empty,
-    /// A character outside the safe set, a leading dot or `__MACOSX`.
+    /// A character outside the safe set or `__MACOSX`.
     Invalid,
+    /// The name starts with a dot, so the scan would skip it.
+    LeadingDot,
     /// A DOS reserved device name (CON, NUL, COM1 and so on).
     Reserved,
     TooLong,
@@ -144,9 +152,10 @@ impl std::fmt::Display for NameError {
         match self {
             NameError::Empty => write!(f, "Type a name first."),
             NameError::Invalid => write!(f, "Not allowed: / \\ : * ? \" < > |"),
+            NameError::LeadingDot => write!(f, "Cannot start with a dot"),
             NameError::Reserved => write!(f, "That name is reserved"),
             NameError::TooLong => write!(f, "Up to 40 characters"),
-            NameError::TooMany => write!(f, "Too many folders with that name"),
+            NameError::TooMany => write!(f, "Too many items with that name"),
         }
     }
 }
@@ -204,7 +213,10 @@ pub fn check_folder_name(name: &str) -> Result<String, NameError> {
     if name.chars().count() > MAX_FOLDER_CHARS {
         return Err(NameError::TooLong);
     }
-    if name.starts_with('.') || name == "__MACOSX" || !name.chars().all(is_folder_char) {
+    if name.starts_with('.') {
+        return Err(NameError::LeadingDot);
+    }
+    if name == "__MACOSX" || !name.chars().all(is_folder_char) {
         return Err(NameError::Invalid);
     }
     if is_reserved_device_name(name) {
@@ -498,12 +510,18 @@ mod tests {
     fn check_folder_name_refuses_empty_and_separators() {
         assert_eq!(check_folder_name(""), Err(NameError::Empty));
         assert_eq!(check_folder_name("   "), Err(NameError::Empty));
-        for bad in ["a/b", "a\\b", "a:b", ".hidden", "__MACOSX"] {
+        for bad in ["a/b", "a\\b", "a:b", "__MACOSX"] {
             assert_eq!(check_folder_name(bad), Err(NameError::Invalid), "{bad}");
         }
         assert_eq!(
             NameError::Invalid.to_string(),
             "Not allowed: / \\ : * ? \" < > |"
+        );
+        assert_eq!(check_folder_name(".hidden"), Err(NameError::LeadingDot));
+        assert_eq!(NameError::LeadingDot.to_string(), "Cannot start with a dot");
+        assert_eq!(
+            NameError::TooMany.to_string(),
+            "Too many items with that name"
         );
     }
 

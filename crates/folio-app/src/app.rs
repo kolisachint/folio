@@ -170,6 +170,8 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     upload: Option<UploadServer>,
     upload_view: UploadView,
     upload_since: Option<Instant>,
+    /// Uploads received in the current Upload session at the last scan.
+    scanned_upload_total: usize,
     /// Where the Upload screen was opened from, for Done.
     upload_from: UploadFrom,
     /// "Uploaded X" from a received upload, shown on the next Library screen.
@@ -399,6 +401,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             upload: None,
             upload_view: UploadView::TurningOn,
             upload_since: None,
+            scanned_upload_total: 0,
             upload_from: UploadFrom::Library {
                 folder: String::new(),
                 page: 0,
@@ -991,15 +994,23 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// Rebuild the in-memory metadata cache from the current library.
     /// Called after any scan/upload/delete that changes the set of books.
     fn refresh_metadata(&mut self) {
-        self.metadata_cache.clear();
         let books_dir = &self.paths.books;
         let rels: Vec<String> = self.lib.books.keys().cloned().collect();
+        let books = &self.lib.books;
+        self.metadata_cache.retain(|rel, _| books.contains_key(rel));
         for rel in rels {
             let path = books_dir.join(&rel);
             let (modified, size) = match fs::metadata(&path) {
                 Ok(m) => (m.modified().ok(), m.len()),
                 Err(_) => (None, 0),
             };
+            let unchanged = self
+                .metadata_cache
+                .get(&rel)
+                .is_some_and(|c| c.modified == modified && c.size == size);
+            if unchanged {
+                continue;
+            }
             let meta = book::metadata(books_dir, &rel);
             self.metadata_cache.insert(
                 rel,
@@ -1322,19 +1333,37 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.stop_upload();
         self.save_library();
         if matches!(self.screen, Screen::Upload) {
-            // Wake up on the Library, not on a dead Upload screen. Building
-            // that Library consumes the pending upload toast, so it shows
-            // once on wake and never again.
+            // Wake up where Upload was opened from, not on a dead Upload
+            // screen. Building that Library consumes the pending upload
+            // toast, so it shows once on wake and never again; returning to
+            // the reader leaves the toast pending for the next Library visit.
             self.scan_books();
-            let message = self.pending_toast.take();
-            self.screen = Screen::Library {
-                folder: String::new(),
-                page: 0,
-                selected: None,
-                message,
-                modal: None,
-            };
-            self.refresh_listing("");
+            self.scanned_upload_total = 0;
+            match self.upload_from.clone() {
+                UploadFrom::Library { folder, page } => {
+                    let message = self.pending_toast.take();
+                    let (folder, message) = if self.refresh_listing(&folder) {
+                        (folder, message)
+                    } else {
+                        self.refresh_listing("");
+                        (
+                            String::new(),
+                            message.or_else(|| Some("That folder is gone.".to_string())),
+                        )
+                    };
+                    let page = page.min(self.page_count() - 1);
+                    self.screen = Screen::Library {
+                        folder,
+                        page,
+                        selected: None,
+                        message,
+                        modal: None,
+                    };
+                }
+                UploadFrom::Reader => {
+                    self.screen = Screen::Reader { bar: false };
+                }
+            }
         }
         self.sleeping = true;
         self.show_sleep_frame();
@@ -1715,15 +1744,34 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             self.log(&format!("scan: {e}"));
         }
         self.refresh_metadata();
+        self.scanned_upload_total = self.upload_total();
         self.save_library();
+    }
+
+    /// Uploads received so far in this Upload session.
+    fn upload_total(&self) -> usize {
+        match &self.upload_view {
+            UploadView::Ready { total, .. } => *total,
+            _ => 0,
+        }
     }
 
     /// Done on the Upload screen: Wi-Fi off, server stopped, and back to
     /// where Upload was opened from (the same library folder and page, or the
     /// book page with the menu hidden).
     fn leave_upload(&mut self) {
+        // The tick after an upload already rescanned. Only scan again when
+        // an upload arrived since then, including one not drained yet.
+        let pending_events = self
+            .upload
+            .as_ref()
+            .is_some_and(|s| s.events().try_recv().is_ok());
+        let received = pending_events || self.upload_total() != self.scanned_upload_total;
         self.stop_upload();
-        self.scan_books();
+        if received {
+            self.scan_books();
+        }
+        self.scanned_upload_total = 0;
         match self.upload_from.clone() {
             UploadFrom::Library { folder, page } => self.go_library(folder, page, None, None),
             UploadFrom::Reader => {
@@ -1892,7 +1940,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 mut name,
                 mut numeric,
                 mut fresh,
-                error,
+                error: _,
             } => match zones::newfolder_hit(x, y, numeric) {
                 Hit::Key(Key::Toggle) => {
                     numeric = !numeric;
@@ -1900,7 +1948,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                         name,
                         numeric,
                         fresh,
-                        error,
+                        error: None,
                     }));
                 }
                 Hit::Key(Key::Cancel) => self.set_modal(None),
@@ -2779,6 +2827,65 @@ mod tests {
         app.on_gesture(action(1));
         app.on_gesture(key_tap(Key::Back, false));
         assert_eq!(folder_modal_name(&app), "");
+    }
+
+    #[test]
+    fn new_folder_toggle_clears_the_error() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(action(1));
+        type_text(&mut app, &"x".repeat(41));
+        assert!(matches!(
+            library_modal(&app),
+            Some(Modal::NewFolder {
+                error: Some(_),
+                numeric: false,
+                ..
+            })
+        ));
+        app.on_gesture(key_tap(Key::Toggle, false));
+        assert!(matches!(
+            library_modal(&app),
+            Some(Modal::NewFolder {
+                numeric: true,
+                error: None,
+                ..
+            })
+        ));
+        app.on_gesture(key_tap(Key::Toggle, true));
+        assert!(matches!(
+            library_modal(&app),
+            Some(Modal::NewFolder {
+                numeric: false,
+                error: None,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn soft_sleep_on_upload_from_the_reader_wakes_back_to_the_reader() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.start().unwrap();
+        app.open_book("long.txt");
+        for _ in 0..2 {
+            app.on_gesture(next());
+        }
+        let page = app.reader.as_ref().unwrap().page;
+        app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // menu
+        app.on_gesture(Gesture::Tap { x: 350, y: 40 }); // Wi-Fi Upload
+        assert_eq!(*app.screen(), Screen::Upload);
+        app.on_gesture(Gesture::Power); // soft sleep from Upload
+        assert!(app.sleeping);
+        app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // wake
+        assert!(!app.sleeping);
+        assert_eq!(*app.screen(), Screen::Reader { bar: false });
+        let r = app.reader.as_ref().unwrap();
+        assert_eq!(r.rel, "long.txt");
+        assert_eq!(r.page, page);
     }
 
     #[test]
@@ -3710,6 +3817,65 @@ mod tests {
 
         app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done
         assert_eq!(library_message(&app).as_deref(), Some("Uploaded 2 books"));
+    }
+
+    #[test]
+    fn upload_done_without_new_uploads_does_not_rescan() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let scans_before = app.scan_count;
+        let _port = open_upload(&mut app);
+        app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done
+        assert!(matches!(app.screen(), Screen::Library { .. }));
+        assert_eq!(
+            app.scan_count, scans_before,
+            "nothing was received: Done must not rescan"
+        );
+    }
+
+    #[test]
+    fn upload_done_after_a_scanned_upload_does_not_rescan_again() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let port = open_upload(&mut app);
+        post_txt(port, "once.txt", "a book uploaded and scanned");
+        tick_until_upload_toast(&mut app);
+        let scans_before = app.scan_count;
+        app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done
+        assert_eq!(
+            app.scan_count, scans_before,
+            "the upload was already scanned on its tick"
+        );
+        assert!(app.listing.iter().any(|i| i.rel() == "once.txt"));
+    }
+
+    #[test]
+    fn refresh_metadata_opens_only_new_or_changed_books_and_drops_removed() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        assert_eq!(app.metadata_cache.len(), app.lib.books.len());
+
+        book::reset_open_count();
+        app.refresh_metadata();
+        assert_eq!(book::open_count(), 0, "unchanged books are not reopened");
+
+        fs::write(app.paths.books.join("short.txt"), words(25)).unwrap();
+        book::reset_open_count();
+        app.refresh_metadata();
+        assert_eq!(book::open_count(), 1, "only the changed book reopens");
+        assert_eq!(app.metadata_cache.len(), app.lib.books.len());
+
+        fs::remove_file(app.paths.books.join("long.txt")).unwrap();
+        book::reset_open_count();
+        app.scan_books();
+        assert_eq!(
+            book::open_count(),
+            0,
+            "the removed book is dropped, not read"
+        );
+        assert!(!app.metadata_cache.contains_key("long.txt"));
+        assert!(!app.lib.books.contains_key("long.txt"));
+        assert_eq!(app.metadata_cache.len(), app.lib.books.len());
     }
 
     #[test]
