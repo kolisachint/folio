@@ -203,12 +203,31 @@ acquire_lock() {
     return 1
 }
 
-# Re-assert keep-awake every 30 s while Folio runs. restore_ui kills it, and
-# it also exits on its own when its parent launcher is gone, so it can never
-# outlive the UI restore.
+# Re-assert keep-awake every 30 s while Folio runs, and act as a watchdog: if
+# this launcher is gone (e.g. SIGKILL), wait until Folio is gone for two
+# consecutive checks, then make sure the UI is back. restore_ui kills it on
+# the normal path.
+guardian_restore() {
+    gr_gone=0
+    # pidof missing counts as "not running": better to try the restore.
+    while [ "$gr_gone" -lt 2 ]; do
+        if pidof folio >/dev/null 2>&1; then
+            gr_gone=0
+        else
+            gr_gone=$((gr_gone + 1))
+        fi
+        [ "$gr_gone" -ge 2 ] || sleep 2
+    done
+    brun 5 lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 || :
+    start_ui >/dev/null 2>&1
+}
+
 keep_awake_loop() {
     while :; do
-        kill -0 "$PARENT" 2>/dev/null || exit 0
+        if ! kill -0 "$PARENT" 2>/dev/null; then
+            guardian_restore
+            exit 0
+        fi
         sleep 30
         kill -0 "$PARENT" 2>/dev/null || continue
         brun 5 lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 || :
@@ -309,7 +328,12 @@ trap 'on_signal 129' HUP
 trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
 
-# Guardian: re-assert keep-awake while Folio runs. Killed in restore_ui.
+# Guardian: keep-awake and UI watchdog while Folio runs. Killed in
+# restore_ui before it starts the UI, so they never both start it (starting an
+# already-running job is harmless anyway).
+# Note: setsid cannot run a shell function without duplicating its code, so the
+# guardian is a plain background subshell. It survives a SIGKILL of this pid
+# (it is reparented) but not a process-group kill. (verify)
 PARENT=$$
 keep_awake_loop &
 KEEPER_PID=$!
