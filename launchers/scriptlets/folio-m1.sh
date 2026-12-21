@@ -10,6 +10,9 @@
 # started (AGENTS.md: the power button is broken, a suspend loses the device).
 
 set -u
+# A signal that arrives while a log write is in flight must not abort a
+# critical command (stop/start lab126_gui, preventScreenSaver 1).
+trap '' PIPE
 
 # Overridable for the host test harness; the device uses /mnt/us.
 FOLIO_ROOT=${FOLIO_ROOT:-/mnt/us}
@@ -27,6 +30,7 @@ LOCK_HELD=0
 PROC_ROOT=${PROC_ROOT:-/proc}
 RETRY_DELAYS=${FOLIO_RETRY_DELAYS:-"2 2 4 4 8 8 16 16"}
 FOLIO_PID=
+REBOOT_CMD=${FOLIO_REBOOT_CMD:-reboot}
 
 mkdir -p "$FOLIO_ROOT/folio"
 
@@ -111,6 +115,11 @@ restore_ui() {
     else
         log "UI RESTORE FAILED (start lab126_gui rc=$rc), exit code $code"
         echo "UI RESTORE FAILED (start lab126_gui rc=$rc)"
+        # (verify) eips draws two lines of text on the device screen.
+        if command -v eips >/dev/null 2>&1; then
+            brun 5 eips 1 1 "UI RESTORE FAILED - see RUNBOOK 7.5" >/dev/null 2>&1 || :
+        fi
+        reboot_if_ui_down
     fi
     release_lock
     exit "$code"
@@ -185,18 +194,89 @@ acquire_lock() {
     return 1
 }
 
+# ui_running: upstart status says lab126_gui start/running.
+ui_running() {
+    ur=$(brun 5 status lab126_gui 2>/dev/null)
+    case "$ur" in
+        *start/*) return 0 ;;
+    esac
+    return 1
+}
+
+# ui_stopped: upstart status says lab126_gui stop/waiting.
+ui_stopped() {
+    us=$(brun 5 status lab126_gui 2>/dev/null)
+    case "$us" in
+        *stop/*) return 0 ;;
+    esac
+    return 1
+}
+
+# After the UI is up, re-assert preventScreenSaver 1 at +10, +30, +60 and
+# +120 s in a detached loop, each call bounded by brun 5, so the stock UI
+# cannot reach its screensaver (AGENTS.md). Detached: exit never waits
+# for it.
+reassert_keep_awake() {
+    (
+        sleep 10
+        brun 5 lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 || :
+        sleep 20
+        brun 5 lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 || :
+        sleep 30
+        brun 5 lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 || :
+        sleep 60
+        brun 5 lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 || :
+    ) >/dev/null 2>&1 &
+}
+
+# The UI is down and start_ui failed: reboot when upstart confirms it is not
+# running. The boot returns to the stock UI (AGENTS.md: a reboot is not a
+# suspend), so the device stays reachable.
+reboot_if_ui_down() {
+    if ui_running; then
+        return 1
+    fi
+    log "UI restore failed; rebooting"
+    sync
+    brun 30 "$REBOOT_CMD" >/dev/null 2>&1 || log "reboot failed"
+    return 0
+}
+
 # Start the stock UI with bounded attempts and backoff (2,2,4,4,8,8,16,16 s
 # by default, about 60 s). FOLIO_RETRY_DELAYS overrides it for the host tests.
-# The UI being down with Folio not running leaves the device unreachable.
+# upstart `start` on an already-running job exits 1, so upstart status is
+# read before each attempt and after every failure: "start/" is success
+# (log "UI already running").
 start_ui() {
-    brun 30 start lab126_gui >/dev/null 2>&1
+    if ui_running; then
+        log "UI already running"
+        reassert_keep_awake
+        return 0
+    fi
+    brun 90 start lab126_gui >/dev/null 2>&1
     su_rc=$?
+    if [ "$su_rc" -ne 0 ] && ui_running; then
+        log "UI already running"
+        su_rc=0
+    fi
     for su_delay in $RETRY_DELAYS; do
         [ "$su_rc" -eq 0 ] && break
         sleep "$su_delay"
-        brun 30 start lab126_gui >/dev/null 2>&1
+        if ui_running; then
+            log "UI already running"
+            su_rc=0
+            break
+        fi
+        brun 90 start lab126_gui >/dev/null 2>&1
         su_rc=$?
+        if [ "$su_rc" -ne 0 ] && ui_running; then
+            log "UI already running"
+            su_rc=0
+        fi
     done
+    if [ "$su_rc" -eq 0 ]; then
+        reassert_keep_awake
+    fi
     return "$su_rc"
 }
 
@@ -255,6 +335,23 @@ if [ "$readback" != "1" ]; then
 fi
 log "keep-awake confirmed (preventScreenSaver 1)"
 
+# Battery gate: do not start Folio on a nearly empty battery (charge to 50%
+# first, RUNBOOK Phase B). An unreadable level is logged and ignored.
+bg_batt=$(brun 5 lipc-get-prop "$POWERD" battLevel 2>/dev/null | tr -d '[:space:]')
+case "$bg_batt" in
+    ''|*[!0-9]*)
+        log "battery level unreadable (${bg_batt:-none}); continuing"
+        ;;
+    *)
+        if [ "$bg_batt" -lt 20 ]; then
+            log "battery ${bg_batt}% too low; not stopping the UI"
+            echo "Folio M1 NOT started: battery ${bg_batt}% (charge to 50% first)"
+            release_lock
+            exit 5
+        fi
+        ;;
+esac
+
 # Preflight on the /tmp copy, before the UI is stopped: it must exist and run
 # (--version prints "folio <ver> (<sha>, <date>)").
 log "copying binary to /tmp"
@@ -293,7 +390,17 @@ trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
 
 log "stopping UI"
-brun 30 stop lab126_gui >/dev/null 2>&1 || log "stop lab126_gui failed"
+# upstart `stop` can fail. Proceed only when upstart status confirms the UI is
+# stopped (stop/); otherwise exit before Folio starts and let the EXIT trap
+# restore the UI harmlessly.
+if ! brun 30 stop lab126_gui >/dev/null 2>&1; then
+    log "stop lab126_gui failed"
+    if ! ui_stopped; then
+        log "UI not stopped (status has no stop/); not starting Folio m1"
+        echo "Folio M1 NOT started: could not stop the UI"
+        exit 6
+    fi
+fi
 sleep 2
 
 log "running folio m1"

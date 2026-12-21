@@ -14,9 +14,11 @@
 #      - writes /sys/power/state (redirection, tee, or cp onto it)
 #      - calls a suspend: `lipc-set-prop com.lab126.powerd ... suspend`,
 #        `powerd_test -p`, or `echo mem`
-#      - runs `start lab126_gui` without an earlier
+#      - runs `start lab126_gui` (directly, or with `brun N start
+#        lab126_gui`) without an earlier
 #        `lipc-set-prop com.lab126.powerd preventScreenSaver 1` in the same
-#        function (or earlier in the file, for top-level code)
+#        function (or earlier in the file, for top-level code); a call to a
+#        function that runs `start lab126_gui` (start_ui) is a start site too
 #      - sends a suspend-like event with `lipc-send-event` to powerd
 #      - sets any com.lab126.powerd prop other than preventScreenSaver 1
 #        (allowlist)
@@ -179,32 +181,71 @@ done <<EOF
 $(find launchers -name '*.sh' -type f | LC_ALL=C sort)
 EOF
 
-# Every `start lab126_gui` command line (leading word only, so a log line
-# mentioning it does not count) needs an earlier preventScreenSaver 1 in
-# the same function, or earlier in the file for top-level code.
+# Every UI start site -- `brun N start lab126_gui` (or a bare
+# `start lab126_gui`), or a call to a function that contains one (start_ui)
+# -- needs an earlier preventScreenSaver 1 in the same function, or earlier
+# in the file for top-level code. The body of a function that runs the UI is
+# checked at its call sites instead.
 echo "== start lab126_gui guard"
 while IFS= read -r f; do
     violations=$(awk '
-        /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{/ {
-            fn = $0; sub(/^[[:space:]]*/, "", fn); sub(/[[:space:]]*\(.*/, "", fn)
-            fn_line = NR; fn_prevent = 0; next
+        # Two passes over the same file: pass 1 finds the functions that run
+        # `start lab126_gui`; pass 2 checks each start site.
+        FNR == 1 { pass++ }
+        /^[[:space:]]*#/ { next }
+        pass == 1 {
+            if ($0 ~ /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{/) {
+                f = $0; sub(/^[[:space:]]*/, "", f); sub(/[[:space:]]*\(.*/, "", f); fn = f; next
+            }
+            if ($0 ~ /^\}/) { fn = ""; next }
+            if ($0 ~ /^[[:space:]]*(brun[[:space:]]+[0-9]+[[:space:]]+)?start[[:space:]]+lab126_gui([^A-Za-z0-9_]|$)/) {
+                if (fn != "") start_fn[fn] = 1
+            }
+            next
         }
-        /^}/ { fn = ""; fn_prevent = 0 }
-        # POWERD=com.lab126.powerd lets "$POWERD" stand for the publisher.
-        /^[[:space:]]*POWERD="?com\.lab126\.powerd"?[[:space:]]*$/ { powerd_var = 1 }
-        /lipc-set-prop[[:space:]]+com\.lab126\.powerd[[:space:]]+preventScreenSaver[[:space:]]+1/ ||
-        (powerd_var && /lipc-set-prop[[:space:]]+"?\$\{?POWERD\}?"?[[:space:]]+preventScreenSaver[[:space:]]+1/) {
-            if (fn != "") fn_prevent = 1
-            file_prevent = NR; file_prevent_fn = fn
-        }
-        /^[[:space:]]*start[[:space:]]+lab126_gui([^A-Za-z0-9_]|$)/ {
+        pass == 2 {
+            line = $0
+            # POWERD=com.lab126.powerd lets "$POWERD" stand for the publisher.
+            if (line ~ /^[[:space:]]*POWERD="?com\.lab126\.powerd"?[[:space:]]*$/) powerd_var = 1
+            is_prev = 0
+            if (line ~ /lipc-set-prop[[:space:]]+com\.lab126\.powerd[[:space:]]+preventScreenSaver[[:space:]]+1/) is_prev = 1
+            if (powerd_var && line ~ /lipc-set-prop[[:space:]]+"?\$\{?POWERD\}?"?[[:space:]]+preventScreenSaver[[:space:]]+1/) is_prev = 1
+            if (line ~ /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{/) {
+                f = line; sub(/^[[:space:]]*/, "", f); sub(/[[:space:]]*\(.*/, "", f)
+                fn = f; fn_line = FNR; fn_prevent = 0; next
+            }
+            if (line ~ /^\}/) { fn = ""; fn_prevent = 0; next }
+            if (is_prev) {
+                if (fn != "") fn_prevent = 1
+                else file_prevent_line = FNR
+                next
+            }
+            is_site = 0
+            direct = 0
+            if (line ~ /^[[:space:]]*(brun[[:space:]]+[0-9]+[[:space:]]+)?start[[:space:]]+lab126_gui([^A-Za-z0-9_]|$)/) {
+                is_site = 1; direct = 1
+            } else {
+                tmp = line
+                sub(/^[[:space:]]*/, "", tmp)
+                # `if ! start_ui ...` is a call site too.
+                sub(/^if[[:space:]]+!?[[:space:]]*/, "", tmp)
+                if (match(tmp, /^[A-Za-z_][A-Za-z0-9_]*/)) {
+                    w = substr(tmp, 1, RLENGTH)
+                    rest = substr(tmp, RLENGTH + 1)
+                    if ((w in start_fn) && rest !~ /^[[:space:]]*\(\)[[:space:]]*\{/) is_site = 1
+                }
+            }
+            if (!is_site) next
+            # A start command inside a function that runs the UI (start_ui)
+            # is checked where that function is called.
+            if (direct && fn != "" && (fn in start_fn)) next
             ok = 0
             if (fn != "" && fn_prevent) ok = 1
-            if (fn == "" && file_prevent) ok = 1
-            if (fn != "" && file_prevent && file_prevent_fn == "" && file_prevent < fn_line) ok = 1
-            if (!ok) printf "%s:%d: start lab126_gui without an earlier lipc-set-prop com.lab126.powerd preventScreenSaver 1 in the same function/file\n", FILENAME, NR
+            if (fn != "" && file_prevent_line > 0 && file_prevent_line < fn_line) ok = 1
+            if (fn == "" && file_prevent_line > 0 && file_prevent_line < FNR) ok = 1
+            if (!ok) printf "%s:%d: start lab126_gui without an earlier lipc-set-prop com.lab126.powerd preventScreenSaver 1 in the same function/file\n", FILENAME, FNR
         }
-    ' "$f")
+    ' "$f" "$f")
     if [ -n "$violations" ]; then
         say_fail "$f:"
         printf '%s\n' "$violations" | sed 's/^/    /' >&2
