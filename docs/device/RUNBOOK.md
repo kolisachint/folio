@@ -185,7 +185,7 @@ Do not start this phase if Phase E failed.
 2. **Acceptance tests** (§7.4), short tests first: 1, 3, then 2, 4, 6.
    - Test 3 needs `sleep_after_minutes = 1` in `config.toml`. Set it over USB BEFORE tapping **Folio**. To restore it after the test: tap **Exit** first, wait for the stock UI, then plug in and edit `config.toml` from the Mac back to 10. Eject, then relaunch Folio if more tests remain.
    - Tests 7 and 8 need SSH: mark them "skipped: no SSH".
-   - Test 9: tap "Folio power probe" as in Phase F.
+   - Test 9: the power probe is a stock-UI scriptlet. It cannot run while Folio holds the screen. Tap **Exit**, wait for the stock UI, run "Folio power probe" as in Phase F, then relaunch Folio if more tests remain.
    - Test 5 plugs into the Mac while Folio runs: mark it "skipped until USB_STATE_PATH is set". Tests 10 to 13 also need `USB_STATE_PATH`: mark them "skipped until set" (unless a later binary with it set has passed Phases A to D).
 
    Pass: every test that ran passed, and the device stayed awake. If-fail: stop that test, tap Exit, and record what you saw. STOP: the device goes dark, or the keep-awake toast shows; tap Exit, then stop.
@@ -863,7 +863,7 @@ Read AGENTS.md first. Hard rule: the power button is broken, so the device must 
 Run it when the device is awake and in any state. It only reads.
 
 1. Copy `launchers/scriptlets/folio-power-probe.sh` to the Kindle's `documents/` folder over USB (`/Volumes/KINDLE/documents/`).
-2. Eject. Tap **Folio power probe** in the library. The scriptlet runs itself and its output shows on the screen (verify). No SSH or KUAL is needed.
+2. Eject. Tap **Folio power probe** in the library. This is a stock-UI scriptlet: it needs the stock UI on screen, so it cannot run while Folio holds the screen. If Folio is running, tap **Exit** first and wait for the stock UI. The scriptlet runs itself and its output shows on the screen (verify). No SSH or KUAL is needed. Relaunch Folio afterwards only if more tests remain.
 3. Plug in USB and copy `/mnt/us/folio/power-probe.txt` to the Mac.
 
 The file has the Folio binary hash, `/proc/bus/input/devices`, powerd's lipc properties (`status`, `preventScreenSaver`, `deferSuspend`, `powerButton`), which lipc tools are on PATH, input wakeup flags, and the last 200 lines of `log.txt`.
@@ -890,7 +890,7 @@ SSH is not available (Step 2.5). Tests 7 and 8 need SSH: mark them "skipped: no 
 | 6 | Stock UI does not suspend | Done in Phase E: the stock UI stayed idle, unplugged, for 25+ minutes. Do not repeat it; after the session, check the probe. | Phase E passed, and `/mnt/us/folio/power-probe.txt` shows `preventScreenSaver` 1. |
 | 7 | kill -9 Folio | Needs SSH: skipped until SSH works. Start Folio from the launcher. Over SSH, `kill -9` the `folio` process. Wait 5 s. | The stock UI comes back (the launcher restores it). Leave it idle past its timeout, then touch it: it responds. |
 | 8 | Stop signal | Needs SSH: skipped until SSH works. Start Folio. Over SSH, `kill <pid>` (SIGTERM). | `log.txt` shows `stop signal: saving and exiting`. The stock UI comes back. Wi-Fi is off. |
-| 9 | Probe | Tap **Folio power probe** in the library (§7.3). | The file is written, and its `log.txt` tail shows the events from the tests that ran (1 to 6). |
+| 9 | Probe | Tap **Exit** first: the power probe is a stock-UI scriptlet and cannot run while Folio holds the screen. Wait for the stock UI. Tap **Folio power probe** in the library (§7.3). Then relaunch Folio if more tests remain. | One run captures one snapshot at that moment: `power-probe.txt` is written, and its `log.txt` tail shows the events from the tests already run before you tapped Exit. It cannot show tests run after that probe run. |
 | 10 | USB plug into the Mac while asleep | Corner-sleep Folio. Plug the USB cable into the Mac. | Within about 2 s the screen shows "USB connected. Eject on the Mac to continue.". Tap does not navigate. Needs `USB_STATE_PATH` filled in first (§6). |
 | 11 | Copy a book and edit config over USB, then eject | Plug in. On the Mac, copy a `.txt` into `KINDLE/folio/books/` and set `size = 30` in `[reader]` of `config.toml`. Eject. | After eject the Library shows the new book and the reader uses size 30. `log.txt` has `USB: ejected; rescanning books and config`. Nothing was written to the drive while it was plugged in. |
 | 12 | Upload refused while connected | Open Upload and note the address. Plug in. From the iPhone, try to send a file to the address. Eject. Open Upload again. | While plugged in, the upload page does not load and no file lands in `books/`. After eject, Upload starts again and accepts a file. |
