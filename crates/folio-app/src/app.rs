@@ -211,6 +211,10 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     keep_awake_ok: Option<bool>,
     /// When keep-awake was last asserted, for the 60 s re-assert.
     keep_awake_at: Option<Instant>,
+    /// When the battery was last read, for its own 60 s schedule. Separate
+    /// from `keep_awake_at` so battery checks run even with
+    /// `[power] keep_awake = false`.
+    battery_at: Option<Instant>,
     /// The read-back turned to not-confirmed but the toast could not be shown
     /// yet (another screen, soft sleep, or the Mac has the drive).
     pending_keep_awake: bool,
@@ -228,6 +232,16 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// Last logged battery bucket (percent / 5), so the log gains a line only
     /// when the level crosses a 5% bucket.
     battery_bucket: Option<u8>,
+    /// Bucket (percent / 5) of the last low-battery toast queued, so a
+    /// dismissed toast is not re-queued every tick (a full GC16 flash a
+    /// minute). Only a downward bucket change queues it again. Reset when
+    /// the charge rises above `BATTERY_LOW_PCT`.
+    battery_toast_bucket: Option<u8>,
+    /// Consecutive battery readings at or below `BATTERY_CRITICAL_PCT`.
+    /// Reset by any reading above it (or an unreadable one). At 2, Folio
+    /// leaves for the stock UI, like keep-awake lost twice: one spurious
+    /// reading must not exit.
+    battery_critical_readings: u32,
     /// True once an unreadable battery level has been logged, so it is logged once.
     battery_error_logged: bool,
     /// True once the "Returning to Kindle…" frame has been shown, so the
@@ -449,11 +463,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             log_held: RefCell::new(Vec::new()),
             keep_awake_ok: None,
             keep_awake_at: None,
+            battery_at: None,
             pending_keep_awake: false,
             keep_awake_failures: 0,
             exit_requested: false,
             pending_battery_toast: None,
             battery_bucket: None,
+            battery_toast_bucket: None,
+            battery_critical_readings: 0,
             battery_error_logged: false,
             exit_frame_drawn: false,
             start_note: None,
@@ -575,19 +592,30 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     self.log(&format!("battery: {pct}%"));
                 }
                 if pct <= BATTERY_CRITICAL_PCT {
-                    if !self.exit_requested {
+                    self.battery_critical_readings += 1;
+                    if self.battery_critical_readings >= 2 && !self.exit_requested {
                         self.exit_requested = true;
                         self.log(&format!(
                             "battery critical: {pct}%: exiting to the stock UI"
                         ));
                     }
                 } else if pct <= BATTERY_LOW_PCT {
-                    self.queue_battery_toast(pct);
+                    self.battery_critical_readings = 0;
+                    // Queue only on a downward bucket change: a dismissed
+                    // toast stays dismissed at the same bucket.
+                    let downward = self.battery_toast_bucket.is_none_or(|prev| bucket < prev);
+                    if downward {
+                        self.battery_toast_bucket = Some(bucket);
+                        self.queue_battery_toast(pct);
+                    }
                 } else {
+                    self.battery_critical_readings = 0;
+                    self.battery_toast_bucket = None;
                     self.clear_battery_toast();
                 }
             }
             Err(e) => {
+                self.battery_critical_readings = 0;
                 if !self.battery_error_logged {
                     self.battery_error_logged = true;
                     self.log(&format!("battery: cannot read level ({e:?}); ignoring"));
@@ -609,7 +637,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if self.pending_battery_toast.as_deref() == Some(msg.as_str()) {
             return;
         }
+        // Never replace the keep-awake toast (safety first): stay pending
+        // behind it, shown or still waiting to be shown.
+        let keep_awake_up = self.pending_keep_awake
+            || matches!(&self.screen, Screen::Library { message: Some(m), .. } if m == KEEP_AWAKE_TOAST);
         self.pending_battery_toast = Some(msg);
+        if keep_awake_up {
+            return;
+        }
         if !self.shown || self.sleeping || self.usb_exported {
             return;
         }
@@ -647,29 +682,40 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             return;
         }
         if let Screen::Library { message, .. } = &mut self.screen {
+            // `present` shows a pending keep-awake toast first; the battery
+            // toast must never overwrite it and stays pending behind it.
+            if message.as_deref() == Some(KEEP_AWAKE_TOAST) {
+                return;
+            }
             if let Some(msg) = self.pending_battery_toast.take() {
                 *message = Some(msg);
             }
         }
     }
 
-    /// Re-asserts keep-awake every `KEEP_AWAKE_EVERY` and reads the battery on
-    /// the same tick. `now` is a parameter so tests can move the clock. Called
-    /// from `on_tick` before its early return: it also runs while soft-asleep
-    /// and while the Mac has the drive.
+    /// Re-asserts keep-awake every `KEEP_AWAKE_EVERY` and reads the battery
+    /// on its own 60 s schedule, so the battery checks run even when
+    /// `[power] keep_awake = false`. `now` is a parameter so tests can move
+    /// the clock. Called from `on_tick` before its early return: it also
+    /// runs while soft-asleep and while the Mac has the drive.
     pub fn keep_awake_tick_at(&mut self, now: Instant) {
-        if !self.config.power.keep_awake {
-            return;
+        if self.config.power.keep_awake {
+            let due = self
+                .keep_awake_at
+                .is_none_or(|at| now.saturating_duration_since(at) >= KEEP_AWAKE_EVERY);
+            if due {
+                self.assert_keep_awake("periodic");
+                // After the assert, which stamps the real clock: `now` keeps
+                // tests deterministic across several fake-time ticks.
+                self.keep_awake_at = Some(now);
+            }
         }
-        let due = self
-            .keep_awake_at
+        let battery_due = self
+            .battery_at
             .is_none_or(|at| now.saturating_duration_since(at) >= KEEP_AWAKE_EVERY);
-        if due {
-            self.assert_keep_awake("periodic");
+        if battery_due {
             self.check_battery();
-            // After the assert, which stamps the real clock: `now` keeps tests
-            // deterministic across several fake-time ticks.
-            self.keep_awake_at = Some(now);
+            self.battery_at = Some(now);
         }
     }
 
@@ -704,6 +750,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         // AGENTS.md: the device must stay wakeable by touch. This value is
         // never reset to 0 at runtime, not even on exit.
         self.assert_keep_awake("start");
+        // The battery schedule starts with the keep-awake one (when enabled).
+        if self.battery_at.is_none() {
+            self.battery_at = self.keep_awake_at;
+        }
         if let Err(e) = self.wifi.set_enabled(false) {
             self.log(&format!("wifi off: {e:?}"));
         }
@@ -1151,6 +1201,50 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
     }
 
+    /// Cache key for `path`: its mtime and size, or for a folder book
+    /// (a directory) the newest mtime and total size of its direct files.
+    /// A directory's own mtime/size do not change when a file inside it
+    /// is edited, so the folder entries must be summed instead.
+    fn cache_key(path: &Path) -> (Option<SystemTime>, u64) {
+        let Ok(meta) = fs::metadata(path) else {
+            return (None, 0);
+        };
+        if !meta.is_dir() {
+            return (meta.modified().ok(), meta.len());
+        }
+        let mut newest: Option<SystemTime> = None;
+        let mut total: u64 = 0;
+        if let Ok(entries) = fs::read_dir(path) {
+            for entry in entries.flatten() {
+                let Ok(ft) = entry.file_type() else { continue };
+                if !ft.is_file() {
+                    continue;
+                }
+                let Ok(m) = entry.metadata() else {
+                    continue;
+                };
+                total += m.len();
+                if let Ok(modified) = m.modified() {
+                    newest = Some(newest.map_or(modified, |n| n.max(modified)));
+                }
+            }
+        }
+        (newest, total)
+    }
+
+    /// Metadata for `rel`, or `None` when the book cannot be opened, so a
+    /// failed read is never cached and is retried on the next refresh.
+    /// (Same fields as `book::metadata`, from the one open.)
+    fn try_metadata(books_dir: &Path, rel: &str) -> Option<book::BookMetadata> {
+        let b = book::Book::open(books_dir, rel).ok()?;
+        Some(book::BookMetadata {
+            pages: (b.format == Format::Pdf).then(|| b.spine_len()),
+            chapters: b.spine_len(),
+            title: b.title,
+            author: b.author,
+        })
+    }
+
     /// Rebuild the in-memory metadata cache from the current library.
     /// Called after any scan/upload/delete that changes the set of books.
     fn refresh_metadata(&mut self) {
@@ -1160,10 +1254,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.metadata_cache.retain(|rel, _| books.contains_key(rel));
         for rel in rels {
             let path = books_dir.join(&rel);
-            let (modified, size) = match fs::metadata(&path) {
-                Ok(m) => (m.modified().ok(), m.len()),
-                Err(_) => (None, 0),
-            };
+            let (modified, size) = Self::cache_key(&path);
             let unchanged = self
                 .metadata_cache
                 .get(&rel)
@@ -1171,15 +1262,23 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             if unchanged {
                 continue;
             }
-            let meta = book::metadata(books_dir, &rel);
-            self.metadata_cache.insert(
-                rel,
-                CachedMetadata {
-                    meta,
-                    modified,
-                    size,
-                },
-            );
+            // A failed open is not cached: drop any stale entry and retry
+            // on the next refresh.
+            match Self::try_metadata(books_dir, &rel) {
+                Some(meta) => {
+                    self.metadata_cache.insert(
+                        rel,
+                        CachedMetadata {
+                            meta,
+                            modified,
+                            size,
+                        },
+                    );
+                }
+                None => {
+                    self.metadata_cache.remove(&rel);
+                }
+            }
         }
     }
 
@@ -1188,12 +1287,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     fn book_metadata(&self, rel: &str) -> book::BookMetadata {
         let path = self.paths.books.join(rel);
         if let Some(cached) = self.metadata_cache.get(rel) {
-            if let Ok(m) = fs::metadata(&path) {
-                let modified = m.modified().ok();
-                let size = m.len();
-                if modified == cached.modified && size == cached.size {
-                    return cached.meta.clone();
-                }
+            let (modified, size) = Self::cache_key(&path);
+            if modified == cached.modified && size == cached.size {
+                return cached.meta.clone();
             }
         }
         book::metadata(&self.paths.books, rel)
@@ -1892,17 +1988,22 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.push(&canvas);
     }
 
-    /// Shows the exit frame, saves the reading position and the library, stops
-    /// the upload server and turns Wi-Fi off. `folio run` calls this on every
-    /// exit: the Exit button, a stop signal, keep-awake or battery exit, a
-    /// display or input error, and a panic (DESIGN §7.9).
+    /// Saves the reading position and the library, stops the upload server,
+    /// turns Wi-Fi off, and only then shows the exit frame. `folio run`
+    /// calls this on every exit: the Exit button, a stop signal, keep-awake
+    /// or battery exit, a display or input error, and a panic (§7.9). The
+    /// saves are skipped while the Mac has the drive (`writes_allowed`).
     pub fn shutdown(&mut self) {
-        self.show_exit_frame();
         if matches!(self.screen, Screen::Reader { .. } | Screen::EndOfBook) {
             self.save_position();
         }
-        self.stop_upload();
         self.save_library();
+        self.stop_upload();
+        // Last, and guarded: a render panic here must not skip the saves
+        // above or escape shutdown.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.show_exit_frame();
+        }));
     }
 
     /// Stops the upload server and turns Wi-Fi off.
@@ -2412,6 +2513,47 @@ mod tests {
             }
             self.inner.present(gray, mode)
         }
+    }
+
+    /// A display that wraps `MockDisplay`. While `panic` is set, every present panics.
+    struct PanicDisplay {
+        inner: MockDisplay,
+        panic: Rc<Cell<bool>>,
+    }
+
+    impl Display for PanicDisplay {
+        fn size(&self) -> (u32, u32) {
+            self.inner.size()
+        }
+
+        fn present(&mut self, gray: &[u8], mode: RefreshMode) -> Result<(), HalError> {
+            if self.panic.get() {
+                panic!("panel exploded");
+            }
+            self.inner.present(gray, mode)
+        }
+    }
+
+    fn panic_app(
+        panic: Rc<Cell<bool>>,
+    ) -> (TempDir, App<PanicDisplay, MockPower, MockWifi, MockUsb>) {
+        let dir = tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        fs::create_dir_all(&paths.books).unwrap();
+        fs::write(paths.books.join("long.txt"), words(3000)).unwrap();
+        let display = PanicDisplay {
+            inner: MockDisplay::new(600, 800),
+            panic,
+        };
+        let app = App::new(
+            display,
+            MockPower::default(),
+            MockWifi::default(),
+            MockUsb::default(),
+            paths,
+            Config::default(),
+        );
+        (dir, app)
     }
 
     fn flaky_app(
@@ -3445,6 +3587,34 @@ mod tests {
     }
 
     #[test]
+    fn shutdown_saves_and_stops_upload_even_if_the_exit_frame_panics() {
+        let explode = Rc::new(Cell::new(false));
+        let (_dir, mut app) = panic_app(explode.clone());
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.start().unwrap();
+        app.open_book("long.txt");
+        app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // menu
+        app.on_gesture(Gesture::Tap { x: 350, y: 40 }); // Wi-Fi Upload
+        assert!(app.upload.is_some());
+        assert!(app.wifi.enabled);
+        let _ = fs::remove_file(&app.paths.library);
+
+        // The exit-frame render panics: shutdown must still save first,
+        // stop the upload, turn Wi-Fi off, and catch the panic.
+        explode.set(true);
+        app.shutdown();
+        assert!(
+            app.paths.library.exists(),
+            "library saved even though the exit frame panicked"
+        );
+        assert!(app.upload.is_none(), "upload stopped");
+        assert!(!app.wifi.enabled, "Wi-Fi off");
+        assert!(app.exit_frame_drawn);
+    }
+
+    #[test]
     fn shutdown_saves_the_reading_position() {
         let (_dir, mut app) = setup();
         app.start().unwrap();
@@ -3997,12 +4167,33 @@ mod tests {
         let base = app.keep_awake_at.unwrap();
         app.power.battery = Some(8);
         app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert!(!app.exit_requested(), "one critical reading is not enough");
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
         assert!(app.exit_requested());
         assert!(
             log_text(&app).contains("battery critical: 8%: exiting to the stock UI"),
             "log was {}",
             log_text(&app)
         );
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn single_spurious_critical_battery_reading_does_not_exit() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let base = app.keep_awake_at.unwrap();
+        app.power.battery = Some(0);
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert!(!app.exit_requested());
+        // A normal reading next resets the count.
+        app.power.battery = Some(50);
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        assert!(!app.exit_requested());
+        // And a later single critical reading still does not exit.
+        app.power.battery = Some(0);
+        app.keep_awake_tick_at(base + 3 * KEEP_AWAKE_EVERY);
+        assert!(!app.exit_requested());
         assert_eq!(app.power.suspend_count, 0);
     }
 
@@ -4035,6 +4226,93 @@ mod tests {
             Some("Battery low: 12%. Charge soon.")
         );
         assert_eq!(app.display.present_count(), presents + 1);
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn dismissed_battery_toast_stays_dismissed_until_a_lower_bucket() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let base = app.keep_awake_at.unwrap();
+        app.power.battery = Some(15);
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Battery low: 15%. Charge soon.")
+        );
+
+        // The user dismisses it with a tap; the next ticks at the same
+        // level must not flash it again.
+        assert!(app.clear_library_toast());
+        let presents = app.display.present_count();
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        assert_eq!(library_message(&app), None);
+        assert_eq!(app.pending_battery_toast, None);
+        assert_eq!(app.display.present_count(), presents);
+
+        // A lower 5% bucket (14% is bucket 2, 15% is bucket 3) re-shows it.
+        app.power.battery = Some(14);
+        app.keep_awake_tick_at(base + 3 * KEEP_AWAKE_EVERY);
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Battery low: 14%. Charge soon.")
+        );
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn battery_toast_never_replaces_the_keep_awake_toast() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.open_book("long.txt");
+        let base = app.keep_awake_at.unwrap();
+        // Both toasts go pending while the reader is up.
+        app.power.readback_lies = true;
+        app.power.battery = Some(12);
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert!(app.pending_keep_awake);
+        assert_eq!(
+            app.pending_battery_toast.as_deref(),
+            Some("Battery low: 12%. Charge soon.")
+        );
+
+        // Safety first: keep-awake is shown, the battery toast stays pending.
+        app.return_to_library();
+        assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
+        assert!(!app.pending_keep_awake);
+        assert_eq!(
+            app.pending_battery_toast.as_deref(),
+            Some("Battery low: 12%. Charge soon.")
+        );
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn battery_checks_run_even_with_keep_awake_disabled() {
+        let (_dir, mut app) = setup();
+        app.config.power.keep_awake = false;
+        app.start().unwrap();
+        assert!(
+            app.power.screensaver_calls.is_empty(),
+            "keep-awake stays off"
+        );
+        app.power.battery = Some(12);
+        let base = Instant::now();
+        app.keep_awake_tick_at(base);
+        assert_eq!(app.power.battery_reads, 1);
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Battery low: 12%. Charge soon.")
+        );
+        // Its own 60 s schedule: not due at +59 s, due at +60 s.
+        app.keep_awake_tick_at(base + Duration::from_secs(59));
+        assert_eq!(app.power.battery_reads, 1);
+        app.keep_awake_tick_at(base + Duration::from_secs(60));
+        assert_eq!(app.power.battery_reads, 2);
+        assert!(
+            app.power.screensaver_calls.is_empty(),
+            "keep-awake still off"
+        );
         assert_eq!(app.power.suspend_count, 0);
     }
 
@@ -4334,6 +4612,68 @@ mod tests {
         assert!(!app.metadata_cache.contains_key("long.txt"));
         assert!(!app.lib.books.contains_key("long.txt"));
         assert_eq!(app.metadata_cache.len(), app.lib.books.len());
+    }
+
+    #[test]
+    fn folder_book_cache_key_uses_its_direct_files() {
+        let (_dir, mut app) = setup();
+        let folder = app.paths.books.join("mybook");
+        fs::create_dir_all(&folder).unwrap();
+        let md = folder.join("book.md");
+        fs::write(&md, "# My Book\n\nsome words here\n").unwrap();
+        fs::write(folder.join("note.txt"), "extra").unwrap();
+        app.start().unwrap();
+        assert!(app.lib.books.contains_key("mybook"), "folder book scanned");
+
+        // The key is the direct files' total size, not the directory's.
+        let cached = app.metadata_cache.get("mybook").expect("cached");
+        let total: u64 = fs::read_dir(&folder)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter_map(|e| e.metadata().ok())
+            .map(|m| m.len())
+            .sum();
+        assert_eq!(cached.size, total);
+        assert!(cached.modified.is_some());
+
+        // Editing a direct file in place leaves the directory untouched,
+        // but the key changes and the book reopens exactly once.
+        fs::write(&md, "# My Book\n\nmany more words than before\n").unwrap();
+        book::reset_open_count();
+        app.refresh_metadata();
+        assert_eq!(book::open_count(), 1, "only the folder book reopens");
+        let cached = app.metadata_cache.get("mybook").expect("cached");
+        assert_eq!(
+            cached.size,
+            fs::metadata(&md).unwrap().len() + fs::metadata(folder.join("note.txt")).unwrap().len()
+        );
+    }
+
+    #[test]
+    fn failed_book_metadata_is_not_cached_and_is_retried() {
+        let (_dir, mut app) = setup();
+        fs::write(app.paths.books.join("bad.epub"), b"not a zip").unwrap();
+        app.start().unwrap();
+        assert!(app.lib.books.contains_key("bad.epub"));
+        assert!(
+            !app.metadata_cache.contains_key("bad.epub"),
+            "a failed metadata read must not be cached"
+        );
+
+        // Still bad: the next refresh retries the open (counted), still uncached.
+        book::reset_open_count();
+        app.refresh_metadata();
+        assert_eq!(book::open_count(), 1, "the failed book is retried");
+        assert!(!app.metadata_cache.contains_key("bad.epub"));
+
+        // Fixed: now it caches.
+        write_epub(&app.paths.books.join("bad.epub"), 2);
+        app.refresh_metadata();
+        let cached = app
+            .metadata_cache
+            .get("bad.epub")
+            .expect("cached once valid");
+        assert_eq!(cached.meta.title, "Novel");
     }
 
     #[test]

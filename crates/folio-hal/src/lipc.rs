@@ -108,10 +108,20 @@ fn run_tool_within(tool: &str, args: &[String], timeout: Duration) -> Result<Str
     });
     let deadline = Instant::now() + timeout;
     let status = loop {
-        match child.try_wait()? {
-            Some(status) => break status,
-            None if Instant::now() < deadline => std::thread::sleep(LIPC_POLL_EVERY),
-            None => {
+        // On a `try_wait` error, kill and reap the child and join the
+        // reader threads before returning, like the timeout path: never
+        // leave a zombie or detached readers behind.
+        match child.try_wait() {
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err(HalError::from(e));
+            }
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(LIPC_POLL_EVERY),
+            Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = stdout_thread.join();
