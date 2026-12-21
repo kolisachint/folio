@@ -29,6 +29,7 @@ LOCK=${FOLIO_LOCK:-$FOLIO_TMP/folio-launch.lock}
 LOCK_HELD=0
 PROC_ROOT=${PROC_ROOT:-/proc}
 RETRY_DELAYS=${FOLIO_RETRY_DELAYS:-"2 2 4 4 8 8 16 16"}
+UI_START_BUDGET=${FOLIO_UI_START_BUDGET:-150}
 KEEPER_PID=
 FOLIO_PID=
 REBOOT_CMD=${FOLIO_REBOOT_CMD:-reboot}
@@ -294,8 +295,30 @@ reboot_if_ui_down() {
     return 0
 }
 
-# Start the stock UI with bounded attempts and backoff (2,2,4,4,8,8,16,16 s
-# by default, about 60 s). FOLIO_RETRY_DELAYS overrides it for the host tests.
+# ui_start_left <start_epoch_or_empty> <spent_secs>: budget seconds left for
+# start_ui. Uses the wall clock when date works, else the sleeps and limits
+# already spent.
+ui_start_left() {
+    usl_left=$((UI_START_BUDGET - $2))
+    if [ -n "$1" ]; then
+        usl_now=$(date +%s 2>/dev/null)
+        case "$usl_now" in
+            ''|*[!0-9]*) ;;
+            *) usl_left=$((UI_START_BUDGET - (usl_now - $1))) ;;
+        esac
+    fi
+    if [ "$usl_left" -lt 0 ]; then
+        usl_left=0
+    fi
+    echo "$usl_left"
+}
+
+# Start the stock UI with bounded attempts and a total budget of
+# UI_START_BUDGET seconds (150 by default), so a wedged upstart reaches the
+# reboot fallback in ~2.5 min instead of ~16 min (9 attempts x brun 90 plus
+# backoff). First attempt brun 90, retries brun 30. Retry backoff is
+# 2,2,4,4,8,8,16,16 s by default; FOLIO_RETRY_DELAYS and
+# FOLIO_UI_START_BUDGET override them for the host tests.
 # upstart `start` on an already-running job exits 1, so upstart status is
 # read before each attempt and after every failure: "start/" is success
 # (log "UI already running").
@@ -305,25 +328,52 @@ start_ui() {
         reassert_keep_awake
         return 0
     fi
-    brun 90 start lab126_gui >/dev/null 2>&1
-    su_rc=$?
-    if [ "$su_rc" -ne 0 ] && ui_running; then
-        log "UI already running"
-        su_rc=0
-    fi
-    for su_delay in $RETRY_DELAYS; do
-        [ "$su_rc" -eq 0 ] && break
-        sleep "$su_delay"
-        if ui_running; then
-            log "UI already running"
-            su_rc=0
+    su_start=$(date +%s 2>/dev/null)
+    case "$su_start" in
+        ''|*[!0-9]*) su_start= ;;
+    esac
+    su_spent=0
+    su_phase=0
+    su_rc=1
+    for su_delay in "" $RETRY_DELAYS; do
+        if [ "$su_phase" -ne 0 ]; then
+            su_left=$(ui_start_left "$su_start" "$su_spent")
+            if [ "$su_left" -le 0 ]; then
+                break
+            fi
+            if [ "$su_delay" -gt "$su_left" ]; then
+                su_delay=$su_left
+            fi
+            sleep "$su_delay"
+            su_spent=$((su_spent + su_delay))
+            if ui_running; then
+                log "UI already running"
+                su_rc=0
+                break
+            fi
+        fi
+        su_left=$(ui_start_left "$su_start" "$su_spent")
+        if [ "$su_left" -le 0 ]; then
             break
         fi
-        brun 90 start lab126_gui >/dev/null 2>&1
+        if [ "$su_phase" -eq 0 ]; then
+            su_limit=90
+        else
+            su_limit=30
+        fi
+        if [ "$su_limit" -gt "$su_left" ]; then
+            su_limit=$su_left
+        fi
+        brun "$su_limit" start lab126_gui >/dev/null 2>&1
         su_rc=$?
+        su_spent=$((su_spent + su_limit))
+        su_phase=$((su_phase + 1))
         if [ "$su_rc" -ne 0 ] && ui_running; then
             log "UI already running"
             su_rc=0
+        fi
+        if [ "$su_rc" -eq 0 ]; then
+            break
         fi
     done
     if [ "$su_rc" -eq 0 ]; then
