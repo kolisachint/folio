@@ -116,6 +116,14 @@ const MAX_PRESENT_FAILURES: u32 = 3;
 /// Log lines kept in memory while the Mac has the drive. The oldest go first.
 const LOG_HELD_LINES: usize = 200;
 
+/// How often keep-awake is re-asserted while Folio runs. powerd can be told
+/// again while soft-asleep or while the Mac has the drive: lipc writes nothing
+/// to `/mnt/us`.
+const KEEP_AWAKE_EVERY: Duration = Duration::from_secs(60);
+
+/// The Library message shown at start when the powerd read-back is not `true`.
+const KEEP_AWAKE_TOAST: &str = "Keep-awake not confirmed. Tap Exit.";
+
 /// True while the Mac has `/mnt/us` exported. Read by the panic hook, which
 /// must not write to the drive then (DESIGN §7.9, USB drive mode).
 static DRIVE_EXPORTED: AtomicBool = AtomicBool::new(false);
@@ -172,6 +180,10 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     usb_error_logged: bool,
     /// Log lines held back while the drive is exported. Written on eject.
     log_held: RefCell<Vec<String>>,
+    /// Last keep-awake read-back result: `None` until the first check.
+    keep_awake_ok: Option<bool>,
+    /// When keep-awake was last asserted, for the 60 s re-assert.
+    keep_awake_at: Option<Instant>,
 }
 
 /// The font step nearest to a configured size in pixels.
@@ -355,6 +367,60 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             usb_exported: false,
             usb_error_logged: false,
             log_held: RefCell::new(Vec::new()),
+            keep_awake_ok: None,
+            keep_awake_at: None,
+        }
+    }
+
+    /// Sets `preventScreenSaver 1` (never 0, AGENTS.md) and reads it back. Logs
+    /// the first result and every change of result. A failed set or a read-back
+    /// that is not `true` is a warning, never a stop: the owner still needs the
+    /// device reachable.
+    fn assert_keep_awake(&mut self, why: &str) {
+        if !self.config.power.keep_awake {
+            return;
+        }
+        let set = self.power.block_screensaver(true);
+        let read = self.power.screensaver_blocked();
+        let result = match (set, read) {
+            (Err(e), _) => Err(e),
+            (Ok(()), r) => r,
+        };
+        let ok = matches!(result, Ok(true));
+        let changed = self.keep_awake_ok != Some(ok);
+        self.keep_awake_ok = Some(ok);
+        self.keep_awake_at = Some(Instant::now());
+        if !changed {
+            return;
+        }
+        if ok {
+            self.log("keep awake confirmed (preventScreenSaver 1)");
+        } else {
+            let detail = match result {
+                Err(e) => format!("{e:?}"),
+                Ok(read) => format!("read {read}"),
+            };
+            self.log(&format!(
+                "WARNING: keep awake NOT confirmed ({why}): {detail}"
+            ));
+        }
+    }
+
+    /// Re-asserts keep-awake every `KEEP_AWAKE_EVERY`. `now` is a parameter so
+    /// tests can move the clock. Called from `on_tick` before its early return:
+    /// it also runs while soft-asleep and while the Mac has the drive.
+    pub fn keep_awake_tick_at(&mut self, now: Instant) {
+        if !self.config.power.keep_awake {
+            return;
+        }
+        let due = self
+            .keep_awake_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= KEEP_AWAKE_EVERY);
+        if due {
+            self.assert_keep_awake("periodic");
+            // After the assert, which stamps the real clock: `now` keeps tests
+            // deterministic across several fake-time ticks.
+            self.keep_awake_at = Some(now);
         }
     }
 
@@ -378,16 +444,19 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.refresh_metadata();
         // AGENTS.md: the device must stay wakeable by touch. This value is
         // never reset to 0 at runtime, not even on exit.
-        if self.config.power.keep_awake {
-            if let Err(e) = self.power.block_screensaver(true) {
-                self.log(&format!("keep awake (preventScreenSaver 1): {e:?}"));
-            }
-        }
+        self.assert_keep_awake("start");
         if let Err(e) = self.wifi.set_enabled(false) {
             self.log(&format!("wifi off: {e:?}"));
         }
         self.clock_last = (self.clock_source)();
         self.refresh_listing("");
+        // A read-back that is not `true` must be visible without SSH: the owner
+        // sees it on the Library, not only in log.txt.
+        if self.config.power.keep_awake && self.keep_awake_ok != Some(true) {
+            if let Screen::Library { message, .. } = &mut self.screen {
+                *message = Some(KEEP_AWAKE_TOAST.to_string());
+            }
+        }
         // The USB screen is already up if the Mac had the drive at start.
         if !self.usb_exported {
             match self.config.debug.open.clone() {
@@ -1149,10 +1218,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             return;
         }
         self.log("WARNING: powerd went to its screensaver; re-asserting keep awake");
+        self.assert_keep_awake("powerd goingToScreenSaver");
         if self.config.power.keep_awake {
-            if let Err(e) = self.power.block_screensaver(true) {
-                self.log(&format!("keep awake: {e:?}"));
-            }
             if let Err(e) = self.power.wake_up() {
                 self.log(&format!("wake: {e:?}"));
             }
@@ -1265,6 +1332,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// Called about every 500 ms by the main loop while awake. Does nothing
     /// while asleep: the loop blocks on input then, so there are no redraws.
     pub fn on_tick(&mut self) {
+        // Before any early return: keep-awake is re-asserted while soft-asleep
+        // and while the Mac has the drive too. lipc writes nothing to /mnt/us.
+        self.keep_awake_tick_at(Instant::now());
         // First, so a plug-in wakes a soft sleep before anything else runs.
         self.usb_poll();
         if self.resume_check() {
@@ -1431,11 +1501,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.settings.size_px = FONT_STEPS[self.font_step];
         self.settings.margin_px = self.config.reader.margins;
         // Keep-awake is only ever set to 1 (AGENTS.md), so re-assert it.
-        if self.config.power.keep_awake {
-            if let Err(e) = self.power.block_screensaver(true) {
-                self.log(&format!("keep awake (preventScreenSaver 1): {e:?}"));
-            }
-        }
+        self.assert_keep_awake("config reload");
     }
 
     /// Saves the reading position and the library, stops the upload server and
