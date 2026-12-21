@@ -37,8 +37,28 @@ restore_ui() {
     lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 \
         || log "preventScreenSaver 1 failed (ignored)"
     log "restoring UI: start lab126_gui"
-    start lab126_gui >/dev/null 2>&1 || log "start lab126_gui failed"
-    log "UI restored, exit code $code"
+    # First attempt plus up to 3 retries, 2 s apart. The UI being down with
+    # Folio not running leaves the device unreachable (AGENTS.md).
+    attempt=0
+    rc=1
+    while [ "$attempt" -le 3 ]; do
+        start lab126_gui >/dev/null 2>&1
+        rc=$?
+        if [ "$rc" -eq 0 ]; then
+            break
+        fi
+        if [ "$attempt" -lt 3 ]; then
+            sleep 2
+        fi
+        attempt=$((attempt + 1))
+    done
+    if [ "$rc" -eq 0 ]; then
+        log "UI restored, exit code $code"
+        echo "Folio M1 stopped (exit $code): UI restored"
+    else
+        log "UI RESTORE FAILED (start lab126_gui rc=$rc), exit code $code"
+        echo "UI RESTORE FAILED (start lab126_gui rc=$rc)"
+    fi
     exit "$code"
 }
 
