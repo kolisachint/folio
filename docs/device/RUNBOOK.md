@@ -49,7 +49,7 @@ How this session works:
 
    Pass: the script ends by printing `staged: ...`, `latest: ...`, `9 scriptlets` and `15 fixtures`. If-fail: read the first error. The script refuses a dirty tree (commit, or pass `--allow-dirty`) and refuses a binary that is not static soft-float ARM. Do not switch to `musleabihf`. STOP: no staged kit, no device step.
 
-   A draft GitHub release kit (documented in `docs/device/RELEASE.md`, being written) is an alternative source for the same contents.
+   A draft GitHub release kit ([RELEASE.md](RELEASE.md)) is an alternative source for the same contents.
 
 3. **Write down the binary hash.** Read the first 8 and last 8 hex characters of `folio.new`'s sha256 from `~/kindle-stage/latest/MANIFEST.txt` (or from `folio/folio.new.sha256`):
 
@@ -701,17 +701,15 @@ cargo --version
 
 Check: both print a version. If it fails: run `echo $CARGO_HOME` to check the exports.
 
-### Step 4.2: Pin the toolchain and add the target
+### Step 4.2: Check the pinned toolchain and add the target
 
-In the project root, create `rust-toolchain.toml`:
+The project already has `rust-toolchain.toml` at the root, pinned to 1.98.1, with the Kindle target and clippy and rustfmt. Check it:
 
-```toml
-[toolchain]
-channel = "<version you tested>"
-targets = ["armv7-unknown-linux-musleabi"]
+```sh
+cat rust-toolchain.toml
 ```
 
-Replace the placeholder with a version you tested (verify). Then:
+Pass: `channel = "1.98.1"` and `targets` includes `armv7-unknown-linux-musleabi`. Change the pin only after a tested upgrade. Then:
 
 ```sh
 rustup target add armv7-unknown-linux-musleabi
@@ -809,9 +807,9 @@ cp target/armv7-unknown-linux-musleabi/release/folio /Volumes/KINDLE/folio/folio
 Run `shasum` inside the folder, so the file name in `folio.new.sha256` is just `folio.new`.
 3. Eject the Kindle properly: `diskutil eject /Volumes/KINDLE`.
 4. Tap **Folio install** in the library. It checks `folio.new` against `folio.new.sha256`, keeps the current binary as `folio.prev`, and installs `folio.new` as `/mnt/us/folio/folio`.
-5. It prints `INSTALLED <hash>` on the screen, or `INSTALL FAILED ...`.
+5. It prints `INSTALLED <first8>…<last8>` on the screen (the first and last 8 hex characters of the hash), or `INSTALL FAILED ...`.
 
-Check: the hash on the screen matches the Mac hash from step 1, and `/mnt/us/folio/folio` is the new binary. If it fails: the `INSTALL FAILED` message says why (missing `folio.new`, or checksum mismatch). Copy `folio.new` and `folio.new.sha256` again and retry once. Do not tap **Folio** until the install passes.
+Check: the first 8 and last 8 characters on the screen match the Mac hash from step 1, and `/mnt/us/folio/folio` is the new binary. If it fails: the `INSTALL FAILED` message says why (missing `folio.new`, or checksum mismatch). Copy `folio.new` and `folio.new.sha256` again and retry once. Do not tap **Folio** until the install passes.
 
 ### Step 5.3: Stop the Amazon UI
 
@@ -843,7 +841,7 @@ With the scriptlet, tap **Folio M1** in the library. The scriptlet:
 - runs `/tmp/folio m1`,
 - restores the UI on exit.
 
-The subcommand `m1` is required. Without it the binary prints usage and exits 0 (`crates/folio-app/src/main.rs:18`). Wait for the full refresh.
+The subcommand `m1` is required. Without it the binary prints usage and exits 0 (`crates/folio-app/src/main.rs:28-31`). Wait for the full refresh.
 Check: the test text is visible on the screen (look, not only the log). If not, say what you see; do not run it again in a loop.
 
 ### Step 5.5: Restore the Amazon UI
