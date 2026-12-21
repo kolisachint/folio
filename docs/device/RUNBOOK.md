@@ -77,34 +77,33 @@ How this session works:
 
 ### Phase C: copy the files
 
-1. **Copy the scriptlets** to the Kindle's `documents/` folder:
+1. **Check what would be copied (dry run):**
 
    ```sh
-   cp ~/kindle-stage/documents/*.sh /Volumes/KINDLE/documents/
+   scripts/copy-to-kindle.sh --dry-run
    ```
 
-2. **Copy the new binary and its checksum** to `KINDLE/folio/`:
+   It reads `~/kindle-stage/latest` (`documents/*.sh`, `folio.new`, `folio.new.sha256`, `folio/books/*`) and lists each file it would copy to `/Volumes/KINDLE`.
+
+   Pass: the list shows the scriptlets, `folio.new`, `folio.new.sha256` and the fixtures. If-fail: read the error (no Kindle volume, or two). STOP: no volume; go back to Phase B.
+
+2. **Copy the kit and verify:**
 
    ```sh
-   cp ~/kindle-stage/folio/folio.new ~/kindle-stage/folio/folio.new.sha256 /Volumes/KINDLE/folio/
+   scripts/copy-to-kindle.sh
    ```
 
-3. **Copy the reading fixtures** to `KINDLE/folio/books/`:
+   It copies `documents/*.sh` (8 scriptlets) to `KINDLE/documents/`, `folio.new` and `folio.new.sha256` to `KINDLE/folio/`, and the fixtures (15 books) to `KINDLE/folio/books/` (existing books are kept). It checks every copied file against `MANIFEST.txt`. It never writes `KINDLE/folio/folio`: the "Folio install" scriptlet owns that file.
+
+   Pass: the last lines say `verified ... copied files against MANIFEST.txt` and `Now eject: diskutil eject /Volumes/KINDLE`. If-fail: read the error (space, checksum mismatch) and run the script once more. STOP: it fails again; do not copy files by hand.
+
+3. **Eject properly:**
 
    ```sh
-   cp ~/kindle-stage/folio/books/* /Volumes/KINDLE/folio/books/
-   ```
-
-4. **Check and eject properly:**
-
-   ```sh
-   ls /Volumes/KINDLE/documents/*.sh
-   ls /Volumes/KINDLE/folio
-   ls /Volumes/KINDLE/folio/books
    diskutil eject /Volumes/KINDLE
    ```
 
-   Pass: six `.sh` files, `folio.new` and `folio.new.sha256`, seven books, and `diskutil eject` says the volume was ejected. If-fail: copy the missing file again. STOP: the copy fails with a disk error; unplug and replug once, then stop if it still fails.
+   Pass: `diskutil eject` says the volume was ejected. If-fail: run it once more. STOP: the eject fails; unplug and replug once, then stop if it still fails.
 
 ### Phase D: keep-awake and install
 
