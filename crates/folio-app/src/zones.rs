@@ -198,13 +198,20 @@ pub const MOVE_ROWS_PER_PAGE: usize = 5;
 //   card:      x 40..560, y 110..389 (title 114..194, "Folder name" 214,
 //              field 249..321, hint line 335..361)
 //   keyboard:  a 4 px rule at y 476, then y 480..800, 4 rows of 80 px.
-//              Letter keys are 60 px wide, 2 px border. Rows:
-//     1: Q W E R T Y U I O P                         (10 x 60)
-//     2:   A S D F G H J K L                         (9 x 60, centred at x 30)
-//     3: [Shift 0..90] Z X C V B N M [Del 510..600]  (7 x 60 from x 90)
+//              Keys are 60 px wide, 2 px border. There is no Shift key; the
+//              first character typed into an empty name is a capital.
+//   Letter page:
+//     1: q w e r t y u i o p                         (10 x 60)
+//     2: a s d f g h j k l [Del]                     (9 x 60 from x 0, Del 540..600)
+//     3: z x c v b n m [space 420..540] [Del 540..600] (7 x 60, space 120, Del 60)
 //     4: [123|ABC 0..120] [Space 120..360] [Cancel 360..480] [Create 480..600]
-//   The 123 page: digits 1-0; - _ ( ) . and Back 300 wide; Space full width (row 3).
-//   Letter keys are upper-case here; the app sets the case typed (see keyboard.rs).
+//   The 123 page:
+//     1: 1 2 3 4 5 6 7 8 9 0                         (10 x 60)
+//     2: - _ . , ! ( ) @ ' [Del]                     (9 x 60, Del 540..600)
+//     3: & # + = ; [ ] [space 420..540] [Del 540..600] (7 x 60, space 120, Del 60)
+//     4: as the letter page.
+//   The punctuation is the FAT-safe replacement for the prototype's / \ : " ?
+//   Labels are lowercase; the app sets the case typed (see keyboard.rs).
 
 /// Card top.
 pub const NEWFOLDER_Y0: i32 = 110;
@@ -223,8 +230,6 @@ pub enum Key {
     Char(char),
     Back,
     Space,
-    /// One-shot capital for the next letter. Drawn inverted while on.
-    Shift,
     /// Switch between the letter page and the 123 page.
     Toggle,
     Cancel,
@@ -239,96 +244,65 @@ pub struct KeySpec {
     pub w: i32,
 }
 
-/// The keyboard rows for the letter page (`numeric == false`) or the 123 page.
+/// The keyboard rows for the letter page (`numeric == false`) or the symbol page.
 pub fn keyboard(numeric: bool) -> [Vec<KeySpec>; 4] {
-    let row = |keys: &str, y_w: i32| -> Vec<KeySpec> {
+    let row = |keys: &str, x0: i32, w: i32| -> Vec<KeySpec> {
         keys.chars()
             .enumerate()
             .map(|(i, c)| KeySpec {
                 key: Key::Char(c),
-                x: i as i32 * y_w,
-                w: y_w,
+                x: x0 + i as i32 * w,
+                w,
             })
             .collect()
     };
-    if numeric {
-        let bottom = vec![
-            KeySpec {
-                key: Key::Toggle,
-                x: 0,
-                w: 120,
-            },
-            KeySpec {
-                key: Key::Cancel,
-                x: 120,
-                w: 240,
-            },
-            KeySpec {
-                key: Key::Create,
-                x: 360,
-                w: 240,
-            },
-        ];
-        let mut r2 = row("-_().", KB_KEY_W);
-        r2.push(KeySpec {
-            key: Key::Back,
-            x: 300,
-            w: 300,
-        });
-        [
-            row("1234567890", KB_KEY_W),
-            r2,
-            vec![KeySpec {
-                key: Key::Space,
-                x: 0,
-                w: 600,
-            }],
-            bottom,
-        ]
-    } else {
-        // Row 2 is nine keys, centred.
-        let r2: Vec<KeySpec> = row("ASDFGHJKL", KB_KEY_W)
-            .into_iter()
-            .map(|k| KeySpec { x: k.x + 30, ..k })
-            .collect();
-        let mut r3 = vec![KeySpec {
-            key: Key::Shift,
+    // Row 4 is the same on both pages.
+    let bottom = vec![
+        KeySpec {
+            key: Key::Toggle,
             x: 0,
-            w: 90,
-        }];
-        r3.extend(
-            row("ZXCVBNM", KB_KEY_W)
-                .into_iter()
-                .map(|k| KeySpec { x: k.x + 90, ..k }),
-        );
-        r3.push(KeySpec {
-            key: Key::Back,
-            x: 510,
-            w: 90,
-        });
-        let bottom = vec![
-            KeySpec {
-                key: Key::Toggle,
-                x: 0,
-                w: 120,
-            },
-            KeySpec {
-                key: Key::Space,
-                x: 120,
-                w: 240,
-            },
-            KeySpec {
-                key: Key::Cancel,
-                x: 360,
-                w: 120,
-            },
-            KeySpec {
-                key: Key::Create,
-                x: 480,
-                w: 120,
-            },
-        ];
-        [row("QWERTYUIOP", KB_KEY_W), r2, r3, bottom]
+            w: 120,
+        },
+        KeySpec {
+            key: Key::Space,
+            x: 120,
+            w: 240,
+        },
+        KeySpec {
+            key: Key::Cancel,
+            x: 360,
+            w: 120,
+        },
+        KeySpec {
+            key: Key::Create,
+            x: 480,
+            w: 120,
+        },
+    ];
+    let back = |x: i32| KeySpec {
+        key: Key::Back,
+        x,
+        w: KB_KEY_W,
+    };
+    let space_120 = KeySpec {
+        key: Key::Space,
+        x: 420,
+        w: 120,
+    };
+    if numeric {
+        let mut r2 = row("-_.,!()@'", 0, KB_KEY_W);
+        r2.push(back(540));
+        let mut r3 = row("&#+=;[]", 0, KB_KEY_W);
+        r3.push(space_120);
+        r3.push(back(540));
+        [row("1234567890", 0, KB_KEY_W), r2, r3, bottom]
+    } else {
+        let mut r2 = row("asdfghjkl", 0, KB_KEY_W);
+        r2.push(back(540));
+        let mut r3 = row("zxcvbnm", 0, KB_KEY_W);
+        r3.push(space_120);
+        r3.push(back(540));
+        [row("qwertyuiop", 0, KB_KEY_W), r2, r3, bottom]
     }
 }
 
@@ -888,11 +862,15 @@ mod tests {
 
     #[test]
     fn keyboard_keys_hit_their_own_cell() {
-        assert_eq!(newfolder_hit(30, 520, false), Hit::Key(Key::Char('Q')));
-        assert_eq!(newfolder_hit(570, 520, false), Hit::Key(Key::Char('P')));
-        assert_eq!(newfolder_hit(40, 600, false), Hit::Key(Key::Char('A')));
-        assert_eq!(newfolder_hit(30, 680, false), Hit::Key(Key::Shift));
-        assert_eq!(newfolder_hit(120, 680, false), Hit::Key(Key::Char('Z')));
+        // Letter page.
+        assert_eq!(newfolder_hit(30, 520, false), Hit::Key(Key::Char('q')));
+        assert_eq!(newfolder_hit(570, 520, false), Hit::Key(Key::Char('p')));
+        assert_eq!(newfolder_hit(10, 600, false), Hit::Key(Key::Char('a')));
+        assert_eq!(newfolder_hit(530, 600, false), Hit::Key(Key::Char('l')));
+        assert_eq!(newfolder_hit(570, 600, false), Hit::Key(Key::Back));
+        assert_eq!(newfolder_hit(30, 680, false), Hit::Key(Key::Char('z')));
+        assert_eq!(newfolder_hit(390, 680, false), Hit::Key(Key::Char('m')));
+        assert_eq!(newfolder_hit(450, 680, false), Hit::Key(Key::Space));
         assert_eq!(newfolder_hit(570, 680, false), Hit::Key(Key::Back));
         assert_eq!(newfolder_hit(50, 760, false), Hit::Key(Key::Toggle));
         assert_eq!(newfolder_hit(200, 760, false), Hit::Key(Key::Space));
@@ -903,6 +881,87 @@ mod tests {
             Hit::Nothing,
             "above the keyboard"
         );
+    }
+
+    #[test]
+    fn keyboard_labels_are_lowercase() {
+        for numeric in [false, true] {
+            for row in keyboard(numeric) {
+                for spec in &row {
+                    if let Key::Char(ch) = spec.key {
+                        assert!(!ch.is_ascii_uppercase(), "{ch}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn keyboard_rows_match_the_v2_layout() {
+        let letter = keyboard(false);
+        let xs = |row: &[KeySpec]| -> Vec<(i32, i32)> { row.iter().map(|k| (k.x, k.w)).collect() };
+        assert_eq!(xs(&letter[0]).len(), 10);
+        assert!(xs(&letter[0]).iter().all(|&(x, w)| w == 60 && x % 60 == 0));
+        // Row 2: nine letters from x=0, Backspace at x=540.
+        assert_eq!(letter[1].len(), 10);
+        assert_eq!((letter[1][0].key, letter[1][0].x), (Key::Char('a'), 0));
+        assert_eq!(
+            (letter[1][9].key, letter[1][9].x, letter[1][9].w),
+            (Key::Back, 540, 60)
+        );
+        // Row 3: seven letters, 120 px space, 60 px Backspace.
+        assert_eq!(letter[2].len(), 9);
+        assert_eq!(letter[2][7].key, Key::Space);
+        assert_eq!((letter[2][7].x, letter[2][7].w), (420, 120));
+        assert_eq!((letter[2][8].key, letter[2][8].x), (Key::Back, 540));
+        // Row 4: toggle, space, cancel, create.
+        assert_eq!(
+            xs(&letter[3]),
+            vec![(0, 120), (120, 240), (360, 120), (480, 120)]
+        );
+        assert_eq!(
+            letter[3].iter().map(|k| k.key).collect::<Vec<_>>(),
+            vec![Key::Toggle, Key::Space, Key::Cancel, Key::Create]
+        );
+
+        // Symbol page: digits, 9 punctuation keys, 7 more, same bottom row.
+        let sym = keyboard(true);
+        let chars = |row: &[KeySpec]| -> String {
+            row.iter()
+                .filter_map(|k| match k.key {
+                    Key::Char(c) => Some(c),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(chars(&sym[0]), "1234567890");
+        assert_eq!(chars(&sym[1]), "-_.,!()@'");
+        assert_eq!(chars(&sym[2]), "&#+=;[]");
+        assert_eq!(sym[1].last().unwrap().key, Key::Back);
+        assert_eq!(
+            (sym[1].last().unwrap().x, sym[1].last().unwrap().w),
+            (540, 60)
+        );
+        assert_eq!(sym[2][7].key, Key::Space);
+        assert_eq!((sym[2][7].x, sym[2][7].w), (420, 120));
+        assert_eq!(sym[2][8].key, Key::Back);
+        assert_eq!(sym[3], letter[3]);
+    }
+
+    #[test]
+    fn keyboard_punctuation_is_fat_safe() {
+        for numeric in [false, true] {
+            for row in keyboard(numeric) {
+                for spec in row {
+                    if let Key::Char(ch) = spec.key {
+                        assert!(
+                            !matches!(ch, '/' | '\\' | ':' | '"' | '?' | '*' | '<' | '>' | '|'),
+                            "{ch:?} is not FAT-safe"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

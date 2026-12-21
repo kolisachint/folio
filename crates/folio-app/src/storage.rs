@@ -173,9 +173,11 @@ pub fn create_folder(paths: &Paths, parent: &str, name: &str) -> Result<String, 
 ///
 /// Refused if `dest` is the item itself or inside it, or if a moved folder
 /// would be nested deeper than `library::MAX_DEPTH`. A name clash in `dest`
-/// is resolved the same way as an upload. Every library entry under the old
-/// path is re-keyed, so reading positions move with the book. The library is
-/// changed in memory; the caller saves it. Returns the new path.
+/// gets the same ` 2`, ` 3` numbering as a new folder, and a book keeps its
+/// extension (`Moby 2.epub`); see [`naming::unique_moved_name`]. Every
+/// library entry under the old path is re-keyed, so reading positions move
+/// with the book. The library is changed in memory; the caller saves it.
+/// Returns the new path.
 pub fn move_item(
     paths: &Paths,
     lib: &mut Library,
@@ -209,13 +211,7 @@ pub fn move_item(
         }
     }
 
-    let unique = if is_plain_folder {
-        naming::unique_new_folder_name(&dest_dir, &name)
-    } else if meta.is_dir() {
-        naming::unique_folder_name(&dest_dir, &name)
-    } else {
-        naming::unique_name(&dest_dir, &name)
-    };
+    let unique = naming::unique_moved_name(&dest_dir, &name, meta.is_dir());
     let new_rel = library::join_rel(dest, &unique);
     fs::rename(&src, dest_dir.join(&unique))?;
     lib.rekey(rel, &new_rel);
@@ -620,15 +616,34 @@ mod tests {
     }
 
     #[test]
-    fn move_keeps_a_clashing_book_name() {
+    fn move_a_clashing_book_numbers_before_the_extension() {
         let (_d, p) = setup_books();
         fs::create_dir_all(p.books.join("F")).unwrap();
-        fs::write(p.books.join("F/Dune.epub"), b"x").unwrap();
-        fs::write(p.books.join("Dune.epub"), b"y").unwrap();
+        fs::write(p.books.join("F/Moby.epub"), b"x").unwrap();
+        fs::write(p.books.join("Moby.epub"), b"y").unwrap();
         let mut lib = Library::default();
         assert_eq!(
-            move_item(&p, &mut lib, "Dune.epub", "F").unwrap(),
-            "F/Dune (2).epub"
+            move_item(&p, &mut lib, "Moby.epub", "F").unwrap(),
+            "F/Moby 2.epub"
+        );
+        fs::write(p.books.join("Moby 2.epub"), b"z").unwrap();
+        fs::write(p.books.join("Other.epub"), b"w").unwrap();
+        assert_eq!(
+            move_item(&p, &mut lib, "Other.epub", "F").unwrap(),
+            "F/Other.epub",
+            "a free name is kept as it is"
+        );
+    }
+
+    #[test]
+    fn move_a_clashing_folder_keeps_its_dots() {
+        let (_d, p) = setup_books();
+        fs::create_dir_all(p.books.join("F/My.Book")).unwrap();
+        fs::create_dir_all(p.books.join("My.Book")).unwrap();
+        let mut lib = Library::default();
+        assert_eq!(
+            move_item(&p, &mut lib, "My.Book", "F").unwrap(),
+            "F/My.Book 2"
         );
     }
 

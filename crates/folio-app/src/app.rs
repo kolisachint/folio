@@ -74,11 +74,21 @@ pub enum Modal {
     /// Type a name for a new folder.
     NewFolder {
         name: String,
+        /// The 123 page is shown.
         numeric: bool,
-        /// One-shot Shift: the next letter is a capital.
-        shift: bool,
+        /// The prefilled name is still there: the first key replaces it.
+        fresh: bool,
         error: Option<String>,
     },
+}
+
+/// Where the Upload screen was opened from. Done goes back there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UploadFrom {
+    /// The library, in `folder` on `page`.
+    Library { folder: String, page: usize },
+    /// The reader, on the open book's page. The menu is hidden on return.
+    Reader,
 }
 
 /// Default name in the New folder field.
@@ -160,6 +170,10 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     upload: Option<UploadServer>,
     upload_view: UploadView,
     upload_since: Option<Instant>,
+    /// Where the Upload screen was opened from, for Done.
+    upload_from: UploadFrom,
+    /// "Uploaded X" from a received upload, shown on the next Library screen.
+    pending_toast: Option<String>,
     /// Address the upload server binds to.
     pub upload_addr: String,
     /// Wi-Fi interface whose IPv4 address is shown on the Upload screen.
@@ -376,6 +390,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             upload: None,
             upload_view: UploadView::TurningOn,
             upload_since: None,
+            upload_from: UploadFrom::Library {
+                folder: String::new(),
+                page: 0,
+            },
+            pending_toast: None,
             upload_addr: "0.0.0.0:8080".to_string(),
             wifi_iface: "wlan0".to_string(),
             wifi_timeout: Duration::from_secs(30),
@@ -666,10 +685,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             Some(Modal::NewFolder {
                 name,
                 numeric,
-                shift,
                 error,
+                ..
             }) => {
-                ui::draw_new_folder(&mut self.fonts, c, name, *numeric, *shift, error.as_deref());
+                ui::draw_new_folder(&mut self.fonts, c, name, *numeric, error.as_deref());
             }
         }
     }
@@ -965,6 +984,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         selected: Option<String>,
         message: Option<String>,
     ) {
+        // A toast from an upload shows the first time the Library is back.
+        let message = message.or_else(|| self.pending_toast.take());
         let (folder, message) = if self.refresh_listing(&folder) {
             (folder, message)
         } else {
@@ -1004,7 +1025,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     fn delete_item(&mut self, rel: &str, folder: &str, page: usize) {
         let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
         let message = match storage::delete_book(&self.paths, &mut self.lib, rel) {
-            Ok(()) => format!("Deleted {name}"),
+            Ok(()) => format!("Deleted “{name}”"),
             Err(e) => format!("Delete failed: {e}"),
         };
         self.after_change();
@@ -1014,11 +1035,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// Move the item at `rel` into `dest` and show where it went.
     fn move_item(&mut self, rel: &str, dest: &str, folder: &str) {
         let message = match storage::move_item(&self.paths, &mut self.lib, rel, dest) {
-            Ok(new_rel) => {
+            Ok(_new_rel) => {
                 self.after_change();
-                let label = folder_title(dest);
-                let name = new_rel.rsplit('/').next().unwrap_or(&new_rel);
-                format!("Moved {name} to {label}")
+                let label = if dest.is_empty() {
+                    "Home".to_string()
+                } else {
+                    dest.rsplit('/').next().unwrap_or(dest).to_string()
+                };
+                format!("Moved to {label}")
             }
             Err(e) => format!("Move failed: {e}"),
         };
@@ -1309,6 +1333,20 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if self.usb_exported {
             return;
         }
+        // A retry on the Upload screen keeps the origin of the first entry.
+        if !matches!(self.screen, Screen::Upload) {
+            self.upload_from = match &self.screen {
+                Screen::Library { folder, page, .. } => UploadFrom::Library {
+                    folder: folder.clone(),
+                    page: *page,
+                },
+                Screen::Reader { .. } => UploadFrom::Reader,
+                _ => UploadFrom::Library {
+                    folder: String::new(),
+                    page: 0,
+                },
+            };
+        }
         self.screen = Screen::Upload;
         self.upload_view = UploadView::TurningOn;
         self.present();
@@ -1402,10 +1440,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             } = &mut self.upload_view
             {
                 *total += 1;
-                received.push(name);
+                received.push(name.clone());
                 let excess = received.len().saturating_sub(5);
                 received.drain(..excess);
             }
+            // The library stays current while the Upload screen is up, so
+            // returning to it shows the new book.
+            self.scan_books();
+            self.pending_toast = Some(format!("Uploaded {name}"));
         }
         self.present();
     }
@@ -1561,10 +1603,19 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.save_library();
     }
 
+    /// Done on the Upload screen: Wi-Fi off, server stopped, and back to
+    /// where Upload was opened from (the same library folder and page, or the
+    /// book page with the menu hidden).
     fn leave_upload(&mut self) {
         self.stop_upload();
         self.scan_books();
-        self.go_library(String::new(), 0, None, None);
+        match self.upload_from.clone() {
+            UploadFrom::Library { folder, page } => self.go_library(folder, page, None, None),
+            UploadFrom::Reader => {
+                self.screen = Screen::Reader { bar: false };
+                self.present();
+            }
+        }
     }
 
     // ----- Gesture dispatch per screen -----
@@ -1601,12 +1652,22 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 }
             }
             Hit::LibAction(1) => {
-                self.set_modal(Some(Modal::NewFolder {
-                    name: DEFAULT_FOLDER_NAME.to_string(),
-                    numeric: false,
-                    shift: false,
-                    error: None,
-                }));
+                if library::depth_of(folder) + 1 > library::MAX_DEPTH {
+                    // No modal: the deepest folder says why.
+                    self.go_library(
+                        folder.to_string(),
+                        page,
+                        selected,
+                        Some("Folders nest 3 levels deep at most".to_string()),
+                    );
+                } else {
+                    self.set_modal(Some(Modal::NewFolder {
+                        name: DEFAULT_FOLDER_NAME.to_string(),
+                        numeric: false,
+                        fresh: true,
+                        error: None,
+                    }));
+                }
             }
             Hit::LibAction(2) => {
                 if let Some(rel) = selected {
@@ -1704,7 +1765,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             Modal::NewFolder {
                 mut name,
                 mut numeric,
-                mut shift,
+                mut fresh,
                 error,
             } => match zones::newfolder_hit(x, y, numeric) {
                 Hit::Key(Key::Toggle) => {
@@ -1712,7 +1773,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     self.set_modal(Some(Modal::NewFolder {
                         name,
                         numeric,
-                        shift,
+                        fresh,
                         error,
                     }));
                 }
@@ -1721,23 +1782,23 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     match storage::create_folder(&self.paths, &folder, &name) {
                         Ok(rel) => {
                             let leaf = rel.rsplit('/').next().unwrap_or(&rel).to_string();
-                            self.go_library(folder, page, None, Some(format!("Created {leaf}")));
+                            self.go_library(folder, page, None, Some(format!("Created “{leaf}”")));
                         }
                         Err(e) => self.set_modal(Some(Modal::NewFolder {
                             name,
                             numeric,
-                            shift,
+                            fresh,
                             error: Some(e.to_string()),
                         })),
                     }
                 }
                 Hit::Key(key) => {
-                    keyboard::press(&mut name, &mut shift, key);
+                    let key_error = keyboard::press(&mut name, &mut fresh, key).err();
                     self.set_modal(Some(Modal::NewFolder {
                         name,
                         numeric,
-                        shift,
-                        error: None,
+                        fresh,
+                        error: key_error.map(|e| e.to_string()),
                     }));
                 }
                 Hit::Sleep => self.do_sleep(),
@@ -2374,8 +2435,10 @@ mod tests {
         );
         app.on_gesture(Gesture::Tap { x: 450, y: 470 });
         assert!(!app.paths.books.join("long.txt").exists());
-        let msg = library_message(&app).unwrap();
-        assert!(msg.starts_with("Deleted"), "message was {msg}");
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Deleted \u{201c}long.txt\u{201d}")
+        );
     }
 
     #[test]
@@ -2413,14 +2476,14 @@ mod tests {
         panic!("no key {key:?}");
     }
 
-    /// Types `text` on the letter page. Letters go in as the layout's capitals,
-    /// and the app sets the case (lowercase unless it is the first letter).
+    /// Types `text` on the letter page. Letters go in as the layout's lowercase
+    /// keys, and the app sets the case (capital only for the first letter).
     fn type_text(app: &mut TestApp, text: &str) {
         for ch in text.chars() {
             let key = if ch == ' ' {
                 Key::Space
             } else {
-                Key::Char(ch.to_ascii_uppercase())
+                Key::Char(ch.to_ascii_lowercase())
             };
             app.on_gesture(key_tap(key, false));
         }
@@ -2447,7 +2510,7 @@ mod tests {
         app.on_gesture(key_tap(Key::Create, false));
         assert_eq!(library_modal(&app), None);
         assert!(app.paths.books.join("Fiction").is_dir());
-        assert_eq!(library_message(&app).as_deref(), Some("Created Fiction"));
+        assert_eq!(library_message(&app).as_deref(), Some("Created “Fiction”"));
         assert!(app
             .listing
             .iter()
@@ -2477,28 +2540,37 @@ mod tests {
     }
 
     #[test]
-    fn new_folder_shift_key_capitalises_one_letter() {
+    fn new_folder_first_key_replaces_the_prefilled_name() {
         let (_dir, mut app) = setup();
         app.start().unwrap();
         app.on_gesture(action(1));
-        for _ in 0.."New folder".len() {
-            app.on_gesture(key_tap(Key::Back, false));
-        }
-        type_text(&mut app, "ab");
-        assert_eq!(folder_modal_name(&app), "Ab");
-        app.on_gesture(key_tap(Key::Shift, false));
+        assert_eq!(folder_modal_name(&app), "New folder");
+        type_text(&mut app, "a");
+        assert_eq!(folder_modal_name(&app), "A", "first letter is a capital");
+        type_text(&mut app, "bc");
+        assert_eq!(folder_modal_name(&app), "Abc");
+
+        // Backspace also replaces the prefilled name.
+        app.on_gesture(key_tap(Key::Cancel, false));
+        app.on_gesture(action(1));
+        app.on_gesture(key_tap(Key::Back, false));
+        assert_eq!(folder_modal_name(&app), "");
+    }
+
+    #[test]
+    fn new_folder_name_is_limited_to_40_characters() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(action(1));
+        type_text(&mut app, &"x".repeat(45));
+        assert_eq!(folder_modal_name(&app).chars().count(), 40);
         assert!(matches!(
             library_modal(&app),
-            Some(Modal::NewFolder { shift: true, .. })
+            Some(Modal::NewFolder {
+                error: Some(ref e),
+                ..
+            }) if e == "Up to 40 characters"
         ));
-        type_text(&mut app, "c");
-        assert_eq!(folder_modal_name(&app), "AbC");
-        assert!(matches!(
-            library_modal(&app),
-            Some(Modal::NewFolder { shift: false, .. })
-        ));
-        type_text(&mut app, "d");
-        assert_eq!(folder_modal_name(&app), "AbCd");
     }
 
     #[test]
@@ -2511,12 +2583,66 @@ mod tests {
             library_modal(&app),
             Some(Modal::NewFolder { numeric: true, .. })
         ));
-        // The 123 page has no slash or colon key at all.
-        for row in zones::keyboard(true) {
-            for spec in row {
-                assert!(!matches!(spec.key, Key::Char('/' | '\\' | ':')));
+        // Neither page has a slash, backslash, colon, quote or question mark.
+        for numeric in [false, true] {
+            for row in zones::keyboard(numeric) {
+                for spec in row {
+                    assert!(!matches!(spec.key, Key::Char('/' | '\\' | ':' | '"' | '?')));
+                }
             }
         }
+        // The symbol page types its punctuation as-is, replacing the prefill.
+        let typed = "-_.,!()@'&#+=;[]";
+        for ch in typed.chars() {
+            app.on_gesture(key_tap(Key::Char(ch), true));
+        }
+        assert_eq!(folder_modal_name(&app), typed);
+        assert_eq!(keyboard::validate(typed), Ok(typed.to_string()));
+    }
+
+    #[test]
+    fn new_folder_trims_trailing_dots_and_accepts_40_characters() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(action(1));
+        type_text(&mut app, "notes");
+        app.on_gesture(key_tap(Key::Toggle, false)); // the 123 page has the dot
+        for _ in 0..3 {
+            app.on_gesture(key_tap(Key::Char('.'), true));
+        }
+        app.on_gesture(key_tap(Key::Create, true));
+        assert!(app.paths.books.join("Notes").is_dir());
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Created \u{201c}Notes\u{201d}")
+        );
+
+        let long: String = "A".to_string() + &"a".repeat(39);
+        app.on_gesture(action(1));
+        type_text(&mut app, &"a".repeat(41));
+        assert_eq!(folder_modal_name(&app).chars().count(), 40);
+        app.on_gesture(key_tap(Key::Create, false));
+        assert!(app.paths.books.join(&long).is_dir(), "{long}");
+    }
+
+    #[test]
+    fn new_folder_at_max_depth_shows_a_toast_instead_of_the_modal() {
+        let (_dir, mut app) = setup();
+        fs::create_dir_all(app.paths.books.join("A/B/C")).unwrap();
+        app.start().unwrap();
+        app.go_library("A/B".to_string(), 0, None, None);
+        app.on_gesture(action(1));
+        assert!(matches!(library_modal(&app), Some(Modal::NewFolder { .. })));
+        app.on_gesture(key_tap(Key::Cancel, false));
+
+        app.go_library("A/B/C".to_string(), 0, None, None);
+        app.on_gesture(action(1));
+        assert_eq!(library_modal(&app), None, "no modal at depth 3");
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Folders nest 3 levels deep at most")
+        );
+        assert_eq!(library_folder(&app), "A/B/C", "still in the folder");
     }
 
     #[test]
@@ -2566,7 +2692,36 @@ mod tests {
         assert!(app.paths.books.join("Books/short.txt").is_file());
         assert_eq!(app.lib.books["Books/short.txt"].pos.block, 3);
         assert!(!app.lib.books.contains_key("short.txt"));
-        assert!(matches!(library_message(&app), Some(m) if m.starts_with("Moved")));
+        assert_eq!(library_message(&app).as_deref(), Some("Moved to Books"));
+    }
+
+    #[test]
+    fn moving_into_a_folder_with_the_same_name_numbers_the_item() {
+        let (_dir, mut app) = setup();
+        fs::create_dir(app.paths.books.join("F")).unwrap();
+        fs::write(app.paths.books.join("F/Moby.epub"), words(3)).unwrap();
+        fs::write(app.paths.books.join("Moby.epub"), words(4)).unwrap();
+        app.start().unwrap();
+        app.on_gesture(select_box(&app, "Moby.epub"));
+        app.on_gesture(action(2));
+        // F is the only destination (Home is the current folder).
+        app.on_gesture(Gesture::Tap {
+            x: 300,
+            y: zones::move_geom(1, false).rows_top + 40,
+        });
+        assert!(app.paths.books.join("F/Moby 2.epub").is_file());
+        assert!(app.paths.books.join("F/Moby.epub").is_file());
+    }
+
+    #[test]
+    fn move_toast_names_the_destination_folder_or_home() {
+        let (_dir, mut app) = setup();
+        fs::create_dir(app.paths.books.join("Fiction")).unwrap();
+        app.start().unwrap();
+        app.move_item("short.txt", "Fiction", "");
+        assert_eq!(library_message(&app).as_deref(), Some("Moved to Fiction"));
+        app.move_item("Fiction/short.txt", "", "Fiction");
+        assert_eq!(library_message(&app).as_deref(), Some("Moved to Home"));
     }
 
     #[test]
@@ -3078,6 +3233,139 @@ mod tests {
         assert!(!app.wifi.enabled);
         assert!(app.upload.is_none());
         assert!(app.listing.iter().any(|i| i.rel() == "new.txt"));
+    }
+
+    #[test]
+    fn upload_done_returns_to_the_library_folder_and_page() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        fs::create_dir_all(app.paths.books.join("F")).unwrap();
+        for i in 0..6 {
+            fs::write(app.paths.books.join(format!("F/b{i}.txt")), words(3)).unwrap();
+        }
+        app.start().unwrap();
+        app.on_gesture(tap_row(&app, "F"));
+        app.on_gesture(Gesture::Tap { x: 550, y: 750 }); // Next page
+        assert!(matches!(
+            app.screen(),
+            Screen::Library { folder, page: 1, .. } if folder == "F"
+        ));
+
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 }); // Wi-Fi Upload
+        assert_eq!(*app.screen(), Screen::Upload);
+        app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done
+        assert!(
+            matches!(
+                app.screen(),
+                Screen::Library { folder, page: 1, .. } if folder == "F"
+            ),
+            "back in F on page 2: {:?}",
+            app.screen()
+        );
+        assert!(!app.wifi.enabled);
+        assert!(app.upload.is_none());
+    }
+
+    #[test]
+    fn upload_done_from_the_reader_returns_to_the_book_page_menu_hidden() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.start().unwrap();
+        app.open_book("long.txt");
+        for _ in 0..3 {
+            app.on_gesture(next());
+        }
+        let page = app.reader.as_ref().unwrap().page;
+        app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // menu
+        assert_eq!(*app.screen(), Screen::Reader { bar: true });
+
+        app.on_gesture(Gesture::Tap { x: 350, y: 40 }); // Wi-Fi Upload
+        assert_eq!(*app.screen(), Screen::Upload);
+        assert!(app.reader.is_some(), "the open book is kept");
+
+        app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done
+        assert_eq!(*app.screen(), Screen::Reader { bar: false });
+        let r = app.reader.as_ref().unwrap();
+        assert_eq!(r.rel, "long.txt");
+        assert_eq!(r.page, page);
+    }
+
+    #[test]
+    fn a_received_upload_rescans_and_leaves_a_library_toast() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 450, y: 40 });
+        let url = match &app.upload_view {
+            UploadView::Ready { url, .. } => url.clone(),
+            _ => panic!("expected Ready"),
+        };
+        let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
+        post_txt(port, "fresh.txt", "a new book");
+        for _ in 0..100 {
+            app.on_tick();
+            if app.pending_toast.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            app.pending_toast.as_deref(),
+            Some("Uploaded fresh.txt"),
+            "the Library toast is set while the Upload screen stays up"
+        );
+        assert!(app.lib.books.contains_key("fresh.txt"), "library rescanned");
+        assert_eq!(upload_received(&app), vec!["fresh.txt".to_string()]);
+
+        app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done
+        assert_eq!(library_message(&app).as_deref(), Some("Uploaded fresh.txt"));
+        assert!(app.listing.iter().any(|i| i.rel() == "fresh.txt"));
+    }
+
+    #[test]
+    fn an_upload_toast_waits_for_the_next_library_visit_from_the_reader() {
+        let (_dir, mut app) = setup();
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.start().unwrap();
+        app.open_book("long.txt");
+        app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // menu
+        app.on_gesture(Gesture::Tap { x: 350, y: 40 }); // Wi-Fi Upload
+        let url = match &app.upload_view {
+            UploadView::Ready { url, .. } => url.clone(),
+            _ => panic!("expected Ready"),
+        };
+        let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
+        post_txt(port, "later.txt", "x");
+        for _ in 0..100 {
+            app.on_tick();
+            if app.pending_toast.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        app.on_gesture(Gesture::Tap { x: 525, y: 40 }); // Done: back to the book
+        assert!(matches!(app.screen(), Screen::Reader { bar: false }));
+        assert_eq!(
+            app.pending_toast.as_deref(),
+            Some("Uploaded later.txt"),
+            "nothing shows it in the reader"
+        );
+
+        app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // menu
+        app.on_gesture(Gesture::Tap { x: 150, y: 40 }); // Library
+        assert_eq!(library_message(&app).as_deref(), Some("Uploaded later.txt"));
+        assert!(app.listing.iter().any(|i| i.rel() == "later.txt"));
+        // The toast is shown once: the next library action clears it.
+        app.on_gesture(select_box(&app, "long.txt"));
+        assert_eq!(library_message(&app), None);
     }
 
     #[test]
