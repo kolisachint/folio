@@ -231,6 +231,9 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// True once the "Returning to Kindle…" frame has been shown, so the
     /// second `shutdown` (Exit button, then the caller) does not redraw it.
     exit_frame_drawn: bool,
+    /// Version line to log at the start of `start`, after the first USB poll
+    /// (so it is held, not written, while the Mac has the drive).
+    start_note: Option<String>,
 }
 
 /// The font step nearest to a configured size in pixels.
@@ -450,6 +453,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             battery_bucket: None,
             battery_error_logged: false,
             exit_frame_drawn: false,
+            start_note: None,
         }
     }
 
@@ -666,10 +670,20 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
     }
 
+    /// Sets the version line `start` logs once the USB state is known.
+    /// The caller (`folio run`) must not log it earlier: while the Mac has
+    /// the drive, `log` holds the line in memory instead of writing it.
+    pub fn set_version_line(&mut self, line: String) {
+        self.start_note = Some(line);
+    }
+
     pub fn start(&mut self) -> Result<(), HalError> {
         // Ask about USB first. While the Mac has the drive, nothing may be
         // written, and `prepare` creates folders and may rotate the log.
         self.usb_poll();
+        if let Some(line) = self.start_note.take() {
+            self.log(&line);
+        }
         if self.usb_exported {
             self.log("start: the Mac has the drive; skipping folder setup");
         } else if let Err(e) = self.paths.prepare() {
@@ -2554,6 +2568,25 @@ mod tests {
         assert!(
             app.check_display().is_ok(),
             "count restarted after a success"
+        );
+    }
+
+    #[test]
+    fn start_version_line_is_held_while_exported_and_written_on_eject() {
+        let (_dir, mut app) = setup();
+        app.usb.state = UsbState::Configured;
+        app.set_version_line("folio 0.0-test".to_string());
+        app.start().unwrap();
+        assert!(app.usb_exported);
+        assert!(
+            !log_text(&app).contains("folio 0.0-test"),
+            "nothing is written while the Mac has the drive"
+        );
+        unplug(&mut app);
+        assert!(
+            log_text(&app).contains("folio 0.0-test"),
+            "the held version line is written on eject; log was {}",
+            log_text(&app)
         );
     }
 
