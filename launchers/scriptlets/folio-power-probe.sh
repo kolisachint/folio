@@ -19,28 +19,73 @@ FOLIO=$FOLIO_ROOT/folio/folio
 LOG=$FOLIO_ROOT/folio/log.txt
 
 sec() { echo; echo "=== $1"; }
+
+# brun SECS cmd [args]: run a command with a hard time limit.
+# Returns the command's exit status, or 124 when it timed out.
+# Uses timeout when it works (busybox: "timeout SECS", old "timeout -t SECS",
+# with -k 2 when supported), else runs the command in the background and
+# enforces the limit with TERM, a 1 s grace, then KILL.
+brun() {
+    br_secs=$1
+    shift
+    if [ -z "${BR_PROBED:-}" ]; then
+        BR_PROBED=1
+        BR_TO=
+        BR_KILL=
+        if command -v timeout >/dev/null 2>&1; then
+            if timeout 1 true >/dev/null 2>&1; then
+                BR_TO=timeout
+                if timeout -k 1 1 true >/dev/null 2>&1; then
+                    BR_KILL=1
+                fi
+            elif timeout -t 1 true >/dev/null 2>&1; then
+                BR_TO="timeout -t"
+            fi
+        fi
+    fi
+    if [ -n "$BR_TO" ]; then
+        # BR_TO is two words in the old busybox form: unquoted on purpose.
+        if [ -n "$BR_KILL" ]; then
+            # shellcheck disable=SC2086
+            $BR_TO -k 2 "$br_secs" "$@"
+        else
+            # shellcheck disable=SC2086
+            $BR_TO "$br_secs" "$@"
+        fi
+        br_rc=$?
+        # GNU timeout: 124 on timeout, 137 when -k had to KILL.
+        [ "$br_rc" -eq 137 ] && br_rc=124
+        return "$br_rc"
+    fi
+    "$@" &
+    br_pid=$!
+    br_waited=0
+    while [ "$br_waited" -lt "$br_secs" ]; do
+        kill -0 "$br_pid" 2>/dev/null || break
+        sleep 1
+        br_waited=$((br_waited + 1))
+    done
+    if kill -0 "$br_pid" 2>/dev/null; then
+        kill "$br_pid" 2>/dev/null
+        sleep 1
+        kill -9 "$br_pid" 2>/dev/null
+        wait "$br_pid" 2>/dev/null
+        return 124
+    fi
+    br_rc=0
+    wait "$br_pid" || br_rc=$?
+    return "$br_rc"
+}
+
 # Run a command, show its exit status, keep going on failure.
-run() { echo "\$ $*"; "$@" 2>&1; echo "[exit $?]"; }
+run() { echo "\$ $*"; brun 10 "$@" 2>&1; echo "[exit $?]"; }
 # Read a lipc property. A missing property or tool is reported, not fatal.
-prop() { echo "\$ lipc-get-prop com.lab126.powerd $1"; lipc-get-prop com.lab126.powerd "$1" 2>&1; echo "[exit $?]"; }
+prop() { echo "\$ lipc-get-prop com.lab126.powerd $1"; brun 10 lipc-get-prop com.lab126.powerd "$1" 2>&1; echo "[exit $?]"; }
 
 HALL_DIR=$FOLIO_ROOT/folio/hall-probe
 HALL_SECS=15
 
-# busybox timeout: new form "timeout SECS cmd", old form "timeout -t SECS cmd".
-# TO stays empty if neither works, and bounded() then uses sleep and kill.
-# TO_KILL is set when this timeout supports -k (kill after a grace period).
-TO_KILL=
-if timeout 1 true >/dev/null 2>&1; then
-  TO=timeout
-  if timeout -k 1 1 true >/dev/null 2>&1; then
-    TO_KILL=1
-  fi
-elif timeout -t 1 true >/dev/null 2>&1; then
-  TO="timeout -t"
-else
-  TO=
-fi
+# busybox timeout probing moved into brun (one shared bounded-run helper).
 
 # Run a command for at most SECS seconds. Stdout goes to OUT, stderr to OUT.err.
 # Usage: bounded SECS OUT CMD [ARGS]
@@ -48,24 +93,7 @@ bounded() {
   b_secs=$1
   b_out=$2
   shift 2
-  if [ -n "$TO" ]; then
-    # TO has two words in the old form, so it is left unquoted on purpose.
-    if [ -n "$TO_KILL" ]; then
-      # shellcheck disable=SC2086
-      $TO -k 2 "$b_secs" "$@" > "$b_out" 2>> "$b_out.err"
-    else
-      # shellcheck disable=SC2086
-      $TO "$b_secs" "$@" > "$b_out" 2>> "$b_out.err"
-    fi
-  else
-    "$@" > "$b_out" 2>> "$b_out.err" &
-    b_pid=$!
-    sleep "$b_secs"
-    kill "$b_pid" 2>/dev/null
-    sleep 1
-    kill -9 "$b_pid" 2>/dev/null
-    wait "$b_pid" 2>/dev/null
-  fi
+  brun "$b_secs" "$@" > "$b_out" 2>> "$b_out.err"
   return 0
 }
 

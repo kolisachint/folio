@@ -33,6 +33,63 @@ log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') folio: $*" >> "$LOG" 2>/dev/null || :
 }
 
+# brun SECS cmd [args]: run a command with a hard time limit.
+# Returns the command's exit status, or 124 when it timed out.
+# Uses timeout when it works (busybox: "timeout SECS", old "timeout -t SECS",
+# with -k 2 when supported), else runs the command in the background and
+# enforces the limit with TERM, a 1 s grace, then KILL.
+brun() {
+    br_secs=$1
+    shift
+    if [ -z "${BR_PROBED:-}" ]; then
+        BR_PROBED=1
+        BR_TO=
+        BR_KILL=
+        if command -v timeout >/dev/null 2>&1; then
+            if timeout 1 true >/dev/null 2>&1; then
+                BR_TO=timeout
+                if timeout -k 1 1 true >/dev/null 2>&1; then
+                    BR_KILL=1
+                fi
+            elif timeout -t 1 true >/dev/null 2>&1; then
+                BR_TO="timeout -t"
+            fi
+        fi
+    fi
+    if [ -n "$BR_TO" ]; then
+        # BR_TO is two words in the old busybox form: unquoted on purpose.
+        if [ -n "$BR_KILL" ]; then
+            # shellcheck disable=SC2086
+            $BR_TO -k 2 "$br_secs" "$@"
+        else
+            # shellcheck disable=SC2086
+            $BR_TO "$br_secs" "$@"
+        fi
+        br_rc=$?
+        # GNU timeout: 124 on timeout, 137 when -k had to KILL.
+        [ "$br_rc" -eq 137 ] && br_rc=124
+        return "$br_rc"
+    fi
+    "$@" &
+    br_pid=$!
+    br_waited=0
+    while [ "$br_waited" -lt "$br_secs" ]; do
+        kill -0 "$br_pid" 2>/dev/null || break
+        sleep 1
+        br_waited=$((br_waited + 1))
+    done
+    if kill -0 "$br_pid" 2>/dev/null; then
+        kill "$br_pid" 2>/dev/null
+        sleep 1
+        kill -9 "$br_pid" 2>/dev/null
+        wait "$br_pid" 2>/dev/null
+        return 124
+    fi
+    br_rc=0
+    wait "$br_pid" || br_rc=$?
+    return "$br_rc"
+}
+
 # shellcheck disable=SC2329 # called by the EXIT trap, not directly
 restore_ui() {
     # Runs on every exit path: normal exit, Folio's exit code, or a signal
@@ -46,12 +103,19 @@ restore_ui() {
     # Stop the keep-awake guardian first, so it cannot outlive the UI restore.
     if [ -n "$KEEPER_PID" ]; then
         kill "$KEEPER_PID" 2>/dev/null
+        kw=0
+        while [ "$kw" -lt 2 ] && kill -0 "$KEEPER_PID" 2>/dev/null; do
+            sleep 1
+            kw=$((kw + 1))
+        done
+        kill -9 "$KEEPER_PID" 2>/dev/null
         wait "$KEEPER_PID" 2>/dev/null
         KEEPER_PID=
     fi
     # AGENTS.md: the power button is broken, so the stock UI must never
-    # auto-suspend. Set preventScreenSaver 1 before it starts. Ignore failure.
-    lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 \
+    # auto-suspend. Set preventScreenSaver 1 before it starts. A failure or
+    # timeout here is logged and ignored: start lab126_gui must still run.
+    brun 5 lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 \
         || log "preventScreenSaver 1 failed (ignored)"
     log "restoring UI: start lab126_gui"
     # First attempt plus up to 3 retries, 2 s apart. The UI being down with
@@ -59,7 +123,7 @@ restore_ui() {
     attempt=0
     rc=1
     while [ "$attempt" -le 3 ]; do
-        start lab126_gui >/dev/null 2>&1
+        brun 30 start lab126_gui >/dev/null 2>&1
         rc=$?
         if [ "$rc" -eq 0 ]; then
             break
@@ -127,8 +191,8 @@ keep_awake_loop() {
     while :; do
         kill -0 "$PARENT" 2>/dev/null || exit 0
         sleep 30
-        kill -0 "$PARENT" 2>/dev/null || exit 0
-        lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 || :
+        kill -0 "$PARENT" 2>/dev/null || continue
+        brun 5 lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 || :
     done
 }
 
@@ -154,7 +218,7 @@ fi
 # The read-back is what powerd actually holds, not what was asked for.
 # (verify) lipc-get-prop preventScreenSaver prints the value on the device.
 lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 || :
-readback=$(lipc-get-prop "$POWERD" preventScreenSaver 2>/dev/null | tr -d '[:space:]')
+readback=$(brun 5 lipc-get-prop "$POWERD" preventScreenSaver 2>/dev/null | tr -d '[:space:]')
 if [ "$readback" != "1" ]; then
     log "keep-awake not confirmed (read: ${readback:-none}); not stopping the UI"
     echo "Folio NOT started: keep-awake not confirmed (read: ${readback:-none})"
@@ -172,7 +236,7 @@ if [ ! -x "$FOLIO" ]; then
     release_lock
     exit 4
 fi
-version=$("$FOLIO" --version 2>/dev/null)
+version=$(brun 10 "$FOLIO" --version 2>/dev/null)
 vrc=$?
 version=$(printf '%s\n' "$version" | head -n 1)
 if [ "$vrc" -ne 0 ] || [ -z "$version" ]; then
@@ -196,7 +260,7 @@ keep_awake_loop &
 KEEPER_PID=$!
 
 log "starting"
-stop lab126_gui >/dev/null 2>&1 || log "stop lab126_gui failed"
+brun 30 stop lab126_gui >/dev/null 2>&1 || log "stop lab126_gui failed"
 sleep 2
 
 # stderr goes to tmpfs, never to $LOG: a failed open of a /mnt/us file
