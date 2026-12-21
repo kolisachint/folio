@@ -322,6 +322,9 @@ psk  = "changeme"
 size = 26
 margins = 40                # pixels
 
+[display]
+orientation = "portrait"    # or "landscape"; set by the Library's rotate button
+
 # [debug]
 # open = "books/sample.epub"   # M3–M4 only
 
@@ -373,7 +376,9 @@ margins = 40                # pixels
 
 ### 7.7 Screens and interaction
 
-Screen is 600x800 px. All sizes below are in pixels. Every screen change is a full GC16 refresh.
+Screen is 600x800 px in portrait. All sizes below are in pixels. Every screen change is a full GC16 refresh.
+
+**Landscape.** The rotate button on the Library's top bar (left of Wi-Fi Upload) switches the whole UI between portrait and landscape; its icon shows the shape it switches to. Landscape is the device turned clockwise, USB port on the left: the screen is 800 wide and 600 tall. The app draws every screen into a canvas of the logical size and turns the frame in software before the panel update (`folio-hal` `rotation.rs`); the framebuffer's own rotation is never changed. Touches are turned back in one place (`App::on_gesture`). The choice is saved as `[display] orientation` and restored at start. In landscape the same layout is stretched or moved (`zones::Geom`): the Library shows 3 rows a page, dialogs sit centred clear of the sleep corner, the keyboard has 80 px keys and 70 px rows, and EPUB, TXT and Markdown are laid out again at 800x600 with the position kept by text offset (EPUB page counts are cached per orientation). A PDF fills the width: a forward tap scrolls down one screen less a 48 px overlap, and at the page's bottom turns to the next page at its top; a back tap scrolls up, and at the top goes to the previous page at its bottom. Portrait PDF is unchanged. Turning the panel is a full GC16 refresh like any screen change.
 
 **Touch rules (checked in this order):**
 
@@ -391,9 +396,9 @@ Screen is 600x800 px. All sizes below are in pixels. Every screen change is a fu
 
 The library lists one folder at a time. Folders are real subdirectories of `books/`, up to 3 levels deep (`Home › A › B › C`).
 
-- Top bar: moon (sleep corner), path, Wi-Fi Upload icon, Exit to Kindle.
+- Top bar: moon (sleep corner), path, rotate (portrait or landscape), Wi-Fi Upload icon, Exit to Kindle.
 - Action row: [‹ Back] [+ Folder] [Move] [Delete]. Back is disabled at Home. Move and Delete are disabled when nothing is selected. A disabled button keeps its place and is drawn with a dashed border.
-- 5 rows of 100 px. Each has a select box (tap to select). Tapping a folder opens it; tapping a book opens it at its saved position. Long-press a row to select it. One item can be selected at a time, and a selected row is shown inverted.
+- 5 rows of 100 px (3 in landscape). Each has a select box (tap to select). Tapping a folder opens it; tapping a book opens it at its saved position. Long-press a row to select it. One item can be selected at a time, and a selected row is shown inverted.
 - Folders come first, then books, each A to Z.
 - Meta line: "EPUB · 1.8 MB · 42%" (or "Not started"), and "Folder · 3 items".
 - Bottom nav: [‹ Prev] page label [Next ›]. A message (for example "Moved X to Fiction") replaces the page label until the next tap.
@@ -556,7 +561,7 @@ Idle: with `[power] sleep_after_minutes` (default 10, 0 = never), Folio soft-sle
 - S4: `folio.conf` uses `normal exit 0` so a clean exit is not respawned. Its `post-stop` runs `start lab126_gui` on a clean exit or once the respawn limit is hit (verify upstart stanzas).
 - A panic hook writes the message to `log.txt` and exits non-zero.
 
-**Config:** read at start and after USB eject. A missing key uses the built-in default. A broken file uses all defaults and logs the error. `size` is in pixels, the saved reader step (18 to 48, default 26). Aa buttons write it back; comments in the file are not kept when it is rewritten. `[touch]` holds calibration from M2 (keys decided in M2). `[power]` holds `keep_awake` (default true) and `sleep_after_minutes` (default 10, 0 = never); see the keep-awake and soft-sleep rules above.
+**Config:** read at start and after USB eject. A missing key uses the built-in default. A broken file uses all defaults and logs the error. `size` is in pixels, the saved reader step (18 to 48, default 26). Aa buttons write it back; comments in the file are not kept when it is rewritten. `[touch]` holds calibration from M2 (keys decided in M2). `[power]` holds `keep_awake` (default true) and `sleep_after_minutes` (default 10, 0 = never); see the keep-awake and soft-sleep rules above. `[display] orientation` is `"portrait"` (default) or `"landscape"`; the rotate button writes it back. The sleep and exit frames are drawn in the current orientation.
 
 **Memory budget (512 MB total, shared with Amazon's kernel and daemons):**
 
