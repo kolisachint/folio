@@ -2,20 +2,27 @@
 # Name: Folio M1
 # Author: Folio
 # WinterBreak scriptlet for RUNBOOK Step 5 (display test).
-# Copies the ARM binary from /mnt/us/folio/folio to /tmp and runs `folio m1`.
+# Copies the ARM binary from $FOLIO_ROOT/folio/folio to /tmp and runs `folio m1`.
 # Stops the Amazon UI first so Folio owns the screen, then restores it.
-# Safe to tap: read-only except for /tmp/folio and /mnt/us/folio/log.txt.
+# Safe to tap: read-only except for /tmp/folio and $FOLIO_ROOT/folio/log.txt.
+#
+# Keep-awake is confirmed before the UI is stopped and set again before it is
+# started (AGENTS.md: the power button is broken, a suspend loses the device).
 
 set -u
 
+# Overridable for the host test harness; the device uses /mnt/us.
+FOLIO_ROOT=${FOLIO_ROOT:-/mnt/us}
+
 PATH=/sbin:/usr/sbin:/bin:/usr/bin:$PATH; export PATH
 
-LOG=/mnt/us/folio/log.txt
-SRC=/mnt/us/folio/folio
+LOG=$FOLIO_ROOT/folio/log.txt
+SRC=$FOLIO_ROOT/folio/folio
 TMP=/tmp/folio
-SAFE=/mnt/us/folio/SAFE
+SAFE=$FOLIO_ROOT/folio/SAFE
+POWERD=com.lab126.powerd
 
-mkdir -p /mnt/us/folio
+mkdir -p "$FOLIO_ROOT/folio"
 
 log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') folio-m1: $*" >> "$LOG"
@@ -25,6 +32,9 @@ log() {
 restore_ui() {
     code=$?
     trap - EXIT
+    # AGENTS.md: never let the stock UI auto-suspend. 1 before it starts.
+    lipc-set-prop "$POWERD" preventScreenSaver 1 >> "$LOG" 2>&1 \
+        || log "preventScreenSaver 1 failed (ignored)"
     log "restoring UI: start lab126_gui"
     start lab126_gui >> "$LOG" 2>&1
     log "UI restored, exit code $code"
@@ -40,6 +50,17 @@ if [ ! -x "$SRC" ]; then
     log "binary missing or not executable: $SRC"
     exit 2
 fi
+
+# Keep-awake gate, before the UI is stopped and before the traps are set.
+# (verify) lipc-get-prop preventScreenSaver prints the value on the device.
+lipc-set-prop "$POWERD" preventScreenSaver 1 >> "$LOG" 2>&1
+readback=$(lipc-get-prop "$POWERD" preventScreenSaver 2>/dev/null | tr -d '[:space:]')
+if [ "$readback" != "1" ]; then
+    log "keep-awake not confirmed (read: ${readback:-none}); not stopping the UI"
+    echo "Folio M1 NOT started: keep-awake not confirmed (read: ${readback:-none})"
+    exit 3
+fi
+log "keep-awake confirmed (preventScreenSaver 1)"
 
 trap restore_ui EXIT
 trap 'exit 129' HUP
