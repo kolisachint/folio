@@ -127,6 +127,8 @@ everything event — plug in the charger and follow RUNBOOK §7.5.
 
 For a quick device try without a tag, `scripts/stage-device-kit.sh` +
 `scripts/copy-to-kindle.sh` stage the same kit layout from the working
-tree (`--allow-dirty` for uncommitted builds). That binary's MANIFEST
-records the git sha and the tree was dirty — fine for testing, but it is
-not a release and must never be described as one.
+tree (`--allow-dirty` for uncommitted builds). That binary's MANIFEST has
+`dirty: yes` and `built: yes`; a release kit has `dirty: no` and
+`built: no-build` (the workflow stages the binary it just built, with
+`--no-build`). A dirty kit is fine for testing, but it is not a release
+and must never be described as one.

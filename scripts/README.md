@@ -19,7 +19,7 @@ static ARM EABI5 soft-float, and writes:
       licenses/LICENSE           Folio's MIT licence
       licenses/OFL.txt           the embedded Noto fonts' OFL 1.1
       licenses/THIRD_PARTY_LICENSES  crate name, version and licence
-      MANIFEST.txt               git sha, branch, date, size, sha256 of every file
+      MANIFEST.txt               git sha, branch, dirty, built, date, size, sha256 of every file
     ~/kindle-stage/latest        symlink to the newest kit
 
 Flags: `--no-build` (stage an existing binary), `--allow-dirty` (continue with

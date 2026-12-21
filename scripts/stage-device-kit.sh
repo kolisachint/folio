@@ -16,7 +16,8 @@
 #   licenses/OFL.txt           the embedded Noto fonts' OFL 1.1
 #   licenses/THIRD_PARTY_LICENSES  crate name, version and licence
 #                              (scripts/third-party-licenses.sh)
-#   MANIFEST.txt               sha256 of every staged file
+#   MANIFEST.txt               git sha, branch, dirty, built and the sha256
+#                              of every staged file
 #
 # ~/kindle-stage/latest is a symlink to the newest kit.
 #
@@ -46,6 +47,7 @@ cd "$REPO"
 
 # Dirty tree check.
 if [ -n "$(git status --porcelain)" ]; then
+    DIRTY=yes
     if [ "$ALLOW_DIRTY" -eq 1 ]; then
         echo "warning: working tree is dirty; continuing (--allow-dirty)" >&2
         git status --short >&2
@@ -54,6 +56,8 @@ if [ -n "$(git status --porcelain)" ]; then
         git status --short >&2
         exit 1
     fi
+else
+    DIRTY=no
 fi
 
 SHA=$(git rev-parse HEAD)
@@ -67,6 +71,7 @@ export CARGO_TARGET_DIR
 BIN="$CARGO_TARGET_DIR/armv7-unknown-linux-musleabi/release/folio"
 
 if [ "$NO_BUILD" -eq 0 ]; then
+    BUILT=yes
     CARGO_LOCKED="${CARGO_LOCKED:-$HOME/.agents/skills/this-machine/scripts/cargo-locked.sh}"
     if [ ! -x "$CARGO_LOCKED" ]; then
         echo "error: cargo wrapper not found or not executable: $CARGO_LOCKED" >&2
@@ -74,6 +79,8 @@ if [ "$NO_BUILD" -eq 0 ]; then
     fi
     echo "building folio-app for armv7-unknown-linux-musleabi (target dir $CARGO_TARGET_DIR)"
     "$CARGO_LOCKED" build --release --locked --target armv7-unknown-linux-musleabi -p folio-app
+else
+    BUILT=no-build
 fi
 
 if [ ! -f "$BIN" ]; then
@@ -123,6 +130,8 @@ BIN_SIZE=$(wc -c < "$DEST/folio/folio.new" | tr -d ' ')
     echo "date: $UTC_STAMP"
     echo "git sha: $SHA"
     echo "branch: $BRANCH"
+    echo "dirty: $DIRTY"
+    echo "built: $BUILT"
     echo "binary path: folio/folio.new"
     echo "binary bytes: $BIN_SIZE"
     echo "files:"
