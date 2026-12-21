@@ -72,6 +72,7 @@ run() { echo "\$ $*"; brun 10 "$@" 2>&1; echo "[exit $?]"; }
 # power_supply online is 1, or /proc/mounts lacks /mnt/us. Fail safe: when in
 # doubt, treat USB as attached and keep away from /mnt/us.
 usb_attached() {
+  USB_WHY=
   for f in \
     /sys/devices/virtual/android_usb/android0/state \
     /sys/devices/virtual/android_usb/*/state \
@@ -80,24 +81,35 @@ usb_attached() {
     [ -f "$f" ] || continue
     v=$(tr -d '[:space:]' < "$f" 2>/dev/null | tr 'a-z' 'A-Z')
     case "$v" in
-      CONFIGURED|CONNECTED) return 0 ;;
+      CONFIGURED|CONNECTED) USB_WHY="$f=$v"; return 0 ;;
     esac
   done
   for f in /sys/devices/platform/*usb*/state /sys/devices/platform/*/*usb*/state; do
     [ -f "$f" ] || continue
     v=$(tr -d '[:space:]' < "$f" 2>/dev/null | tr 'a-z' 'A-Z')
     case "$v" in
-      CONFIGURED|CONNECTED) return 0 ;;
+      CONFIGURED|CONNECTED) USB_WHY="$f=$v"; return 0 ;;
     esac
   done
   for f in /sys/class/power_supply/*/online; do
     [ -f "$f" ] || continue
+    # A battery supply can report online=1 while unplugged (seen
+    # 2026-12-21 on this KT3): only USB/Mains/AC supplies count.
+    t=$(tr -d '[:space:]' < "${f%/online}/type" 2>/dev/null)
+    case "$t" in
+      Battery|battery|BATTERY) continue ;;
+    esac
+    case "${f%/online}" in
+      *[Bb]att*) continue ;;
+    esac
     v=$(tr -d '[:space:]' < "$f" 2>/dev/null)
     if [ "$v" = "1" ]; then
+      USB_WHY="power_supply $f online=1 (type ${t:-unknown})"
       return 0
     fi
   done
   if ! grep -q '[[:space:]]/mnt/us[[:space:]]' /proc/mounts 2>/dev/null; then
+    USB_WHY="/mnt/us not in /proc/mounts"
     return 0
   fi
   return 1
@@ -218,5 +230,6 @@ else
 fi
 if [ "$OUT" = "$FOLIO_TMP/folio-facts.txt" ]; then
   echo "USB looks attached: saved to $OUT; unplug, then copy it or tap again."
+  echo "USB reason: $USB_WHY"
 fi
 echo "Plug in USB and copy it to the Mac."
