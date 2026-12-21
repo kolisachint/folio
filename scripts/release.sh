@@ -196,6 +196,8 @@ echo "release: refreshing Cargo.lock (offline)"
 
 echo "release: running scripts/check-scriptlets.sh"
 "$REPO/scripts/check-scriptlets.sh"
+echo "release: running scripts/test-launchers.sh"
+sh "$REPO/scripts/test-launchers.sh"
 
 echo "release: running host tests ($CARGO_LOCKED test ${CARGO_TEST_ARGS:-"--workspace --locked"})"
 # Word splitting of CARGO_TEST_ARGS is intended.

@@ -72,6 +72,11 @@ jobs:
       - name: Check launchers and scripts
         run: scripts/check-scriptlets.sh
 
+      # Runs every launcher against fake lipc/stop/start/pidof under dash:
+      # the keep-awake gate, restore order, guardian and the install checks.
+      - name: Launcher behaviour tests
+        run: sh scripts/test-launchers.sh
+
   arm-build:
     name: build armv7 (Kindle)
     runs-on: ubuntu-latest
