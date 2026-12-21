@@ -1649,6 +1649,7 @@ pub fn draw_end_of_book(fonts: &mut Fonts, c: &mut Canvas, title: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::naming::NameError;
 
     fn blank() -> Canvas {
         let mut c = Canvas::new(600, 800);
@@ -1792,32 +1793,72 @@ mod tests {
             draw_move_picker(&mut fonts, &mut c, &labels, page, pages);
             assert!(has_ink(&c));
         }
+        let real_errors: Vec<Option<String>> = [
+            NameError::Empty,
+            NameError::Invalid,
+            NameError::LeadingDot,
+            NameError::Reserved,
+            NameError::TooLong,
+            NameError::TooMany,
+        ]
+        .into_iter()
+        .map(|e| Some(e.to_string()))
+        .collect();
         for numeric in [false, true] {
-            for err in [
-                None,
-                Some("Use letters, digits, spaces and - _ . , ! ( ) @ ' & # + = ; [ ]"),
-                Some("Up to 40 characters"),
-            ] {
+            for err in std::iter::once(None).chain(real_errors.clone()) {
                 let mut c = blank();
-                draw_new_folder(&mut fonts, &mut c, "New folder", numeric, err);
+                draw_new_folder(&mut fonts, &mut c, "New folder", numeric, err.as_deref());
                 assert!(has_ink(&c));
                 let mut c = blank();
-                draw_new_folder(&mut fonts, &mut c, "Notes", numeric, err);
+                draw_new_folder(&mut fonts, &mut c, "Notes", numeric, err.as_deref());
                 assert!(has_ink(&c));
             }
         }
     }
 
     #[test]
-    fn new_folder_hint_names_the_limit() {
-        assert_eq!(NEW_FOLDER_HINT, "Up to 40 characters.");
-        // The hint is drawn in the card's hint line, above the keyboard.
+    fn new_folder_hint_and_real_errors_fit_the_hint_line() {
         let mut fonts = Fonts::new();
+        const HINT_MAX_W: f32 = 464.0;
+        let hint_w = fonts.measure_text(Face::Sans, 20.0, NEW_FOLDER_HINT);
+        assert!(
+            hint_w <= HINT_MAX_W,
+            "the hint is {hint_w} px wide, over {HINT_MAX_W}"
+        );
+
+        // Draw every real NameError string in the hint line: it must be
+        // drawn, and nothing may spill past the line's right edge.
+        for err in [
+            NameError::Empty,
+            NameError::Invalid,
+            NameError::LeadingDot,
+            NameError::Reserved,
+            NameError::TooLong,
+            NameError::TooMany,
+        ] {
+            let msg = err.to_string();
+            let w = fonts.measure_text(Face::SansBold, 20.0, &msg);
+            assert!(w <= HINT_MAX_W, "{msg:?} is {w} px wide");
+            let mut c = blank();
+            draw_new_folder(&mut fonts, &mut c, "Notes", false, Some(&msg));
+            let mut ink = 0;
+            for y in 325..380 {
+                for x in 60..550 {
+                    if px(&c, x, y) < 128 {
+                        ink += 1;
+                        assert!(x < 533, "{msg:?} draws past the hint line at {x},{y}");
+                    }
+                }
+            }
+            assert!(ink > 0, "{msg:?} is drawn in the hint line");
+        }
+
+        // With no error the hint itself is drawn in the same line.
         let mut c = blank();
         draw_new_folder(&mut fonts, &mut c, "New folder", false, None);
         let mut ink = 0;
-        for y in 330..365 {
-            for x in 68..532 {
+        for y in 325..380 {
+            for x in 60..550 {
                 if px(&c, x, y) < 200 {
                     ink += 1;
                 }
