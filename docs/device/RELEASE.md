@@ -15,8 +15,9 @@ There are two halves and they are deliberately separate:
 
 > Hard rule (AGENTS.md): the power button is physically broken. Every step
 > below must keep `preventScreenSaver` at 1 and must never let the device
-> suspend. If the device goes dark at any point, stop, plug in the charger
-> and follow RUNBOOK §7.5. Never rely on the power button to recover it.
+> suspend. If the device stops responding at any point, stop and follow the
+> recovery procedure in RUNBOOK §7.5 exactly. Do not leave it plugged in
+> while waiting for a drain. Never rely on the power button to recover it.
 
 ## 1. Write the changelog entry
 
@@ -123,7 +124,7 @@ If every §7.4 test passes:
 If anything fails: **do not publish.** Leave the draft as a draft, fix on
 the branch, and cut a new version (the failed tag stays untagged-by-
 release; its draft can be deleted). A suspended/dark device is a stop
-everything event — plug in the charger and follow RUNBOOK §7.5.
+everything event: follow the recovery procedure in RUNBOOK §7.5 exactly.
 
 ## Local iterations are not releases
 
