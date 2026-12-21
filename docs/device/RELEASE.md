@@ -73,13 +73,16 @@ Leave the draft unpublished until step 7 passes.
 
 ## 5. Download and check the kit
 
+    mkdir -p ~/folio-vX.Y.Z/kit
     gh release download vX.Y.Z --pattern 'folio-kit-*' --pattern 'SHA256SUMS' --dir ~/folio-vX.Y.Z
-    cd ~/folio-vX.Y.Z && shasum -a 256 -c SHA256SUMS
-    tar xzf folio-kit-X.Y.Z.tar.gz
+    (cd ~/folio-vX.Y.Z && shasum -a 256 -c --ignore-missing SHA256SUMS)
+    tar xzf ~/folio-vX.Y.Z/folio-kit-X.Y.Z.tar.gz -C ~/folio-vX.Y.Z/kit
 
-The extracted folder has the same layout as a locally staged kit
+`SHA256SUMS` covers both the kit and the bare binary; `--ignore-missing`
+skips the binary, which this download does not fetch. The kit extracts
+into `~/folio-vX.Y.Z/kit` with the same layout as a locally staged kit
 (`~/kindle-stage/latest`), so point the copy script at it with
-`KINDLE_STAGE`. The binary's `folio --version` output is
+`KINDLE_STAGE=~/folio-vX.Y.Z/kit`. The binary's `folio --version` output is
 `folio <version> (<short sha>, <build date>)`; the same line is the first
 thing Folio logs on start, so `log.txt` after the session proves which
 build actually ran.
@@ -92,8 +95,8 @@ Kindle; logs come back over USB too. Full session procedure: RUNBOOK
 ("Next session, in order", §5.2, §7.4).
 
     # charge to at least 50% first; plug the Kindle in and wait for the drive
-    KINDLE_STAGE=~/folio-vX.Y.Z/<extracted kit> scripts/copy-to-kindle.sh --dry-run
-    KINDLE_STAGE=~/folio-vX.Y.Z/<extracted kit> scripts/copy-to-kindle.sh
+    KINDLE_STAGE=~/folio-vX.Y.Z/kit scripts/copy-to-kindle.sh --dry-run
+    KINDLE_STAGE=~/folio-vX.Y.Z/kit scripts/copy-to-kindle.sh
     diskutil eject /Volumes/Kindle        # copy-to-kindle.sh prints this
 
 On the Kindle: tap **Folio install**, then tap **Folio**. Run the probes
