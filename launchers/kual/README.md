@@ -8,7 +8,12 @@ Files:
 Where they go on the Kindle:
 
 - Copy the `launchers/kual/folio` folder to `/mnt/us/extensions/folio`.
-- Copy the `folio` binary to `/mnt/us/folio/folio` and make it executable.
+- Do not copy the `folio` binary by hand. Stage it with
+  `scripts/stage-device-kit.sh`, copy the kit with
+  `scripts/copy-to-kindle.sh`, and on the Kindle tap the **Folio install**
+  scriptlet (`launchers/scriptlets/folio-install.sh`): it checks
+  `folio.new.sha256`, keeps the old binary as `folio.prev`, and prints
+  `INSTALLED <first8>…<last8>`.
 
 Status: the device commands (`stop`, `start`, `lab126_gui`) are marked `(verify)` and are not yet checked on a device.
 
@@ -16,7 +21,13 @@ Note (2026-10-11): KUAL is not installed. WinterBreak calls it obsolete and runs
 
 ## If Folio hangs
 
-Do this with the charger connected and SSH open.
+**SSH is not available on this Kindle**, so the `ssh` commands in this
+section cannot be used on the device; they are kept for reference only.
+The device path is the no-SSH USB session in `docs/device/RUNBOOK.md`, and
+logs come back with `scripts/copy-to-kindle.sh --pull-logs`.
+
+The steps below were written for a device with the charger connected and
+SSH open.
 
 1. Check that `killall` exists on the Kindle:
 
@@ -34,26 +45,27 @@ Do this with the charger connected and SSH open.
 
 3. The launcher's exit trap then starts the Kindle UI again (verify, check V3).
 
-Check: the Kindle UI comes back. Then:
+Check: the Kindle UI comes back and the launcher prints
+`Folio stopped (exit N): UI restored`. Then:
 
 ```sh
 ssh KINDLE_USER@KINDLE_IP "tail -n 5 /mnt/us/folio/log.txt"
 ```
 
-The last line should read "UI restored, exit code N".
+The last log line should read "UI restored, exit code N".
 
 Do not use `killall -9 folio`. A kill with signal 9 skips the trap, so the UI stays down.
 
 ## Device checklist (V1 to V8)
 
-Run these on the Kindle when you test the launcher. Items marked RISKY need the charger on and SSH open.
+Run these on the Kindle when you test the launcher. Items marked RISKY need the charger on. The `ssh` commands below are unavailable on this Kindle (no SSH); the USB session in `docs/device/RUNBOOK.md` covers the same checks.
 
 - [ ] **V1** Folio shows in KUAL.
   `ls -l /mnt/us/extensions/folio/`
 - [ ] **V2** The UI job names exist.
   `which start stop initctl; initctl list | grep -i gui; status lab126_gui`
 - [ ] **V3 RISKY** Stopping `lab126_gui` does not kill the launcher.
-  After a run, `tail -n 5 /mnt/us/folio/log.txt` ends with "UI restored, exit code N".
+  After a run, `tail -n 5 /mnt/us/folio/log.txt` ends with "UI restored, exit code N" and the screen shows `Folio stopped (exit N): UI restored`.
 - [ ] **V4** The EXIT trap runs on a signal.
   `ssh KINDLE_USER@KINDLE_IP "sh -c 'trap \"echo EXIT-RAN\" EXIT; trap \"exit 143\" TERM; kill -TERM \$\$'"`
   You should see `EXIT-RAN`.
