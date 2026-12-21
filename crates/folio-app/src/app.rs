@@ -198,6 +198,9 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     keep_awake_ok: Option<bool>,
     /// When keep-awake was last asserted, for the 60 s re-assert.
     keep_awake_at: Option<Instant>,
+    /// The read-back turned to not-confirmed but the toast could not be shown
+    /// yet (another screen, soft sleep, or the Mac has the drive).
+    pending_keep_awake: bool,
 }
 
 /// The font step nearest to a configured size in pixels.
@@ -407,6 +410,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             log_held: RefCell::new(Vec::new()),
             keep_awake_ok: None,
             keep_awake_at: None,
+            pending_keep_awake: false,
         }
     }
 
@@ -433,6 +437,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
         if ok {
             self.log("keep awake confirmed (preventScreenSaver 1)");
+            self.clear_keep_awake_toast();
         } else {
             let detail = match result {
                 Err(e) => format!("{e:?}"),
@@ -441,6 +446,51 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             self.log(&format!(
                 "WARNING: keep awake NOT confirmed ({why}): {detail}"
             ));
+            self.queue_keep_awake_toast();
+        }
+    }
+
+    /// The read-back stopped confirming. Shows the toast at once on an awake
+    /// Library screen; otherwise keeps it pending until the Library is shown
+    /// (never a redraw while soft-asleep or while the Mac has the drive).
+    fn queue_keep_awake_toast(&mut self) {
+        self.pending_keep_awake = true;
+        if !self.shown || self.sleeping || self.usb_exported {
+            return;
+        }
+        if matches!(self.screen, Screen::Library { .. }) {
+            self.present();
+        }
+    }
+
+    /// The read-back confirmed again: drop the pending toast and a Library
+    /// message that is still the keep-awake toast.
+    fn clear_keep_awake_toast(&mut self) {
+        self.pending_keep_awake = false;
+        let was_toast = if let Screen::Library { message, .. } = &mut self.screen {
+            if message.as_deref() == Some(KEEP_AWAKE_TOAST) {
+                *message = None;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if was_toast && self.shown && !self.sleeping && !self.usb_exported {
+            self.present();
+        }
+    }
+
+    /// Shows a pending keep-awake toast the first time the Library is drawn
+    /// awake. While asleep or exported it stays pending.
+    fn take_pending_keep_awake_toast(&mut self) {
+        if !self.pending_keep_awake || self.sleeping || self.usb_exported {
+            return;
+        }
+        if let Screen::Library { message, .. } = &mut self.screen {
+            *message = Some(KEEP_AWAKE_TOAST.to_string());
+            self.pending_keep_awake = false;
         }
     }
 
@@ -586,6 +636,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     }
 
     fn present(&mut self) {
+        self.take_pending_keep_awake_toast();
         let mut canvas = Canvas::new(600, 800);
         let screen = self.screen.clone();
         self.draw_screen(&screen, &mut canvas);
@@ -3088,6 +3139,137 @@ mod tests {
         assert!(log_text(&app).contains("keep awake confirmed (preventScreenSaver 1)"));
         assert_eq!(library_message(&app), None);
         assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn keep_awake_stops_confirming_later_and_toasts_on_library() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        assert_eq!(app.keep_awake_ok, Some(true));
+        assert_eq!(library_message(&app), None);
+        let presents = app.display.present_count();
+
+        app.power.readback_lies = true;
+        let base = app.keep_awake_at.unwrap();
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert_eq!(app.keep_awake_ok, Some(false));
+        assert!(!app.pending_keep_awake, "shown at once on the Library");
+        assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
+        assert_eq!(app.display.present_count(), presents + 1);
+        assert_eq!(app.power.suspend_count, 0);
+        assert!(app.power.screensaver_calls.iter().all(|&on| on));
+    }
+
+    #[test]
+    fn keep_awake_toast_waits_for_the_library_when_on_the_reader() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.open_book("long.txt");
+        assert!(matches!(app.screen(), Screen::Reader { .. }));
+        let presents = app.display.present_count();
+
+        app.power.readback_lies = true;
+        let base = app.keep_awake_at.unwrap();
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert_eq!(app.keep_awake_ok, Some(false));
+        assert!(app.pending_keep_awake);
+        assert_eq!(
+            app.display.present_count(),
+            presents,
+            "no redraw on the reader"
+        );
+
+        app.return_to_library();
+        assert!(!app.pending_keep_awake);
+        assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
+        assert_eq!(app.power.suspend_count, 0);
+        assert!(app.power.screensaver_calls.iter().all(|&on| on));
+    }
+
+    #[test]
+    fn keep_awake_loss_while_asleep_does_not_redraw_until_wake() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        assert!(app.sleeping);
+        let presents = app.display.present_count();
+
+        app.power.readback_lies = true;
+        let base = app.keep_awake_at.unwrap();
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        app.on_tick();
+        assert!(app.sleeping);
+        assert!(app.pending_keep_awake);
+        assert_eq!(
+            app.display.present_count(),
+            presents,
+            "no redraw while asleep"
+        );
+
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        assert!(!app.sleeping);
+        assert!(!app.pending_keep_awake);
+        assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
+        assert_eq!(app.display.present_count(), presents + 1);
+        assert_eq!(app.power.suspend_count, 0);
+        assert!(app.power.screensaver_calls.iter().all(|&on| on));
+    }
+
+    #[test]
+    fn keep_awake_loss_stays_pending_while_the_mac_has_the_drive() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.power.readback_lies = true;
+        let base = app.keep_awake_at.unwrap();
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
+
+        // Confirm again, then lose it while the drive is exported.
+        app.power.readback_lies = false;
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        assert_eq!(library_message(&app), None);
+        plug_in(&mut app);
+        app.power.readback_lies = true;
+        app.keep_awake_tick_at(base + 3 * KEEP_AWAKE_EVERY);
+        assert!(app.pending_keep_awake);
+        assert_eq!(*app.screen(), Screen::Usb);
+
+        unplug(&mut app);
+        assert!(matches!(app.screen(), Screen::Library { .. }));
+        assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
+        assert_eq!(app.power.suspend_count, 0);
+        assert!(app.power.screensaver_calls.iter().all(|&on| on));
+    }
+
+    #[test]
+    fn keep_awake_recovery_clears_the_toast_and_pending_flag() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.power.readback_lies = true;
+        let base = app.keep_awake_at.unwrap();
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
+        let presents = app.display.present_count();
+
+        app.power.readback_lies = false;
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        assert_eq!(app.keep_awake_ok, Some(true));
+        assert!(!app.pending_keep_awake);
+        assert_eq!(library_message(&app), None);
+        assert_eq!(app.display.present_count(), presents + 1);
+
+        // A pending toast on another screen is dropped on recovery too.
+        app.open_book("long.txt");
+        app.power.readback_lies = true;
+        app.keep_awake_tick_at(base + 3 * KEEP_AWAKE_EVERY);
+        assert!(app.pending_keep_awake);
+        app.power.readback_lies = false;
+        app.keep_awake_tick_at(base + 4 * KEEP_AWAKE_EVERY);
+        assert!(!app.pending_keep_awake);
+        app.return_to_library();
+        assert_eq!(library_message(&app), None);
+        assert_eq!(app.power.suspend_count, 0);
+        assert!(app.power.screensaver_calls.iter().all(|&on| on));
     }
 
     #[test]
