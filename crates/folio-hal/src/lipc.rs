@@ -198,6 +198,19 @@ impl Power for KindlePower {
         set_prop(publisher, prop, if on { on_value } else { off_value })
     }
 
+    fn screensaver_blocked(&mut self) -> Result<bool, HalError> {
+        let publisher = require(POWERD_PUBLISHER, "POWERD_PUBLISHER")?;
+        let prop = require(
+            POWERD_PREVENT_SCREENSAVER_PROP,
+            "POWERD_PREVENT_SCREENSAVER_PROP",
+        )?;
+        let (on_value, _) = require(
+            POWERD_PREVENT_SCREENSAVER_VALUES,
+            "POWERD_PREVENT_SCREENSAVER_VALUES",
+        )?;
+        Ok(get_prop(publisher, prop)? == on_value)
+    }
+
     fn wake_up(&mut self) -> Result<(), HalError> {
         let publisher = require(POWERD_PUBLISHER, "POWERD_PUBLISHER")?;
         let prop = require(POWERD_WAKE_PROP, "POWERD_WAKE_PROP")?;
@@ -338,6 +351,8 @@ mod tests {
         assert_eq!(POWERD_PREVENT_SCREENSAVER_VALUES, Some(("1", "0")));
         let mut p = KindlePower;
         assert!(matches!(p.block_screensaver(true), Err(HalError::Io(_))));
+        // The read-back runs lipc-get-prop, also missing on the Mac.
+        assert!(matches!(p.screensaver_blocked(), Err(HalError::Io(_))));
     }
 
     #[test]

@@ -136,6 +136,10 @@ pub trait Power {
     /// Folio sets `true` at start and leaves it set (AGENTS.md).
     fn block_screensaver(&mut self, on: bool) -> Result<(), HalError>;
 
+    /// Reads powerd's screensaver flag back. `Ok(true)` only when it holds the
+    /// "on" value, so the app can check that keep-awake really took effect.
+    fn screensaver_blocked(&mut self) -> Result<bool, HalError>;
+
     /// Ask powerd to wake the device. Unverified on the Kindle (see `POWERD_WAKE_PROP`).
     fn wake_up(&mut self) -> Result<(), HalError>;
 }
