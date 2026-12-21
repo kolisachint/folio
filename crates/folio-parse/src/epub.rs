@@ -425,17 +425,19 @@ fn insert_label(
     dir: &str,
     href: &str,
     raw_label: &str,
-) {
+) -> bool {
     let Some(path) = join_path(dir, &percent_decode(href)) else {
-        return;
+        return false;
     };
     if !spine.contains(path.as_str()) || labels.contains_key(&path) {
-        return;
+        return false;
     }
     let label = tidy_label(raw_label);
-    if !label.is_empty() {
-        labels.insert(path, label);
+    if label.is_empty() {
+        return false;
     }
+    labels.insert(path, label);
+    true
 }
 
 #[cfg(test)]
@@ -536,13 +538,12 @@ fn collect_nav_labels(
             Ok(Event::End(e)) => match local(e.name().as_ref()) {
                 b"a" => {
                     if let Some(h) = href.take() {
-                        entries += 1;
                         let in_toc = nav_stack.iter().any(|&t| t);
-                        if !typed || in_toc {
-                            insert_label(labels, spine, dir, &h, &label);
-                        }
-                        if entries >= MAX_TOC_ENTRIES {
-                            break 'outer;
+                        if (!typed || in_toc) && insert_label(labels, spine, dir, &h, &label) {
+                            entries += 1;
+                            if entries >= MAX_TOC_ENTRIES {
+                                break 'outer;
+                            }
                         }
                     }
                 }
@@ -582,6 +583,7 @@ fn collect_ncx_labels(
         match r.read_event() {
             Ok(Event::Start(e)) => match local(e.name().as_ref()) {
                 b"navMap" => in_nav_map += 1,
+                b"navPoint" => last_label.clear(),
                 b"navLabel" if in_nav_map > 0 => {
                     in_label += 1;
                     label.clear();
@@ -1612,6 +1614,63 @@ mod tests {
         let e = toc_book(Some(&nav), None);
         assert_eq!(e.chapter_title(1).as_deref(), Some("L0"));
         assert_eq!(e.chapter_title(0).as_deref(), Some("L1"));
+    }
+
+    #[test]
+    fn nav_counts_only_inserted_labels_toward_the_cap() {
+        let spine: HashSet<&str> = ["OEBPS/text/c1.xhtml", "OEBPS/text/c 2.xhtml"]
+            .into_iter()
+            .collect();
+        // A typed page-list before the toc: its links are not chapters.
+        let mut doc = String::from(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="page-list"><ol>"#,
+        );
+        for i in 0..MAX_TOC_ENTRIES + 100 {
+            doc.push_str(&format!(
+                "<li><a href=\"text/p{i}.xhtml\">Page {i}</a></li>"
+            ));
+        }
+        doc.push_str(
+            r#"</ol></nav><nav epub:type="toc"><ol><li><a href="text/c1.xhtml">First</a></li><li><a href="text/c%202.xhtml">Second</a></li></ol></nav></body></html>"#,
+        );
+        let mut labels = HashMap::new();
+        collect_nav_labels(&doc, "OEBPS", &spine, &mut labels);
+        assert_eq!(
+            labels.get("OEBPS/text/c1.xhtml").map(String::as_str),
+            Some("First")
+        );
+        assert_eq!(
+            labels.get("OEBPS/text/c 2.xhtml").map(String::as_str),
+            Some("Second")
+        );
+
+        // Non-spine links in an untyped nav are dropped and do not fill the cap.
+        let mut doc = String::from("<html><body><nav><ol>");
+        for i in 0..MAX_TOC_ENTRIES + 100 {
+            doc.push_str(&format!("<li><a href=\"text/n{i}.xhtml\">N{i}</a></li>"));
+        }
+        doc.push_str("<li><a href=\"text/c1.xhtml\">Plain</a></li></ol></nav></body></html>");
+        let mut labels = HashMap::new();
+        collect_nav_labels(&doc, "OEBPS", &spine, &mut labels);
+        assert_eq!(
+            labels.get("OEBPS/text/c1.xhtml").map(String::as_str),
+            Some("Plain")
+        );
+    }
+
+    #[test]
+    fn ncx_navpoint_without_a_label_does_not_inherit_the_previous_one() {
+        let ncx = r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>
+            <navPoint><navLabel><text>Alpha</text></navLabel><content src="text/c1.xhtml"/></navPoint>
+            <navPoint><content src="text/c%202.xhtml"/></navPoint>
+        </navMap></ncx>"#;
+        let e = toc_book(None, Some(ncx));
+        assert_eq!(e.chapter_title(1).as_deref(), Some("Alpha"));
+        assert_eq!(
+            e.chapter_title(0),
+            None,
+            "the unlabeled navPoint does not inherit Alpha"
+        );
     }
 
     #[test]
