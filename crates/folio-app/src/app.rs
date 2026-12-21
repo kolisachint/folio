@@ -917,7 +917,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     fn delete_item(&mut self, rel: &str, folder: &str, page: usize) {
         let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
         let message = match storage::delete_book(&self.paths, &mut self.lib, rel) {
-            Ok(()) => format!("Deleted {name}"),
+            Ok(()) => format!("Deleted “{name}”"),
             Err(e) => format!("Delete failed: {e}"),
         };
         self.after_change();
@@ -927,11 +927,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// Move the item at `rel` into `dest` and show where it went.
     fn move_item(&mut self, rel: &str, dest: &str, folder: &str) {
         let message = match storage::move_item(&self.paths, &mut self.lib, rel, dest) {
-            Ok(new_rel) => {
+            Ok(_new_rel) => {
                 self.after_change();
-                let label = folder_title(dest);
-                let name = new_rel.rsplit('/').next().unwrap_or(&new_rel);
-                format!("Moved {name} to {label}")
+                let label = if dest.is_empty() {
+                    "Home".to_string()
+                } else {
+                    dest.rsplit('/').next().unwrap_or(dest).to_string()
+                };
+                format!("Moved to {label}")
             }
             Err(e) => format!("Move failed: {e}"),
         };
@@ -1629,7 +1632,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     match storage::create_folder(&self.paths, &folder, &name) {
                         Ok(rel) => {
                             let leaf = rel.rsplit('/').next().unwrap_or(&rel).to_string();
-                            self.go_library(folder, page, None, Some(format!("Created {leaf}")));
+                            self.go_library(folder, page, None, Some(format!("Created “{leaf}”")));
                         }
                         Err(e) => self.set_modal(Some(Modal::NewFolder {
                             name,
@@ -2242,8 +2245,10 @@ mod tests {
         );
         app.on_gesture(Gesture::Tap { x: 450, y: 470 });
         assert!(!app.paths.books.join("long.txt").exists());
-        let msg = library_message(&app).unwrap();
-        assert!(msg.starts_with("Deleted"), "message was {msg}");
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Deleted \u{201c}long.txt\u{201d}")
+        );
     }
 
     #[test]
@@ -2315,7 +2320,7 @@ mod tests {
         app.on_gesture(key_tap(Key::Create, false));
         assert_eq!(library_modal(&app), None);
         assert!(app.paths.books.join("Fiction").is_dir());
-        assert_eq!(library_message(&app).as_deref(), Some("Created Fiction"));
+        assert_eq!(library_message(&app).as_deref(), Some("Created “Fiction”"));
         assert!(app
             .listing
             .iter()
@@ -2452,7 +2457,7 @@ mod tests {
         assert!(app.paths.books.join("Books/short.txt").is_file());
         assert_eq!(app.lib.books["Books/short.txt"].pos.block, 3);
         assert!(!app.lib.books.contains_key("short.txt"));
-        assert!(matches!(library_message(&app), Some(m) if m.starts_with("Moved")));
+        assert_eq!(library_message(&app).as_deref(), Some("Moved to Books"));
     }
 
     #[test]
@@ -2471,6 +2476,17 @@ mod tests {
         });
         assert!(app.paths.books.join("F/Moby 2.epub").is_file());
         assert!(app.paths.books.join("F/Moby.epub").is_file());
+    }
+
+    #[test]
+    fn move_toast_names_the_destination_folder_or_home() {
+        let (_dir, mut app) = setup();
+        fs::create_dir(app.paths.books.join("Fiction")).unwrap();
+        app.start().unwrap();
+        app.move_item("short.txt", "Fiction", "");
+        assert_eq!(library_message(&app).as_deref(), Some("Moved to Fiction"));
+        app.move_item("Fiction/short.txt", "", "Fiction");
+        assert_eq!(library_message(&app).as_deref(), Some("Moved to Home"));
     }
 
     #[test]
