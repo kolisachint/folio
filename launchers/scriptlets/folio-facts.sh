@@ -4,11 +4,111 @@
 # Read-only probe for RUNBOOK Step 5.1 and Steps 2.3/2.5/2.6.
 # Writes /mnt/us/folio-facts.txt and one temp file in /tmp (removed).
 
-OUT=/mnt/us/folio-facts.txt
+FOLIO_TMP=${FOLIO_TMP:-/tmp}
 FBINK=/mnt/us/libkh/bin/fbink
 
 sec() { echo; echo "=== $1"; }
-run() { echo "\$ $*"; "$@" 2>&1; echo "[exit $?]"; }
+
+# brun SECS cmd [args]: run a command with a hard time limit.
+# Returns the command's exit status, or 124 when it timed out.
+# Uses timeout when it works (busybox: "timeout SECS", old "timeout -t SECS",
+# with -k 2 when supported), else runs the command in the background and
+# enforces the limit with TERM, a 1 s grace, then KILL.
+brun() {
+    br_secs=$1
+    shift
+    if [ -z "${BR_PROBED:-}" ]; then
+        BR_PROBED=1
+        BR_TO=
+        BR_KILL=
+        if command -v timeout >/dev/null 2>&1; then
+            if timeout 5 true >/dev/null 2>&1; then
+                BR_TO=timeout
+                if timeout -k 1 5 true >/dev/null 2>&1; then
+                    BR_KILL=1
+                fi
+            elif timeout -t 5 true >/dev/null 2>&1; then
+                BR_TO="timeout -t"
+            fi
+        fi
+    fi
+    if [ -n "$BR_TO" ]; then
+        # BR_TO is two words in the old busybox form: unquoted on purpose.
+        if [ -n "$BR_KILL" ]; then
+            # shellcheck disable=SC2086
+            $BR_TO -k 2 "$br_secs" "$@"
+        else
+            # shellcheck disable=SC2086
+            $BR_TO "$br_secs" "$@"
+        fi
+        br_rc=$?
+        # GNU timeout: 124 on timeout, 137 when -k had to KILL.
+        [ "$br_rc" -eq 137 ] && br_rc=124
+        return "$br_rc"
+    fi
+    "$@" &
+    br_pid=$!
+    br_waited=0
+    while [ "$br_waited" -lt "$br_secs" ]; do
+        kill -0 "$br_pid" 2>/dev/null || break
+        sleep 1
+        br_waited=$((br_waited + 1))
+    done
+    if kill -0 "$br_pid" 2>/dev/null; then
+        kill "$br_pid" 2>/dev/null
+        sleep 1
+        kill -9 "$br_pid" 2>/dev/null
+        wait "$br_pid" 2>/dev/null
+        return 124
+    fi
+    br_rc=0
+    wait "$br_pid" || br_rc=$?
+    return "$br_rc"
+}
+
+run() { echo "\$ $*"; brun 10 "$@" 2>&1; echo "[exit $?]"; }
+
+# USB looks attached? Any gadget state file reads CONFIGURED/CONNECTED, or a
+# power_supply online is 1, or /proc/mounts lacks /mnt/us. Fail safe: when in
+# doubt, treat USB as attached and keep away from /mnt/us.
+usb_attached() {
+  for f in \
+    /sys/devices/virtual/android_usb/android0/state \
+    /sys/devices/virtual/android_usb/*/state \
+    /sys/class/android_usb/*/state \
+    /sys/class/udc/*/state; do
+    [ -f "$f" ] || continue
+    v=$(tr -d '[:space:]' < "$f" 2>/dev/null | tr 'a-z' 'A-Z')
+    case "$v" in
+      CONFIGURED|CONNECTED) return 0 ;;
+    esac
+  done
+  for f in /sys/devices/platform/*usb*/state /sys/devices/platform/*/*usb*/state; do
+    [ -f "$f" ] || continue
+    v=$(tr -d '[:space:]' < "$f" 2>/dev/null | tr 'a-z' 'A-Z')
+    case "$v" in
+      CONFIGURED|CONNECTED) return 0 ;;
+    esac
+  done
+  for f in /sys/class/power_supply/*/online; do
+    [ -f "$f" ] || continue
+    v=$(tr -d '[:space:]' < "$f" 2>/dev/null)
+    if [ "$v" = "1" ]; then
+      return 0
+    fi
+  done
+  if ! grep -q '[[:space:]]/mnt/us[[:space:]]' /proc/mounts 2>/dev/null; then
+    return 0
+  fi
+  return 1
+}
+
+# Never write /mnt/us while USB looks attached.
+if usb_attached; then
+  OUT=$FOLIO_TMP/folio-facts.txt
+else
+  OUT=/mnt/us/folio-facts.txt
+fi
 
 {
   echo "folio-facts $(date '+%Y-%m-%d %H:%M:%S')"
@@ -100,7 +200,7 @@ run() { echo "\$ $*"; "$@" 2>&1; echo "[exit $?]"; }
   run ifconfig -a
 
   sec "tmp exec test"
-  T=/tmp/folio-exec-test.sh
+  T=$FOLIO_TMP/folio-exec-test.sh
   printf '#!/bin/sh\necho tmp-exec-ok\n' > "$T" && chmod +x "$T" && "$T"
   echo "[exit $?]"
   rm -f "$T"
@@ -108,7 +208,15 @@ run() { echo "\$ $*"; "$@" 2>&1; echo "[exit $?]"; }
   echo
   echo "=== done"
 } > "$OUT" 2>&1
+write_rc=$?
 
-sync
-echo "Folio facts written to $OUT"
+sync 2>/dev/null || :
+if [ "$write_rc" -eq 0 ]; then
+  echo "Folio facts written to $OUT"
+else
+  echo "Folio facts write FAILED: $OUT"
+fi
+if [ "$OUT" = "$FOLIO_TMP/folio-facts.txt" ]; then
+  echo "USB looks attached: saved to $OUT; unplug, then copy it or tap again."
+fi
 echo "Plug in USB and copy it to the Mac."

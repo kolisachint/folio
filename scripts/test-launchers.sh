@@ -2,6 +2,7 @@
 # Host test harness for the Folio launcher scriptlets (launchers/scriptlets).
 #
 # Usage: sh scripts/test-launchers.sh
+#        TEST_SH=dash dash scripts/test-launchers.sh   (scriptlets under dash)
 #
 # No device, no Kindle, no lipc: runs the scriptlets on the host against
 # fake lipc-get-prop, lipc-set-prop, stop, start, pidof, sleep and sha256sum
@@ -23,10 +24,14 @@
 # Every fake appends a line to $CALL_LOG, and the checks read that log, so a
 # fake that did not win shows up as a missing call rather than a silent pass.
 #
-# Note: folio-m1.sh copies its binary to /tmp/folio (hardcoded). The harness
-# removes /tmp/folio on exit if it did not exist before the run.
+# Isolation: each scenario gets its own root, FOLIO_TMP (every /tmp path in
+# the scriptlets, including the launch lock) and events dir, and any process
+# it left behind is killed and reaped before the next one starts.
 
 set -u
+
+# Shell that runs the scriptlets (default sh).
+TEST_SH=${TEST_SH:-sh}
 
 here=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$here/.." && pwd)
@@ -36,13 +41,15 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/folio-launcher-test.XXXXXX") || exit 1
 FAKE_BIN=$WORK/bin
 ROOT=$WORK/us
 CALL_DIR=$WORK/calls
-TMP_FOLIO_EXISTED=0
-[ -e /tmp/folio ] && TMP_FOLIO_EXISTED=1
+PROC_ROOT=$WORK/proc
+mkdir -p "$PROC_ROOT"
+# Before the fake bin is prepended: a real sleep for a live lock holder.
+REAL_SLEEP=$(command -v sleep)
 
 trap 'cleanup' EXIT
 cleanup() {
-    if [ "$TMP_FOLIO_EXISTED" -eq 0 ]; then
-        rm -f /tmp/folio
+    if command -v reap_pids >/dev/null 2>&1; then
+        reap_pids
     fi
     rm -rf "$WORK"
 }
@@ -57,6 +64,8 @@ check() { # check <name> <command...>
         pass=$((pass + 1))
     else
         echo "FAIL $name"
+        # Context for a flaky failure: the scriptlet's exit code and output.
+        echo "    code=${CODE:-} out: $(printf '%s' "${OUT:-}" | head -n 3 | tr '\n' '|')"
         fail=$((fail + 1))
     fi
 }
@@ -67,6 +76,11 @@ mkdir -p "$FAKE_BIN" "$CALL_DIR" "$ROOT/folio"
 cat > "$FAKE_BIN/lipc-set-prop" <<'EOF'
 #!/bin/sh
 echo "lipc-set-prop $*" >> "$CALL_LOG"
+# Wedged test: never return, so brun must bound and kill it.
+if [ -f "$EVENTS_DIR/wedge_lipc" ]; then
+    exec /bin/sleep 30
+fi
+exit 0
 EOF
 
 cat > "$FAKE_BIN/lipc-get-prop" <<'EOF'
@@ -88,11 +102,20 @@ EOF
 cat > "$FAKE_BIN/stop" <<'EOF'
 #!/bin/sh
 echo "stop $*" >> "$CALL_LOG"
+# release_lock test: overwrite our lock's pid with someone else's while we run.
+if [ -f "$EVENTS_DIR/steal_lock_pid" ]; then
+    cat "$EVENTS_DIR/steal_lock_pid" > "$FOLIO_LOCK/pid" 2>/dev/null
+fi
+exit 0
 EOF
 
 cat > "$FAKE_BIN/start" <<'EOF'
 #!/bin/sh
 echo "start $*" >> "$CALL_LOG"
+# Wedged test: never return, so brun must bound and kill it.
+if [ -f "$EVENTS_DIR/wedge_start" ]; then
+    exec /bin/sleep 30
+fi
 if [ -f "$EVENTS_DIR/start_always_fail" ]; then exit 1; fi
 if [ -f "$EVENTS_DIR/start_fail_once" ]; then rm -f "$EVENTS_DIR/start_fail_once"; exit 1; fi
 exit 0
@@ -103,6 +126,10 @@ cat > "$FAKE_BIN/pidof" <<'EOF'
 echo "pidof $*" >> "$CALL_LOG"
 if [ -f "$EVENTS_DIR/folio_running" ]; then
     echo 1234
+    exit 0
+fi
+if [ -f "$EVENTS_DIR/folio_pid" ]; then
+    cat "$EVENTS_DIR/folio_pid"
     exit 0
 fi
 exit 1
@@ -144,19 +171,48 @@ cat > "$WORK/runner.sh" <<'EOF'
 FAKE_BIN=$1
 SCRIPTLET=$2
 shift 2
+# Host paths of the tools wrapped below, resolved before the wrappers exist.
+# The wrappers call these paths, never "command <tool>": macOS bash 3.2 (sh)
+# execs "command <external>" in place inside a background subshell, which
+# replaced the launcher's guardian with timeout at its first brun.
+T_TIMEOUT=$(command -v timeout)
+T_CHMOD=$(command -v chmod)
+T_OD=$(command -v od)
+T_HEXDUMP=$(command -v hexdump)
+T_CP=$(command -v cp)
 # Looked up before PATH, and inherited by subshells (the keep-awake loop).
 sleep() { "$FAKE_BIN/sleep" "$@"; }
 pidof() { "$FAKE_BIN/pidof" "$@"; }
+# Test-only timeout wrapper: shrink long limits so a wedged fake is killed
+# quickly. The 1 s probes are left alone.
+scale_secs() {
+    case "$1" in
+        1) echo 1 ;;
+        *) echo 2 ;;
+    esac
+}
+timeout() {
+    t_cmd=
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -k) t_cmd="$t_cmd -k $(scale_secs "$2")"; shift 2 ;;
+            -t) t_cmd="$t_cmd -t"; shift ;;
+            *) t_cmd="$t_cmd $(scale_secs "$1")"; shift; break ;;
+        esac
+    done
+    # shellcheck disable=SC2086
+    "$T_TIMEOUT" $t_cmd "$@"
+}
 # Optional failing mv for the install rollback test.
 if [ "${FAKE_MV_FAIL:-0}" = 1 ]; then
     mv() { echo "mv $*" >> "$CALL_LOG"; return 1; }
 fi
 # Optional chmod failure for the install rollback tests. The preflight
-# staging chmod (/tmp/folio-new-check) always succeeds; FAKE_CHMOD_FAIL_ONCE
+# staging chmod ("$FOLIO_TMP/folio-new-check") always succeeds; FAKE_CHMOD_FAIL_ONCE
 # fails only the first chmod of the installed binary, so the rollback's chmod
 # works and the restored prev ends up executable.
 chmod() {
-    if [ "${2:-}" != "/tmp/folio-new-check" ]; then
+    if [ "${2:-}" != "$FOLIO_TMP/folio-new-check" ]; then
         if [ "${FAKE_CHMOD_FAIL:-0}" = 1 ]; then
             echo "chmod $*" >> "$CALL_LOG"
             return 1
@@ -168,7 +224,7 @@ chmod() {
             return 1
         fi
     fi
-    command chmod "$@"
+    "$T_CHMOD" "$@"
 }
 # Optional od/hexdump failures for the ELF header fallback tests.
 od() {
@@ -176,20 +232,20 @@ od() {
         echo "od $*" >> "$CALL_LOG"
         return 1
     fi
-    command od "$@"
+    "$T_OD" "$@"
 }
 hexdump() {
     if [ "${FAKE_HEXDUMP_FAIL:-0}" = 1 ]; then
         echo "hexdump $*" >> "$CALL_LOG"
         return 1
     fi
-    command hexdump "$@"
+    "$T_HEXDUMP" "$@"
 }
 # The host cannot execute the ARM ELF that folio-install.sh preflights, so
-# its copy to /tmp/folio-new-check becomes a stub script answering --version.
+# its copy to "$FOLIO_TMP/folio-new-check" becomes a stub script answering --version.
 # NEW_VERSION_FAIL=1 makes that stub fail (a broken new binary).
 cp() {
-    if [ "${2:-}" = "/tmp/folio-new-check" ]; then
+    if [ "${2:-}" = "$FOLIO_TMP/folio-new-check" ]; then
         echo "cp $*" >> "$CALL_LOG"
         cat > "$2" <<'STUB'
 #!/bin/sh
@@ -197,9 +253,13 @@ if [ "${NEW_VERSION_FAIL:-0}" = 1 ]; then exit 1; fi
 echo "folio 0.0.0-new (a11ce, 2026-01-01)"
 exit 0
 STUB
+        # Let a test make pidof report Folio right after the preflight.
+        if [ -f "$EVENTS_DIR/pidof_after_preflight" ]; then
+            : > "$EVENTS_DIR/folio_running"
+        fi
         return 0
     fi
-    command cp "$@"
+    "$T_CP" "$@"
 }
 . "$SCRIPTLET"
 EOF
@@ -209,7 +269,7 @@ FOLIO_ROOT=$ROOT
 EVENTS_DIR=$WORK
 READBACK=$WORK/readback
 CALL_LOG=$CALL_DIR/none.log
-export PATH FOLIO_ROOT EVENTS_DIR READBACK CALL_LOG
+export PATH FOLIO_ROOT EVENTS_DIR READBACK CALL_LOG PROC_ROOT
 
 # A stand-in for the folio binary. FOLIO_TEST_MODE picks its exit path.
 write_folio() {
@@ -219,6 +279,7 @@ echo "folio $*" >> "$CALL_LOG"
 case "$1" in
     --version)
         if [ "${FOLIO_VERSION_FAIL:-0}" = 1 ]; then exit 1; fi
+        if [ "${FOLIO_VERSION_BAD:-0}" = 1 ]; then echo "notfolio 0.0.0"; exit 0; fi
         echo "folio 0.0.0 (deadbeef, 2026-01-01)"
         exit 0
         ;;
@@ -235,7 +296,11 @@ case "${FOLIO_TEST_MODE:-exit0}" in
     wait)
         # Wait until the harness says stop, so it can signal the launcher.
         : > "$EVENTS_DIR/folio_started"
+        echo $$ > "$EVENTS_DIR/folio_pid"
+        trap 'echo "folio got TERM" >> "$CALL_LOG"; rm -f "$EVENTS_DIR/folio_pid"; exit 143' TERM
         while [ ! -f "$EVENTS_DIR/folio_stop" ]; do /bin/sleep 0.05; done
+        echo "folio wait done" >> "$CALL_LOG"
+        rm -f "$EVENTS_DIR/folio_pid"
         exit 7
         ;;
 esac
@@ -259,23 +324,72 @@ EOF
     cp "$ROOT/folio/folio" "$WORK/old.bin"
 }
 
-new_scenario() { # new_scenario <name>: fresh call log, root and readback
+# Pids of processes this run started that still live: anything whose command
+# line has $WORK in it (the runner and its background guardian, the fake
+# folio), plus a lock holder. The harness's own pid and ps/awk are skipped.
+scen_pids() {
+    ps -A -o pid= -o args= 2>/dev/null |
+        awk -v w="$WORK/" -v me="$$" \
+            'index($0, w) && $1 != me && $2 !~ /(^|\/)(ps|awk)$/ { print $1 }'
+    if [ -n "${FOLIO_TMP:-}" ] && [ -f "$FOLIO_TMP/holder.pid" ]; then
+        cat "$FOLIO_TMP/holder.pid"
+    fi
+}
+
+# wait_gone <tenths>: poll until no scenario process is left; 1 on timeout.
+wait_gone() {
+    wg_i=0
+    while [ -n "$(scen_pids)" ]; do
+        [ "$wg_i" -lt "$1" ] || return 1
+        /bin/sleep 0.1
+        wg_i=$((wg_i + 1))
+    done
+    return 0
+}
+
+# Kill and reap anything a scenario left behind (guardian, Folio, holder),
+# so no process from one scenario can write into the next one's files.
+reap_pids() {
+    for rp_pid in $(scen_pids); do
+        kill -9 "$rp_pid" 2>/dev/null
+    done
+    if ! wait_gone 100; then
+        echo "FAIL: leftover processes not reaped: $(scen_pids | tr '\n' ' ')" >&2
+        fail=$((fail + 1))
+    fi
+    # Reap our own zombies (background children of this shell).
+    wait 2>/dev/null
+    if [ -n "${FOLIO_TMP:-}" ]; then
+        rm -f "$FOLIO_TMP/holder.pid"
+    fi
+}
+
+new_scenario() { # new_scenario <name>: isolated root, lock, tmp, events, log
+    reap_pids
+    SCEN=$WORK/scen/$1
+    rm -rf "$SCEN"
+    mkdir -p "$SCEN/tmp" "$SCEN/events" "$SCEN/us/folio"
+    FOLIO_TMP=$SCEN/tmp
+    FOLIO_LOCK=$FOLIO_TMP/folio-launch.lock
+    EVENTS_DIR=$SCEN/events
+    READBACK=$SCEN/readback
+    ROOT=$SCEN/us
+    FOLIO_ROOT=$ROOT
     CALL_LOG=$CALL_DIR/$1.log
-    export CALL_LOG
+    export FOLIO_TMP FOLIO_LOCK EVENTS_DIR READBACK ROOT FOLIO_ROOT CALL_LOG
     : > "$CALL_LOG"
     echo 1 > "$READBACK"
-    rm -f "$WORK/folio_running" "$WORK/folio_started" "$WORK/folio_stop" \
-        "$WORK/start_fail_once" "$WORK/start_always_fail" \
-        "$WORK/chmod_failed_once" "$WORK/sleep_slow_retry" \
-        "$WORK/in_retry_sleep"
-    rm -rf /tmp/folio-launch.lock /tmp/folio-new-check
-    rm -rf "$ROOT"
-    mkdir -p "$ROOT/folio"
+    rm -rf "$PROC_ROOT"
+    mkdir -p "$PROC_ROOT"
     write_folio
     FOLIO_TEST_MODE=exit0
     export FOLIO_TEST_MODE
     FOLIO_VERSION_FAIL=0
     export FOLIO_VERSION_FAIL
+    FOLIO_VERSION_BAD=0
+    export FOLIO_VERSION_BAD
+    FOLIO_RETRY_DELAYS=
+    export FOLIO_RETRY_DELAYS
     FAKE_MV_FAIL=0
     export FAKE_MV_FAIL
     NEW_VERSION_FAIL=0
@@ -291,8 +405,23 @@ new_scenario() { # new_scenario <name>: fresh call log, root and readback
 }
 
 run_script() { # run_script <scriptlet-name>: sets OUT and CODE
-    OUT=$(sh "$WORK/runner.sh" "$FAKE_BIN" "$SCRIPTLETS/$1" 2>&1)
+    OUT=$("$TEST_SH" "$WORK/runner.sh" "$FAKE_BIN" "$SCRIPTLETS/$1" 2>&1)
     CODE=$?
+}
+
+# A live process for the lock tests. Its fake /proc cmdline decides whether
+# pid_is_folio treats it as Folio or as a foreign holder.
+start_holder() { # start_holder [cmdline]
+    "$REAL_SLEEP" 60 &
+    HOLDER_PID=$!
+    echo "$HOLDER_PID" > "$FOLIO_TMP/holder.pid"
+    mkdir -p "$PROC_ROOT/$HOLDER_PID"
+    printf '%s' "${1:-folio holder}" > "$PROC_ROOT/$HOLDER_PID/cmdline"
+}
+stop_holder() {
+    kill "$HOLDER_PID" 2>/dev/null
+    wait "$HOLDER_PID" 2>/dev/null
+    rm -f "$FOLIO_TMP/holder.pid"
 }
 
 # ----- predicates on the current scenario -----
@@ -345,11 +474,8 @@ check "launcher: gate pass one-line result" \
 check "launcher: gate pass sets preventScreenSaver 1 before start lab126_gui" \
     before "preventScreenSaver 1" "start lab126_gui"
 check "launcher: gate pass starts the guardian (sleep 30)" log_has '^sleep 30$'
-/bin/sleep 0.3
-n1=$(wc -l < "$CALL_LOG" | tr -d ' ')
-/bin/sleep 0.6
-n2=$(wc -l < "$CALL_LOG" | tr -d ' ')
-check "launcher: gate pass kills the guardian" [ "$n1" -eq "$n2" ]
+# The launcher has returned; its guardian must not outlive it.
+check "launcher: gate pass kills the guardian" wait_gone 50
 
 # ===== launcher: gate fails =====
 new_scenario launcher-gate-fail-0
@@ -362,7 +488,7 @@ check "launcher: read-back 0 never stops the UI" log_lacks '^stop'
 check "launcher: read-back 0 never starts the UI" log_lacks '^start'
 check "launcher: read-back 0 never runs folio" log_lacks '^folio'
 check "launcher: read-back 0 releases the launch lock" \
-    [ ! -e /tmp/folio-launch.lock ]
+    [ ! -e "$FOLIO_LOCK" ]
 
 new_scenario launcher-gate-fail-empty
 : > "$READBACK"
@@ -392,7 +518,7 @@ check "launcher: SAFE starts nothing" log_lacks '^start'
 check "launcher: SAFE does not run folio" log_lacks '^folio'
 
 new_scenario launcher-running
-: > "$WORK/folio_running"
+: > "$EVENTS_DIR/folio_running"
 run_script folio-launcher.sh
 check "launcher: already running exits 0" [ "$CODE" -eq 0 ]
 check "launcher: already running stops nothing" log_lacks '^stop'
@@ -401,29 +527,60 @@ check "launcher: already running does not run folio" log_lacks '^folio'
 
 # ===== single-instance lock =====
 new_scenario launcher-lock-live
-mkdir -p /tmp/folio-launch.lock
-echo $$ > /tmp/folio-launch.lock/pid
+start_holder
+mkdir -p "$FOLIO_LOCK"
+echo "$HOLDER_PID" > "$FOLIO_LOCK/pid"
 run_script folio-launcher.sh
 check "launcher: live lock exits 0" [ "$CODE" -eq 0 ]
 check "launcher: live lock message" out_has 'Folio is already starting/running'
 check "launcher: live lock stops nothing" log_lacks '^stop'
 check "launcher: live lock starts nothing" log_lacks '^start'
 check "launcher: live lock does not run folio" log_lacks '^folio'
-check "launcher: live lock is left in place" [ -f /tmp/folio-launch.lock/pid ]
-rm -rf /tmp/folio-launch.lock
+check "launcher: live lock is left in place" [ -f "$FOLIO_LOCK/pid" ]
+stop_holder
+rm -rf "$FOLIO_LOCK"
 
 new_scenario launcher-lock-stale
 sh -c 'exit 0' &
 dead_pid=$!
 wait "$dead_pid"
-mkdir -p /tmp/folio-launch.lock
-echo "$dead_pid" > /tmp/folio-launch.lock/pid
+mkdir -p "$FOLIO_LOCK"
+echo "$dead_pid" > "$FOLIO_LOCK/pid"
 run_script folio-launcher.sh
 check "launcher: stale lock exits 0" [ "$CODE" -eq 0 ]
 check "launcher: stale lock stops the UI" log_has '^stop lab126_gui$'
 check "launcher: stale lock runs folio" log_has '^folio run$'
 check "launcher: stale lock restores the UI" log_has '^start lab126_gui$'
-check "launcher: stale lock is released" [ ! -e /tmp/folio-launch.lock ]
+check "launcher: stale lock is released" [ ! -e "$FOLIO_LOCK" ]
+
+new_scenario launcher-lock-empty-pid
+mkdir -p "$FOLIO_LOCK"
+run_script folio-launcher.sh
+check "launcher: empty-pid lock proceeds after grace" [ "$CODE" -eq 0 ]
+check "launcher: empty-pid lock stops the UI" log_has '^stop lab126_gui$'
+check "launcher: empty-pid lock re-read 3 times" \
+    [ "$(grep -c '^sleep 1$' "$CALL_LOG")" -ge 3 ]
+check "launcher: empty-pid lock released" [ ! -e "$FOLIO_LOCK" ]
+
+new_scenario launcher-lock-foreign-cmdline
+start_holder "bash"
+mkdir -p "$FOLIO_LOCK"
+echo "$HOLDER_PID" > "$FOLIO_LOCK/pid"
+run_script folio-launcher.sh
+check "launcher: foreign-cmdline holder treated stale" \
+    log_has '^stop lab126_gui$'
+check "launcher: foreign-cmdline lock released" \
+    [ ! -e "$FOLIO_LOCK" ]
+stop_holder
+
+new_scenario launcher-release-foreign-lock
+echo 12345 > "$EVENTS_DIR/steal_lock_pid"
+run_script folio-launcher.sh
+check "launcher: release_lock keeps another's lock" \
+    [ -f "$FOLIO_LOCK/pid" ]
+check "launcher: release_lock keeps the other pid" \
+    [ "$(cat "$FOLIO_LOCK/pid")" = 12345 ]
+rm -rf "$FOLIO_LOCK"
 
 # ===== launcher: folio's exit paths restore the UI =====
 new_scenario launcher-folio-fail
@@ -448,39 +605,39 @@ check "launcher: folio killed by TERM sets 1 before start lab126_gui" \
 new_scenario launcher-term-signal
 FOLIO_TEST_MODE=wait
 export FOLIO_TEST_MODE
-sh "$WORK/runner.sh" "$FAKE_BIN" "$SCRIPTLETS/folio-launcher.sh" \
+"$TEST_SH" "$WORK/runner.sh" "$FAKE_BIN" "$SCRIPTLETS/folio-launcher.sh" \
     > "$WORK/out" 2>&1 &
 lpid=$!
 i=0
-while [ ! -f "$WORK/folio_started" ] && [ "$i" -lt 200 ]; do
+while [ ! -f "$EVENTS_DIR/folio_started" ] && [ "$i" -lt 200 ]; do
     /bin/sleep 0.05
     i=$((i + 1))
 done
-check "launcher: TERM test reached folio" [ -f "$WORK/folio_started" ]
+check "launcher: TERM test reached folio" [ -f "$EVENTS_DIR/folio_started" ]
 kill -TERM "$lpid" 2>/dev/null
-: > "$WORK/folio_stop"
 wait "$lpid"
 CODE=$?
 OUT=$(cat "$WORK/out")
 check "launcher: TERM to launcher exits 143" [ "$CODE" -eq 143 ]
+check "launcher: TERM to launcher reaches folio" log_has 'folio got TERM'
 check "launcher: TERM to launcher restores the UI" log_has '^start lab126_gui$'
 check "launcher: TERM to launcher sets 1 before start lab126_gui" \
     before "preventScreenSaver 1" "start lab126_gui"
 
 # TERM during the restore retry sleep must not abort the restore loop.
 new_scenario launcher-term-during-restore
-: > "$WORK/start_fail_once"
-: > "$WORK/sleep_slow_retry"
-sh "$WORK/runner.sh" "$FAKE_BIN" "$SCRIPTLETS/folio-launcher.sh" \
+: > "$EVENTS_DIR/start_fail_once"
+: > "$EVENTS_DIR/sleep_slow_retry"
+"$TEST_SH" "$WORK/runner.sh" "$FAKE_BIN" "$SCRIPTLETS/folio-launcher.sh" \
     > "$WORK/out" 2>&1 &
 lpid=$!
 i=0
-while [ ! -f "$WORK/in_retry_sleep" ] && [ "$i" -lt 200 ]; do
+while [ ! -f "$EVENTS_DIR/in_retry_sleep" ] && [ "$i" -lt 200 ]; do
     /bin/sleep 0.05
     i=$((i + 1))
 done
 check "launcher: TERM-during-restore reached the retry sleep" \
-    [ -f "$WORK/in_retry_sleep" ]
+    [ -f "$EVENTS_DIR/in_retry_sleep" ]
 kill -TERM "$lpid" 2>/dev/null
 wait "$lpid"
 CODE=$?
@@ -490,7 +647,37 @@ check "launcher: TERM during restore reports no failure" out_lacks 'UI RESTORE F
 check "launcher: TERM during restore retried start lab126_gui" \
     [ "$(grep -c '^start lab126_gui$' "$CALL_LOG")" -ge 2 ]
 check "launcher: TERM during restore releases the lock" \
-    [ ! -e /tmp/folio-launch.lock ]
+    [ ! -e "$FOLIO_LOCK" ]
+
+# SIGKILL of the launcher: the guardian must wait for Folio to exit, then
+# restore the UI on its own.
+new_scenario launcher-sigkill-guardian
+FOLIO_TEST_MODE=wait
+export FOLIO_TEST_MODE
+"$TEST_SH" "$WORK/runner.sh" "$FAKE_BIN" "$SCRIPTLETS/folio-launcher.sh" \
+    > "$WORK/out" 2>&1 &
+lpid=$!
+i=0
+while [ ! -f "$EVENTS_DIR/folio_started" ] && [ "$i" -lt 200 ]; do
+    /bin/sleep 0.05
+    i=$((i + 1))
+done
+check "launcher: SIGKILL test reached folio" [ -f "$EVENTS_DIR/folio_started" ]
+kill -KILL "$lpid" 2>/dev/null
+wait "$lpid" 2>/dev/null
+# Let the fake folio exit; the guardian sees pidof empty twice and restores.
+: > "$EVENTS_DIR/folio_stop"
+i=0
+while ! grep -q '^start lab126_gui$' "$CALL_LOG" && [ "$i" -lt 200 ]; do
+    /bin/sleep 0.05
+    i=$((i + 1))
+done
+check "launcher: guardian restores the UI after SIGKILL" \
+    log_has '^start lab126_gui$'
+check "launcher: guardian waits for Folio to exit first" \
+    before "folio wait done" "start lab126_gui"
+check "launcher: guardian sets 1 before start lab126_gui" \
+    before "preventScreenSaver 1" "start lab126_gui"
 
 # ===== folio-m1.sh =====
 new_scenario m1-gate-pass
@@ -512,30 +699,32 @@ check "m1: read-back 0 never stops the UI" log_lacks '^stop'
 check "m1: read-back 0 never starts the UI" log_lacks '^start'
 check "m1: read-back 0 never runs m1" log_lacks '^folio'
 check "m1: read-back 0 releases the launch lock" \
-    [ ! -e /tmp/folio-launch.lock ]
+    [ ! -e "$FOLIO_LOCK" ]
 
 new_scenario m1-lock-live
-mkdir -p /tmp/folio-launch.lock
-echo $$ > /tmp/folio-launch.lock/pid
+start_holder
+mkdir -p "$FOLIO_LOCK"
+echo "$HOLDER_PID" > "$FOLIO_LOCK/pid"
 run_script folio-m1.sh
 check "m1: live lock exits 0" [ "$CODE" -eq 0 ]
 check "m1: live lock message" out_has 'Folio is already starting/running'
 check "m1: live lock stops nothing" log_lacks '^stop'
 check "m1: live lock starts nothing" log_lacks '^start'
 check "m1: live lock does not run m1" log_lacks '^folio'
-rm -rf /tmp/folio-launch.lock
+stop_holder
+rm -rf "$FOLIO_LOCK"
 
 new_scenario m1-lock-stale
 sh -c 'exit 0' &
 dead_pid=$!
 wait "$dead_pid"
-mkdir -p /tmp/folio-launch.lock
-echo "$dead_pid" > /tmp/folio-launch.lock/pid
+mkdir -p "$FOLIO_LOCK"
+echo "$dead_pid" > "$FOLIO_LOCK/pid"
 run_script folio-m1.sh
 check "m1: stale lock exits 0" [ "$CODE" -eq 0 ]
 check "m1: stale lock stops the UI" log_has '^stop lab126_gui$'
 check "m1: stale lock runs m1" log_has '^folio m1$'
-check "m1: stale lock releases the lock" [ ! -e /tmp/folio-launch.lock ]
+check "m1: stale lock releases the lock" [ ! -e "$FOLIO_LOCK" ]
 
 # ===== folio-keep-awake.sh =====
 new_scenario keep-awake-ok
@@ -611,7 +800,7 @@ check "install: missing folio.new does not print INSTALLED" \
     out_lacks 'INSTALLED'
 
 new_scenario install-running
-: > "$WORK/folio_running"
+: > "$EVENTS_DIR/folio_running"
 old_folio
 printf 'new binary\n' > "$ROOT/folio/folio.new"
 printf '%s  folio.new\n' "$(sha256_of "$ROOT/folio/folio.new")" \
@@ -644,7 +833,7 @@ check "m1: unwritable log still restores the UI" log_has '^start lab126_gui$'
 
 # ===== launcher: start lab126_gui retry =====
 new_scenario launcher-start-fails-once
-: > "$WORK/start_fail_once"
+: > "$EVENTS_DIR/start_fail_once"
 run_script folio-launcher.sh
 check "launcher: start fails once then succeeds exits 0" [ "$CODE" -eq 0 ]
 check "launcher: start fails once then succeeds reports UI restored" \
@@ -653,7 +842,7 @@ check "launcher: start fails once then succeeds does not report failure" \
     out_lacks 'UI RESTORE FAILED'
 
 new_scenario m1-start-fails-once
-: > "$WORK/start_fail_once"
+: > "$EVENTS_DIR/start_fail_once"
 run_script folio-m1.sh
 check "m1: start fails once then succeeds exits 0" [ "$CODE" -eq 0 ]
 check "m1: start fails once then succeeds reports UI restored" \
@@ -662,7 +851,7 @@ check "m1: start fails once then succeeds does not report failure" \
     out_lacks 'UI RESTORE FAILED'
 
 new_scenario launcher-start-always-fails
-: > "$WORK/start_always_fail"
+: > "$EVENTS_DIR/start_always_fail"
 run_script folio-launcher.sh
 check "launcher: start always fails reports UI RESTORE FAILED" \
     out_has 'UI RESTORE FAILED (start lab126_gui rc=1)'
@@ -672,8 +861,30 @@ check "launcher: start always fails retried (>= 2 attempts)" \
 check "launcher: start always fails still exits with folio's code" \
     [ "$CODE" -eq 0 ]
 
+new_scenario launcher-wedged-lipc-restore
+: > "$EVENTS_DIR/wedge_lipc"
+run_script folio-launcher.sh
+check "launcher: wedged lipc-set-prop still starts the UI" \
+    log_has '^start lab126_gui$'
+check "launcher: wedged lipc-set-prop exits 0" [ "$CODE" -eq 0 ]
+check "launcher: wedged lipc-set-prop reports UI restored" \
+    out_has 'UI restored'
+check "launcher: wedged lipc-set-prop bounded in gate and restore" \
+    [ "$(grep -c '^lipc-set-prop .*preventScreenSaver 1$' "$CALL_LOG")" -ge 2 ]
+
+new_scenario launcher-wedged-start
+: > "$EVENTS_DIR/wedge_start"
+FOLIO_RETRY_DELAYS="0 0 0"
+export FOLIO_RETRY_DELAYS
+run_script folio-launcher.sh
+check "launcher: wedged start eventually reports UI RESTORE FAILED" \
+    out_has 'UI RESTORE FAILED'
+check "launcher: wedged start retried every attempt" \
+    [ "$(grep -c '^start lab126_gui$' "$CALL_LOG")" -ge 4 ]
+check "launcher: wedged start exits with folio's code" [ "$CODE" -eq 0 ]
+
 new_scenario m1-start-always-fails
-: > "$WORK/start_always_fail"
+: > "$EVENTS_DIR/start_always_fail"
 run_script folio-m1.sh
 check "m1: start always fails reports UI RESTORE FAILED" \
     out_has 'UI RESTORE FAILED (start lab126_gui rc=1)'
@@ -688,7 +899,7 @@ check "launcher: missing binary message" \
 check "launcher: missing binary never stops the UI" log_lacks '^stop'
 check "launcher: missing binary never starts the UI" log_lacks '^start lab126_gui'
 check "launcher: missing binary releases the launch lock" \
-    [ ! -e /tmp/folio-launch.lock ]
+    [ ! -e "$FOLIO_LOCK" ]
 
 new_scenario launcher-not-executable
 chmod -x "$ROOT/folio/folio"
@@ -708,6 +919,16 @@ check "launcher: --version failure message" \
 check "launcher: --version failure never stops the UI" log_lacks '^stop'
 check "launcher: --version failure never starts the UI" log_lacks '^start lab126_gui'
 
+new_scenario launcher-version-bad-prefix
+FOLIO_VERSION_BAD=1
+export FOLIO_VERSION_BAD
+run_script folio-launcher.sh
+check "launcher: --version without folio prefix exits 4" [ "$CODE" -eq 4 ]
+check "launcher: --version without folio prefix message" \
+    out_has 'Folio NOT started: binary missing or cannot run'
+check "launcher: --version without folio prefix never stops the UI" \
+    log_lacks '^stop'
+
 new_scenario launcher-version-ok
 run_script folio-launcher.sh
 check "launcher: logs the version line" \
@@ -722,7 +943,17 @@ check "m1: --version failure message" \
     out_has 'Folio M1 NOT started: binary missing or cannot run'
 check "m1: --version failure never stops the UI" log_lacks '^stop'
 check "m1: --version failure releases the launch lock" \
-    [ ! -e /tmp/folio-launch.lock ]
+    [ ! -e "$FOLIO_LOCK" ]
+
+new_scenario m1-version-bad-prefix
+FOLIO_VERSION_BAD=1
+export FOLIO_VERSION_BAD
+run_script folio-m1.sh
+check "m1: --version without folio prefix exits 4" [ "$CODE" -eq 4 ]
+check "m1: --version without folio prefix message" \
+    out_has 'Folio M1 NOT started: binary missing or cannot run'
+check "m1: --version without folio prefix never stops the UI" \
+    log_lacks '^stop'
 
 # ===== folio-install.sh: checksum formats and atomicity =====
 new_scenario install-bsd-sha
@@ -889,31 +1120,64 @@ check "install: unreadable header leaves the old binary untouched" \
 check "install: unreadable header writes no folio.prev" \
     [ ! -e "$ROOT/folio/folio.prev" ]
 
+new_scenario install-lock-held
+start_holder
+old_folio
+mkdir -p "$FOLIO_LOCK"
+echo "$HOLDER_PID" > "$FOLIO_LOCK/pid"
+write_arm_elf "$ROOT/folio/folio.new"
+printf '%s  folio.new\n' "$(sha256_of "$ROOT/folio/folio.new")" \
+    > "$ROOT/folio/folio.new.sha256"
+run_script folio-install.sh
+check "install: lock held exits 1" [ "$CODE" -eq 1 ]
+check "install: lock held message" \
+    out_has 'Folio is running or starting; exit it first'
+check "install: lock held leaves the old binary untouched" \
+    cmp -s "$ROOT/folio/folio" "$WORK/old.bin"
+check "install: lock held keeps the lock" [ -f "$FOLIO_LOCK/pid" ]
+stop_holder
+rm -rf "$FOLIO_LOCK"
+
+new_scenario install-running-before-mv
+old_folio
+: > "$EVENTS_DIR/pidof_after_preflight"
+write_arm_elf "$ROOT/folio/folio.new"
+printf '%s  folio.new\n' "$(sha256_of "$ROOT/folio/folio.new")" \
+    > "$ROOT/folio/folio.new.sha256"
+run_script folio-install.sh
+check "install: folio starting before mv exits 1" [ "$CODE" -eq 1 ]
+check "install: folio starting before mv refuses" out_has 'folio is running'
+check "install: folio starting before mv leaves the old binary untouched" \
+    cmp -s "$ROOT/folio/folio" "$WORK/old.bin"
+check "install: folio starting before mv does not print INSTALLED" \
+    out_lacks 'INSTALLED'
+
+new_scenario install-broken-prev-not-rollback
+printf '#!/bin/sh\nexit 1\n' > "$ROOT/folio/folio"
+chmod +x "$ROOT/folio/folio"
+printf 'broken prev\n' > "$ROOT/folio/folio.prev"
+write_arm_elf "$ROOT/folio/folio.new"
+printf '%s  folio.new\n' "$(sha256_of "$ROOT/folio/folio.new")" \
+    > "$ROOT/folio/folio.new.sha256"
+run_script folio-install.sh
+check "install: broken prev not counted exits 0" [ "$CODE" -eq 0 ]
+check "install: broken prev not counted prints none" \
+    out_has 'kept as prev: none'
+
 # ===== folio-usb-probe.sh: attached means /mnt/us is never touched =====
 new_scenario usb-probe-attached
 USBROOT=$WORK/usbroot
 rm -rf "$USBROOT"
 mkdir -p "$USBROOT"
-if [ -f /tmp/folio-usb-probe.txt ]; then
-    cp /tmp/folio-usb-probe.txt "$WORK/usb-probe.bak"
-    TMP_USB_HAD=1
-else
-    TMP_USB_HAD=0
-fi
-FOLIO_ROOT=$USBROOT sh "$WORK/runner.sh" "$FAKE_BIN" "$SCRIPTLETS/folio-usb-probe.sh" \
+FOLIO_ROOT=$USBROOT "$TEST_SH" "$WORK/runner.sh" "$FAKE_BIN" "$SCRIPTLETS/folio-usb-probe.sh" \
     > "$WORK/out" 2>&1
 CODE=$?
 OUT=$(cat "$WORK/out")
 check "usb probe: attached exits 0" [ "$CODE" -eq 0 ]
 check "usb probe: attached creates no folio dir under FOLIO_ROOT" \
     [ ! -e "$USBROOT/folio" ]
-check "usb probe: attached writes to /tmp" \
-    out_has '/tmp/folio-usb-probe.txt'
-if [ "$TMP_USB_HAD" -eq 1 ]; then
-    cp "$WORK/usb-probe.bak" /tmp/folio-usb-probe.txt
-else
-    rm -f /tmp/folio-usb-probe.txt
-fi
+check "usb probe: attached writes to the scenario tmp" \
+    out_has "$FOLIO_TMP/folio-usb-probe.txt"
 
 # ===== global: preventScreenSaver is never set to 0 =====
 no_ps0() {

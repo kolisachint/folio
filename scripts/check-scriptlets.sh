@@ -81,6 +81,27 @@ else
     echo "        CI installs it and runs the same check."
 fi
 
+# The bounded-run helper is copied into each scriptlet that needs it; every
+# copy must stay identical.
+echo "== brun helper copies match"
+brun_ref=
+brun_ref_file=
+while IFS= read -r f; do
+    grep -q '^brun() {$' "$f" || continue
+    block=$(sed -n '/^brun() {$/,/^}$/p' "$f")
+    if [ -z "$brun_ref" ]; then
+        brun_ref=$block
+        brun_ref_file=$f
+    elif [ "$block" != "$brun_ref" ]; then
+        say_fail "$f: brun helper differs from $brun_ref_file"
+    fi
+done <<EOF
+$(find launchers -name '*.sh' -type f | LC_ALL=C sort)
+EOF
+if [ -z "$brun_ref" ]; then
+    say_fail "brun helper not found in any launcher"
+fi
+
 # --- 3. Power-safety guards (launchers only) ----------------------------------
 echo "== power-safety guards (launchers)"
 # Non-comment text of a file, for the line-based greps below.

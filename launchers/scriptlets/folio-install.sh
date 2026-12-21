@@ -15,6 +15,7 @@ set -u
 
 # Overridable for the host test harness; the device uses /mnt/us.
 FOLIO_ROOT=${FOLIO_ROOT:-/mnt/us}
+FOLIO_TMP=${FOLIO_TMP:-/tmp}
 
 DIR=$FOLIO_ROOT/folio
 NEW=$DIR/folio.new
@@ -22,6 +23,9 @@ SUM=$DIR/folio.new.sha256
 DST=$DIR/folio
 PREV=$DIR/folio.prev
 LOG=$DIR/install.log
+LOCK=${FOLIO_LOCK:-$FOLIO_TMP/folio-launch.lock}
+LOCK_HELD=0
+PROC_ROOT=${PROC_ROOT:-/proc}
 
 mkdir -p "$DIR"
 
@@ -53,6 +57,132 @@ is_sha256() {
 # First and last 8 chars of a hash, for the on-screen line.
 first8() { printf '%s' "$1" | cut -c 1-8; }
 last8() { printf '%s' "$1" | cut -c 57-64; }
+
+# brun SECS cmd [args]: run a command with a hard time limit.
+# Returns the command's exit status, or 124 when it timed out.
+# Uses timeout when it works (busybox: "timeout SECS", old "timeout -t SECS",
+# with -k 2 when supported), else runs the command in the background and
+# enforces the limit with TERM, a 1 s grace, then KILL.
+brun() {
+    br_secs=$1
+    shift
+    if [ -z "${BR_PROBED:-}" ]; then
+        BR_PROBED=1
+        BR_TO=
+        BR_KILL=
+        if command -v timeout >/dev/null 2>&1; then
+            if timeout 5 true >/dev/null 2>&1; then
+                BR_TO=timeout
+                if timeout -k 1 5 true >/dev/null 2>&1; then
+                    BR_KILL=1
+                fi
+            elif timeout -t 5 true >/dev/null 2>&1; then
+                BR_TO="timeout -t"
+            fi
+        fi
+    fi
+    if [ -n "$BR_TO" ]; then
+        # BR_TO is two words in the old busybox form: unquoted on purpose.
+        if [ -n "$BR_KILL" ]; then
+            # shellcheck disable=SC2086
+            $BR_TO -k 2 "$br_secs" "$@"
+        else
+            # shellcheck disable=SC2086
+            $BR_TO "$br_secs" "$@"
+        fi
+        br_rc=$?
+        # GNU timeout: 124 on timeout, 137 when -k had to KILL.
+        [ "$br_rc" -eq 137 ] && br_rc=124
+        return "$br_rc"
+    fi
+    "$@" &
+    br_pid=$!
+    br_waited=0
+    while [ "$br_waited" -lt "$br_secs" ]; do
+        kill -0 "$br_pid" 2>/dev/null || break
+        sleep 1
+        br_waited=$((br_waited + 1))
+    done
+    if kill -0 "$br_pid" 2>/dev/null; then
+        kill "$br_pid" 2>/dev/null
+        sleep 1
+        kill -9 "$br_pid" 2>/dev/null
+        wait "$br_pid" 2>/dev/null
+        return 124
+    fi
+    br_rc=0
+    wait "$br_pid" || br_rc=$?
+    return "$br_rc"
+}
+
+# Single-instance lock, shared with the launcher and m1. mkdir is atomic on
+# tmpfs. A live pid whose command line mentions folio holds it; anything else
+# is stale and is stolen once.
+release_lock() {
+    if [ "$LOCK_HELD" = 1 ]; then
+        if [ "$(cat "$LOCK/pid" 2>/dev/null | tr -d '[:space:]')" = "$$" ]; then
+            rm -rf "$LOCK" 2>/dev/null || :
+        fi
+        LOCK_HELD=0
+    fi
+}
+
+lock_pid() { cat "$LOCK/pid" 2>/dev/null | tr -d '[:space:]'; }
+
+pid_is_folio() { # pid_is_folio <pid>: alive and its cmdline mentions folio
+    lp_pid=$1
+    kill -0 "$lp_pid" 2>/dev/null || return 1
+    lp_cmd=$(tr '\000' ' ' < "$PROC_ROOT/$lp_pid/cmdline" 2>/dev/null)
+    case "$lp_cmd" in
+        *folio*) return 0 ;;
+    esac
+    return 1
+}
+
+acquire_lock() {
+    if mkdir "$LOCK" 2>/dev/null; then
+        echo $$ > "$LOCK/pid" 2>/dev/null || :
+        LOCK_HELD=1
+        return 0
+    fi
+    holder=$(lock_pid)
+    lp_try=0
+    # An empty pid can be the instant between mkdir and writing the pid file:
+    # re-read a few times before calling it stale.
+    while [ -z "$holder" ] && [ "$lp_try" -lt 3 ]; do
+        sleep 1
+        lp_try=$((lp_try + 1))
+        holder=$(lock_pid)
+    done
+    case "$holder" in
+        ''|*[!0-9]*) holder= ;;
+    esac
+    if [ -n "$holder" ] && pid_is_folio "$holder"; then
+        return 1
+    fi
+    # Stale: steal atomically, then re-check the pid we judged stale.
+    lp_stale=$LOCK.stale.$$
+    rm -rf "$lp_stale" 2>/dev/null || :
+    if ! mv "$LOCK" "$lp_stale" 2>/dev/null; then
+        return 1
+    fi
+    holder2=$(cat "$lp_stale/pid" 2>/dev/null | tr -d '[:space:]')
+    case "$holder2" in
+        ''|*[!0-9]*) holder2= ;;
+    esac
+    if [ "$holder2" != "$holder" ]; then
+        # Someone retook it between our read and the steal: put it back.
+        mv "$lp_stale" "$LOCK" 2>/dev/null || rm -rf "$lp_stale" 2>/dev/null || :
+        return 1
+    fi
+    rm -rf "$lp_stale" 2>/dev/null || :
+    if mkdir "$LOCK" 2>/dev/null; then
+        echo $$ > "$LOCK/pid" 2>/dev/null || :
+        LOCK_HELD=1
+        return 0
+    fi
+    return 1
+}
 
 # The running binary must not be replaced under its own feet.
 if command -v pidof >/dev/null 2>&1 && pidof folio >/dev/null 2>&1; then
@@ -169,34 +299,13 @@ fi
 
 # ----- preflight the new binary ---------------------------------------------
 # A binary that cannot even print --version must never replace the old one.
-# Bound the run with timeout when available: newer busybox is
-# "timeout SECS cmd", older busybox "timeout -t SECS cmd".
-TO=
-if command -v timeout >/dev/null 2>&1; then
-    if timeout 1 true >/dev/null 2>&1; then
-        TO=timeout
-    elif timeout -t 1 true >/dev/null 2>&1; then
-        TO="timeout -t"
-    fi
-fi
-
-# Run a command with a 10 s limit when timeout exists. TO is left unquoted on
-# purpose because the old busybox form is two words.
-timeout_run() {
-    if [ -n "$TO" ]; then
-        # shellcheck disable=SC2086
-        $TO 10 "$@"
-    else
-        "$@"
-    fi
-}
 
 # version_of <binary>: print the first --version line and return 0 only when
 # the binary exits 0 and the output starts with "folio ".
 version_of() {
     vo_bin=$1
     [ -x "$vo_bin" ] || return 1
-    vo_out=$(timeout_run "$vo_bin" --version 2>/dev/null)
+    vo_out=$(brun 10 "$vo_bin" --version 2>/dev/null)
     vo_rc=$?
     vo_out=$(printf '%s\n' "$vo_out" | head -n 1)
     [ "$vo_rc" -eq 0 ] || return 1
@@ -206,7 +315,7 @@ version_of() {
     return 1
 }
 
-CHECK=/tmp/folio-new-check
+CHECK=$FOLIO_TMP/folio-new-check
 rm -f "$CHECK" 2>/dev/null || :
 if ! cp "$NEW" "$CHECK" 2>/dev/null || ! chmod 755 "$CHECK" 2>/dev/null; then
     rm -f "$CHECK" 2>/dev/null || :
@@ -223,6 +332,13 @@ if [ "$new_rc" -ne 0 ]; then
     exit 1
 fi
 
+# Same launch lock as the launcher and m1: no install while Folio is starting.
+if ! acquire_lock; then
+    echo "Folio is running or starting; exit it first"
+    log "refused: launch lock held"
+    exit 1
+fi
+
 # ----- install --------------------------------------------------------------
 # Once the old binary has been saved as folio.prev, any later failure puts it
 # back and says so, so a failed install never leaves a broken folio behind.
@@ -230,9 +346,10 @@ has_prev=0
 prev_version=
 fail_restore() { # fail_restore <step>
     step=$1
+    restored=0
     if [ "$has_prev" = 1 ]; then
-        # Restoring means the old binary is executable again and byte-for-byte
-        # the saved copy. Only then is it safe to report it as restored.
+        # Restoring means the old binary is executable again, byte-for-byte
+        # the saved copy, and it runs. Only then is it safe to say so.
         if cp "$PREV" "$DST" 2>/dev/null &&
            chmod 755 "$DST" 2>/dev/null &&
            [ -x "$DST" ]; then
@@ -241,12 +358,16 @@ fail_restore() { # fail_restore <step>
             dst_hash=$(sha256_of "$DST")
             dst_hash=$(printf '%s\n' "$dst_hash" | cut -d ' ' -f 1 | tr -d '\r')
             if [ -n "$prev_hash" ] && is_sha256 "$prev_hash" &&
-               [ "$dst_hash" = "$prev_hash" ]; then
-                echo "INSTALL FAILED: $step; old binary restored"
-                log "INSTALL FAILED: $step; old binary restored from $PREV"
-                exit 1
+               [ "$dst_hash" = "$prev_hash" ] &&
+               version_of "$DST" >/dev/null; then
+                restored=1
             fi
         fi
+    fi
+    if [ "$restored" = 1 ]; then
+        echo "INSTALL FAILED: $step; old binary restored"
+        log "INSTALL FAILED: $step; old binary restored from $PREV"
+    elif [ "$has_prev" = 1 ]; then
         echo "INSTALL FAILED: $step"
         echo "INSTALL FAILED: COULD NOT RESTORE old binary — do not tap Folio"
         log "INSTALL FAILED: $step; could not restore $PREV to $DST"
@@ -254,17 +375,30 @@ fail_restore() { # fail_restore <step>
         echo "INSTALL FAILED: $step"
         log "INSTALL FAILED: $step (no previous binary)"
     fi
+    release_lock
     exit 1
 }
 
 # Keep one old binary for a rollback. Only overwrite folio.prev when the
-# current folio actually runs (same --version check); otherwise keep the
-# existing folio.prev so a broken current binary cannot destroy it.
+# current folio actually runs (same --version check), and verify the copy.
+# A pre-existing prev counts only if it runs too.
 if [ -f "$DST" ]; then
     if old_version=$(version_of "$DST"); then
         if ! cp "$DST" "$PREV" 2>/dev/null; then
             echo "INSTALL FAILED: could not save $PREV"
             log "could not save $PREV; old binary kept"
+            release_lock
+            exit 1
+        fi
+        sync 2>/dev/null || :
+        old_hash=$(sha256_of "$DST")
+        old_hash=$(printf '%s\n' "$old_hash" | cut -d ' ' -f 1 | tr -d '\r')
+        prev_hash=$(sha256_of "$PREV")
+        prev_hash=$(printf '%s\n' "$prev_hash" | cut -d ' ' -f 1 | tr -d '\r')
+        if ! is_sha256 "$prev_hash" || [ "$prev_hash" != "$old_hash" ]; then
+            echo "INSTALL FAILED: folio.prev does not match the current binary"
+            log "folio.prev hash mismatch after copy; old binary kept"
+            release_lock
             exit 1
         fi
         has_prev=1
@@ -272,12 +406,21 @@ if [ -f "$DST" ]; then
     else
         log "current binary does not run (--version failed); keeping existing $PREV"
         if [ -f "$PREV" ]; then
-            has_prev=1
-            if ! prev_version=$(version_of "$PREV"); then
-                prev_version="(existing $PREV, version unknown)"
+            if prev_version=$(version_of "$PREV"); then
+                has_prev=1
+            else
+                log "existing $PREV does not run; not counted as a rollback"
             fi
         fi
     fi
+fi
+
+# Last check: Folio must not have started while we were working.
+if command -v pidof >/dev/null 2>&1 && pidof folio >/dev/null 2>&1; then
+    echo "INSTALL FAILED: folio is running - exit Folio first"
+    log "refused before mv: folio is running"
+    release_lock
+    exit 1
 fi
 
 if ! mv "$NEW" "$DST" 2>/dev/null; then
@@ -309,3 +452,4 @@ else
     echo "  kept as prev: none"
     log "installed $want ($new_version) (no previous binary kept)"
 fi
+release_lock

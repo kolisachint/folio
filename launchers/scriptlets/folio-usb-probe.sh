@@ -17,9 +17,67 @@
 # FOLIO_ROOT overrides /mnt/us (host dry runs only).
 
 FOLIO_ROOT=${FOLIO_ROOT:-/mnt/us}
+FOLIO_TMP=${FOLIO_TMP:-/tmp}
 FOLIO_DIR=$FOLIO_ROOT/folio
 OUT=$FOLIO_DIR/usb-probe.txt
-TMP_OUT=/tmp/folio-usb-probe.txt
+TMP_OUT=$FOLIO_TMP/folio-usb-probe.txt
+
+# brun SECS cmd [args]: run a command with a hard time limit.
+# Returns the command's exit status, or 124 when it timed out.
+# Uses timeout when it works (busybox: "timeout SECS", old "timeout -t SECS",
+# with -k 2 when supported), else runs the command in the background and
+# enforces the limit with TERM, a 1 s grace, then KILL.
+brun() {
+    br_secs=$1
+    shift
+    if [ -z "${BR_PROBED:-}" ]; then
+        BR_PROBED=1
+        BR_TO=
+        BR_KILL=
+        if command -v timeout >/dev/null 2>&1; then
+            if timeout 5 true >/dev/null 2>&1; then
+                BR_TO=timeout
+                if timeout -k 1 5 true >/dev/null 2>&1; then
+                    BR_KILL=1
+                fi
+            elif timeout -t 5 true >/dev/null 2>&1; then
+                BR_TO="timeout -t"
+            fi
+        fi
+    fi
+    if [ -n "$BR_TO" ]; then
+        # BR_TO is two words in the old busybox form: unquoted on purpose.
+        if [ -n "$BR_KILL" ]; then
+            # shellcheck disable=SC2086
+            $BR_TO -k 2 "$br_secs" "$@"
+        else
+            # shellcheck disable=SC2086
+            $BR_TO "$br_secs" "$@"
+        fi
+        br_rc=$?
+        # GNU timeout: 124 on timeout, 137 when -k had to KILL.
+        [ "$br_rc" -eq 137 ] && br_rc=124
+        return "$br_rc"
+    fi
+    "$@" &
+    br_pid=$!
+    br_waited=0
+    while [ "$br_waited" -lt "$br_secs" ]; do
+        kill -0 "$br_pid" 2>/dev/null || break
+        sleep 1
+        br_waited=$((br_waited + 1))
+    done
+    if kill -0 "$br_pid" 2>/dev/null; then
+        kill "$br_pid" 2>/dev/null
+        sleep 1
+        kill -9 "$br_pid" 2>/dev/null
+        wait "$br_pid" 2>/dev/null
+        return 124
+    fi
+    br_rc=0
+    wait "$br_pid" || br_rc=$?
+    return "$br_rc"
+}
 
 sec() { echo; echo "=== $1"; }
 # Print "path: contents" for a sysfs file, or note its absence. Read only.
@@ -102,7 +160,7 @@ snapshot() {
 
   sec "powerd isCharging (read only)"
   echo "\$ lipc-get-prop com.lab126.powerd isCharging"
-  lipc-get-prop com.lab126.powerd isCharging 2>&1
+  brun 10 lipc-get-prop com.lab126.powerd isCharging 2>&1
   echo "[exit $?]"
 
   sec "gadget modules (lsmod | grep -i g_)"
@@ -150,42 +208,57 @@ usb_attached() {
   return 1
 }
 
-# Decide where this snapshot goes. While USB looks attached, never write
-# /mnt/us; write to /tmp and let a later unplugged run flush it.
-PENDING_NOTE=
-FLUSHED=0
-TARGET=$TMP_OUT
+# Snapshot to /tmp first, then re-check USB before publishing anywhere:
+# nothing may touch /mnt/us while USB looks attached.
 ATTACHED=0
 if usb_attached; then
   ATTACHED=1
 fi
+PENDING_NOTE=
 if [ "$ATTACHED" = 1 ]; then
-  # Nothing may touch /mnt/us while USB looks attached (not even mkdir).
-  TARGET=$TMP_OUT
   PENDING_NOTE="note: USB looks attached (state CONFIGURED/CONNECTED, power_supply online 1, or /mnt/us not mounted); writing to $TMP_OUT instead, not /mnt/us"
-else
-  mkdir -p "$FOLIO_DIR" 2>/dev/null
-  if [ -d "$FOLIO_DIR" ] && [ -w "$FOLIO_DIR" ] && { [ ! -f "$OUT" ] || [ -w "$OUT" ]; }; then
-    TARGET=$OUT
+fi
+SNAP=$FOLIO_TMP/folio-usb-snap.$$
+snapshot > "$SNAP" 2>&1
+snap_rc=$?
+
+# Re-check: the drive may have been mounted while the snapshot ran.
+ATTACHED=0
+if usb_attached; then
+  ATTACHED=1
+fi
+
+TARGET=$TMP_OUT
+FLUSHED=0
+WRITTEN=0
+if [ "$snap_rc" -eq 0 ]; then
+  if [ "$ATTACHED" = 0 ]; then
+    mkdir -p "$FOLIO_DIR" 2>/dev/null
+  fi
+  if [ "$ATTACHED" = 0 ] && [ -d "$FOLIO_DIR" ] && [ -w "$FOLIO_DIR" ] && { [ ! -f "$OUT" ] || [ -w "$OUT" ]; }; then
     if [ -s "$TMP_OUT" ]; then
       if cat "$TMP_OUT" >> "$OUT" 2>/dev/null; then
         rm -f "$TMP_OUT"
         FLUSHED=1
-        PENDING_NOTE="note: pending snapshot from $TMP_OUT (collected while USB looked attached) was appended to $OUT before this snapshot"
-      else
-        TARGET=$TMP_OUT
-        PENDING_NOTE="note: could not append pending $TMP_OUT to $OUT; this snapshot also goes to $TMP_OUT"
       fi
     fi
-  else
-    TARGET=$TMP_OUT
-    PENDING_NOTE="note: $FOLIO_DIR is not writable (drive mounted/exported? (verify)); writing to $TMP_OUT instead"
+    if cat "$SNAP" >> "$OUT" 2>/dev/null; then
+      TARGET=$OUT
+      WRITTEN=1
+    fi
+  fi
+  if [ "$WRITTEN" = 0 ]; then
+    if cat "$SNAP" >> "$TMP_OUT" 2>/dev/null; then
+      TARGET=$TMP_OUT
+      WRITTEN=1
+    fi
   fi
 fi
+rm -f "$SNAP" 2>/dev/null || :
 
 # Short on-screen summary. (verify) WinterBreak shows scriptlet stdout on
 # screen via FBInk; if not, these lines are the last thing the run prints.
-if snapshot >> "$TARGET" 2>&1; then
+if [ "$WRITTEN" = 1 ]; then
   sync 2>/dev/null || :
   echo "Folio USB probe snapshot written to $TARGET"
   if [ "$FLUSHED" = 1 ]; then
