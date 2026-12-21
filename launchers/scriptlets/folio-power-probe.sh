@@ -4,13 +4,19 @@
 # Read-only probe for Folio's power and sleep behaviour (RUNBOOK "Power probe").
 # Writes /mnt/us/folio/power-probe.txt. Does NOT suspend, wake, or change any
 # property. Safe to run at any time, with the charger connected or not.
+# Reads powerd properties relevant to keep-awake/suspend, including
+# preventScreenSaver before and after the capture window (read only).
 # Also runs a 15 s read-only magnet test for a Hall cover sensor. It only reads
-# /dev/input and lipc events. Captures go to /mnt/us/folio/hall-probe/.
+# /dev/input and lipc events. In that same window it captures BOTH
+# com.lab126.powerd (what the app's PowerdEvents listens to) and
+# com.lab126.hal, in parallel, to separate files in /mnt/us/folio/hall-probe/.
 # POSIX sh only: the device runs busybox ash.
+# FOLIO_ROOT overrides /mnt/us (host dry runs only).
 
-OUT=/mnt/us/folio/power-probe.txt
-FOLIO=/mnt/us/folio/folio
-LOG=/mnt/us/folio/log.txt
+FOLIO_ROOT=${FOLIO_ROOT:-/mnt/us}
+OUT=$FOLIO_ROOT/folio/power-probe.txt
+FOLIO=$FOLIO_ROOT/folio/folio
+LOG=$FOLIO_ROOT/folio/log.txt
 
 sec() { echo; echo "=== $1"; }
 # Run a command, show its exit status, keep going on failure.
@@ -18,7 +24,7 @@ run() { echo "\$ $*"; "$@" 2>&1; echo "[exit $?]"; }
 # Read a lipc property. A missing property or tool is reported, not fatal.
 prop() { echo "\$ lipc-get-prop com.lab126.powerd $1"; lipc-get-prop com.lab126.powerd "$1" 2>&1; echo "[exit $?]"; }
 
-HALL_DIR=/mnt/us/folio/hall-probe
+HALL_DIR=$FOLIO_ROOT/folio/hall-probe
 HALL_SECS=15
 
 # busybox timeout: new form "timeout SECS cmd", old form "timeout -t SECS cmd".
@@ -51,7 +57,7 @@ bounded() {
   return 0
 }
 
-mkdir -p /mnt/us/folio
+mkdir -p "$FOLIO_ROOT/folio"
 exec 3>&1  # fd 3 is the console, so the magnet prompt shows during the test
 
 {
@@ -71,13 +77,25 @@ exec 3>&1  # fd 3 is the console, so the magnet prompt shows during the test
   sec "input devices (KEY_POWER is bit 116 in the KEY bitmap)"
   run cat /proc/bus/input/devices
 
-  sec "powerd lipc"
+  sec "powerd lipc (before)"
   if command -v lipc-probe >/dev/null 2>&1; then
     run lipc-probe -v com.lab126.powerd
+    # Short filtered view of the dump above: keep-awake/suspend-type props
+    # (state, status, battLevel, isCharging, preventScreenSaver, and any
+    # deferSuspend-type props such as deferSuspend itself) for a quick read.
+    # Any other prop listed by the full lipc-probe dump above is also worth
+    # recording if it looks suspend-related (verify on device).
+    echo "\$ lipc-probe -v com.lab126.powerd | grep -i -E 'suspend|screenSaver|power|charg|batt|state|status|wake'"
+    lipc-probe -v com.lab126.powerd 2>&1 | grep -i -E 'suspend|screenSaver|power|charg|batt|state|status|wake'
+    echo "[exit $?]"
   else
     echo "lipc-probe not found"
   fi
   prop status
+  prop state
+  prop battLevel
+  prop isCharging
+  echo "-- preventScreenSaver (before)"
   prop preventScreenSaver
   prop deferSuspend
   prop powerButton
@@ -120,16 +138,23 @@ exec 3>&1  # fd 3 is the console, so the magnet prompt shows during the test
   echo "$MSG" >&3
   mkdir -p "$HALL_DIR"
   rm -f "$HALL_DIR"/event*.bin "$HALL_DIR"/event*.bin.err "$HALL_DIR"/event*.hex \
-    "$HALL_DIR"/lipc-events.txt "$HALL_DIR"/lipc-events.txt.err
-  # Every input node and the lipc listener run in the same window, then wait.
+    "$HALL_DIR"/lipc-events-powerd.txt "$HALL_DIR"/lipc-events-powerd.txt.err \
+    "$HALL_DIR"/lipc-events-hal.txt "$HALL_DIR"/lipc-events-hal.txt.err
+  # Every input node and both lipc listeners run in the same window, then wait.
   # Raw bytes are saved first; hexdump runs after, so no buffered output is lost.
   for n in /dev/input/event*; do
     [ -e "$n" ] || continue
     bounded "$HALL_SECS" "$HALL_DIR/$(basename "$n").bin" cat "$n" &
   done
-  # -m and the '*' events argument mirror PowerdEvents in folio-hal lipc.rs (verify).
+  # Both publishers in parallel, each bounded by the same timeout helper:
+  # - powerd: mirrors PowerdEvents in folio-hal lipc.rs, which uses
+  #   com.lab126.powerd (POWERD_PUBLISHER in device_facts.rs) with the
+  #   POWERD_EVENTS_TO_LOG list joined by commas. The -m flag is (verify).
+  # - hal: the previous capture, kept because the HAL may publish Hall/lid
+  #   events; '*' asks for all events (verify).
   if command -v lipc-wait-event >/dev/null 2>&1; then
-    bounded "$HALL_SECS" "$HALL_DIR/lipc-events.txt" lipc-wait-event -m com.lab126.hal '*' &
+    bounded "$HALL_SECS" "$HALL_DIR/lipc-events-powerd.txt" lipc-wait-event -m com.lab126.powerd 'goingToScreenSaver,outOfScreenSaver,resuming,charging,notCharging' &
+    bounded "$HALL_SECS" "$HALL_DIR/lipc-events-hal.txt" lipc-wait-event -m com.lab126.hal '*' &
   else
     echo "lipc-wait-event not found: no lipc capture"
   fi
@@ -156,13 +181,25 @@ exec 3>&1  # fd 3 is the console, so the magnet prompt shows during the test
       head -n 20 "$hex"
     fi
   done
-  if [ -f "$HALL_DIR/lipc-events.txt" ]; then
-    echo "lipc-events.txt: $(wc -l < "$HALL_DIR/lipc-events.txt") lines"
-    if [ -s "$HALL_DIR/lipc-events.txt" ]; then
-      echo "--- first 20 lines of lipc-events.txt"
-      head -n 20 "$HALL_DIR/lipc-events.txt"
+  for ev in lipc-events-powerd.txt lipc-events-hal.txt; do
+    if [ -f "$HALL_DIR/$ev" ]; then
+      echo "$ev: $(wc -l < "$HALL_DIR/$ev") lines"
+      if [ -s "$HALL_DIR/$ev" ]; then
+        echo "--- first 20 lines of $ev"
+        head -n 20 "$HALL_DIR/$ev"
+      fi
+      if [ -s "$HALL_DIR/$ev.err" ]; then
+        echo "$ev errors:"
+        head -n 5 "$HALL_DIR/$ev.err"
+      fi
+    else
+      echo "$ev: no capture file"
     fi
-  fi
+  done
+
+  sec "powerd lipc (after)"
+  echo "-- preventScreenSaver (after; read only, compare with 'before' above)"
+  prop preventScreenSaver
 
   sec "last 200 lines of folio log.txt"
   if [ -f "$LOG" ]; then
@@ -175,5 +212,13 @@ exec 3>&1  # fd 3 is the console, so the magnet prompt shows during the test
 } > "$OUT" 2>&1
 
 sync
+# Short on-screen summary. (verify) WinterBreak shows scriptlet stdout on
+# screen via FBInk; if not, these lines are the last thing the run prints.
 echo "Power probe written to $OUT"
-echo "Plug in USB and copy it to the Mac."
+for ev in lipc-events-powerd.txt lipc-events-hal.txt; do
+  if [ -f "$HALL_DIR/$ev" ]; then
+    echo "$ev: $(wc -l < "$HALL_DIR/$ev" 2>/dev/null) lines in $HALL_DIR"
+  fi
+done
+echo "preventScreenSaver before/after: see powerd lipc sections in $OUT"
+echo "Plug in USB and copy the files to the Mac."
