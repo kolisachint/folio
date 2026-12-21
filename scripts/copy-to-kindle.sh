@@ -17,8 +17,9 @@
 # runs sync and tells you to eject (only ejects automatically with --eject).
 #
 # --pull-logs copies <vol>/folio/{log.txt,keep-awake.log,install.log,
-# usb-probe.txt,power-probe.txt} and <vol>/folio/hall-probe/ to
-# ~/kindle-logs/<UTC date>/.
+# usb-probe.txt,power-probe.txt}, the volume-root probes
+# <vol>/{folio-facts.txt,folio-ssh-probe.txt,folio-wifi-probe.txt} and
+# <vol>/folio/hall-probe/ to ~/kindle-logs/<UTC date>/.
 #
 # Env:
 #   KINDLE_VOL    the Kindle volume (default: the one Kindle volume under
@@ -99,10 +100,16 @@ echo "volume: $VOL"
 if [ "$PULL_LOGS" -eq 1 ]; then
     LOGDIR="${KINDLE_LOGS:-$HOME/kindle-logs}/$(date -u +%Y-%m-%d)"
     echo "logs: $LOGDIR"
+    FOLIO_LOGS="log.txt keep-awake.log install.log usb-probe.txt power-probe.txt"
+    ROOT_PROBES="folio-facts.txt folio-ssh-probe.txt folio-wifi-probe.txt"
     if [ "$DRY_RUN" -eq 1 ]; then
-        for name in log.txt keep-awake.log install.log usb-probe.txt power-probe.txt; do
+        for name in $FOLIO_LOGS; do
             [ -f "$VOL/folio/$name" ] && echo "would copy $VOL/folio/$name -> $LOGDIR/$name" \
                 || echo "skip (missing): $VOL/folio/$name"
+        done
+        for name in $ROOT_PROBES; do
+            [ -f "$VOL/$name" ] && echo "would copy $VOL/$name -> $LOGDIR/$name" \
+                || echo "skip (missing): $VOL/$name"
         done
         if [ -d "$VOL/folio/hall-probe" ]; then
             echo "would copy $VOL/folio/hall-probe/ -> $LOGDIR/hall-probe/"
@@ -112,12 +119,20 @@ if [ "$PULL_LOGS" -eq 1 ]; then
         exit 0
     fi
     mkdir -p "$LOGDIR"
-    for name in log.txt keep-awake.log install.log usb-probe.txt power-probe.txt; do
+    for name in $FOLIO_LOGS; do
         if [ -f "$VOL/folio/$name" ]; then
             cp "$VOL/folio/$name" "$LOGDIR/$name"
             echo "pulled $name ($(wc -c < "$LOGDIR/$name" | tr -d ' ') bytes)"
         else
             echo "skip (missing): $VOL/folio/$name"
+        fi
+    done
+    for name in $ROOT_PROBES; do
+        if [ -f "$VOL/$name" ]; then
+            cp "$VOL/$name" "$LOGDIR/$name"
+            echo "pulled $name ($(wc -c < "$LOGDIR/$name" | tr -d ' ') bytes)"
+        else
+            echo "skip (missing): $VOL/$name"
         fi
     done
     if [ -d "$VOL/folio/hall-probe" ]; then

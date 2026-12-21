@@ -49,7 +49,8 @@ After a session, before ejecting (or after mounting again):
 
     scripts/copy-to-kindle.sh --pull-logs
 
-Copies `<vol>/folio/{log.txt,keep-awake.log,install.log,usb-probe.txt,power-probe.txt}`
+Copies `<vol>/folio/{log.txt,keep-awake.log,install.log,usb-probe.txt,power-probe.txt}`,
+the volume-root probes `<vol>/{folio-facts.txt,folio-ssh-probe.txt,folio-wifi-probe.txt}`
 and `<vol>/folio/hall-probe/` to `~/kindle-logs/<UTC date>/`. Add `--dry-run`
 to list what would be pulled.
 
