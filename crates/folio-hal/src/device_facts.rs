@@ -138,6 +138,13 @@ pub const POWERD_EVENTS_TO_LOG: &[&str] = &[
 /// Folio only sends it after `goingToScreenSaver`.
 pub const POWERD_WAKE_PROP: Option<&str> = Some("wakeUp");
 
+/// (verify) lipc property that reports the battery level as a percent.
+/// Candidate: `battLevel` on com.lab126.powerd (0..=100). Not yet seen in a
+/// probe of this device, so it stays `None`: `battery_percent` then returns
+/// `Unverified` and the app ignores the reading. Fill in only from a probe
+/// (docs/device/FACTS.md), then this one line enables the read.
+pub const POWERD_BATT_LEVEL_PROP: Option<&str> = None;
+
 // ---------------------------------------------------------------------------
 // wifid (Wi-Fi on and off)
 // ---------------------------------------------------------------------------

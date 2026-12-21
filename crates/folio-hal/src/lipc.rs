@@ -14,9 +14,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::device_facts::{
-    POWERD_EVENTS_TO_LOG, POWERD_PREVENT_SCREENSAVER_PROP, POWERD_PREVENT_SCREENSAVER_VALUES,
-    POWERD_PUBLISHER, POWERD_SUSPEND_EVENT, POWERD_WAKE_PROP, WIFI_ENABLE_PROP, WIFI_ENABLE_VALUES,
-    WIFI_PUBLISHER,
+    POWERD_BATT_LEVEL_PROP, POWERD_EVENTS_TO_LOG, POWERD_PREVENT_SCREENSAVER_PROP,
+    POWERD_PREVENT_SCREENSAVER_VALUES, POWERD_PUBLISHER, POWERD_SUSPEND_EVENT, POWERD_WAKE_PROP,
+    WIFI_ENABLE_PROP, WIFI_ENABLE_VALUES, WIFI_PUBLISHER,
 };
 use crate::{require, HalError, Power, Wifi};
 
@@ -261,10 +261,31 @@ impl Power for KindlePower {
         Ok(get_prop(publisher, prop)? == on_value)
     }
 
+    fn battery_percent(&mut self) -> Result<u8, HalError> {
+        let publisher = require(POWERD_PUBLISHER, "POWERD_PUBLISHER")?;
+        let prop = require(POWERD_BATT_LEVEL_PROP, "POWERD_BATT_LEVEL_PROP")?;
+        parse_battery_percent(&get_prop(publisher, prop)?)
+    }
+
     fn wake_up(&mut self) -> Result<(), HalError> {
         let publisher = require(POWERD_PUBLISHER, "POWERD_PUBLISHER")?;
         let prop = require(POWERD_WAKE_PROP, "POWERD_WAKE_PROP")?;
         set_prop(publisher, prop, "1")
+    }
+}
+
+/// Parse a battery percent: an integer in 0..=100, nothing else.
+fn parse_battery_percent(text: &str) -> Result<u8, HalError> {
+    let pct: i64 = text
+        .trim()
+        .parse()
+        .map_err(|_| HalError::Format(format!("battery level is not an integer: {text:?}")))?;
+    if (0..=100).contains(&pct) {
+        Ok(pct as u8)
+    } else {
+        Err(HalError::Format(format!(
+            "battery level out of range 0..=100: {pct}"
+        )))
     }
 }
 
@@ -419,6 +440,29 @@ mod tests {
         assert!(matches!(p.block_screensaver(true), Err(HalError::Io(_))));
         // The read-back runs lipc-get-prop, also missing on the Mac.
         assert!(matches!(p.screensaver_blocked(), Err(HalError::Io(_))));
+    }
+
+    #[test]
+    fn battery_percent_parses_a_plain_integer_in_range() {
+        assert_eq!(parse_battery_percent("42").unwrap(), 42);
+        assert_eq!(parse_battery_percent(" 100\n").unwrap(), 100);
+        assert_eq!(parse_battery_percent("0").unwrap(), 0);
+        for bad in ["101", "-1", "full", "", "4.2"] {
+            assert!(
+                matches!(parse_battery_percent(bad), Err(HalError::Format(_))),
+                "{bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn kindle_power_battery_stays_unverified_until_probed() {
+        // POWERD_BATT_LEVEL_PROP is None (probe pending), so nothing is spawned.
+        let mut p = KindlePower;
+        assert!(matches!(
+            p.battery_percent(),
+            Err(HalError::Unverified("POWERD_BATT_LEVEL_PROP"))
+        ));
     }
 
     #[test]

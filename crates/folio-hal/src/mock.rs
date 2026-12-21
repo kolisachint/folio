@@ -113,6 +113,11 @@ pub struct MockPower {
     /// When set, the read-back says "not blocked" even after a successful set,
     /// like a firmware that ignores the value.
     pub readback_lies: bool,
+    /// Battery percent `battery_percent` returns. `None` is like an unverified
+    /// device fact: the read fails with `Unverified`.
+    pub battery: Option<u8>,
+    /// How many times `battery_percent` was called.
+    pub battery_reads: u32,
 }
 
 impl MockPower {
@@ -145,6 +150,15 @@ impl Power for MockPower {
             return Err(HalError::Unverified("POWERD_PREVENT_SCREENSAVER_VALUES"));
         }
         Ok(self.screensaver_blocked && !self.readback_lies)
+    }
+
+    fn battery_percent(&mut self) -> Result<u8, HalError> {
+        self.battery_reads += 1;
+        if self.fail {
+            return Err(HalError::Unverified("POWERD_BATT_LEVEL_PROP"));
+        }
+        self.battery
+            .ok_or(HalError::Unverified("POWERD_BATT_LEVEL_PROP"))
     }
 
     fn wake_up(&mut self) -> Result<(), HalError> {
@@ -235,6 +249,20 @@ mod tests {
             Some(Gesture::LongPress { x: 3, y: 4 })
         );
         assert_eq!(i.next_event(Some(10)).unwrap(), None);
+    }
+
+    #[test]
+    fn power_mock_reports_the_battery_it_is_given() {
+        let mut p = MockPower::default();
+        assert!(matches!(
+            p.battery_percent(),
+            Err(HalError::Unverified("POWERD_BATT_LEVEL_PROP"))
+        ));
+        p.battery = Some(42);
+        assert_eq!(p.battery_percent().unwrap(), 42);
+        assert_eq!(p.battery_reads, 2);
+        p.fail = true;
+        assert!(matches!(p.battery_percent(), Err(HalError::Unverified(_))));
     }
 
     #[test]
