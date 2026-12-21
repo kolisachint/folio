@@ -8,8 +8,10 @@
 //! The Kindle `Power` and `Wifi` impls return `Unverified` until those names
 //! are filled in, so nothing is spawned with a guessed name.
 
+use std::io::Read;
 use std::net::Ipv4Addr;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::device_facts::{
     POWERD_EVENTS_TO_LOG, POWERD_PREVENT_SCREENSAVER_PROP, POWERD_PREVENT_SCREENSAVER_VALUES,
@@ -70,19 +72,67 @@ pub fn send_event_args(publisher: &str, event: &str) -> Result<Vec<String>, HalE
     Ok(vec![publisher.to_string(), event.to_string()])
 }
 
+/// How long a lipc tool may run before it is killed. The tools run on the
+/// main loop, so a hung tool must never block it forever (AGENTS.md).
+pub const LIPC_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Poll interval while waiting for a lipc tool to exit.
+const LIPC_POLL_EVERY: Duration = Duration::from_millis(10);
+
 /// Run a tool and return its stdout with surrounding whitespace trimmed.
 /// A non-zero exit is an error that includes stderr.
 fn run_tool(tool: &str, args: &[String]) -> Result<String, HalError> {
-    let out = Command::new(tool).args(args).output()?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
+    run_tool_within(tool, args, LIPC_TIMEOUT)
+}
+
+fn run_tool_within(tool: &str, args: &[String], timeout: Duration) -> Result<String, HalError> {
+    let mut child = Command::new(tool)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // Reader threads drain both pipes, so a chatty tool cannot deadlock on a
+    // full pipe buffer while the main loop polls `try_wait` (outputs are small).
+    let mut stdout = child.stdout.take().expect("stdout was piped");
+    let stdout_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let mut stderr = child.stderr.take().expect("stderr was piped");
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None if Instant::now() < deadline => std::thread::sleep(LIPC_POLL_EVERY),
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err(HalError::Io(std::io::Error::other(format!(
+                    "{tool} timed out after {}s",
+                    timeout.as_secs()
+                ))));
+            }
+        }
+    };
+    let out = stdout_thread.join().unwrap_or_default();
+    let err = stderr_thread.join().unwrap_or_default();
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&err);
         return Err(HalError::Io(std::io::Error::other(format!(
-            "{tool} exited with {}: {}",
-            out.status,
+            "{tool} exited with {status}: {}",
             stderr.trim()
         ))));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
 
 /// Read a property with `lipc-get-prop`.
@@ -295,6 +345,22 @@ mod tests {
             HalError::Io(e) => assert!(e.to_string().contains("oops")),
             other => panic!("expected Io error, got {other}"),
         }
+    }
+
+    #[test]
+    fn run_tool_kills_a_tool_that_hangs_past_the_timeout() {
+        // A fake tool that sleeps: the run must give up, not block the loop.
+        let started = Instant::now();
+        let args = vec!["-c".to_string(), "sleep 30".to_string()];
+        let err = run_tool_within("/bin/sh", &args, Duration::from_millis(150)).unwrap_err();
+        match err {
+            HalError::Io(e) => assert!(e.to_string().contains("timed out"), "{e}"),
+            other => panic!("expected Io error, got {other}"),
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the run was not cut short"
+        );
     }
 
     #[test]
