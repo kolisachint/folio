@@ -168,7 +168,9 @@ Note: a screensaver appearing at all means keep-awake failed. STOP; no Folio thi
    grep -A1 'android_usb/android0/state' ~/kindle-logs/*/usb-probe.txt
    ```
 
-   If it reads `CONFIGURED`, set `USB_STATE_PATH` as in FACTS.md (then tests 10 to 13 can run). Any other value: leave it `None`. If-fail: a file is missing; repeat the taps above. STOP: none.
+   If it reads `CONFIGURED`, record the state path in FACTS.md. Any other value: leave it `None`. If-fail: a file is missing; repeat the taps above. STOP: none.
+
+   **Follow-up after the probe identifies the state file.** Record the fact in FACTS.md. Filling `USB_STATE_PATH`, rebuilding, re-staging and re-installing happen in a later session. They may happen later in this session only if Phase E passed, and then Phases A to D must be repeated for the new binary. Never edit `device_facts.rs` on the fly mid-session without the host checks (Phase A step 1). Identifying the path does not enable tests 5 or 10 to 13 on the binary already installed: they wait for the later binary.
 
 ### Phase G: Folio, only after Phase E passed
 
