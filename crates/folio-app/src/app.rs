@@ -1201,6 +1201,50 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
     }
 
+    /// Cache key for `path`: its mtime and size, or for a folder book
+    /// (a directory) the newest mtime and total size of its direct files.
+    /// A directory's own mtime/size do not change when a file inside it
+    /// is edited, so the folder entries must be summed instead.
+    fn cache_key(path: &Path) -> (Option<SystemTime>, u64) {
+        let Ok(meta) = fs::metadata(path) else {
+            return (None, 0);
+        };
+        if !meta.is_dir() {
+            return (meta.modified().ok(), meta.len());
+        }
+        let mut newest: Option<SystemTime> = None;
+        let mut total: u64 = 0;
+        if let Ok(entries) = fs::read_dir(path) {
+            for entry in entries.flatten() {
+                let Ok(ft) = entry.file_type() else { continue };
+                if !ft.is_file() {
+                    continue;
+                }
+                let Ok(m) = entry.metadata() else {
+                    continue;
+                };
+                total += m.len();
+                if let Ok(modified) = m.modified() {
+                    newest = Some(newest.map_or(modified, |n| n.max(modified)));
+                }
+            }
+        }
+        (newest, total)
+    }
+
+    /// Metadata for `rel`, or `None` when the book cannot be opened, so a
+    /// failed read is never cached and is retried on the next refresh.
+    /// (Same fields as `book::metadata`, from the one open.)
+    fn try_metadata(books_dir: &Path, rel: &str) -> Option<book::BookMetadata> {
+        let b = book::Book::open(books_dir, rel).ok()?;
+        Some(book::BookMetadata {
+            pages: (b.format == Format::Pdf).then(|| b.spine_len()),
+            chapters: b.spine_len(),
+            title: b.title,
+            author: b.author,
+        })
+    }
+
     /// Rebuild the in-memory metadata cache from the current library.
     /// Called after any scan/upload/delete that changes the set of books.
     fn refresh_metadata(&mut self) {
@@ -1210,10 +1254,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.metadata_cache.retain(|rel, _| books.contains_key(rel));
         for rel in rels {
             let path = books_dir.join(&rel);
-            let (modified, size) = match fs::metadata(&path) {
-                Ok(m) => (m.modified().ok(), m.len()),
-                Err(_) => (None, 0),
-            };
+            let (modified, size) = Self::cache_key(&path);
             let unchanged = self
                 .metadata_cache
                 .get(&rel)
@@ -1221,15 +1262,23 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             if unchanged {
                 continue;
             }
-            let meta = book::metadata(books_dir, &rel);
-            self.metadata_cache.insert(
-                rel,
-                CachedMetadata {
-                    meta,
-                    modified,
-                    size,
-                },
-            );
+            // A failed open is not cached: drop any stale entry and retry
+            // on the next refresh.
+            match Self::try_metadata(books_dir, &rel) {
+                Some(meta) => {
+                    self.metadata_cache.insert(
+                        rel,
+                        CachedMetadata {
+                            meta,
+                            modified,
+                            size,
+                        },
+                    );
+                }
+                None => {
+                    self.metadata_cache.remove(&rel);
+                }
+            }
         }
     }
 
@@ -1238,12 +1287,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     fn book_metadata(&self, rel: &str) -> book::BookMetadata {
         let path = self.paths.books.join(rel);
         if let Some(cached) = self.metadata_cache.get(rel) {
-            if let Ok(m) = fs::metadata(&path) {
-                let modified = m.modified().ok();
-                let size = m.len();
-                if modified == cached.modified && size == cached.size {
-                    return cached.meta.clone();
-                }
+            let (modified, size) = Self::cache_key(&path);
+            if modified == cached.modified && size == cached.size {
+                return cached.meta.clone();
             }
         }
         book::metadata(&self.paths.books, rel)
@@ -4566,6 +4612,68 @@ mod tests {
         assert!(!app.metadata_cache.contains_key("long.txt"));
         assert!(!app.lib.books.contains_key("long.txt"));
         assert_eq!(app.metadata_cache.len(), app.lib.books.len());
+    }
+
+    #[test]
+    fn folder_book_cache_key_uses_its_direct_files() {
+        let (_dir, mut app) = setup();
+        let folder = app.paths.books.join("mybook");
+        fs::create_dir_all(&folder).unwrap();
+        let md = folder.join("book.md");
+        fs::write(&md, "# My Book\n\nsome words here\n").unwrap();
+        fs::write(folder.join("note.txt"), "extra").unwrap();
+        app.start().unwrap();
+        assert!(app.lib.books.contains_key("mybook"), "folder book scanned");
+
+        // The key is the direct files' total size, not the directory's.
+        let cached = app.metadata_cache.get("mybook").expect("cached");
+        let total: u64 = fs::read_dir(&folder)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter_map(|e| e.metadata().ok())
+            .map(|m| m.len())
+            .sum();
+        assert_eq!(cached.size, total);
+        assert!(cached.modified.is_some());
+
+        // Editing a direct file in place leaves the directory untouched,
+        // but the key changes and the book reopens exactly once.
+        fs::write(&md, "# My Book\n\nmany more words than before\n").unwrap();
+        book::reset_open_count();
+        app.refresh_metadata();
+        assert_eq!(book::open_count(), 1, "only the folder book reopens");
+        let cached = app.metadata_cache.get("mybook").expect("cached");
+        assert_eq!(
+            cached.size,
+            fs::metadata(&md).unwrap().len() + fs::metadata(folder.join("note.txt")).unwrap().len()
+        );
+    }
+
+    #[test]
+    fn failed_book_metadata_is_not_cached_and_is_retried() {
+        let (_dir, mut app) = setup();
+        fs::write(app.paths.books.join("bad.epub"), b"not a zip").unwrap();
+        app.start().unwrap();
+        assert!(app.lib.books.contains_key("bad.epub"));
+        assert!(
+            !app.metadata_cache.contains_key("bad.epub"),
+            "a failed metadata read must not be cached"
+        );
+
+        // Still bad: the next refresh retries the open (counted), still uncached.
+        book::reset_open_count();
+        app.refresh_metadata();
+        assert_eq!(book::open_count(), 1, "the failed book is retried");
+        assert!(!app.metadata_cache.contains_key("bad.epub"));
+
+        // Fixed: now it caches.
+        write_epub(&app.paths.books.join("bad.epub"), 2);
+        app.refresh_metadata();
+        let cached = app
+            .metadata_cache
+            .get("bad.epub")
+            .expect("cached once valid");
+        assert_eq!(cached.meta.title, "Novel");
     }
 
     #[test]
