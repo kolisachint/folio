@@ -83,6 +83,29 @@ if [ "$readback" != "1" ]; then
 fi
 log "keep-awake confirmed (preventScreenSaver 1)"
 
+# Preflight on the /tmp copy, before the UI is stopped: it must exist and run
+# (--version prints "folio <ver> (<sha>, <date>)").
+log "copying binary to /tmp"
+if ! cp "$SRC" "$TMP" 2>/dev/null || ! chmod +x "$TMP" 2>/dev/null; then
+    log "could not copy $SRC to $TMP"
+    echo "Folio M1 NOT started: binary missing or cannot run"
+    exit 4
+fi
+if [ ! -x "$TMP" ]; then
+    log "copy not executable: $TMP"
+    echo "Folio M1 NOT started: binary missing or cannot run"
+    exit 4
+fi
+version=$("$TMP" --version 2>/dev/null)
+vrc=$?
+version=$(printf '%s\n' "$version" | head -n 1)
+if [ "$vrc" -ne 0 ] || [ -z "$version" ]; then
+    log "binary cannot run (--version rc=$vrc): $TMP"
+    echo "Folio M1 NOT started: binary missing or cannot run"
+    exit 4
+fi
+log "binary ok: $version"
+
 trap restore_ui EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
@@ -91,10 +114,6 @@ trap 'exit 143' TERM
 log "stopping UI"
 stop lab126_gui >/dev/null 2>&1 || log "stop lab126_gui failed"
 sleep 2
-
-log "copying binary to /tmp"
-cp "$SRC" "$TMP"
-chmod +x "$TMP"
 
 log "running folio m1"
 "$TMP" m1 >/dev/null 2>&1

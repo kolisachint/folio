@@ -150,6 +150,13 @@ write_folio() {
     cat > "$ROOT/folio/folio" <<'EOF'
 #!/bin/sh
 echo "folio $*" >> "$CALL_LOG"
+case "$1" in
+    --version)
+        if [ "${FOLIO_VERSION_FAIL:-0}" = 1 ]; then exit 1; fi
+        echo "folio 0.0.0 (deadbeef, 2026-01-01)"
+        exit 0
+        ;;
+esac
 case "${FOLIO_TEST_MODE:-exit0}" in
     exit0) exit 0 ;;
     exit42) exit 42 ;;
@@ -182,6 +189,8 @@ new_scenario() { # new_scenario <name>: fresh call log, root and readback
     write_folio
     FOLIO_TEST_MODE=exit0
     export FOLIO_TEST_MODE
+    FOLIO_VERSION_FAIL=0
+    export FOLIO_VERSION_FAIL
 }
 
 run_script() { # run_script <scriptlet-name>: sets OUT and CODE

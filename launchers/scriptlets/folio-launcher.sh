@@ -106,6 +106,24 @@ if [ "$readback" != "1" ]; then
 fi
 log "keep-awake confirmed (preventScreenSaver 1)"
 
+# Preflight: the binary must exist and run. Checked before the UI is stopped,
+# so a missing or broken binary leaves the stock UI up. --version prints
+# "folio <ver> (<sha>, <date>)".
+if [ ! -x "$FOLIO" ]; then
+    log "binary missing or not executable: $FOLIO"
+    echo "Folio NOT started: binary missing or cannot run"
+    exit 4
+fi
+version=$("$FOLIO" --version 2>/dev/null)
+vrc=$?
+version=$(printf '%s\n' "$version" | head -n 1)
+if [ "$vrc" -ne 0 ] || [ -z "$version" ]; then
+    log "binary cannot run (--version rc=$vrc): $FOLIO"
+    echo "Folio NOT started: binary missing or cannot run"
+    exit 4
+fi
+log "binary ok: $version"
+
 # Traps are set only after the guards above, so an early exit does not
 # start the UI that was never stopped.
 trap restore_ui EXIT
