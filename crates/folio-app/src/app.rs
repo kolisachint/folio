@@ -74,9 +74,10 @@ pub enum Modal {
     /// Type a name for a new folder.
     NewFolder {
         name: String,
+        /// The 123 page is shown.
         numeric: bool,
-        /// One-shot Shift: the next letter is a capital.
-        shift: bool,
+        /// The prefilled name is still there: the first key replaces it.
+        fresh: bool,
         error: Option<String>,
     },
 }
@@ -578,10 +579,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             Some(Modal::NewFolder {
                 name,
                 numeric,
-                shift,
                 error,
+                ..
             }) => {
-                ui::draw_new_folder(&mut self.fonts, c, name, *numeric, *shift, error.as_deref());
+                ui::draw_new_folder(&mut self.fonts, c, name, *numeric, error.as_deref());
             }
         }
     }
@@ -1511,7 +1512,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 self.set_modal(Some(Modal::NewFolder {
                     name: DEFAULT_FOLDER_NAME.to_string(),
                     numeric: false,
-                    shift: false,
+                    fresh: true,
                     error: None,
                 }));
             }
@@ -1611,7 +1612,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             Modal::NewFolder {
                 mut name,
                 mut numeric,
-                mut shift,
+                mut fresh,
                 error,
             } => match zones::newfolder_hit(x, y, numeric) {
                 Hit::Key(Key::Toggle) => {
@@ -1619,7 +1620,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     self.set_modal(Some(Modal::NewFolder {
                         name,
                         numeric,
-                        shift,
+                        fresh,
                         error,
                     }));
                 }
@@ -1633,18 +1634,18 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                         Err(e) => self.set_modal(Some(Modal::NewFolder {
                             name,
                             numeric,
-                            shift,
+                            fresh,
                             error: Some(e.to_string()),
                         })),
                     }
                 }
                 Hit::Key(key) => {
-                    keyboard::press(&mut name, &mut shift, key);
+                    let key_error = keyboard::press(&mut name, &mut fresh, key).err();
                     self.set_modal(Some(Modal::NewFolder {
                         name,
                         numeric,
-                        shift,
-                        error: None,
+                        fresh,
+                        error: key_error.map(|e| e.to_string()),
                     }));
                 }
                 Hit::Sleep => self.do_sleep(),
@@ -2287,7 +2288,7 @@ mod tests {
             let key = if ch == ' ' {
                 Key::Space
             } else {
-                Key::Char(ch.to_ascii_uppercase())
+                Key::Char(ch.to_ascii_lowercase())
             };
             app.on_gesture(key_tap(key, false));
         }
@@ -2344,28 +2345,37 @@ mod tests {
     }
 
     #[test]
-    fn new_folder_shift_key_capitalises_one_letter() {
+    fn new_folder_first_key_replaces_the_prefilled_name() {
         let (_dir, mut app) = setup();
         app.start().unwrap();
         app.on_gesture(action(1));
-        for _ in 0.."New folder".len() {
-            app.on_gesture(key_tap(Key::Back, false));
-        }
-        type_text(&mut app, "ab");
-        assert_eq!(folder_modal_name(&app), "Ab");
-        app.on_gesture(key_tap(Key::Shift, false));
+        assert_eq!(folder_modal_name(&app), "New folder");
+        type_text(&mut app, "a");
+        assert_eq!(folder_modal_name(&app), "A", "first letter is a capital");
+        type_text(&mut app, "bc");
+        assert_eq!(folder_modal_name(&app), "Abc");
+
+        // Backspace also replaces the prefilled name.
+        app.on_gesture(key_tap(Key::Cancel, false));
+        app.on_gesture(action(1));
+        app.on_gesture(key_tap(Key::Back, false));
+        assert_eq!(folder_modal_name(&app), "");
+    }
+
+    #[test]
+    fn new_folder_name_is_limited_to_40_characters() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(action(1));
+        type_text(&mut app, &"x".repeat(45));
+        assert_eq!(folder_modal_name(&app).chars().count(), 40);
         assert!(matches!(
             library_modal(&app),
-            Some(Modal::NewFolder { shift: true, .. })
+            Some(Modal::NewFolder {
+                error: Some(ref e),
+                ..
+            }) if e == "Up to 40 characters"
         ));
-        type_text(&mut app, "c");
-        assert_eq!(folder_modal_name(&app), "AbC");
-        assert!(matches!(
-            library_modal(&app),
-            Some(Modal::NewFolder { shift: false, .. })
-        ));
-        type_text(&mut app, "d");
-        assert_eq!(folder_modal_name(&app), "AbCd");
     }
 
     #[test]
@@ -2378,12 +2388,21 @@ mod tests {
             library_modal(&app),
             Some(Modal::NewFolder { numeric: true, .. })
         ));
-        // The 123 page has no slash or colon key at all.
-        for row in zones::keyboard(true) {
-            for spec in row {
-                assert!(!matches!(spec.key, Key::Char('/' | '\\' | ':')));
+        // Neither page has a slash, backslash, colon, quote or question mark.
+        for numeric in [false, true] {
+            for row in zones::keyboard(numeric) {
+                for spec in row {
+                    assert!(!matches!(spec.key, Key::Char('/' | '\\' | ':' | '"' | '?')));
+                }
             }
         }
+        // The symbol page types its punctuation as-is, replacing the prefill.
+        let typed = "-_.,!()@'&#+=;[]";
+        for ch in typed.chars() {
+            app.on_gesture(key_tap(Key::Char(ch), true));
+        }
+        assert_eq!(folder_modal_name(&app), typed);
+        assert_eq!(keyboard::validate(typed), Ok(typed.to_string()));
     }
 
     #[test]
