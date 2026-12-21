@@ -270,6 +270,12 @@ Before the first Folio launch, check that the stock UI home screen is showing an
 - The upstart job for M6, only after the eMMC backup gate has passed.
 - SSH: still unavailable. UsbNetLite or a Wi-Fi dropbear from a scriptlet (Step 2.5 options).
 - `USB_STATE_PATH`, until the USB probe shows `CONFIGURED` (FACTS.md open item).
+- **Next iteration feature: USB drive mode in Folio.** The code exists (USB screen, writes paused, rescan on eject) but is inert while `USB_STATE_PATH` is `None`. Steps:
+  1. Finish branch `park/usb-probe-battery` (probes ignore a battery `power_supply` that reports `online=1` unplugged, and print why they think USB is attached). Run `check-scriptlets` and `test-launchers`.
+  2. Copy the fixed probes. Tap **Folio USB probe** unplugged, then plugged in, then after eject. Pull the logs and find the state file that flips `DISCONNECTED` -> `CONFIGURED`.
+  3. Fill `USB_STATE_PATH`, rebuild, restage, reinstall (Phases A to D), then run tests 5 and 10 to 13.
+  Until then: file transfer is over Wi-Fi upload, and Folio is exited before the Kindle is plugged into the Mac.
+- **Next iteration feature: Hindi and Marathi (Devanagari) books.** Folio bundles only Latin Noto fonts. Add Noto Sans Devanagari (OFL) and per-glyph font fallback in `folio-layout` (swash already shapes), then test with a Hindi and a Marathi EPUB.
 
 Files on the Mac:
 
