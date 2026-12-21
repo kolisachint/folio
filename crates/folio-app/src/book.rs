@@ -156,6 +156,15 @@ impl Book {
         }
     }
 
+    /// The TOC label for chapter `i`, when the book has one (EPUB nav or
+    /// NCX). Markdown and text have no separate chapter list.
+    pub fn chapter_title(&self, i: usize) -> Option<String> {
+        match &self.store {
+            Store::Epub(ep) => ep.chapter_title(i),
+            _ => None,
+        }
+    }
+
     /// Returns chapter `i`. Markdown and text have only chapter 0 in
     /// practice; for them every index returns the same cached chapter.
     pub fn chapter(&mut self, i: usize) -> Result<Chapter, BookError> {
