@@ -1051,14 +1051,19 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let Some(r) = self.reader.as_mut() else {
             return;
         };
+        // Turning a page while zoomed keeps the zoom but goes back to the
+        // top-left of the new page (v2 `turn`); Fit has no pan to reset.
+        let zoomed_pdf = r.book.format == Format::Pdf && r.zoom > 0;
         if r.page + 1 < r.starts.len() {
             r.page += 1;
+            r.pan = zoomed_pdf.then_some((0, 0));
         } else if r.chapter_idx + 1 < r.book.spine_len() {
             let next = r.chapter_idx + 1;
             if !load_chapter(&mut self.fonts, &self.settings, r, next) {
                 return;
             }
             r.page = 0;
+            r.pan = zoomed_pdf.then_some((0, 0));
         } else {
             self.screen = Screen::EndOfBook;
         }
@@ -1070,14 +1075,17 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let Some(r) = self.reader.as_mut() else {
             return;
         };
+        let zoomed_pdf = r.book.format == Format::Pdf && r.zoom > 0;
         if r.page > 0 {
             r.page -= 1;
+            r.pan = zoomed_pdf.then_some((0, 0));
         } else if r.chapter_idx > 0 {
             let prev = r.chapter_idx - 1;
             if !load_chapter(&mut self.fonts, &self.settings, r, prev) {
                 return;
             }
             r.page = r.starts.len() - 1;
+            r.pan = zoomed_pdf.then_some((0, 0));
         } else {
             return;
         }
@@ -1761,14 +1769,42 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.present();
     }
 
-    /// Zoom- or Zoom+ on a PDF. Zooming in starts at the top left of the page:
-    /// a centred view at 150% shows the middle of the page and cuts off the
-    /// text in the top and left margins. Fit goes back to centred.
+    /// Zoom- or Zoom+ on a PDF. The pan scales with the zoom, clamped to
+    /// the page edges at the new zoom (v2 `zoomStep`), so Zoom+ no longer
+    /// jumps back to the top-left once panned. From Fit (centred) the first
+    /// zoom starts at the top-left, and back at Fit the pan is `None` again.
     fn pdf_zoom_by(&mut self, delta: i32) {
         if let Some(r) = self.reader.as_mut() {
-            let next = (r.zoom as i32 + delta).clamp(0, pdf_view::ZOOMS.len() as i32 - 1);
-            r.zoom = next as usize;
-            r.pan = (r.zoom > 0).then_some((0, 0));
+            let old = r.zoom;
+            let next = (old as i32 + delta).clamp(0, pdf_view::ZOOMS.len() as i32 - 1) as usize;
+            if next != old {
+                r.zoom = next;
+                if next == 0 {
+                    r.pan = None;
+                } else {
+                    let pan = r.pan;
+                    r.pan = Some(match r.book.pdf_image(r.chapter_idx) {
+                        Some(img) => {
+                            let f = pdf_view::fit(
+                                img.w,
+                                img.h,
+                                PDF_VIEW_W,
+                                PDF_VIEW_H,
+                                pdf_view::ZOOMS[next],
+                            );
+                            pdf_view::zoomed_pan(
+                                f,
+                                PDF_VIEW_W,
+                                PDF_VIEW_H,
+                                pan,
+                                pdf_view::ZOOMS[old],
+                                pdf_view::ZOOMS[next],
+                            )
+                        }
+                        None => (0, 0),
+                    });
+                }
+            }
         }
         self.present();
     }
@@ -1815,7 +1851,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             return;
         }
         r.page = 0;
-        r.pan = None;
+        // A PDF chapter step is a page turn: same pan reset as `page_next`.
+        r.pan = (r.book.format == Format::Pdf && r.zoom > 0).then_some((0, 0));
         self.save_position();
         self.present();
     }

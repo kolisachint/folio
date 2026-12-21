@@ -465,6 +465,53 @@ fn zoomed_pdf_shows_the_top_of_a_page_with_text_only_at_the_top() {
 }
 
 #[test]
+fn pdf_zoom_keeps_pan_proportional_and_page_turn_resets_it() {
+    let (_dir, mut app) = library_with(&[(PDF3, PDF3)]);
+    tap_book(&mut app, PDF3);
+    // From Fit the first zoom starts at the top-left.
+    bar_larger(&mut app);
+    assert_eq!(reader(&app).zoom, 1);
+    assert_eq!(reader(&app).pan, Some((0, 0)));
+    // Up to 200%, then pan right off the top-left.
+    bar_larger(&mut app);
+    bar_larger(&mut app);
+    assert_eq!(reader(&app).zoom, 3);
+    hide_bar(&mut app);
+    pad(&mut app, 2, 1);
+    let panned = reader(&app).pan.expect("the pad pans the view");
+    assert_ne!(panned, (0, 0), "panned away from the top-left");
+    // Zoom+ to 300% scales the pan by 300/200 instead of resetting it.
+    let img = app
+        .reader
+        .as_mut()
+        .unwrap()
+        .book
+        .pdf_image(0)
+        .expect("page renders");
+    let f300 = pdf_view::fit(img.w, img.h, 600, 688, 300);
+    let want = pdf_view::zoomed_pan(f300, 600, 688, Some(panned), 200, 300);
+    bar_larger(&mut app);
+    assert_eq!(reader(&app).zoom, 4);
+    assert_eq!(reader(&app).pan, Some(want), "pan scaled with the zoom");
+    assert_ne!(reader(&app).pan, Some((0, 0)));
+    // Turning a page keeps the zoom but resets the pan to the top-left.
+    hide_bar(&mut app);
+    next(&mut app);
+    assert_eq!(at(&app), (1, 0));
+    assert_eq!(reader(&app).zoom, 4, "zoom kept across the turn");
+    assert_eq!(reader(&app).pan, Some((0, 0)), "pan reset across the turn");
+    prev(&mut app);
+    assert_eq!(at(&app), (0, 0));
+    assert_eq!(reader(&app).pan, Some((0, 0)));
+    // Zooming back down to Fit centres again (no pan).
+    for _ in 0..4 {
+        bar_smaller(&mut app);
+    }
+    assert_eq!(reader(&app).zoom, 0);
+    assert_eq!(reader(&app).pan, None);
+}
+
+#[test]
 fn sample_pdf_used_by_the_screenshots_rasterizes_with_text() {
     // The generated PDF from `book::sample_pdf` (the screenshot seed) must
     // draw its text when rasterized, not a blank white page.
