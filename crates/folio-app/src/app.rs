@@ -187,7 +187,10 @@ fn nearest_step(px: f32) -> usize {
 
 /// Strings and state the reader menu and footer need.
 struct ReaderInfo {
+    /// The book title, for the menu's title strip.
     title: String,
+    /// The footer's left label: the current chapter's title, or the book title.
+    footer_left: String,
     /// "Size 4/8" or "Zoom 150%".
     status: String,
     pdf: bool,
@@ -252,8 +255,24 @@ fn reader_info(r: &ReaderState, font_step: usize) -> ReaderInfo {
     } else {
         format!("Size {}/{}", font_step + 1, FONT_STEPS.len())
     };
+    // The footer names where you are: the chapter's TOC label, else its first
+    // heading (EPUB); the last heading before the page (Markdown); the book
+    // title when there is nothing better (TXT, PDF, or a chapter with no title).
+    let footer_left = match r.book.format {
+        Format::Pdf | Format::Txt => r.book.title.clone(),
+        Format::Epub => r
+            .book
+            .chapter_title(r.chapter_idx)
+            .or_else(|| r.chapter.first_heading())
+            .unwrap_or_else(|| r.book.title.clone()),
+        Format::Md => r
+            .chapter
+            .heading_at_or_before(r.starts[page].0 as usize)
+            .unwrap_or_else(|| r.book.title.clone()),
+    };
     ReaderInfo {
         title: r.book.title.clone(),
+        footer_left,
         status,
         pdf,
         zoom: r.zoom,
@@ -737,7 +756,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 &mut self.fonts,
                 c,
                 &self.settings,
-                &info.title,
+                &info.footer_left,
                 &info.footer_right,
                 info.fraction,
             );
@@ -2193,6 +2212,17 @@ mod tests {
             .as_ref()
             .unwrap()
             .is_complete());
+    }
+
+    #[test]
+    fn footer_left_falls_back_to_the_book_title() {
+        // This EPUB has no TOC and no headings in its chapters.
+        let (_dir, mut app) = setup();
+        write_epub(&app.paths.books.join("novel.epub"), 2);
+        app.start().unwrap();
+        app.open_book("novel.epub");
+        let r = app.reader.as_ref().unwrap();
+        assert_eq!(reader_info(r, app.font_step).footer_left, "Novel");
     }
 
     #[test]

@@ -30,6 +30,33 @@ impl Chapter {
     pub fn byte_of(&self, block: usize) -> Option<usize> {
         self.byte_offsets.get(block).copied()
     }
+
+    /// Text of the first top-level heading in the chapter, if any.
+    pub fn first_heading(&self) -> Option<String> {
+        self.blocks.iter().find_map(heading_text)
+    }
+
+    /// Text of the last top-level heading at or before block `block`: the
+    /// section a page starting there belongs to. Nested headings are not
+    /// searched, since a page starts at a top-level block.
+    pub fn heading_at_or_before(&self, block: usize) -> Option<String> {
+        self.blocks
+            .iter()
+            .take(block.saturating_add(1))
+            .rev()
+            .find_map(heading_text)
+    }
+}
+
+/// Text of a heading block, trimmed. `None` for other blocks and empty headings.
+fn heading_text(b: &Block) -> Option<String> {
+    match b {
+        Block::Heading { text, .. } => {
+            let t = runs_text(text).trim().to_string();
+            (!t.is_empty()).then_some(t)
+        }
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -232,6 +259,32 @@ mod tests {
             Block::Rule,
         ]);
         assert_eq!(b.text_len(), 8);
+    }
+
+    #[test]
+    fn chapter_heading_lookups() {
+        let ch = Chapter {
+            blocks: vec![
+                Block::Paragraph(vec![Run::plain("intro")]),
+                Block::Heading {
+                    level: 1,
+                    text: vec![Run::plain(" One ")],
+                },
+                Block::Paragraph(vec![Run::plain("body")]),
+                Block::Heading {
+                    level: 2,
+                    text: vec![Run::plain("Two")],
+                },
+                Block::Paragraph(vec![Run::plain("more")]),
+            ],
+            byte_offsets: Vec::new(),
+        };
+        assert_eq!(ch.first_heading().as_deref(), Some("One"));
+        assert_eq!(ch.heading_at_or_before(0), None);
+        assert_eq!(ch.heading_at_or_before(2).as_deref(), Some("One"));
+        assert_eq!(ch.heading_at_or_before(3).as_deref(), Some("Two"));
+        assert_eq!(ch.heading_at_or_before(99).as_deref(), Some("Two"));
+        assert_eq!(Chapter::default().first_heading(), None);
     }
 
     #[test]

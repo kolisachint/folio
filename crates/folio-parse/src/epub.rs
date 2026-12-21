@@ -64,6 +64,8 @@ pub struct Epub<R: Read + Seek> {
     meta: Meta,
     /// Full zip paths of the spine documents, in reading order.
     spine: Vec<String>,
+    /// TOC label per spine document (EPUB 3 nav or EPUB 2 NCX), if any.
+    titles: Vec<Option<String>>,
 }
 
 impl<R: Read + Seek> Epub<R> {
@@ -83,11 +85,22 @@ impl<R: Read + Seek> Epub<R> {
 
         let opf = read_text(&mut zip, &opf_path, MAX_CHAPTER_BYTES)
             .map_err(|_| Error::Damaged("no package file".into()))?;
-        let (meta, spine) = parse_opf(&opf, parent_dir(&opf_path));
+        let Package {
+            meta,
+            spine,
+            nav,
+            ncx,
+        } = parse_opf(&opf, parent_dir(&opf_path));
         if spine.is_empty() {
             return Err(Error::Damaged("empty spine".into()));
         }
-        Ok(Epub { zip, meta, spine })
+        let titles = toc_titles(&mut zip, nav.as_deref(), ncx.as_deref(), &spine);
+        Ok(Epub {
+            zip,
+            meta,
+            spine,
+            titles,
+        })
     }
 
     pub fn meta(&self) -> Meta {
@@ -96,6 +109,11 @@ impl<R: Read + Seek> Epub<R> {
 
     pub fn spine_len(&self) -> usize {
         self.spine.len()
+    }
+
+    /// The TOC label for spine document `idx` (EPUB 3 `nav` or EPUB 2 NCX).
+    pub fn chapter_title(&self, idx: usize) -> Option<String> {
+        self.titles.get(idx).and_then(|t| t.clone())
     }
 
     /// Parse one spine document. A document the spine names but the zip does
@@ -231,11 +249,23 @@ fn encryption_is_drm(xml: &str) -> bool {
     }
 }
 
-fn parse_opf(opf: &str, dir: &str) -> (Meta, Vec<String>) {
+/// What the package file (OPF) says: metadata, the spine order, and the
+/// paths of the TOC documents (EPUB 3 nav, EPUB 2 NCX) when there are any.
+struct Package {
+    meta: Meta,
+    spine: Vec<String>,
+    nav: Option<String>,
+    ncx: Option<String>,
+}
+
+fn parse_opf(opf: &str, dir: &str) -> Package {
     let mut r = reader(opf);
     let mut meta = Meta::default();
     let mut manifest: HashMap<String, String> = HashMap::new();
     let mut idrefs = Vec::new();
+    let mut nav_href = None;
+    let mut ncx_id = None;
+    let mut ncx_href = None;
     let mut text_target: Option<u8> = None; // b't' title, b'c' creator
     let mut buf = String::new();
     loop {
@@ -249,12 +279,14 @@ fn parse_opf(opf: &str, dir: &str) -> (Meta, Vec<String>) {
                     text_target = Some(b'c');
                     buf.clear();
                 }
-                b"item" => add_item(&e, &mut manifest),
+                b"item" => add_item(&e, &mut manifest, &mut nav_href, &mut ncx_href),
+                b"spine" => ncx_id = attr(&e, b"toc"),
                 b"itemref" => idrefs.extend(attr(&e, b"idref")),
                 _ => {}
             },
             Ok(Event::Empty(e)) => match local(e.name().as_ref()) {
-                b"item" => add_item(&e, &mut manifest),
+                b"item" => add_item(&e, &mut manifest, &mut nav_href, &mut ncx_href),
+                b"spine" => ncx_id = attr(&e, b"toc"),
                 b"itemref" => idrefs.extend(attr(&e, b"idref")),
                 _ => {}
             },
@@ -289,18 +321,178 @@ fn parse_opf(opf: &str, dir: &str) -> (Meta, Vec<String>) {
             _ => {}
         }
     }
-    let spine = idrefs
+    let spine: Vec<String> = idrefs
         .iter()
         .filter_map(|id| manifest.get(id))
         .filter_map(|href| join_path(dir, &percent_decode(href)))
         .collect();
-    (meta, spine)
+    // The NCX is either the spine's `toc` item or the item with its media type.
+    let ncx = ncx_id
+        .and_then(|id| manifest.get(&id).cloned())
+        .or(ncx_href)
+        .and_then(|href| join_path(dir, &percent_decode(&href)));
+    let nav = nav_href.and_then(|href| join_path(dir, &percent_decode(&href)));
+    Package {
+        meta,
+        spine,
+        nav,
+        ncx,
+    }
 }
 
-fn add_item(e: &BytesStart, manifest: &mut HashMap<String, String>) {
-    if let (Some(id), Some(href)) = (attr(e, b"id"), attr(e, b"href")) {
-        manifest.insert(id, href);
+fn add_item(
+    e: &BytesStart,
+    manifest: &mut HashMap<String, String>,
+    nav: &mut Option<String>,
+    ncx: &mut Option<String>,
+) {
+    let (Some(id), Some(href)) = (attr(e, b"id"), attr(e, b"href")) else {
+        return;
+    };
+    if attr(e, b"properties").is_some_and(|p| p.split_whitespace().any(|w| w == "nav")) {
+        *nav = Some(href.clone());
     }
+    if attr(e, b"media-type").as_deref() == Some("application/x-dtbncx+xml") {
+        *ncx = Some(href.clone());
+    }
+    manifest.insert(id, href);
+}
+
+/// TOC labels for each spine document: the EPUB 3 nav first, else the NCX.
+/// A label is matched to a spine document by its resolved zip path, so
+/// `href` fragments and `../` in the TOC do not matter.
+fn toc_titles<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    nav: Option<&str>,
+    ncx: Option<&str>,
+    spine: &[String],
+) -> Vec<Option<String>> {
+    let mut labels: HashMap<String, String> = HashMap::new();
+    let mut read = |path: &str, ncx: bool| -> bool {
+        let Ok(text) = read_text(zip, path, MAX_CHAPTER_BYTES) else {
+            return false;
+        };
+        let entries = if ncx {
+            ncx_entries(&text)
+        } else {
+            nav_entries(&text)
+        };
+        for (href, label) in entries {
+            if let Some(p) = join_path(parent_dir(path), &percent_decode(&href)) {
+                let label = collapse(&decode_entities(&label));
+                let label = label.trim();
+                if !label.is_empty() {
+                    labels.entry(p).or_insert_with(|| label.to_string());
+                }
+            }
+        }
+        !labels.is_empty()
+    };
+    // The nav is preferred; a missing or empty one falls back to the NCX.
+    if !nav.is_some_and(|p| read(p, false)) {
+        if let Some(p) = ncx {
+            read(p, true);
+        }
+    }
+    spine.iter().map(|p| labels.get(p).cloned()).collect()
+}
+
+/// `(href, label)` pairs from an EPUB 3 nav document, in document order.
+/// When a nav is marked as the `toc`, only its links are used; otherwise
+/// the links of every nav are.
+fn nav_entries(xhtml: &str) -> Vec<(String, String)> {
+    let mut r = reader(xhtml);
+    // href, label, whether the link is inside the toc nav.
+    let mut all: Vec<(String, String, bool)> = Vec::new();
+    let mut nav_stack: Vec<bool> = Vec::new();
+    let mut href: Option<String> = None;
+    let mut label = String::new();
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) => match local(e.name().as_ref()) {
+                b"nav" => {
+                    let toc =
+                        attr(&e, b"type").is_some_and(|t| t.split_whitespace().any(|w| w == "toc"));
+                    nav_stack.push(toc);
+                }
+                b"a" if !nav_stack.is_empty() => {
+                    href = attr(&e, b"href");
+                    label.clear();
+                }
+                _ => {}
+            },
+            Ok(Event::Text(t)) if href.is_some() => {
+                label.push_str(&String::from_utf8_lossy(&t));
+            }
+            Ok(Event::GeneralRef(r)) if href.is_some() => {
+                label.push_str(&format!("&{};", String::from_utf8_lossy(&r)));
+            }
+            Ok(Event::End(e)) => match local(e.name().as_ref()) {
+                b"a" => {
+                    if let Some(h) = href.take() {
+                        let in_toc = nav_stack.iter().any(|&t| t);
+                        all.push((h, std::mem::take(&mut label), in_toc));
+                    }
+                }
+                b"nav" => {
+                    nav_stack.pop();
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    let any_toc = all.iter().any(|e| e.2);
+    all.into_iter()
+        .filter(|e| !any_toc || e.2)
+        .map(|(h, l, _)| (h, l))
+        .collect()
+}
+
+/// `(src, label)` pairs from an EPUB 2 NCX, in document order. Nested
+/// navPoints are flattened; each `content` takes the last `navLabel` text.
+fn ncx_entries(xml: &str) -> Vec<(String, String)> {
+    let mut r = reader(xml);
+    let mut out = Vec::new();
+    let mut in_label = 0usize;
+    let mut in_text = 0usize;
+    let mut label = String::new();
+    let mut last_label = String::new();
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => match local(e.name().as_ref()) {
+                b"navLabel" => {
+                    in_label += 1;
+                    label.clear();
+                }
+                b"text" if in_label > 0 => in_text += 1,
+                b"content" => {
+                    if let Some(src) = attr(&e, b"src") {
+                        out.push((src, last_label.clone()));
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Text(t)) if in_text > 0 => {
+                label.push_str(&String::from_utf8_lossy(&t));
+            }
+            Ok(Event::GeneralRef(r)) if in_text > 0 => {
+                label.push_str(&format!("&{};", String::from_utf8_lossy(&r)));
+            }
+            Ok(Event::End(e)) => match local(e.name().as_ref()) {
+                b"text" => in_text = in_text.saturating_sub(1),
+                b"navLabel" => {
+                    in_label = in_label.saturating_sub(1);
+                    last_label = std::mem::take(&mut label);
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    out
 }
 
 fn parent_dir(path: &str) -> &str {
@@ -1141,6 +1333,74 @@ mod tests {
         assert!(blocks.len() >= 2);
         // Truncated input.
         let _ = xhtml_to_blocks("<html><body><ul><li>a<li>b", "c.xhtml");
+    }
+
+    const TOC_OPF: &str = r#"<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>TOC Book</dc:title></metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="text/c%202.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc="ncx"><itemref idref="c2"/><itemref idref="c1"/></spine>
+</package>"#;
+
+    fn toc_book(nav: Option<&str>, ncx: Option<&str>) -> Epub<Cursor<Vec<u8>>> {
+        let c1 = page("<p>One</p>");
+        let c2 = page("<p>Two</p>");
+        let mut files = vec![
+            ("mimetype", "application/epub+zip".to_string()),
+            ("META-INF/container.xml", CONTAINER.to_string()),
+            ("OEBPS/content.opf", TOC_OPF.to_string()),
+            ("OEBPS/text/c1.xhtml", c1),
+            ("OEBPS/text/c 2.xhtml", c2),
+        ];
+        if let Some(n) = nav {
+            files.push(("OEBPS/nav.xhtml", n.to_string()));
+        }
+        if let Some(n) = ncx {
+            files.push(("OEBPS/toc.ncx", n.to_string()));
+        }
+        let refs: Vec<(&str, &str)> = files.iter().map(|(a, b)| (*a, b.as_str())).collect();
+        Epub::open(Cursor::new(build(&refs))).unwrap()
+    }
+
+    #[test]
+    fn epub3_nav_gives_a_title_per_spine_item() {
+        let nav = r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body>
+            <nav epub:type="toc"><h1>Contents</h1><ol>
+              <li><a href="text/c1.xhtml#start">First &amp; One</a></li>
+              <li><a href="text/c%202.xhtml">Second</a></li>
+            </ol></nav>
+            <nav epub:type="landmarks"><ol><li><a href="text/c1.xhtml">Start</a></li></ol></nav>
+        </body></html>"#;
+        let e = toc_book(Some(nav), None);
+        // Spine order is c2 then c1; labels follow the documents, not the order.
+        assert_eq!(e.chapter_title(0).as_deref(), Some("Second"));
+        assert_eq!(e.chapter_title(1).as_deref(), Some("First & One"));
+        assert_eq!(e.chapter_title(2), None);
+    }
+
+    #[test]
+    fn epub2_ncx_gives_a_title_per_spine_item() {
+        let ncx = r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>
+            <navPoint id="a" playOrder="1"><navLabel><text>Alpha</text></navLabel><content src="text/c1.xhtml"/>
+              <navPoint id="a1" playOrder="2"><navLabel><text>Alpha Sub</text></navLabel><content src="text/c1.xhtml#sub"/></navPoint>
+            </navPoint>
+            <navPoint id="b" playOrder="3"><navLabel><text>Beta</text></navLabel><content src="text/c%202.xhtml"/></navPoint>
+        </navMap></ncx>"#;
+        let e = toc_book(None, Some(ncx));
+        assert_eq!(e.chapter_title(0).as_deref(), Some("Beta"));
+        // The first entry for a document wins over its nested sub-entries.
+        assert_eq!(e.chapter_title(1).as_deref(), Some("Alpha"));
+    }
+
+    #[test]
+    fn no_toc_means_no_titles() {
+        let e = book("<p>x</p>", &[]).unwrap();
+        assert_eq!(e.chapter_title(0), None);
     }
 
     #[test]
