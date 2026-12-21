@@ -452,28 +452,41 @@ fn nav_entries(xhtml: &str) -> Vec<(String, String)> {
 
 /// `(src, label)` pairs from an EPUB 2 NCX, in document order. Nested
 /// navPoints are flattened; each `content` takes the last `navLabel` text.
+/// Only entries inside `<navMap>` count: `<pageList>` and `<navList>`
+/// entries name pages and landmarks, not chapters.
 fn ncx_entries(xml: &str) -> Vec<(String, String)> {
     let mut r = reader(xml);
     let mut out = Vec::new();
+    let mut in_nav_map = 0usize;
     let mut in_label = 0usize;
     let mut in_text = 0usize;
     let mut label = String::new();
     let mut last_label = String::new();
     loop {
         match r.read_event() {
-            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => match local(e.name().as_ref()) {
-                b"navLabel" => {
+            // Counters only move on Start: a self-closing `<text/>` or
+            // `<navLabel/>` has no text and no matching End to balance it.
+            Ok(Event::Start(e)) => match local(e.name().as_ref()) {
+                b"navMap" => in_nav_map += 1,
+                b"navLabel" if in_nav_map > 0 => {
                     in_label += 1;
                     label.clear();
                 }
                 b"text" if in_label > 0 => in_text += 1,
-                b"content" => {
+                b"content" if in_nav_map > 0 => {
                     if let Some(src) = attr(&e, b"src") {
                         out.push((src, last_label.clone()));
                     }
                 }
                 _ => {}
             },
+            Ok(Event::Empty(e)) => {
+                if in_nav_map > 0 && local(e.name().as_ref()) == b"content" {
+                    if let Some(src) = attr(&e, b"src") {
+                        out.push((src, last_label.clone()));
+                    }
+                }
+            }
             Ok(Event::Text(t)) if in_text > 0 => {
                 label.push_str(&String::from_utf8_lossy(&t));
             }
@@ -481,9 +494,10 @@ fn ncx_entries(xml: &str) -> Vec<(String, String)> {
                 label.push_str(&format!("&{};", String::from_utf8_lossy(&r)));
             }
             Ok(Event::End(e)) => match local(e.name().as_ref()) {
+                b"navMap" => in_nav_map = in_nav_map.saturating_sub(1),
                 b"text" => in_text = in_text.saturating_sub(1),
-                b"navLabel" => {
-                    in_label = in_label.saturating_sub(1);
+                b"navLabel" if in_label > 0 => {
+                    in_label -= 1;
                     last_label = std::mem::take(&mut label);
                 }
                 _ => {}
@@ -1395,6 +1409,43 @@ mod tests {
         assert_eq!(e.chapter_title(0).as_deref(), Some("Beta"));
         // The first entry for a document wins over its nested sub-entries.
         assert_eq!(e.chapter_title(1).as_deref(), Some("Alpha"));
+    }
+
+    #[test]
+    fn ncx_page_list_and_nav_list_give_no_titles() {
+        // pageList/navList entries before the navMap must not win the
+        // title for c1; the navMap entry does.
+        let ncx = r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+            <pageList><navPoint><navLabel><text>Cover Page</text></navLabel><content src="text/c1.xhtml"/></navPoint></pageList>
+            <navList><navPoint><navLabel><text>Cover Nav</text></navLabel><content src="text/c1.xhtml"/></navPoint></navList>
+            <navMap>
+              <navPoint><navLabel><text>Alpha</text></navLabel><content src="text/c1.xhtml"/></navPoint>
+              <navPoint><navLabel><text>Beta</text></navLabel><content src="text/c%202.xhtml"/></navPoint>
+            </navMap></ncx>"#;
+        let e = toc_book(None, Some(ncx));
+        assert_eq!(e.chapter_title(1).as_deref(), Some("Alpha"));
+        assert_eq!(e.chapter_title(0).as_deref(), Some("Beta"));
+        // With no navMap at all, pageList/navList alone give no titles.
+        let only_lists = r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+            <pageList><navPoint><navLabel><text>Cover Page</text></navLabel><content src="text/c1.xhtml"/></navPoint></pageList>
+            <navList><navPoint><navLabel><text>Cover Nav</text></navLabel><content src="text/c%202.xhtml"/></navPoint></navList>
+        </ncx>"#;
+        let e = toc_book(None, Some(only_lists));
+        assert_eq!(e.chapter_title(0), None);
+        assert_eq!(e.chapter_title(1), None);
+    }
+
+    #[test]
+    fn ncx_self_closing_text_does_not_open_a_label() {
+        // `<text/>` is Empty, not Start: it must not leave `in_text` stuck
+        // open capturing the bare text that follows it.
+        let ncx = r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>
+            <navPoint><navLabel><text/>Ghost</navLabel><content src="text/c1.xhtml"/></navPoint>
+            <navPoint><navLabel><text>Real</text><text/></navLabel><content src="text/c%202.xhtml"/></navPoint>
+        </navMap></ncx>"#;
+        let e = toc_book(None, Some(ncx));
+        assert_eq!(e.chapter_title(1), None, "bare text after <text/> is no label");
+        assert_eq!(e.chapter_title(0).as_deref(), Some("Real"));
     }
 
     #[test]
