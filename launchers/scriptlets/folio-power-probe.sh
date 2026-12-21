@@ -210,11 +210,16 @@ exec 3>&1  # fd 3 is the console, so the magnet prompt shows during the test
 
   sec "done"
 } > "$OUT" 2>&1
+write_rc=$?
 
-sync
+sync 2>/dev/null || :
 # Short on-screen summary. (verify) WinterBreak shows scriptlet stdout on
 # screen via FBInk; if not, these lines are the last thing the run prints.
-echo "Power probe written to $OUT"
+if [ "$write_rc" -eq 0 ] && [ -s "$OUT" ]; then
+  echo "Power probe written to $OUT"
+else
+  echo "Power probe write FAILED: $OUT"
+fi
 for ev in lipc-events-powerd.txt lipc-events-hal.txt; do
   if [ -f "$HALL_DIR/$ev" ]; then
     echo "$ev: $(wc -l < "$HALL_DIR/$ev" 2>/dev/null) lines in $HALL_DIR"
