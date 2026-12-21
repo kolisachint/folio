@@ -184,6 +184,9 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     font_step: usize,
     /// Presents that failed in a row, reset by a successful present.
     present_failures: u32,
+    /// Every present attempt, so a toast clear can tell whether the tap that
+    /// cleared it already redrew the screen.
+    presents: u64,
     /// True once any frame has been shown.
     shown: bool,
     /// Set when a display failure must stop the app. Taken by `check_display`.
@@ -403,6 +406,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             wifi_timeout: Duration::from_secs(30),
             font_step,
             present_failures: 0,
+            presents: 0,
             shown: false,
             display_fault: None,
             usb_exported: false,
@@ -610,6 +614,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     // ----- Drawing -----
 
     fn push(&mut self, canvas: &Canvas) {
+        self.presents += 1;
         match self.display.present(&canvas.pixels, RefreshMode::Gc16Full) {
             Ok(()) => {
                 self.present_failures = 0;
@@ -1023,6 +1028,28 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         match &self.screen {
             Screen::Library { folder, .. } => folder.clone(),
             _ => String::new(),
+        }
+    }
+
+    /// Clears the Library toast (and any pending upload toast, so a tap
+    /// cannot resurrect one). Returns true when a toast was visible. The
+    /// caller decides on a redraw: see `present_if_toast_cleared`.
+    fn clear_library_toast(&mut self) -> bool {
+        self.pending_toast = None;
+        if let Screen::Library { message, .. } = &mut self.screen {
+            message.take().is_some()
+        } else {
+            false
+        }
+    }
+
+    /// After a tap cleared a visible toast, redraws once only when nothing
+    /// in that tap redrew already. A tap that produced a new toast replaced
+    /// the cleared one through its own present, so it never lands here with
+    /// the old toast still counted as visible.
+    fn present_if_toast_cleared(&mut self, was_visible: bool, presents_before: u64) {
+        if was_visible && self.presents == presents_before {
+            self.present();
         }
     }
 
@@ -1681,6 +1708,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         page: usize,
         selected: Option<String>,
     ) -> Outcome {
+        // Any tap on the Library clears its toast (owner decision: toasts
+        // stay until the next tap, no timers). A tap that produces a new
+        // toast replaces it through that path's own present.
+        let toast_visible = self.clear_library_toast();
+        let presents_before = self.presents;
         let total = self.listing.len();
         let page = page.min(self.page_count() - 1);
         let start = page * LIB_ROWS_PER_PAGE;
@@ -1737,21 +1769,21 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 }
             }
             Hit::LibRowBody(i) => {
-                let Some(rel) = rel_at(i) else {
-                    return Outcome::Continue;
-                };
-                if long {
-                    self.toggle_selection(folder, page, selected, rel);
-                } else if self.listing.get(start + i).is_some_and(|it| it.is_folder()) {
-                    self.go_library(rel, 0, None, None);
-                } else {
-                    self.open_book(&rel);
+                if let Some(rel) = rel_at(i) {
+                    if long {
+                        self.toggle_selection(folder, page, selected, rel);
+                    } else if self.listing.get(start + i).is_some_and(|it| it.is_folder()) {
+                        self.go_library(rel, 0, None, None);
+                    } else {
+                        self.open_book(&rel);
+                    }
                 }
             }
             Hit::LibraryPrevPage => self.go_library(folder.to_string(), page - 1, selected, None),
             Hit::LibraryNextPage => self.go_library(folder.to_string(), page + 1, selected, None),
             _ => {}
         }
+        self.present_if_toast_cleared(toast_visible, presents_before);
         Outcome::Continue
     }
 
@@ -1773,6 +1805,12 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// Taps on a modal. A tap outside the dialog cancels it.
     fn on_modal(&mut self, x: i32, y: i32, modal: Modal) -> Outcome {
+        // A tap on the Library's modal is a Library tap: it clears the toast
+        // too, so the toast cannot reappear when the modal is cancelled.
+        // (Opening the modal already cleared it; this covers a toast that
+        // appeared while the modal was up.)
+        let toast_visible = self.clear_library_toast();
+        let presents_before = self.presents;
         let folder = self.library_folder();
         let page = match &self.screen {
             Screen::Library { page, .. } => *page,
@@ -1857,6 +1895,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 _ => {}
             },
         }
+        self.present_if_toast_cleared(toast_visible, presents_before);
         Outcome::Continue
     }
 
@@ -2502,6 +2541,103 @@ mod tests {
         app.on_gesture(Gesture::Tap { x: 150, y: 470 });
         assert_eq!(library_modal(&app), None);
         assert!(app.paths.books.join("short.txt").exists());
+    }
+
+    #[test]
+    fn blank_tap_on_the_library_clears_the_toast_with_one_redraw() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.go_library(
+            String::new(),
+            0,
+            None,
+            Some("Uploaded short.txt".to_string()),
+        );
+        let presents = app.display.present_count();
+
+        // The middle of the nav row hits nothing, but it is still a tap.
+        app.on_gesture(Gesture::Tap { x: 300, y: 750 });
+        assert_eq!(library_message(&app), None);
+        assert_eq!(
+            app.display.present_count(),
+            presents + 1,
+            "a toast-only clear redraws once to erase the toast"
+        );
+
+        // With no toast showing, the same blank tap redraws nothing.
+        app.on_gesture(Gesture::Tap { x: 300, y: 750 });
+        assert_eq!(app.display.present_count(), presents + 1);
+    }
+
+    #[test]
+    fn disabled_action_tap_clears_the_toast() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.go_library(
+            String::new(),
+            0,
+            None,
+            Some("Uploaded short.txt".to_string()),
+        );
+        let presents = app.display.present_count();
+
+        // Move and Delete are disabled with nothing selected; the tap still
+        // clears the toast.
+        app.on_gesture(action(2));
+        assert_eq!(library_message(&app), None);
+        assert_eq!(library_modal(&app), None);
+        assert_eq!(app.display.present_count(), presents + 1);
+    }
+
+    #[test]
+    fn opening_a_modal_clears_the_toast_and_cancel_does_not_resurrect_it() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(select_box(&app, "short.txt"));
+        app.go_library(
+            String::new(),
+            0,
+            Some("short.txt".to_string()),
+            Some("Uploaded short.txt".to_string()),
+        );
+        let presents = app.display.present_count();
+
+        app.on_gesture(action(3)); // Delete: opens the confirm modal.
+        assert!(library_modal(&app).is_some());
+        assert_eq!(library_message(&app), None);
+        assert_eq!(
+            app.display.present_count(),
+            presents + 1,
+            "the modal's own redraw is the only one"
+        );
+
+        app.on_gesture(Gesture::Tap { x: 150, y: 470 }); // Cancel
+        assert_eq!(library_modal(&app), None);
+        assert_eq!(library_message(&app), None, "the toast stays cleared");
+        assert_eq!(app.display.present_count(), presents + 2);
+    }
+
+    #[test]
+    fn blank_tap_clears_the_keep_awake_toast_and_it_stays_cleared() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.power.readback_lies = true;
+        let base = app.keep_awake_at.unwrap();
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
+        assert!(!app.pending_keep_awake, "shown at once, nothing pending");
+        let presents = app.display.present_count();
+
+        app.on_gesture(Gesture::Tap { x: 300, y: 750 });
+        assert_eq!(library_message(&app), None);
+        assert_eq!(app.display.present_count(), presents + 1);
+
+        // The read-back is still not confirming, but it has not changed, so
+        // assert_keep_awake does not queue the toast again.
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        assert_eq!(library_message(&app), None);
+        assert!(!app.pending_keep_awake);
+        assert_eq!(app.power.suspend_count, 0);
     }
 
     #[test]
