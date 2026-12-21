@@ -2456,6 +2456,24 @@ mod tests {
     }
 
     #[test]
+    fn moving_into_a_folder_with_the_same_name_numbers_the_item() {
+        let (_dir, mut app) = setup();
+        fs::create_dir(app.paths.books.join("F")).unwrap();
+        fs::write(app.paths.books.join("F/Moby.epub"), words(3)).unwrap();
+        fs::write(app.paths.books.join("Moby.epub"), words(4)).unwrap();
+        app.start().unwrap();
+        app.on_gesture(select_box(&app, "Moby.epub"));
+        app.on_gesture(action(2));
+        // F is the only destination (Home is the current folder).
+        app.on_gesture(Gesture::Tap {
+            x: 300,
+            y: zones::move_geom(1, false).rows_top + 40,
+        });
+        assert!(app.paths.books.join("F/Moby 2.epub").is_file());
+        assert!(app.paths.books.join("F/Moby.epub").is_file());
+    }
+
+    #[test]
     fn move_picker_never_offers_a_folder_into_itself() {
         let (_dir, mut app) = setup();
         fs::create_dir_all(app.paths.books.join("A/B")).unwrap();
