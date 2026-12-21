@@ -14,9 +14,11 @@ pub mod gesture;
 pub mod lipc;
 pub mod mock;
 pub mod net;
+pub mod rotation;
 pub mod usb;
 
 pub use gesture::{Calibration, Gesture, GestureConfig, GestureRecognizer, TouchKind, TouchSample};
+pub use rotation::Rotation;
 
 /// Return the value, or `Unverified(name)` if the device fact is still `None`.
 pub(crate) fn require<T>(value: Option<T>, name: &'static str) -> Result<T, HalError> {

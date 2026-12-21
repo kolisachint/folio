@@ -14,6 +14,7 @@ pub struct Config {
     pub wifi: Option<Wifi>,
     pub reader: Reader,
     pub power: PowerConfig,
+    pub display: DisplayConfig,
     pub debug: Debug,
     /// Touch key mapping. Kept as raw TOML; keys are decided in M2.
     pub touch: toml::Table,
@@ -54,6 +55,43 @@ pub struct PowerConfig {
     pub sleep_after_minutes: u32,
 }
 
+/// Screen orientation. Landscape is the device turned clockwise (USB port
+/// on the left): the screen is 800 wide and 600 tall.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Orientation {
+    #[default]
+    Portrait,
+    Landscape,
+}
+
+impl Orientation {
+    /// The value written to `config.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Orientation::Portrait => "portrait",
+            Orientation::Landscape => "landscape",
+        }
+    }
+
+    /// The other orientation.
+    pub fn flipped(self) -> Orientation {
+        match self {
+            Orientation::Portrait => Orientation::Landscape,
+            Orientation::Landscape => Orientation::Portrait,
+        }
+    }
+}
+
+/// The `[display]` table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct DisplayConfig {
+    /// `"portrait"` (default) or `"landscape"`. Set by the Library's
+    /// rotate button and restored at start.
+    pub orientation: Orientation,
+}
+
 /// The `[debug]` table. Development only (M3–M4).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -68,6 +106,7 @@ impl Default for Config {
             wifi: None,
             reader: Reader::default(),
             power: PowerConfig::default(),
+            display: DisplayConfig::default(),
             debug: Debug::default(),
             touch: toml::Table::new(),
         }
@@ -107,30 +146,23 @@ impl Config {
     /// is rewritten from its parsed form. A file that does not parse is left
     /// alone, and an error is returned. The write goes through a temp file.
     pub fn save_reader_size(path: &Path, px: f32) -> Result<(), String> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
-        };
-        let mut table: toml::Table = if text.trim().is_empty() {
-            toml::Table::new()
-        } else {
-            text.parse()
-                .map_err(|e| format!("config not saved, it does not parse: {e}"))?
-        };
-        let reader = table
-            .entry("reader")
-            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-        let Some(reader) = reader.as_table_mut() else {
-            return Err("config not saved: [reader] is not a table".to_string());
-        };
-        reader.insert("size".to_string(), toml::Value::Integer(px.round() as i64));
-        let out = toml::to_string(&table).map_err(|e| e.to_string())?;
-        let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
-        tmp_name.push(".tmp");
-        let tmp = path.with_file_name(tmp_name);
-        std::fs::write(&tmp, out).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+        save_key(
+            path,
+            "reader",
+            "size",
+            toml::Value::Integer(px.round() as i64),
+        )
+    }
+
+    /// Save the orientation to `[display] orientation` in the file, the same
+    /// way as [`Config::save_reader_size`].
+    pub fn save_orientation(path: &Path, orientation: Orientation) -> Result<(), String> {
+        save_key(
+            path,
+            "display",
+            "orientation",
+            toml::Value::String(orientation.as_str().to_string()),
+        )
     }
 
     /// Load the config file. A missing file gives defaults and no error.
@@ -144,6 +176,35 @@ impl Config {
             ),
         }
     }
+}
+
+/// Sets `[table] key = value` in the file and keeps the other keys. A file
+/// that does not parse is left alone. The write goes through a temp file.
+fn save_key(path: &Path, table_name: &str, key: &str, value: toml::Value) -> Result<(), String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    let mut table: toml::Table = if text.trim().is_empty() {
+        toml::Table::new()
+    } else {
+        text.parse()
+            .map_err(|e| format!("config not saved, it does not parse: {e}"))?
+    };
+    let entry = table
+        .entry(table_name)
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    let Some(entry) = entry.as_table_mut() else {
+        return Err(format!("config not saved: [{table_name}] is not a table"));
+    };
+    entry.insert(key.to_string(), value);
+    let out = toml::to_string(&table).map_err(|e| e.to_string())?;
+    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(".tmp");
+    let tmp = path.with_file_name(tmp_name);
+    std::fs::write(&tmp, out).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -268,5 +329,32 @@ left = "prev"
         let (c, err) = Config::load(&path);
         assert!(err.is_some());
         assert_eq!(c, Config::default());
+    }
+
+    #[test]
+    fn orientation_defaults_to_portrait_and_parses_landscape() {
+        let (c, err) = Config::parse("");
+        assert!(err.is_none());
+        assert_eq!(c.display.orientation, Orientation::Portrait);
+        let (c, err) = Config::parse("[display]\norientation = \"landscape\"\n");
+        assert!(err.is_none(), "{err:?}");
+        assert_eq!(c.display.orientation, Orientation::Landscape);
+    }
+
+    #[test]
+    fn save_orientation_round_trips_and_keeps_other_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[reader]\nsize = 30\n").unwrap();
+        Config::save_orientation(&path, Orientation::Landscape).unwrap();
+        let (c, err) = Config::load(&path);
+        assert!(err.is_none(), "{err:?}");
+        assert_eq!(c.display.orientation, Orientation::Landscape);
+        assert_eq!(c.reader.size, 30.0);
+        Config::save_orientation(&path, Orientation::Portrait).unwrap();
+        assert_eq!(
+            Config::load(&path).0.display.orientation,
+            Orientation::Portrait
+        );
     }
 }
