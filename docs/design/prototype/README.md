@@ -2,29 +2,43 @@
 
 Clickable mockup of the Folio reader UI for a 7-inch e-ink screen.
 
-- File: `folio-v1-ui.html` (single file, needs network for the Tailwind CDN).
-- Open it: `open docs/design/prototype/folio-v1-ui.html` on the Mac.
+- **v2 is current:** `folio-v2.html` (single file, needs network for the Tailwind CDN).
+- **v1 is kept for history:** `folio-v1-ui.html`, plus `ui-review.html` from the same round.
+- Open it: `open docs/design/prototype/folio-v2.html` on the Mac.
 - It is a **mockup, not the device UI**. The real UI is drawn in
   `crates/folio-app/src/ui.rs` + `zones.rs` (Rust, GC16 full refresh).
 
-## What it shows (v1 target)
+## Source of truth
+
+The mockup is a design reference. The pixel source of truth is the spec in
+DESIGN §7.7 and the zones in `crates/folio-app/src/zones.rs`. Where the
+mockup and the spec differ, the spec wins.
+
+## v2 (current)
 
 - Library: folders (up to 3 levels) and books. Action row: Back, + Folder,
-  Move, Delete (disabled until something is selected). Rows have a select
-  box; long-press selects. Bottom nav with page label or toast.
-- Modals: Delete confirm, Move to (any folder except the current one and
-  the item itself), New folder with an on-screen keyboard.
-- Wi-Fi upload: QR, numbered steps, dashed URL box, received count, Done.
-  The phone page has a folder picker.
-- Reader: thirds to turn pages; centre tap shows the menu (Library, Wi-Fi,
-  Aa-/Aa+ or Zoom-/Zoom+, title strip, progress, chapter or page buttons).
-  PDF zoom 100 to 300% with a 3x3 pan pad.
-- Sleep frame and end-of-book screen restyled.
-- Portrait only.
+  Move, Delete. Rows have a select box; long-press selects. Bottom nav with
+  page label or toast.
+- Keyboard without Shift: letters in capitals, and a symbol page with
+  FAT-safe symbols only.
+- Toasts: `Created “X”`, `Moved to <folder>`, `Deleted “X”`, and
+  "Folders nest 3 levels deep at most". A folder or move name clash gets the
+  " 2" suffix.
+- Upload: Done returns to where you came from (Library or reader). The
+  Library rescans on each upload and shows `Uploaded X`.
+- PDF: a page turn resets pan, and a zoom keeps pan proportional.
+- Reader footer: the chapter title on the left.
+
+Owner decisions for v2:
+
+- Full GC16 refresh everywhere. Partial refresh is deferred to v1.1.
+- Toasts stay until the next tap. No timers.
+
+## v1 (history)
+
+Flat library with Recent/A–Z sort, fixed PDF page view, no folders,
+landscape or pan. Kept to show how the UI got to v2.
 
 ## Scope note
 
-v1 has folders and Move (DESIGN §7.7). Landscape is deferred to v1.1.
-The mockup is a design reference: the pixel layout in the spec and in
-`crates/folio-app/src/zones.rs` is the source of truth, and the Rust UI
-follows it. Where the mockup and the spec differ, the spec wins.
+Portrait only. Landscape is deferred to v1.1.
