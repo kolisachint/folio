@@ -138,6 +138,15 @@ pub const POWERD_EVENTS_TO_LOG: &[&str] = &[
 /// Folio only sends it after `goingToScreenSaver`.
 pub const POWERD_WAKE_PROP: Option<&str> = Some("wakeUp");
 
+/// (verify) lipc property that reports the battery level as a percent.
+/// `battLevel` on com.lab126.powerd (0..=100) is what common Kindle tooling
+/// reads; it is not yet seen in a probe of this device. It is filled in
+/// anyway, like `POWERD_PREVENT_SCREENSAVER_VALUES`, because it only feeds a
+/// safety exit: a missing property or a value that is not a plain 0..=100
+/// integer is an error, and the app logs it and ignores the reading. The
+/// launchers read the same property for their battery gate.
+pub const POWERD_BATT_LEVEL_PROP: Option<&str> = Some("battLevel");
+
 // ---------------------------------------------------------------------------
 // wifid (Wi-Fi on and off)
 // ---------------------------------------------------------------------------

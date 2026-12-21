@@ -140,6 +140,10 @@ pub trait Power {
     /// "on" value, so the app can check that keep-awake really took effect.
     fn screensaver_blocked(&mut self) -> Result<bool, HalError>;
 
+    /// Battery charge percent, 0..=100. `Err(HalError::Unverified)` while the
+    /// powerd property is unverified; the app then ignores the reading.
+    fn battery_percent(&mut self) -> Result<u8, HalError>;
+
     /// Ask powerd to wake the device. Unverified on the Kindle (see `POWERD_WAKE_PROP`).
     fn wake_up(&mut self) -> Result<(), HalError>;
 }

@@ -134,6 +134,11 @@ const KEEP_AWAKE_EVERY: Duration = Duration::from_secs(60);
 /// The Library message shown at start when the powerd read-back is not `true`.
 const KEEP_AWAKE_TOAST: &str = "Keep-awake not confirmed. Tap Exit.";
 
+/// At or below this percent the Library warns about the battery.
+const BATTERY_LOW_PCT: u8 = 15;
+/// At or below this percent Folio leaves for the stock UI, like keep-awake lost.
+const BATTERY_CRITICAL_PCT: u8 = 8;
+
 /// True while the Mac has `/mnt/us` exported. Read by the panic hook, which
 /// must not write to the drive then (DESIGN §7.9, USB drive mode).
 static DRIVE_EXPORTED: AtomicBool = AtomicBool::new(false);
@@ -209,6 +214,28 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// The read-back turned to not-confirmed but the toast could not be shown
     /// yet (another screen, soft sleep, or the Mac has the drive).
     pending_keep_awake: bool,
+    /// Consecutive start/periodic keep-awake checks whose read-back did not
+    /// confirm. Reset by any confirmed check. At 2, Folio leaves (AGENTS.md):
+    /// staying could mean a suspend with no way to wake the device.
+    keep_awake_failures: u32,
+    /// Set when Folio must exit to the stock UI (keep-awake lost twice, or a
+    /// critically low battery). The run loop checks it after `on_tick` and
+    /// returns, so `shutdown` runs and the launcher restores the stock UI.
+    exit_requested: bool,
+    /// "Battery low" toast waiting for the Library, under the same pending
+    /// rules as the keep-awake toast.
+    pending_battery_toast: Option<String>,
+    /// Last logged battery bucket (percent / 5), so the log gains a line only
+    /// when the level crosses a 5% bucket.
+    battery_bucket: Option<u8>,
+    /// True once an unreadable battery level has been logged, so it is logged once.
+    battery_error_logged: bool,
+    /// True once the "Returning to Kindle…" frame has been shown, so the
+    /// second `shutdown` (Exit button, then the caller) does not redraw it.
+    exit_frame_drawn: bool,
+    /// Version line to log at the start of `start`, after the first USB poll
+    /// (so it is held, not written, while the Mac has the drive).
+    start_note: Option<String>,
 }
 
 /// The font step nearest to a configured size in pixels.
@@ -423,13 +450,20 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             keep_awake_ok: None,
             keep_awake_at: None,
             pending_keep_awake: false,
+            keep_awake_failures: 0,
+            exit_requested: false,
+            pending_battery_toast: None,
+            battery_bucket: None,
+            battery_error_logged: false,
+            exit_frame_drawn: false,
+            start_note: None,
         }
     }
 
     /// Sets `preventScreenSaver 1` (never 0, AGENTS.md) and reads it back. Logs
-    /// the first result and every change of result. A failed set or a read-back
-    /// that is not `true` is a warning, never a stop: the owner still needs the
-    /// device reachable.
+    /// the first result and every change of result. One unconfirmed start or
+    /// periodic check is a warning (toast); two in a row request exit to the
+    /// stock UI, because staying could mean an unwakeable suspend.
     fn assert_keep_awake(&mut self, why: &str) {
         if !self.config.power.keep_awake {
             return;
@@ -444,6 +478,19 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let changed = self.keep_awake_ok != Some(ok);
         self.keep_awake_ok = Some(ok);
         self.keep_awake_at = Some(Instant::now());
+        // Two consecutive unconfirmed start/periodic checks mean keep-awake
+        // may really be gone. Leaving beats risking a suspend nobody can wake
+        // (AGENTS.md); the stock UI is reachable by USB. This runs while
+        // soft-asleep and while the Mac has the drive too.
+        if ok {
+            self.keep_awake_failures = 0;
+        } else if matches!(why, "start" | "periodic") {
+            self.keep_awake_failures += 1;
+            if self.keep_awake_failures >= 2 && !self.exit_requested {
+                self.exit_requested = true;
+                self.log("keep awake lost twice: exiting to the stock UI");
+            }
+        }
         if !changed {
             return;
         }
@@ -506,9 +553,110 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
     }
 
-    /// Re-asserts keep-awake every `KEEP_AWAKE_EVERY`. `now` is a parameter so
-    /// tests can move the clock. Called from `on_tick` before its early return:
-    /// it also runs while soft-asleep and while the Mac has the drive.
+    /// True when `on_tick` (or a keep-awake check it ran) asked the run loop
+    /// to exit to the stock UI. The loop checks this and returns, so the
+    /// caller runs `shutdown` and the launcher restores the stock UI.
+    pub fn exit_requested(&self) -> bool {
+        self.exit_requested
+    }
+
+    /// Reads the battery level (on the same 60 s tick as keep-awake). Logs on
+    /// a change of 5% bucket. At `BATTERY_LOW_PCT` or below it queues the
+    /// Library toast; at `BATTERY_CRITICAL_PCT` or below it requests exit to
+    /// the stock UI, like keep-awake lost twice. An unreadable level (for
+    /// example an unverified fact) is logged once and ignored.
+    fn check_battery(&mut self) {
+        match self.power.battery_percent() {
+            Ok(pct) => {
+                self.battery_error_logged = false;
+                let bucket = pct / 5;
+                if self.battery_bucket != Some(bucket) {
+                    self.battery_bucket = Some(bucket);
+                    self.log(&format!("battery: {pct}%"));
+                }
+                if pct <= BATTERY_CRITICAL_PCT {
+                    if !self.exit_requested {
+                        self.exit_requested = true;
+                        self.log(&format!(
+                            "battery critical: {pct}%: exiting to the stock UI"
+                        ));
+                    }
+                } else if pct <= BATTERY_LOW_PCT {
+                    self.queue_battery_toast(pct);
+                } else {
+                    self.clear_battery_toast();
+                }
+            }
+            Err(e) => {
+                if !self.battery_error_logged {
+                    self.battery_error_logged = true;
+                    self.log(&format!("battery: cannot read level ({e:?}); ignoring"));
+                }
+            }
+        }
+    }
+
+    /// Queues the low-battery toast. Shows it at once on an awake Library;
+    /// otherwise it stays pending (never a redraw while soft-asleep or while
+    /// the Mac has the drive), like the keep-awake toast.
+    fn queue_battery_toast(&mut self, pct: u8) {
+        let msg = format!("Battery low: {pct}%. Charge soon.");
+        let showing = matches!(&self.screen, Screen::Library { message: Some(m), .. } if m == &msg);
+        if showing {
+            self.pending_battery_toast = None;
+            return;
+        }
+        if self.pending_battery_toast.as_deref() == Some(msg.as_str()) {
+            return;
+        }
+        self.pending_battery_toast = Some(msg);
+        if !self.shown || self.sleeping || self.usb_exported {
+            return;
+        }
+        if matches!(self.screen, Screen::Library { .. }) {
+            self.present();
+        }
+    }
+
+    /// The battery recovered: drop the pending toast and a Library message
+    /// that is still the low-battery toast.
+    fn clear_battery_toast(&mut self) {
+        self.pending_battery_toast = None;
+        let was_toast = if let Screen::Library { message, .. } = &mut self.screen {
+            if message
+                .as_deref()
+                .is_some_and(|m| m.starts_with("Battery low:"))
+            {
+                *message = None;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if was_toast && self.shown && !self.sleeping && !self.usb_exported {
+            self.present();
+        }
+    }
+
+    /// Shows a pending low-battery toast the first time the Library is drawn
+    /// awake. While asleep or exported it stays pending.
+    fn take_pending_battery_toast(&mut self) {
+        if self.sleeping || self.usb_exported {
+            return;
+        }
+        if let Screen::Library { message, .. } = &mut self.screen {
+            if let Some(msg) = self.pending_battery_toast.take() {
+                *message = Some(msg);
+            }
+        }
+    }
+
+    /// Re-asserts keep-awake every `KEEP_AWAKE_EVERY` and reads the battery on
+    /// the same tick. `now` is a parameter so tests can move the clock. Called
+    /// from `on_tick` before its early return: it also runs while soft-asleep
+    /// and while the Mac has the drive.
     pub fn keep_awake_tick_at(&mut self, now: Instant) {
         if !self.config.power.keep_awake {
             return;
@@ -518,16 +666,27 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             .is_none_or(|at| now.saturating_duration_since(at) >= KEEP_AWAKE_EVERY);
         if due {
             self.assert_keep_awake("periodic");
+            self.check_battery();
             // After the assert, which stamps the real clock: `now` keeps tests
             // deterministic across several fake-time ticks.
             self.keep_awake_at = Some(now);
         }
     }
 
+    /// Sets the version line `start` logs once the USB state is known.
+    /// The caller (`folio run`) must not log it earlier: while the Mac has
+    /// the drive, `log` holds the line in memory instead of writing it.
+    pub fn set_version_line(&mut self, line: String) {
+        self.start_note = Some(line);
+    }
+
     pub fn start(&mut self) -> Result<(), HalError> {
         // Ask about USB first. While the Mac has the drive, nothing may be
         // written, and `prepare` creates folders and may rotate the log.
         self.usb_poll();
+        if let Some(line) = self.start_note.take() {
+            self.log(&line);
+        }
         if self.usb_exported {
             self.log("start: the Mac has the drive; skipping folder setup");
         } else if let Err(e) = self.paths.prepare() {
@@ -650,6 +809,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     fn present(&mut self) {
         self.take_pending_keep_awake_toast();
+        self.take_pending_battery_toast();
         let mut canvas = Canvas::new(600, 800);
         let screen = self.screen.clone();
         self.draw_screen(&screen, &mut canvas);
@@ -1319,7 +1479,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     ///
     /// Folio never calls `power.suspend()`. The power button is broken, so a
     /// suspended device can only be woken by a drained battery and the charger
-    /// (AGENTS.md). While sleeping, the loop makes no redraws and blocks on input.
+    /// (AGENTS.md). While sleeping, the loop makes no redraws and waits on input
+    /// with a bound of at most ~2 s (`poll_timeout_ms` in main.rs), so a USB
+    /// plug-in is seen; a tap ends the wait at once.
     /// The next gesture wakes Folio and redraws the screen that was up.
     fn do_sleep(&mut self) {
         // The drive belongs to the Mac while it is exported: no soft sleep then.
@@ -1440,7 +1602,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
     }
 
-    /// True while the sleep frame is up. The main loop then waits without a timeout.
+    /// True while the sleep frame is up. The main loop then waits at most ~2 s
+    /// at a time (`poll_timeout_ms` in main.rs), so a USB plug-in is seen.
     pub fn is_sleeping(&self) -> bool {
         self.sleeping
     }
@@ -1535,6 +1698,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         // Before any early return: keep-awake is re-asserted while soft-asleep
         // and while the Mac has the drive too. lipc writes nothing to /mnt/us.
         self.keep_awake_tick_at(Instant::now());
+        if self.exit_requested {
+            return;
+        }
         // First, so a plug-in wakes a soft sleep before anything else runs.
         self.usb_poll();
         if self.resume_check() {
@@ -1713,10 +1879,25 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.assert_keep_awake("config reload");
     }
 
-    /// Saves the reading position and the library, stops the upload server and
-    /// turns Wi-Fi off. `folio run` calls this on every exit: the Exit button,
-    /// a stop signal, a display or input error, and a panic (DESIGN §7.9).
+    /// Shows the "Returning to Kindle…" frame, unless the Mac has the drive.
+    /// Runs once: `folio run` calls `shutdown` again after the Exit button's
+    /// own shutdown, and the frame must not refresh twice.
+    fn show_exit_frame(&mut self) {
+        if self.usb_exported || self.exit_frame_drawn {
+            return;
+        }
+        self.exit_frame_drawn = true;
+        let mut canvas = Canvas::new(600, 800);
+        ui::draw_exit(&mut self.fonts, &mut canvas);
+        self.push(&canvas);
+    }
+
+    /// Shows the exit frame, saves the reading position and the library, stops
+    /// the upload server and turns Wi-Fi off. `folio run` calls this on every
+    /// exit: the Exit button, a stop signal, keep-awake or battery exit, a
+    /// display or input error, and a panic (DESIGN §7.9).
     pub fn shutdown(&mut self) {
+        self.show_exit_frame();
         if matches!(self.screen, Screen::Reader { .. } | Screen::EndOfBook) {
             self.save_position();
         }
@@ -2438,6 +2619,25 @@ mod tests {
         assert!(
             app.check_display().is_ok(),
             "count restarted after a success"
+        );
+    }
+
+    #[test]
+    fn start_version_line_is_held_while_exported_and_written_on_eject() {
+        let (_dir, mut app) = setup();
+        app.usb.state = UsbState::Configured;
+        app.set_version_line("folio 0.0-test".to_string());
+        app.start().unwrap();
+        assert!(app.usb_exported);
+        assert!(
+            !log_text(&app).contains("folio 0.0-test"),
+            "nothing is written while the Mac has the drive"
+        );
+        unplug(&mut app);
+        assert!(
+            log_text(&app).contains("folio 0.0-test"),
+            "the held version line is written on eject; log was {}",
+            log_text(&app)
         );
     }
 
@@ -3629,11 +3829,269 @@ mod tests {
     }
 
     #[test]
+    fn keep_awake_lost_twice_requests_exit_after_the_first_toast() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.power.readback_lies = true;
+        let base = app.keep_awake_at.unwrap();
+
+        // First unconfirmed periodic check: toast only, Folio stays.
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert!(!app.exit_requested());
+        assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
+
+        // Second in a row: leave for the stock UI (AGENTS.md).
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        assert!(app.exit_requested());
+        assert!(
+            log_text(&app).contains("keep awake lost twice: exiting to the stock UI"),
+            "log was {}",
+            log_text(&app)
+        );
+        assert_eq!(app.power.suspend_count, 0);
+        assert!(app.power.screensaver_calls.iter().all(|&on| on));
+    }
+
+    #[test]
+    fn keep_awake_start_failure_counts_toward_the_exit() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        fs::create_dir_all(&paths.books).unwrap();
+        let power = MockPower {
+            readback_lies: true,
+            ..MockPower::default()
+        };
+        let mut app = App::new(
+            MockDisplay::new(600, 800),
+            power,
+            MockWifi::default(),
+            MockUsb::default(),
+            paths,
+            Config::default(),
+        );
+        app.start().unwrap();
+        assert!(!app.exit_requested(), "start alone is only the first check");
+        let base = app.keep_awake_at.unwrap();
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert!(app.exit_requested(), "start + one periodic check is two");
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn keep_awake_recovery_resets_the_failure_count() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let base = app.keep_awake_at.unwrap();
+        app.power.readback_lies = true;
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        app.power.readback_lies = false;
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        app.power.readback_lies = true;
+        app.keep_awake_tick_at(base + 3 * KEEP_AWAKE_EVERY);
+        assert!(!app.exit_requested(), "the confirmed check reset the count");
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn keep_awake_lost_twice_exits_even_while_soft_asleep() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        assert!(app.sleeping);
+        let presents = app.display.present_count();
+        app.power.readback_lies = true;
+        let base = app.keep_awake_at.unwrap();
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert!(!app.exit_requested());
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        assert!(app.exit_requested());
+        assert!(app.sleeping, "exit does not wake/redraw the sleep frame");
+        assert_eq!(app.display.present_count(), presents);
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn keep_awake_lost_twice_exits_even_while_the_mac_has_the_drive() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let base = app.keep_awake_at.unwrap();
+        plug_in(&mut app);
+        assert!(app.usb_exported);
+        app.power.readback_lies = true;
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        assert!(app.exit_requested());
+        assert!(app.usb_exported);
+        assert_eq!(app.power.suspend_count, 0);
+        assert!(app.power.screensaver_calls.iter().all(|&on| on));
+    }
+
+    #[test]
+    fn battery_low_toasts_on_the_library_once_per_level() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.power.battery = Some(15);
+        let presents = app.display.present_count();
+        let base = app.keep_awake_at.unwrap();
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Battery low: 15%. Charge soon.")
+        );
+        assert_eq!(app.display.present_count(), presents + 1);
+        assert!(!app.exit_requested());
+
+        // The same level again: the toast is already up, so no redraw.
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        assert_eq!(app.display.present_count(), presents + 1);
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn battery_recovery_clears_the_low_toast() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let base = app.keep_awake_at.unwrap();
+        app.power.battery = Some(12);
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Battery low: 12%. Charge soon.")
+        );
+        app.power.battery = Some(80);
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        assert_eq!(library_message(&app), None);
+        assert!(!app.exit_requested());
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn battery_is_logged_only_when_the_5_percent_bucket_changes() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let base = app.keep_awake_at.unwrap();
+        let battery_lines = |app: &TestApp| log_text(app).matches("battery: ").count();
+
+        app.power.battery = Some(97);
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert!(log_text(&app).contains("battery: 97%"));
+        assert_eq!(battery_lines(&app), 1);
+        assert_eq!(library_message(&app), None);
+
+        // Same bucket (97 and 96 are both bucket 19): no new line.
+        app.power.battery = Some(96);
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        assert_eq!(battery_lines(&app), 1);
+
+        app.power.battery = Some(94);
+        app.keep_awake_tick_at(base + 3 * KEEP_AWAKE_EVERY);
+        assert_eq!(battery_lines(&app), 2);
+        assert!(!app.exit_requested());
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn battery_critical_requests_exit_to_the_stock_ui() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let base = app.keep_awake_at.unwrap();
+        app.power.battery = Some(8);
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert!(app.exit_requested());
+        assert!(
+            log_text(&app).contains("battery critical: 8%: exiting to the stock UI"),
+            "log was {}",
+            log_text(&app)
+        );
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn battery_low_toast_waits_while_asleep_and_shows_on_wake() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        assert!(app.sleeping);
+        let presents = app.display.present_count();
+        app.power.battery = Some(12);
+        let base = app.keep_awake_at.unwrap();
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        assert!(app.sleeping);
+        assert_eq!(
+            app.pending_battery_toast.as_deref(),
+            Some("Battery low: 12%. Charge soon.")
+        );
+        assert_eq!(
+            app.display.present_count(),
+            presents,
+            "no redraw while asleep"
+        );
+
+        app.on_gesture(Gesture::Tap { x: 10, y: 10 });
+        assert!(!app.sleeping);
+        assert_eq!(app.pending_battery_toast, None);
+        assert_eq!(
+            library_message(&app).as_deref(),
+            Some("Battery low: 12%. Charge soon.")
+        );
+        assert_eq!(app.display.present_count(), presents + 1);
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn battery_unverified_is_logged_once_and_ignored() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let base = app.keep_awake_at.unwrap();
+        // MockPower.battery is None: like an unverified device fact.
+        app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+        app.keep_awake_tick_at(base + 2 * KEEP_AWAKE_EVERY);
+        assert!(!app.exit_requested());
+        assert_eq!(library_message(&app), None);
+        assert_eq!(log_text(&app).matches("cannot read level").count(), 1);
+        assert_eq!(app.power.battery_reads, 2);
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
     fn exit_button_quits() {
         let (_dir, mut app) = setup();
         app.start().unwrap();
         let outcome = app.on_gesture(Gesture::Tap { x: 550, y: 40 });
         assert_eq!(outcome, Outcome::Exit);
+    }
+
+    #[test]
+    fn exit_button_and_shutdown_show_the_exit_frame_once() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        let presents = app.display.present_count();
+        // The Exit button's shutdown shows "Returning to Kindle…".
+        assert_eq!(
+            app.on_gesture(Gesture::Tap { x: 550, y: 40 }),
+            Outcome::Exit
+        );
+        assert_eq!(app.display.present_count(), presents + 1);
+        // The caller's second shutdown (main.rs) must not refresh it again.
+        app.shutdown();
+        assert_eq!(app.display.present_count(), presents + 1);
+        assert_eq!(app.power.suspend_count, 0);
+    }
+
+    #[test]
+    fn shutdown_draws_no_exit_frame_while_the_mac_has_the_drive() {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        plug_in(&mut app);
+        assert!(app.usb_exported);
+        let presents = app.display.present_count();
+        app.shutdown();
+        assert_eq!(
+            app.display.present_count(),
+            presents,
+            "the drive belongs to the Mac: no frame, and no writes"
+        );
+        assert_eq!(app.power.suspend_count, 0);
     }
 
     /// Sends one `.txt` file to the upload server as a multipart POST.

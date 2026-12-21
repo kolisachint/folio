@@ -166,7 +166,9 @@ fn run_device(root: &Path) -> i32 {
         eprintln!("folio run: config: {w}");
     }
     let mut app = App::new(display, KindlePower, KindleWifi, KindleUsb, paths, config);
-    app.note(&version_string());
+    // Logged by `start` after its first USB poll, so the line is held (not
+    // written to log.txt) while the Mac has the drive.
+    app.set_version_line(version_string());
     install_stop_signals();
     let code = match app.start() {
         Err(e) => {
@@ -259,6 +261,9 @@ fn run_loop(
             app.note("stop signal: saving and exiting");
             return 0;
         }
+        if app.exit_requested() {
+            return 0;
+        }
         if let Some(p) = powerd {
             while let Some(line) = p.try_next() {
                 app.on_powerd_line(&line);
@@ -278,6 +283,9 @@ fn run_loop(
             }
         }
         app.on_tick();
+        if app.exit_requested() {
+            return 0;
+        }
         if let Err(e) = app.check_display() {
             eprintln!("folio run: display: {e}");
             return 2;

@@ -8,13 +8,15 @@
 //! The Kindle `Power` and `Wifi` impls return `Unverified` until those names
 //! are filled in, so nothing is spawned with a guessed name.
 
+use std::io::Read;
 use std::net::Ipv4Addr;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::device_facts::{
-    POWERD_EVENTS_TO_LOG, POWERD_PREVENT_SCREENSAVER_PROP, POWERD_PREVENT_SCREENSAVER_VALUES,
-    POWERD_PUBLISHER, POWERD_SUSPEND_EVENT, POWERD_WAKE_PROP, WIFI_ENABLE_PROP, WIFI_ENABLE_VALUES,
-    WIFI_PUBLISHER,
+    POWERD_BATT_LEVEL_PROP, POWERD_EVENTS_TO_LOG, POWERD_PREVENT_SCREENSAVER_PROP,
+    POWERD_PREVENT_SCREENSAVER_VALUES, POWERD_PUBLISHER, POWERD_SUSPEND_EVENT, POWERD_WAKE_PROP,
+    WIFI_ENABLE_PROP, WIFI_ENABLE_VALUES, WIFI_PUBLISHER,
 };
 use crate::{require, HalError, Power, Wifi};
 
@@ -70,19 +72,67 @@ pub fn send_event_args(publisher: &str, event: &str) -> Result<Vec<String>, HalE
     Ok(vec![publisher.to_string(), event.to_string()])
 }
 
+/// How long a lipc tool may run before it is killed. The tools run on the
+/// main loop, so a hung tool must never block it forever (AGENTS.md).
+pub const LIPC_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Poll interval while waiting for a lipc tool to exit.
+const LIPC_POLL_EVERY: Duration = Duration::from_millis(10);
+
 /// Run a tool and return its stdout with surrounding whitespace trimmed.
 /// A non-zero exit is an error that includes stderr.
 fn run_tool(tool: &str, args: &[String]) -> Result<String, HalError> {
-    let out = Command::new(tool).args(args).output()?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
+    run_tool_within(tool, args, LIPC_TIMEOUT)
+}
+
+fn run_tool_within(tool: &str, args: &[String], timeout: Duration) -> Result<String, HalError> {
+    let mut child = Command::new(tool)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // Reader threads drain both pipes, so a chatty tool cannot deadlock on a
+    // full pipe buffer while the main loop polls `try_wait` (outputs are small).
+    let mut stdout = child.stdout.take().expect("stdout was piped");
+    let stdout_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let mut stderr = child.stderr.take().expect("stderr was piped");
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None if Instant::now() < deadline => std::thread::sleep(LIPC_POLL_EVERY),
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err(HalError::Io(std::io::Error::other(format!(
+                    "{tool} timed out after {}s",
+                    timeout.as_secs()
+                ))));
+            }
+        }
+    };
+    let out = stdout_thread.join().unwrap_or_default();
+    let err = stderr_thread.join().unwrap_or_default();
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&err);
         return Err(HalError::Io(std::io::Error::other(format!(
-            "{tool} exited with {}: {}",
-            out.status,
+            "{tool} exited with {status}: {}",
             stderr.trim()
         ))));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
 
 /// Read a property with `lipc-get-prop`.
@@ -211,10 +261,31 @@ impl Power for KindlePower {
         Ok(get_prop(publisher, prop)? == on_value)
     }
 
+    fn battery_percent(&mut self) -> Result<u8, HalError> {
+        let publisher = require(POWERD_PUBLISHER, "POWERD_PUBLISHER")?;
+        let prop = require(POWERD_BATT_LEVEL_PROP, "POWERD_BATT_LEVEL_PROP")?;
+        parse_battery_percent(&get_prop(publisher, prop)?)
+    }
+
     fn wake_up(&mut self) -> Result<(), HalError> {
         let publisher = require(POWERD_PUBLISHER, "POWERD_PUBLISHER")?;
         let prop = require(POWERD_WAKE_PROP, "POWERD_WAKE_PROP")?;
         set_prop(publisher, prop, "1")
+    }
+}
+
+/// Parse a battery percent: an integer in 0..=100, nothing else.
+fn parse_battery_percent(text: &str) -> Result<u8, HalError> {
+    let pct: i64 = text
+        .trim()
+        .parse()
+        .map_err(|_| HalError::Format(format!("battery level is not an integer: {text:?}")))?;
+    if (0..=100).contains(&pct) {
+        Ok(pct as u8)
+    } else {
+        Err(HalError::Format(format!(
+            "battery level out of range 0..=100: {pct}"
+        )))
     }
 }
 
@@ -298,6 +369,22 @@ mod tests {
     }
 
     #[test]
+    fn run_tool_kills_a_tool_that_hangs_past_the_timeout() {
+        // A fake tool that sleeps: the run must give up, not block the loop.
+        let started = Instant::now();
+        let args = vec!["-c".to_string(), "sleep 30".to_string()];
+        let err = run_tool_within("/bin/sh", &args, Duration::from_millis(150)).unwrap_err();
+        match err {
+            HalError::Io(e) => assert!(e.to_string().contains("timed out"), "{e}"),
+            other => panic!("expected Io error, got {other}"),
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the run was not cut short"
+        );
+    }
+
+    #[test]
     fn run_tool_missing_binary_is_io_error() {
         let err = run_tool("/nonexistent/folio-tool", &[]).unwrap_err();
         assert!(matches!(err, HalError::Io(_)));
@@ -353,6 +440,27 @@ mod tests {
         assert!(matches!(p.block_screensaver(true), Err(HalError::Io(_))));
         // The read-back runs lipc-get-prop, also missing on the Mac.
         assert!(matches!(p.screensaver_blocked(), Err(HalError::Io(_))));
+    }
+
+    #[test]
+    fn battery_percent_parses_a_plain_integer_in_range() {
+        assert_eq!(parse_battery_percent("42").unwrap(), 42);
+        assert_eq!(parse_battery_percent(" 100\n").unwrap(), 100);
+        assert_eq!(parse_battery_percent("0").unwrap(), 0);
+        for bad in ["101", "-1", "full", "", "4.2"] {
+            assert!(
+                matches!(parse_battery_percent(bad), Err(HalError::Format(_))),
+                "{bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn kindle_power_battery_runs_lipc_get_prop() {
+        // lipc-get-prop is missing on the Mac: the read is an Io error, which
+        // the app logs once and ignores.
+        let mut p = KindlePower;
+        assert!(matches!(p.battery_percent(), Err(HalError::Io(_))));
     }
 
     #[test]
