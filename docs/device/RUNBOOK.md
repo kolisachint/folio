@@ -113,9 +113,21 @@ How this session works:
 
 2. **Tap "Folio install"**. It checks `folio.new` against `folio.new.sha256`, checks that `folio.new` is an ARM binary, keeps the old binary as `folio.prev`, and installs `folio.new` as `folio`.
 
-   Pass: the screen shows `INSTALLED <first8>…<last8>`, and those match the first 8 and last 8 hex chars you wrote down in Phase A (from `~/kindle-stage/latest/folio/folio.new.sha256`). If-fail: `INSTALL FAILED ...` on the screen; read the message (missing file, or checksum mismatch). Plug the Kindle into the Mac, run `scripts/copy-to-kindle.sh`, eject, and retry once. STOP: it fails again; do not tap **Folio**.
+   Pass: the screen shows `INSTALLED <first8>…<last8>`, and those match the first 8 and last 8 hex chars you wrote down in Phase A (from `~/kindle-stage/latest/folio/folio.new.sha256`). If-fail: read the message in the list below. STOP: it fails again; do not tap **Folio**.
 
-   **Two messages to know before the first launch.** If **Folio** shows `Folio NOT started: binary missing or cannot run` (exit 4), the launcher ran the binary with `--version` before stopping the UI and refused to start. STOP all Folio tests this session. Do not tap **Folio** again. Photograph the screen, plug in, pull the logs (Phase H step 2), eject, and send the logs back. If an exit shows `UI RESTORE FAILED` instead of `UI restored`, plug the USB into the Mac to see if the drive mounts. Do not unplug it. Wait. This is the recovery case: follow §7.5. Photograph the screen and note the time.
+   Install messages (shown on the screen; the install also writes `install.log`). Install does not touch the stock UI.
+   - `INSTALLED <first8>…<last8>`: done. `kept as prev: <version>` means the old binary is saved as `folio.prev`.
+   - `No …/folio.new` or `No …/folio.new.sha256`: a file is missing. Plug in, run `scripts/copy-to-kindle.sh` again (Phase C), eject, retry once.
+   - `INSTALL FAILED: checksum mismatch`, or `checksum file is empty or malformed`: the copy is wrong. Run Phase C again, eject, retry once. STOP if it fails again.
+   - `INSTALL FAILED: cannot compute the sha256 of folio.new`, or `cannot read ELF header (od missing?)`: the device cannot check the file. STOP: send the logs back.
+   - `INSTALL FAILED: not an ARM binary`: the file is not the ARM build. Do not retry. Rebuild on the Mac (Phase A). STOP this session.
+   - `INSTALL FAILED: new binary does not run`: the new file failed its `--version` check. The old binary was not touched. Do not tap **Folio**. STOP: send the logs back.
+   - `INSTALL FAILED: folio is running - exit Folio first`, or `Folio is running or starting; exit it first`: Folio is open, or a launch is still starting. Tap **Exit** if Folio is on screen, wait up to a minute, then tap **Folio install** again.
+   - `INSTALL FAILED: could not save …` or `folio.prev does not match the current binary`: the old binary was kept and nothing was replaced. Do not tap **Folio**. STOP: send the logs back.
+   - `INSTALL FAILED: <step>; old binary restored`: a step failed after the old binary was saved, and it was put back. Do not tap **Folio**. STOP: send the logs back.
+   - `INSTALL FAILED: COULD NOT RESTORE old binary — do not tap Folio`: the old binary is not back. Do not tap **Folio**. Plug in, run `scripts/copy-to-kindle.sh --pull-logs`, eject, and send the logs back. `folio.prev` on the device is the saved old copy.
+
+   **Two messages to know before the first launch.** If **Folio** shows `Folio NOT started: binary missing or cannot run` (exit 4), the launcher ran the binary with `--version` before stopping the UI and refused to start. STOP all Folio tests this session. Do not tap **Folio** again. Photograph the screen, plug in, pull the logs (Phase H step 2), eject, and send the logs back. If an exit shows `UI RESTORE FAILED (start lab126_gui rc=N)` instead of `Folio stopped (exit N): UI restored`, plug the USB into the Mac to see if the drive mounts. Do not unplug it. Wait. This is the recovery case: follow §7.5. Photograph the screen and note the time.
 
 ### Phase E: stock-UI keep-awake proof (recoverable)
 
@@ -184,7 +196,12 @@ Before the first Folio launch, check that the stock UI home screen is showing an
 
 1. **Tap "Folio"** in the library. The launcher sets `preventScreenSaver` 1 and reads it back. It stops the stock UI only if the read-back is 1. While Folio runs, a guardian loop sets it to 1 again every 30 s. Folio also re-asserts it every 60 s (and while soft-asleep), reads it back, and logs each result. If Folio cannot confirm it, the screen shows the toast "Keep-awake not confirmed. Tap Exit." Tap Exit.
 
-   Pass: Folio draws the Library and the launcher log has the read-back as 1. If the screen shows `Folio NOT started: binary missing or cannot run` (exit 4), STOP all Folio tests this session: do not tap **Folio** again. Photograph the screen, plug in, pull the logs (Phase H step 2), eject, and send the logs back. If-fail (other): the launcher restores the stock UI and writes why to `log.txt`. Tap Exit and stop. STOP: the device goes dark; follow §7.5.
+   Pass: Folio draws the Library and the launcher log has the read-back as 1. Messages you may see when you tap **Folio**:
+   - `Folio is already starting/running`: another launch holds the launch lock. Wait a minute. Do not tap **Folio** again. If the same message shows after a minute, STOP and send the logs back.
+   - `Folio NOT started: keep-awake not confirmed (read: …)`: the stock UI was not stopped. Do not tap **Folio** again. STOP: pull the logs (Phase H step 2) and send them back.
+   - `Folio NOT started: binary missing or cannot run` (exit 4): STOP all Folio tests this session: do not tap **Folio** again. Photograph the screen, plug in, pull the logs (Phase H step 2), eject, and send the logs back.
+
+   If-fail (other): the launcher restores the stock UI and writes why to `log.txt`. Tap Exit and stop. STOP: the device goes dark; follow §7.5.
 
 2. **Acceptance tests** (§7.4), short tests first: 1, 3, then 2, 4, 6.
    - Test 3 needs `sleep_after_minutes = 1` in `config.toml`. Set it over USB BEFORE tapping **Folio**. To restore it after the test: tap **Exit** first, wait for the stock UI, then plug in and edit `config.toml` from the Mac back to 10. Eject, then relaunch Folio if more tests remain.
@@ -210,7 +227,11 @@ Before the first Folio launch, check that the stock UI home screen is showing an
 
 1. **Exit to the stock UI.** Tap Exit to Kindle in the Library bar. `preventScreenSaver` stays 1, so the stock UI does not auto-sleep either.
 
-   Pass: the screen says `UI restored` and the stock UI comes back. If it says `UI RESTORE FAILED`: plug the USB into the Mac to see if the drive mounts. Do not unplug it. Wait. This is the recovery case: follow §7.5. Photograph the screen and note the time. If-fail (other): tap Exit again once. STOP: the screen stays on Folio; plug in the charger and wait, then note it.
+   Pass: the screen says `Folio stopped (exit N): UI restored` and the stock UI comes back. After Exit, wait up to a minute: the launcher retries starting the stock UI for about 60 s before it gives up. If you tap Exit and the screen is still on Folio, wait that minute before you tap again.
+
+   If the launcher is killed instead (no message), a guardian starts the stock UI with the same retries, so wait up to a minute.
+
+   If the screen says `UI RESTORE FAILED (start lab126_gui rc=N)` after that minute: plug the USB into the Mac to see if the drive mounts. Do not unplug it. Wait. This is the recovery case: follow §7.5. Photograph the screen and note the time. If-fail (other): tap Exit again once. STOP: the screen stays on Folio; plug in the charger and wait, then note it.
 
 2. **Pull the logs to the Mac** (plug the Kindle into the Mac first):
 
@@ -882,6 +903,8 @@ SSH is not available (Step 2.5). Tests 7 and 8 need SSH: mark them "skipped: no 
 
 **While Folio is running, do not plug the Kindle into the Mac.** `USB_STATE_PATH` is still `None`, so Folio cannot tell that the Mac has mounted the drive. It keeps writing `log.txt`, `library.json` and positions to `/mnt/us` while the Mac has the FAT volume mounted. That can corrupt files. The USB screen (DESIGN §7.9) cannot appear either. This rule stays until a later binary with `USB_STATE_PATH` set has passed Phases A to D. If you must charge during a test, tap **Exit** first, wait for the stock UI, then plug in. Test 5 plugs in while Folio runs, so it is skipped until then.
 
+**Launcher messages during tests:** `Folio is already starting/running` means wait a minute and do not tap **Folio** again. `Folio NOT started: ...` means do not tap again; STOP and follow Phase G. After **Exit**, wait up to a minute for the stock UI. Only `UI RESTORE FAILED (start lab126_gui rc=N)` after that means the UI did not come back: follow §7.5.
+
 **Safety for every test:** charge to at least 50% first. If the device goes dark at any point, stop and plug in the charger, then wait for it to boot (§7.5). Note the time and the step in FACTS.md.
 
 | # | Test | Steps | Pass when |
@@ -907,5 +930,10 @@ If any test shows the device suspended (no response to touch, screen not changin
 1. Leave the Kindle unplugged until the battery fully drains.
 2. Plug in the charger or Mac USB.
 3. Wait for it to boot. Check `/mnt/us/folio/log.txt` afterwards.
+
+Before you use these steps, check the screen is really dark or stuck. These are not a dark device:
+
+- Stock UI missing, screen still lit, after Exit or a Folio crash: wait up to a minute. The launcher retries the UI start for about 60 s.
+- `UI RESTORE FAILED (start lab126_gui rc=N)` on screen: the UI did not start after those retries. Plug the USB into the Mac, wait, photograph the screen and note the time. Do not unplug it. If the screen goes dark after that, use the steps above.
 
 Nothing else is known to wake a suspended device on this hardware.
