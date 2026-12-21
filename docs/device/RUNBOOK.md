@@ -204,18 +204,16 @@ Do not start this phase if Phase E failed.
 
    Pass: the stock UI comes back. If-fail: tap Exit again once. STOP: the screen stays on Folio; plug in the charger and wait, then note it.
 
-2. **Copy the logs to the Mac** with the date:
+2. **Pull the logs to the Mac** (plug the Kindle into the Mac first):
 
    ```sh
-   mkdir -p ~/kindle-logs
-   D=$(date +%F)
-   cp /Volumes/KINDLE/folio/log.txt ~/kindle-logs/folio-log-$D.txt
-   cp /Volumes/KINDLE/folio/keep-awake.log ~/kindle-logs/folio-keep-awake-$D.log
-   cp /Volumes/KINDLE/folio/install.log ~/kindle-logs/folio-install-$D.log
+   scripts/copy-to-kindle.sh --pull-logs
    diskutil eject /Volumes/KINDLE
    ```
 
-   Pass: all three files are in `~/kindle-logs/`. If-fail: copy the ones that are there and note which is missing. STOP: none.
+   It copies `log.txt`, `keep-awake.log`, `install.log`, `usb-probe.txt`, `power-probe.txt` and `hall-probe/` to `~/kindle-logs/<UTC date>/` and prints the folder (missing files are skipped).
+
+   Pass: `log.txt`, `keep-awake.log` and `install.log` are in `~/kindle-logs/<UTC date>/`. If-fail: note which file is missing. STOP: none.
 
 3. **Record the results** in FACTS.md and the session notes, and send the logs back.
 
@@ -226,11 +224,11 @@ Do not start this phase if Phase E failed.
 - eMMC backup (§3). This is the hard gate before M6.
 - The upstart job for M6, only after the eMMC backup gate has passed.
 - SSH: still unavailable. UsbNetLite or a Wi-Fi dropbear from a scriptlet (Step 2.5 options).
-- `USB_STATE_PATH`, until the SSH probe shows `CONFIGURED` (FACTS.md open item).
+- `USB_STATE_PATH`, until the USB probe shows `CONFIGURED` (FACTS.md open item).
 
 Files on the Mac:
 
-- `~/kindle-stage/`: this session's staged files (`documents/`, `folio/`).
+- `~/kindle-stage/`: staged kits from `scripts/stage-device-kit.sh` (`<UTC date>-<short sha>/`, with `latest` pointing at the newest).
 - `~/kindle-backup/usb-2026-10-11/`: Step 1.4 copy.
 - `~/kindle-backup/usb-2026-10-11.sha256`: its checksums.
 - `~/kindle-backup/jailbreak/`:
@@ -240,7 +238,7 @@ Files on the Mac:
 - `~/kindle-backup/gpl/`: Amazon GPL source for this device and firmware.
   - `Kindle_src_5.16.2.1.1_4097490002.tar.gz` + `.sha256`
   - `k/`: the extracted mxcfb, input and EPDC driver files.
-- `~/kindle-logs/`: `folio-facts-2026-10-11-2148.txt`, `folio-ssh-probe-2026-10-11-2202.txt`, and this session's `folio-*` logs.
+- `~/kindle-logs/`: `folio-facts-2026-10-11-2148.txt`, `folio-ssh-probe-2026-10-11-2202.txt`, and this session's pulled files and `hall-probe/` in `~/kindle-logs/<UTC date>/`.
 
 ---
 
