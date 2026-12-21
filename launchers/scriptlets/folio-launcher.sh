@@ -120,10 +120,14 @@ acquire_lock() {
     return 1
 }
 
-# Re-assert keep-awake every 30 s while Folio runs. restore_ui kills it.
+# Re-assert keep-awake every 30 s while Folio runs. restore_ui kills it, and
+# it also exits on its own when its parent launcher is gone, so it can never
+# outlive the UI restore.
 keep_awake_loop() {
     while :; do
+        kill -0 "$PARENT" 2>/dev/null || exit 0
         sleep 30
+        kill -0 "$PARENT" 2>/dev/null || exit 0
         lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 || :
     done
 }
@@ -187,6 +191,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # Guardian: re-assert keep-awake while Folio runs. Killed in restore_ui.
+PARENT=$$
 keep_awake_loop &
 KEEPER_PID=$!
 
