@@ -111,9 +111,11 @@ How this session works:
 
    Pass: the screen shows `KEEP-AWAKE OK: preventScreenSaver = 1`. Photograph the screen. If-fail: `KEEP-AWAKE FAILED ...` on the screen. Photograph it. STOP: no Folio runs this session. Keep the log for the Mac.
 
-2. **Tap "Folio install"**. It checks `folio.new` against `folio.new.sha256`, keeps the old binary as `folio.prev`, and installs `folio.new` as `folio`.
+2. **Tap "Folio install"**. It checks `folio.new` against `folio.new.sha256`, checks that `folio.new` is an ARM binary, keeps the old binary as `folio.prev`, and installs `folio.new` as `folio`.
 
-   Pass: the screen shows `INSTALLED <hash>` and the hash matches the sha256 you wrote down in Phase A (first 8 and last 8 hex chars, from `~/kindle-stage/latest/folio/folio.new.sha256`). If-fail: `INSTALL FAILED ...` on the screen; read the message (missing file, or checksum mismatch). Plug the Kindle into the Mac, run `scripts/copy-to-kindle.sh`, eject, and retry once. STOP: it fails again; do not tap **Folio**.
+   Pass: the screen shows `INSTALLED <first8>…<last8>`, and those match the first 8 and last 8 hex chars you wrote down in Phase A (from `~/kindle-stage/latest/folio/folio.new.sha256`). If-fail: `INSTALL FAILED ...` on the screen; read the message (missing file, or checksum mismatch). Plug the Kindle into the Mac, run `scripts/copy-to-kindle.sh`, eject, and retry once. STOP: it fails again; do not tap **Folio**.
+
+   **Two messages to know before the first launch.** If **Folio** shows `Folio NOT started: binary missing or cannot run` (exit 4), the launcher ran the binary with `--version` before stopping the UI and refused to start. STOP all Folio tests this session. Do not tap **Folio** again. Photograph the screen, plug in, pull the logs (Phase H step 2), eject, and send the logs back. If an exit shows `UI RESTORE FAILED` instead of `UI restored`, plug the USB into the Mac to see if the drive mounts. Do not unplug it. Wait. This is the recovery case: follow §7.5. Photograph the screen and note the time.
 
 ### Phase E: stock-UI keep-awake proof (recoverable)
 
@@ -168,21 +170,27 @@ Note: a screensaver appearing at all means keep-awake failed. STOP; no Folio thi
    grep -A1 'android_usb/android0/state' ~/kindle-logs/*/usb-probe.txt
    ```
 
-   If it reads `CONFIGURED`, set `USB_STATE_PATH` as in FACTS.md (then tests 10 to 13 can run). Any other value: leave it `None`. If-fail: a file is missing; repeat the taps above. STOP: none.
+   If it reads `CONFIGURED`, record the state path in FACTS.md. Any other value: leave it `None`. If-fail: a file is missing; repeat the taps above. STOP: none.
+
+   **Follow-up after the probe identifies the state file.** Record the fact in FACTS.md. Filling `USB_STATE_PATH`, rebuilding, re-staging and re-installing happen in a later session. They may happen later in this session only if Phase E passed, and then Phases A to D must be repeated for the new binary. Never edit `device_facts.rs` on the fly mid-session without the host checks (Phase A step 1). Identifying the path does not enable tests 5 or 10 to 13 on the binary already installed: they wait for the later binary.
 
 ### Phase G: Folio, only after Phase E passed
 
 Do not start this phase if Phase E failed.
 
+**While Folio is running, do not plug the Kindle into the Mac.** `USB_STATE_PATH` is still `None`, so Folio cannot tell that the Mac has mounted the drive. It keeps writing `log.txt`, `library.json` and positions to `/mnt/us` while the Mac has the FAT volume mounted. That can corrupt files. The USB screen (DESIGN §7.9) cannot appear either. This rule stays until a later binary with `USB_STATE_PATH` set has passed Phases A to D. If you must charge during Phase G, tap **Exit** first, wait for the stock UI, then plug in.
+
+Before the first Folio launch, check that the stock UI home screen is showing and the battery is at least 50%.
+
 1. **Tap "Folio"** in the library. The launcher sets `preventScreenSaver` 1 and reads it back. It stops the stock UI only if the read-back is 1. While Folio runs, a guardian loop sets it to 1 again every 30 s. Folio also re-asserts it every 60 s (and while soft-asleep), reads it back, and logs each result. If Folio cannot confirm it, the screen shows the toast "Keep-awake not confirmed. Tap Exit." Tap Exit.
 
-   Pass: Folio draws the Library and the launcher log has the read-back as 1. If-fail: the launcher restores the stock UI and writes why to `log.txt`. Tap Exit and stop. STOP: the device goes dark; follow §7.5.
+   Pass: Folio draws the Library and the launcher log has the read-back as 1. If the screen shows `Folio NOT started: binary missing or cannot run` (exit 4), STOP all Folio tests this session: do not tap **Folio** again. Photograph the screen, plug in, pull the logs (Phase H step 2), eject, and send the logs back. If-fail (other): the launcher restores the stock UI and writes why to `log.txt`. Tap Exit and stop. STOP: the device goes dark; follow §7.5.
 
-2. **Acceptance tests** (§7.4), short tests first: 1, 3, 5, then 2, 4, 6.
-   - Test 3 needs `sleep_after_minutes = 1` in `config.toml`. Set it over USB BEFORE tapping **Folio** (while Folio runs, USB drive mode is inert until `USB_STATE_PATH` is set), and set it back to 10 after the test.
+2. **Acceptance tests** (§7.4), short tests first: 1, 3, then 2, 4, 6.
+   - Test 3 needs `sleep_after_minutes = 1` in `config.toml`. Set it over USB BEFORE tapping **Folio**. To restore it after the test: tap **Exit** first, wait for the stock UI, then plug in and edit `config.toml` from the Mac back to 10. Eject, then relaunch Folio if more tests remain.
    - Tests 7 and 8 need SSH: mark them "skipped: no SSH".
-   - Test 9: tap "Folio power probe" as in Phase F.
-   - Tests 10 to 13 need `USB_STATE_PATH`: mark them "skipped until set" unless Phase F set it.
+   - Test 9: the power probe is a stock-UI scriptlet. It cannot run while Folio holds the screen. Tap **Exit**, wait for the stock UI, run "Folio power probe" as in Phase F, then relaunch Folio if more tests remain.
+   - Test 5 plugs into the Mac while Folio runs: mark it "skipped until USB_STATE_PATH is set". Tests 10 to 13 also need `USB_STATE_PATH`: mark them "skipped until set" (unless a later binary with it set has passed Phases A to D).
 
    Pass: every test that ran passed, and the device stayed awake. If-fail: stop that test, tap Exit, and record what you saw. STOP: the device goes dark, or the keep-awake toast shows; tap Exit, then stop.
 
@@ -202,7 +210,7 @@ Do not start this phase if Phase E failed.
 
 1. **Exit to the stock UI.** Tap Exit to Kindle in the Library bar. `preventScreenSaver` stays 1, so the stock UI does not auto-sleep either.
 
-   Pass: the stock UI comes back. If-fail: tap Exit again once. STOP: the screen stays on Folio; plug in the charger and wait, then note it.
+   Pass: the screen says `UI restored` and the stock UI comes back. If it says `UI RESTORE FAILED`: plug the USB into the Mac to see if the drive mounts. Do not unplug it. Wait. This is the recovery case: follow §7.5. Photograph the screen and note the time. If-fail (other): tap Exit again once. STOP: the screen stays on Folio; plug in the charger and wait, then note it.
 
 2. **Pull the logs to the Mac** (plug the Kindle into the Mac first):
 
@@ -859,7 +867,7 @@ Read AGENTS.md first. Hard rule: the power button is broken, so the device must 
 Run it when the device is awake and in any state. It only reads.
 
 1. Copy `launchers/scriptlets/folio-power-probe.sh` to the Kindle's `documents/` folder over USB (`/Volumes/KINDLE/documents/`).
-2. Eject. Tap **Folio power probe** in the library. The scriptlet runs itself and its output shows on the screen (verify). No SSH or KUAL is needed.
+2. Eject. Tap **Folio power probe** in the library. This is a stock-UI scriptlet: it needs the stock UI on screen, so it cannot run while Folio holds the screen. If Folio is running, tap **Exit** first and wait for the stock UI. The scriptlet runs itself and its output shows on the screen (verify). No SSH or KUAL is needed. Relaunch Folio afterwards only if more tests remain.
 3. Plug in USB and copy `/mnt/us/folio/power-probe.txt` to the Mac.
 
 The file has the Folio binary hash, `/proc/bus/input/devices`, powerd's lipc properties (`status`, `preventScreenSaver`, `deferSuspend`, `powerButton`), which lipc tools are on PATH, input wakeup flags, and the last 200 lines of `log.txt`.
@@ -870,7 +878,9 @@ The file has the Folio binary hash, `/proc/bus/input/devices`, powerd's lipc pro
 
 Run this on the new binary before the device is trusted again. Record the date, the firmware and the result of each step in FACTS.md. The power button is broken, so button tests are not run. The code path is covered by unit tests.
 
-SSH is not available (Step 2.5). Tests 7 and 8 need SSH: mark them "skipped: no SSH". Tests 10 to 13 need `USB_STATE_PATH`: mark them "skipped until set" until the SSH probe shows `CONFIGURED` (FACTS.md).
+SSH is not available (Step 2.5). Tests 7 and 8 need SSH: mark them "skipped: no SSH". Tests 5 and 10 to 13 need `USB_STATE_PATH`: mark them "skipped until USB_STATE_PATH is set" until a later binary with it set has passed Phases A to D.
+
+**While Folio is running, do not plug the Kindle into the Mac.** `USB_STATE_PATH` is still `None`, so Folio cannot tell that the Mac has mounted the drive. It keeps writing `log.txt`, `library.json` and positions to `/mnt/us` while the Mac has the FAT volume mounted. That can corrupt files. The USB screen (DESIGN §7.9) cannot appear either. This rule stays until a later binary with `USB_STATE_PATH` set has passed Phases A to D. If you must charge during a test, tap **Exit** first, wait for the stock UI, then plug in. Test 5 plugs in while Folio runs, so it is skipped until then.
 
 **Safety for every test:** charge to at least 50% first. If the device goes dark at any point, stop and plug in the charger, then wait for it to boot (§7.5). Note the time and the step in FACTS.md.
 
@@ -878,13 +888,13 @@ SSH is not available (Step 2.5). Tests 7 and 8 need SSH: mark them "skipped: no 
 |---|------|-------|-----------|
 | 1 | Corner soft sleep and tap wake, 5 cycles | Open a book. Tap the top-left corner. Wait 2 min. Tap anywhere. Repeat 5 times. | Each time the frame reads "Sleeping" / "Tap anywhere to wake". Each tap returns to the same page with a full refresh. `log.txt` has no `suspend` error. |
 | 2 | Long sleep, tap wakes | Corner-sleep Folio and leave it for 1 hour, unplugged. Tap anywhere. | Tap wakes Folio. No reboot, no charger needed. |
-| 3 | Idle soft sleep | Set `sleep_after_minutes = 1` in `config.toml` over USB. Leave Folio untouched for 2 min. Tap anywhere. Reset to 10 after. | Frame appears after about 1 min. Tap wakes. `log.txt` has `idle for 1 min: soft sleep`. |
+| 3 | Idle soft sleep | Set `sleep_after_minutes = 1` in `config.toml` over USB before starting Folio. Leave Folio untouched for 2 min. Tap anywhere. To restore: tap **Exit** first, then plug in and edit `config.toml` from the Mac back to 10. Eject, then relaunch Folio if more tests remain. | Frame appears after about 1 min. Tap wakes. `log.txt` has `idle for 1 min: soft sleep`. |
 | 4 | Upload then sleep | Open Upload. Send one file from the iPhone. Tap the corner. Check the upload page from the iPhone. Tap anywhere. | The upload page is unreachable while asleep (Wi-Fi off). The new file is in the Library after the tap. |
-| 5 | Cable plug while in Folio | Plug in the charger (the Mac USB) while Folio is awake. Plug in the USB cable while Folio is awake. Unplug the cable. | Folio keeps running and does not exit. The charger does not change the screen. The USB cable shows the USB screen (test 10). Eject returns to the Library. Never suspends. |
+| 5 | Cable plug while in Folio | **Skipped until `USB_STATE_PATH` is set.** Plug in the charger (the Mac USB) while Folio is awake. Plug in the USB cable while Folio is awake. Unplug the cable. Do not run this while Folio runs on the current binary: Folio cannot tell the Mac has the drive. | Folio keeps running and does not exit. The charger does not change the screen. The USB cable shows the USB screen (test 10). Eject returns to the Library. Never suspends. |
 | 6 | Stock UI does not suspend | Done in Phase E: the stock UI stayed idle, unplugged, for 25+ minutes. Do not repeat it; after the session, check the probe. | Phase E passed, and `/mnt/us/folio/power-probe.txt` shows `preventScreenSaver` 1. |
 | 7 | kill -9 Folio | Needs SSH: skipped until SSH works. Start Folio from the launcher. Over SSH, `kill -9` the `folio` process. Wait 5 s. | The stock UI comes back (the launcher restores it). Leave it idle past its timeout, then touch it: it responds. |
 | 8 | Stop signal | Needs SSH: skipped until SSH works. Start Folio. Over SSH, `kill <pid>` (SIGTERM). | `log.txt` shows `stop signal: saving and exiting`. The stock UI comes back. Wi-Fi is off. |
-| 9 | Probe | Tap **Folio power probe** in the library (§7.3). | The file is written, and its `log.txt` tail shows the events from the tests that ran (1 to 6). |
+| 9 | Probe | Tap **Exit** first: the power probe is a stock-UI scriptlet and cannot run while Folio holds the screen. Wait for the stock UI. Tap **Folio power probe** in the library (§7.3). Then relaunch Folio if more tests remain. | One run captures one snapshot at that moment: `power-probe.txt` is written, and its `log.txt` tail shows the events from the tests already run before you tapped Exit. It cannot show tests run after that probe run. |
 | 10 | USB plug into the Mac while asleep | Corner-sleep Folio. Plug the USB cable into the Mac. | Within about 2 s the screen shows "USB connected. Eject on the Mac to continue.". Tap does not navigate. Needs `USB_STATE_PATH` filled in first (§6). |
 | 11 | Copy a book and edit config over USB, then eject | Plug in. On the Mac, copy a `.txt` into `KINDLE/folio/books/` and set `size = 30` in `[reader]` of `config.toml`. Eject. | After eject the Library shows the new book and the reader uses size 30. `log.txt` has `USB: ejected; rescanning books and config`. Nothing was written to the drive while it was plugged in. |
 | 12 | Upload refused while connected | Open Upload and note the address. Plug in. From the iPhone, try to send a file to the address. Eject. Open Upload again. | While plugged in, the upload page does not load and no file lands in `books/`. After eject, Upload starts again and accepts a file. |
