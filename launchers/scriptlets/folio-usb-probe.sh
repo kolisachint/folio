@@ -207,42 +207,57 @@ usb_attached() {
   return 1
 }
 
-# Decide where this snapshot goes. While USB looks attached, never write
-# /mnt/us; write to /tmp and let a later unplugged run flush it.
-PENDING_NOTE=
-FLUSHED=0
-TARGET=$TMP_OUT
+# Snapshot to /tmp first, then re-check USB before publishing anywhere:
+# nothing may touch /mnt/us while USB looks attached.
 ATTACHED=0
 if usb_attached; then
   ATTACHED=1
 fi
+PENDING_NOTE=
 if [ "$ATTACHED" = 1 ]; then
-  # Nothing may touch /mnt/us while USB looks attached (not even mkdir).
-  TARGET=$TMP_OUT
   PENDING_NOTE="note: USB looks attached (state CONFIGURED/CONNECTED, power_supply online 1, or /mnt/us not mounted); writing to $TMP_OUT instead, not /mnt/us"
-else
-  mkdir -p "$FOLIO_DIR" 2>/dev/null
-  if [ -d "$FOLIO_DIR" ] && [ -w "$FOLIO_DIR" ] && { [ ! -f "$OUT" ] || [ -w "$OUT" ]; }; then
-    TARGET=$OUT
+fi
+SNAP=/tmp/folio-usb-snap.$$
+snapshot > "$SNAP" 2>&1
+snap_rc=$?
+
+# Re-check: the drive may have been mounted while the snapshot ran.
+ATTACHED=0
+if usb_attached; then
+  ATTACHED=1
+fi
+
+TARGET=$TMP_OUT
+FLUSHED=0
+WRITTEN=0
+if [ "$snap_rc" -eq 0 ]; then
+  if [ "$ATTACHED" = 0 ]; then
+    mkdir -p "$FOLIO_DIR" 2>/dev/null
+  fi
+  if [ "$ATTACHED" = 0 ] && [ -d "$FOLIO_DIR" ] && [ -w "$FOLIO_DIR" ] && { [ ! -f "$OUT" ] || [ -w "$OUT" ]; }; then
     if [ -s "$TMP_OUT" ]; then
       if cat "$TMP_OUT" >> "$OUT" 2>/dev/null; then
         rm -f "$TMP_OUT"
         FLUSHED=1
-        PENDING_NOTE="note: pending snapshot from $TMP_OUT (collected while USB looked attached) was appended to $OUT before this snapshot"
-      else
-        TARGET=$TMP_OUT
-        PENDING_NOTE="note: could not append pending $TMP_OUT to $OUT; this snapshot also goes to $TMP_OUT"
       fi
     fi
-  else
-    TARGET=$TMP_OUT
-    PENDING_NOTE="note: $FOLIO_DIR is not writable (drive mounted/exported? (verify)); writing to $TMP_OUT instead"
+    if cat "$SNAP" >> "$OUT" 2>/dev/null; then
+      TARGET=$OUT
+      WRITTEN=1
+    fi
+  fi
+  if [ "$WRITTEN" = 0 ]; then
+    if cat "$SNAP" >> "$TMP_OUT" 2>/dev/null; then
+      TARGET=$TMP_OUT
+      WRITTEN=1
+    fi
   fi
 fi
+rm -f "$SNAP" 2>/dev/null || :
 
 # Short on-screen summary. (verify) WinterBreak shows scriptlet stdout on
 # screen via FBInk; if not, these lines are the last thing the run prints.
-if snapshot >> "$TARGET" 2>&1; then
+if [ "$WRITTEN" = 1 ]; then
   sync 2>/dev/null || :
   echo "Folio USB probe snapshot written to $TARGET"
   if [ "$FLUSHED" = 1 ]; then

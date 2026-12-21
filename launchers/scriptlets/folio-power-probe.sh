@@ -14,7 +14,6 @@
 # FOLIO_ROOT overrides /mnt/us (host dry runs only).
 
 FOLIO_ROOT=${FOLIO_ROOT:-/mnt/us}
-OUT=$FOLIO_ROOT/folio/power-probe.txt
 FOLIO=$FOLIO_ROOT/folio/folio
 LOG=$FOLIO_ROOT/folio/log.txt
 
@@ -82,7 +81,49 @@ run() { echo "\$ $*"; brun 10 "$@" 2>&1; echo "[exit $?]"; }
 # Read a lipc property. A missing property or tool is reported, not fatal.
 prop() { echo "\$ lipc-get-prop com.lab126.powerd $1"; brun 10 lipc-get-prop com.lab126.powerd "$1" 2>&1; echo "[exit $?]"; }
 
-HALL_DIR=$FOLIO_ROOT/folio/hall-probe
+# USB looks attached? Any gadget state file reads CONFIGURED/CONNECTED, or a
+# power_supply online is 1, or /proc/mounts lacks /mnt/us. Fail safe: when in
+# doubt, treat USB as attached and keep away from /mnt/us.
+usb_attached() {
+  for f in \
+    /sys/devices/virtual/android_usb/android0/state \
+    /sys/devices/virtual/android_usb/*/state \
+    /sys/class/android_usb/*/state \
+    /sys/class/udc/*/state; do
+    [ -f "$f" ] || continue
+    v=$(tr -d '[:space:]' < "$f" 2>/dev/null | tr 'a-z' 'A-Z')
+    case "$v" in
+      CONFIGURED|CONNECTED) return 0 ;;
+    esac
+  done
+  for f in /sys/devices/platform/*usb*/state /sys/devices/platform/*/*usb*/state; do
+    [ -f "$f" ] || continue
+    v=$(tr -d '[:space:]' < "$f" 2>/dev/null | tr 'a-z' 'A-Z')
+    case "$v" in
+      CONFIGURED|CONNECTED) return 0 ;;
+    esac
+  done
+  for f in /sys/class/power_supply/*/online; do
+    [ -f "$f" ] || continue
+    v=$(tr -d '[:space:]' < "$f" 2>/dev/null)
+    if [ "$v" = "1" ]; then
+      return 0
+    fi
+  done
+  if ! grep -q '[[:space:]]/mnt/us[[:space:]]' /proc/mounts 2>/dev/null; then
+    return 0
+  fi
+  return 1
+}
+
+# Never write /mnt/us while USB looks attached.
+if usb_attached; then
+  PROBE_DIR=/tmp/folio-probe
+else
+  PROBE_DIR=$FOLIO_ROOT/folio
+fi
+OUT=$PROBE_DIR/power-probe.txt
+HALL_DIR=$PROBE_DIR/hall-probe
 HALL_SECS=15
 
 # busybox timeout probing moved into brun (one shared bounded-run helper).
@@ -97,7 +138,7 @@ bounded() {
   return 0
 }
 
-mkdir -p "$FOLIO_ROOT/folio"
+mkdir -p "$PROBE_DIR"
 exec 3>&1  # fd 3 is the console, so the magnet prompt shows during the test
 
 {
@@ -259,6 +300,9 @@ if [ "$write_rc" -eq 0 ] && [ -s "$OUT" ]; then
   echo "Power probe written to $OUT"
 else
   echo "Power probe write FAILED: $OUT"
+fi
+if [ "$PROBE_DIR" = /tmp/folio-probe ]; then
+  echo "USB looks attached: saved to $OUT; unplug, then copy it or tap again."
 fi
 for ev in lipc-events-powerd.txt lipc-events-hal.txt; do
   if [ -f "$HALL_DIR/$ev" ]; then

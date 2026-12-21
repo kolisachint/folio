@@ -4,7 +4,6 @@
 # Read-only probe for RUNBOOK Step 5.1 and Steps 2.3/2.5/2.6.
 # Writes /mnt/us/folio-facts.txt and one temp file in /tmp (removed).
 
-OUT=/mnt/us/folio-facts.txt
 FBINK=/mnt/us/libkh/bin/fbink
 
 sec() { echo; echo "=== $1"; }
@@ -67,6 +66,48 @@ brun() {
 }
 
 run() { echo "\$ $*"; brun 10 "$@" 2>&1; echo "[exit $?]"; }
+
+# USB looks attached? Any gadget state file reads CONFIGURED/CONNECTED, or a
+# power_supply online is 1, or /proc/mounts lacks /mnt/us. Fail safe: when in
+# doubt, treat USB as attached and keep away from /mnt/us.
+usb_attached() {
+  for f in \
+    /sys/devices/virtual/android_usb/android0/state \
+    /sys/devices/virtual/android_usb/*/state \
+    /sys/class/android_usb/*/state \
+    /sys/class/udc/*/state; do
+    [ -f "$f" ] || continue
+    v=$(tr -d '[:space:]' < "$f" 2>/dev/null | tr 'a-z' 'A-Z')
+    case "$v" in
+      CONFIGURED|CONNECTED) return 0 ;;
+    esac
+  done
+  for f in /sys/devices/platform/*usb*/state /sys/devices/platform/*/*usb*/state; do
+    [ -f "$f" ] || continue
+    v=$(tr -d '[:space:]' < "$f" 2>/dev/null | tr 'a-z' 'A-Z')
+    case "$v" in
+      CONFIGURED|CONNECTED) return 0 ;;
+    esac
+  done
+  for f in /sys/class/power_supply/*/online; do
+    [ -f "$f" ] || continue
+    v=$(tr -d '[:space:]' < "$f" 2>/dev/null)
+    if [ "$v" = "1" ]; then
+      return 0
+    fi
+  done
+  if ! grep -q '[[:space:]]/mnt/us[[:space:]]' /proc/mounts 2>/dev/null; then
+    return 0
+  fi
+  return 1
+}
+
+# Never write /mnt/us while USB looks attached.
+if usb_attached; then
+  OUT=/tmp/folio-facts.txt
+else
+  OUT=/mnt/us/folio-facts.txt
+fi
 
 {
   echo "folio-facts $(date '+%Y-%m-%d %H:%M:%S')"
@@ -166,7 +207,15 @@ run() { echo "\$ $*"; brun 10 "$@" 2>&1; echo "[exit $?]"; }
   echo
   echo "=== done"
 } > "$OUT" 2>&1
+write_rc=$?
 
-sync
-echo "Folio facts written to $OUT"
+sync 2>/dev/null || :
+if [ "$write_rc" -eq 0 ]; then
+  echo "Folio facts written to $OUT"
+else
+  echo "Folio facts write FAILED: $OUT"
+fi
+if [ "$OUT" = /tmp/folio-facts.txt ]; then
+  echo "USB looks attached: saved to $OUT; unplug, then copy it or tap again."
+fi
 echo "Plug in USB and copy it to the Mac."
