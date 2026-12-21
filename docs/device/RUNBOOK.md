@@ -39,49 +39,25 @@ How this session works:
 
    Pass: all three end with no errors. If-fail: fix or stop. STOP: a red tree; do not take a binary from it.
 
-2. **Build the ARM binary** (§4.4):
+2. **Stage the device kit** with the Mac script. Run inside the repo, on a clean committed tree ([scripts/README.md](../../scripts/README.md)):
 
    ```sh
-   cargo build --release --locked --target armv7-unknown-linux-musleabi -p folio-app
+   scripts/stage-device-kit.sh
    ```
 
-   Pass: the build ends with no errors. If-fail: read the first error. Do not switch to `musleabihf`. STOP: no binary, no device step.
+   It builds `folio-app` for `armv7-unknown-linux-musleabi` through `cargo-locked.sh` (locked), checks the binary is static ARM EABI5 soft-float, and stages `~/kindle-stage/latest` (a symlink to `~/kindle-stage/<UTC date>-<short sha>/`) with `folio/folio.new`, `folio/folio.new.sha256`, `documents/` (the scriptlets from `launchers/scriptlets/`), `folio/books/` (the reading fixtures) and `MANIFEST.txt` (sha256 of every staged file).
 
-3. **Check static and soft-float** (§4.5, §4.6) with `readelf`. Pass: no `NEEDED` lines and no `Tag_ABI_VFP_args: VFP registers`. If-fail: fix the build. STOP: do not copy a binary that fails this check.
+   Pass: the script ends by printing `staged: ...`, `latest: ...`, `8 scriptlets` and `15 fixtures`. If-fail: read the first error. The script refuses a dirty tree (commit, or pass `--allow-dirty`) and refuses a binary that is not static soft-float ARM. Do not switch to `musleabihf`. STOP: no staged kit, no device step.
 
-4. **Record the SHA-256:**
+   A draft GitHub release kit (documented in `docs/device/RELEASE.md`, being written) is an alternative source for the same contents.
+
+3. **Write down the binary hash.** Read the first 8 and last 8 hex characters of `folio.new`'s sha256 from `~/kindle-stage/latest/MANIFEST.txt` (or from `folio/folio.new.sha256`):
 
    ```sh
-   shasum -a 256 target/armv7-unknown-linux-musleabi/release/folio
+   cat ~/kindle-stage/latest/folio/folio.new.sha256
    ```
 
-   Pass: a hash, written in the session notes. If-fail: the file is missing; redo step 2. STOP: none; this step only reads.
-
-5. **Stage the files** in `~/kindle-stage/`. Run inside the repo:
-
-   ```sh
-   STAGE=~/kindle-stage
-   rm -rf "$STAGE"
-   mkdir -p "$STAGE/documents" "$STAGE/folio/books"
-   cp target/armv7-unknown-linux-musleabi/release/folio "$STAGE/folio/folio.new"
-   (cd "$STAGE/folio" && shasum -a 256 folio.new > folio.new.sha256)
-   cp launchers/scriptlets/folio-launcher.sh launchers/scriptlets/folio-m1.sh \
-      launchers/scriptlets/folio-install.sh launchers/scriptlets/folio-keep-awake.sh \
-      launchers/scriptlets/folio-power-probe.sh launchers/scriptlets/folio-ssh-probe.sh \
-      "$STAGE/documents/"
-   cp crates/folio-app/tests/fixtures/alice-epub2.epub \
-      crates/folio-app/tests/fixtures/moby-epub3.epub \
-      crates/folio-app/tests/fixtures/three-page.pdf \
-      crates/folio-app/tests/fixtures/utf8-long.txt \
-      crates/folio-app/tests/fixtures/latin1.txt \
-      crates/folio-app/tests/fixtures/crlf.txt \
-      crates/folio-app/tests/fixtures/sample.md \
-      "$STAGE/folio/books/"
-   ```
-
-   Run `shasum` inside the folder, so the file name in `folio.new.sha256` is just `folio.new`.
-
-   Pass: `ls ~/kindle-stage/documents` shows six `.sh` files, `ls ~/kindle-stage/folio` shows `folio.new` and `folio.new.sha256`, and `ls ~/kindle-stage/folio/books` shows seven files. If-fail: rerun the step from `rm -rf`. STOP: a file is missing from the repo; fix on the Mac first.
+   Pass: the first 8 and last 8 hex chars are written in the session notes. Phase D compares the on-screen hash to them after the drive is ejected. If-fail: the file is missing; redo step 2. STOP: none; this step only reads.
 
 ### Phase B: plug in and charge
 
@@ -101,34 +77,33 @@ How this session works:
 
 ### Phase C: copy the files
 
-1. **Copy the scriptlets** to the Kindle's `documents/` folder:
+1. **Check what would be copied (dry run):**
 
    ```sh
-   cp ~/kindle-stage/documents/*.sh /Volumes/KINDLE/documents/
+   scripts/copy-to-kindle.sh --dry-run
    ```
 
-2. **Copy the new binary and its checksum** to `KINDLE/folio/`:
+   It reads `~/kindle-stage/latest` (`documents/*.sh`, `folio.new`, `folio.new.sha256`, `folio/books/*`) and lists each file it would copy to `/Volumes/KINDLE`.
+
+   Pass: the list shows the scriptlets, `folio.new`, `folio.new.sha256` and the fixtures. If-fail: read the error (no Kindle volume, or two). STOP: no volume; go back to Phase B.
+
+2. **Copy the kit and verify:**
 
    ```sh
-   cp ~/kindle-stage/folio/folio.new ~/kindle-stage/folio/folio.new.sha256 /Volumes/KINDLE/folio/
+   scripts/copy-to-kindle.sh
    ```
 
-3. **Copy the reading fixtures** to `KINDLE/folio/books/`:
+   It copies `documents/*.sh` (8 scriptlets) to `KINDLE/documents/`, `folio.new` and `folio.new.sha256` to `KINDLE/folio/`, and the fixtures (15 books) to `KINDLE/folio/books/` (existing books are kept). It checks every copied file against `MANIFEST.txt`. It never writes `KINDLE/folio/folio`: the "Folio install" scriptlet owns that file.
+
+   Pass: the last lines say `verified ... copied files against MANIFEST.txt` and `Now eject: diskutil eject /Volumes/KINDLE`. If-fail: read the error (space, checksum mismatch) and run the script once more. STOP: it fails again; do not copy files by hand.
+
+3. **Eject properly:**
 
    ```sh
-   cp ~/kindle-stage/folio/books/* /Volumes/KINDLE/folio/books/
-   ```
-
-4. **Check and eject properly:**
-
-   ```sh
-   ls /Volumes/KINDLE/documents/*.sh
-   ls /Volumes/KINDLE/folio
-   ls /Volumes/KINDLE/folio/books
    diskutil eject /Volumes/KINDLE
    ```
 
-   Pass: six `.sh` files, `folio.new` and `folio.new.sha256`, seven books, and `diskutil eject` says the volume was ejected. If-fail: copy the missing file again. STOP: the copy fails with a disk error; unplug and replug once, then stop if it still fails.
+   Pass: `diskutil eject` says the volume was ejected. If-fail: run it once more. STOP: the eject fails; unplug and replug once, then stop if it still fails.
 
 ### Phase D: keep-awake and install
 
@@ -138,41 +113,62 @@ How this session works:
 
 2. **Tap "Folio install"**. It checks `folio.new` against `folio.new.sha256`, keeps the old binary as `folio.prev`, and installs `folio.new` as `folio`.
 
-   Pass: the screen shows `INSTALLED <hash>` and the hash is the same as `cat ~/kindle-stage/folio/folio.new.sha256`. If-fail: `INSTALL FAILED ...` on the screen; read the message (missing file, or checksum mismatch). Copy `folio.new` and `folio.new.sha256` again from the stage folder and retry once. STOP: it fails again; do not tap **Folio**.
+   Pass: the screen shows `INSTALLED <hash>` and the hash matches the sha256 you wrote down in Phase A (first 8 and last 8 hex chars, from `~/kindle-stage/latest/folio/folio.new.sha256`). If-fail: `INSTALL FAILED ...` on the screen; read the message (missing file, or checksum mismatch). Plug the Kindle into the Mac, run `scripts/copy-to-kindle.sh`, eject, and retry once. STOP: it fails again; do not tap **Folio**.
 
 ### Phase E: stock-UI keep-awake proof (recoverable)
 
-1. **Unplug the Kindle from the Mac.** Leave it on battery (it was charged to at least 50% in Phase B). Leave the stock UI in its normal home screen, untouched, for 20 minutes or more. That is longer than its screensaver timeout.
+This test is safe to fail: the stock UI is running, and plugging USB into the Mac wakes it from the screensaver (owner-confirmed). That is why it comes before any Folio run.
 
-   Pass: after 20+ minutes the stock UI is still on its last screen, with no screensaver, and a tap opens the item you tapped. If-fail: the screensaver came up, the screen went dark, or touch does nothing. Plug the USB cable into the Mac. It wakes the stock UI (owner-confirmed). Record the time and what you saw. STOP: no Folio runs this session.
+1. **Unplug the Kindle from the Mac.** Leave it on battery (it was charged to at least 50% in Phase B). Leave the stock UI on its normal home screen.
 
-This test is safe to fail: the stock UI is running, and plugging USB into the Mac wakes it from the screensaver. That is why it comes before any Folio run.
+2. **Stay with the device and watch it.** Check the screen every 2 minutes for at least 25 minutes. Do not leave it alone.
+
+3. **The moment ANY screensaver image or a dark screen appears, plug the USB cable into the Mac straight away.** Do not wait to see if it goes further. That is the confirmed recovery path from the stock-UI screensaver. Record the minute it happened and what was on the screen.
+
+Pass: 25 minutes with the home screen still up and touch responding (a tap opens the item you tapped). If-fail: a screensaver or dark screen appeared; plug the USB into the Mac (step 3), record the minute and photograph the screen. STOP: no Folio runs this session.
+
+Note: a screensaver appearing at all means keep-awake failed. STOP; no Folio this session.
 
 ### Phase F: read-only probes
 
-1. **Tap "Folio power probe"** (§7.3). It only reads. It writes `/mnt/us/folio/power-probe.txt` and runs the 15 s magnet capture.
+1. **Tap "Folio power probe"** (§7.3). It only reads. It writes `/mnt/us/folio/power-probe.txt` and runs the 15 s magnet capture (slide a weak fridge magnet along the right and bottom bezel when the console prompts). The capture now records both powerd (`com.lab126.powerd`) and hal (`com.lab126.hal`) lipc events in `/mnt/us/folio/hall-probe/`.
 
    Pass: the screen says the probe file was written (verify the wording). If-fail: note what the screen says. STOP: none; this step only reads.
 
-2. **Tap "Folio SSH probe"** with the USB cable plugged into the Mac, so the USB gadget state is read with the Mac on the other end. It writes `/mnt/us/folio-ssh-probe.txt`.
+2. **Tap "Folio USB probe"** with the Kindle unplugged. It only reads and appends the first snapshot to `/mnt/us/folio/usb-probe.txt`. This fills `USB_STATE_PATH` (FACTS.md).
 
-   If the stock UI is locked in USB drive mode while the Mac has the drive, eject on the Mac first (the cable stays plugged) and note it: the state may then read `CONNECTED` instead of `CONFIGURED`. Record the state line either way.
+   Pass: the screen says the snapshot was written. If-fail: note what the screen says. STOP: none; this step only reads.
 
-   Pass: the screen says the probe file was written. If-fail: note what the screen says. STOP: none; this step only reads.
+3. **Plug the Kindle into the Mac** so the drive mounts. If the stock UI still accepts taps while the drive is mounted, tap "Folio USB probe" again. While the Mac has the drive, `/mnt/us` may be unwritable on the device, so the snapshot goes to `/tmp/folio-usb-probe.txt` instead; the next unplugged tap copies it into `usb-probe.txt`.
 
-3. **Copy both files to the Mac** and look at the gadget state:
+   If the screen does not accept taps while the drive is mounted, record that. The snapshots taken after eject still help.
+
+   Pass: the second snapshot is written (or queued in `/tmp`), or you noted that taps do not work while mounted. STOP: none; this step only reads.
+
+4. **Eject on the Mac, then tap "Folio USB probe" a third time.** That flushes any pending `/tmp` snapshot into `usb-probe.txt`.
 
    ```sh
-   mkdir -p ~/kindle-logs
-   D=$(date +%F)
-   cp /Volumes/KINDLE/folio/power-probe.txt ~/kindle-logs/folio-power-probe-$D.txt
-   cp /Volumes/KINDLE/folio-ssh-probe.txt ~/kindle-logs/folio-ssh-probe-$D.txt
-   cp -R /Volumes/KINDLE/folio/hall-probe ~/kindle-logs/folio-hall-probe-$D 2>/dev/null
    diskutil eject /Volumes/KINDLE
-   grep -A1 'android_usb/android0/state' ~/kindle-logs/folio-ssh-probe-$D.txt
    ```
 
-   Pass: both files are in `~/kindle-logs/`. If the `state` line reads `CONFIGURED`, set `USB_STATE_PATH` as in FACTS.md (then tests 10 to 13 can run). Any other value: leave it `None`. If-fail: the files are missing; repeat steps 1 and 2. STOP: none.
+   Pass: the screen says the snapshot was written and, if there was a pending one, `Copied pending /tmp/folio-usb-probe.txt snapshot to /mnt/us/folio/usb-probe.txt`. STOP: none.
+
+5. **Pull the probes to the Mac** (plug the Kindle back into the Mac):
+
+   ```sh
+   scripts/copy-to-kindle.sh --pull-logs
+   diskutil eject /Volumes/KINDLE
+   ```
+
+   It copies `usb-probe.txt`, `power-probe.txt`, `hall-probe/` and any `folio` logs to `~/kindle-logs/<UTC date>/` and prints the folder.
+
+   Pass: `usb-probe.txt`, `power-probe.txt` and `hall-probe/` are in `~/kindle-logs/<UTC date>/`. In `usb-probe.txt`, compare the snapshots and look for a `state` path that reads `DISCONNECTED` unplugged and `CONFIGURED` plugged (the leading candidate is `/sys/devices/virtual/android_usb/android0/state`):
+
+   ```sh
+   grep -A1 'android_usb/android0/state' ~/kindle-logs/*/usb-probe.txt
+   ```
+
+   If it reads `CONFIGURED`, set `USB_STATE_PATH` as in FACTS.md (then tests 10 to 13 can run). Any other value: leave it `None`. If-fail: a file is missing; repeat the taps above. STOP: none.
 
 ### Phase G: Folio, only after Phase E passed
 
@@ -208,18 +204,16 @@ Do not start this phase if Phase E failed.
 
    Pass: the stock UI comes back. If-fail: tap Exit again once. STOP: the screen stays on Folio; plug in the charger and wait, then note it.
 
-2. **Copy the logs to the Mac** with the date:
+2. **Pull the logs to the Mac** (plug the Kindle into the Mac first):
 
    ```sh
-   mkdir -p ~/kindle-logs
-   D=$(date +%F)
-   cp /Volumes/KINDLE/folio/log.txt ~/kindle-logs/folio-log-$D.txt
-   cp /Volumes/KINDLE/folio/keep-awake.log ~/kindle-logs/folio-keep-awake-$D.log
-   cp /Volumes/KINDLE/folio/install.log ~/kindle-logs/folio-install-$D.log
+   scripts/copy-to-kindle.sh --pull-logs
    diskutil eject /Volumes/KINDLE
    ```
 
-   Pass: all three files are in `~/kindle-logs/`. If-fail: copy the ones that are there and note which is missing. STOP: none.
+   It copies `log.txt`, `keep-awake.log`, `install.log`, `usb-probe.txt`, `power-probe.txt` and `hall-probe/` to `~/kindle-logs/<UTC date>/` and prints the folder (missing files are skipped).
+
+   Pass: `log.txt`, `keep-awake.log` and `install.log` are in `~/kindle-logs/<UTC date>/`. If-fail: note which file is missing. STOP: none.
 
 3. **Record the results** in FACTS.md and the session notes, and send the logs back.
 
@@ -230,11 +224,11 @@ Do not start this phase if Phase E failed.
 - eMMC backup (§3). This is the hard gate before M6.
 - The upstart job for M6, only after the eMMC backup gate has passed.
 - SSH: still unavailable. UsbNetLite or a Wi-Fi dropbear from a scriptlet (Step 2.5 options).
-- `USB_STATE_PATH`, until the SSH probe shows `CONFIGURED` (FACTS.md open item).
+- `USB_STATE_PATH`, until the USB probe shows `CONFIGURED` (FACTS.md open item).
 
 Files on the Mac:
 
-- `~/kindle-stage/`: this session's staged files (`documents/`, `folio/`).
+- `~/kindle-stage/`: staged kits from `scripts/stage-device-kit.sh` (`<UTC date>-<short sha>/`, with `latest` pointing at the newest).
 - `~/kindle-backup/usb-2026-10-11/`: Step 1.4 copy.
 - `~/kindle-backup/usb-2026-10-11.sha256`: its checksums.
 - `~/kindle-backup/jailbreak/`:
@@ -244,7 +238,7 @@ Files on the Mac:
 - `~/kindle-backup/gpl/`: Amazon GPL source for this device and firmware.
   - `Kindle_src_5.16.2.1.1_4097490002.tar.gz` + `.sha256`
   - `k/`: the extracted mxcfb, input and EPDC driver files.
-- `~/kindle-logs/`: `folio-facts-2026-10-11-2148.txt`, `folio-ssh-probe-2026-10-11-2202.txt`, and this session's `folio-*` logs.
+- `~/kindle-logs/`: `folio-facts-2026-10-11-2148.txt`, `folio-ssh-probe-2026-10-11-2202.txt`, and this session's pulled files and `hall-probe/` in `~/kindle-logs/<UTC date>/`.
 
 ---
 
@@ -886,8 +880,8 @@ SSH is not available (Step 2.5). Tests 7 and 8 need SSH: mark them "skipped: no 
 | 2 | Long sleep, tap wakes | Corner-sleep Folio and leave it for 1 hour, unplugged. Tap anywhere. | Tap wakes Folio. No reboot, no charger needed. |
 | 3 | Idle soft sleep | Set `sleep_after_minutes = 1` in `config.toml` over USB. Leave Folio untouched for 2 min. Tap anywhere. Reset to 10 after. | Frame appears after about 1 min. Tap wakes. `log.txt` has `idle for 1 min: soft sleep`. |
 | 4 | Upload then sleep | Open Upload. Send one file from the iPhone. Tap the corner. Check the upload page from the iPhone. Tap anywhere. | The upload page is unreachable while asleep (Wi-Fi off). The new file is in the Library after the tap. |
-| 5 | Cable plug while in Folio | Plug in the charger while Folio is awake. Plug in the USB cable while Folio is awake. Unplug the cable. | Folio keeps running and does not exit. The charger does not change the screen. The USB cable shows the USB screen (test 10). Eject returns to the Library. Never suspends. |
-| 6 | Stock UI does not suspend | Tap Exit to Kindle. Leave the stock UI idle for longer than its screensaver timeout (at least 30 min). Touch the screen. | The stock UI responds to touch with no reboot. `/mnt/us/folio/power-probe.txt` shows `preventScreenSaver` 1. |
+| 5 | Cable plug while in Folio | Plug in the charger (the Mac USB) while Folio is awake. Plug in the USB cable while Folio is awake. Unplug the cable. | Folio keeps running and does not exit. The charger does not change the screen. The USB cable shows the USB screen (test 10). Eject returns to the Library. Never suspends. |
+| 6 | Stock UI does not suspend | Done in Phase E: the stock UI stayed idle, unplugged, for 25+ minutes. Do not repeat it; after the session, check the probe. | Phase E passed, and `/mnt/us/folio/power-probe.txt` shows `preventScreenSaver` 1. |
 | 7 | kill -9 Folio | Needs SSH: skipped until SSH works. Start Folio from the launcher. Over SSH, `kill -9` the `folio` process. Wait 5 s. | The stock UI comes back (the launcher restores it). Leave it idle past its timeout, then touch it: it responds. |
 | 8 | Stop signal | Needs SSH: skipped until SSH works. Start Folio. Over SSH, `kill <pid>` (SIGTERM). | `log.txt` shows `stop signal: saving and exiting`. The stock UI comes back. Wi-Fi is off. |
 | 9 | Probe | Tap **Folio power probe** in the library (§7.3). | The file is written, and its `log.txt` tail shows the events from the tests that ran (1 to 6). |
