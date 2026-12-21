@@ -145,10 +145,67 @@ if [ "$elf_ok" != "yes" ]; then
     exit 1
 fi
 
+# ----- preflight the new binary ---------------------------------------------
+# A binary that cannot even print --version must never replace the old one.
+# Bound the run with timeout when available: newer busybox is
+# "timeout SECS cmd", older busybox "timeout -t SECS cmd".
+TO=
+if command -v timeout >/dev/null 2>&1; then
+    if timeout 1 true >/dev/null 2>&1; then
+        TO=timeout
+    elif timeout -t 1 true >/dev/null 2>&1; then
+        TO="timeout -t"
+    fi
+fi
+
+# Run a command with a 10 s limit when timeout exists. TO is left unquoted on
+# purpose because the old busybox form is two words.
+timeout_run() {
+    if [ -n "$TO" ]; then
+        # shellcheck disable=SC2086
+        $TO 10 "$@"
+    else
+        "$@"
+    fi
+}
+
+# version_of <binary>: print the first --version line and return 0 only when
+# the binary exits 0 and the output starts with "folio ".
+version_of() {
+    vo_bin=$1
+    [ -x "$vo_bin" ] || return 1
+    vo_out=$(timeout_run "$vo_bin" --version 2>/dev/null)
+    vo_rc=$?
+    vo_out=$(printf '%s\n' "$vo_out" | head -n 1)
+    [ "$vo_rc" -eq 0 ] || return 1
+    case "$vo_out" in
+        "folio "*) printf '%s\n' "$vo_out"; return 0 ;;
+    esac
+    return 1
+}
+
+CHECK=/tmp/folio-new-check
+rm -f "$CHECK" 2>/dev/null || :
+if ! cp "$NEW" "$CHECK" 2>/dev/null || ! chmod 755 "$CHECK" 2>/dev/null; then
+    rm -f "$CHECK" 2>/dev/null || :
+    echo "INSTALL FAILED: new binary does not run"
+    log "could not stage $NEW at $CHECK for preflight; old binary kept"
+    exit 1
+fi
+new_version=$(version_of "$CHECK")
+new_rc=$?
+rm -f "$CHECK" 2>/dev/null || :
+if [ "$new_rc" -ne 0 ]; then
+    echo "INSTALL FAILED: new binary does not run"
+    log "new binary preflight failed (--version rc=$new_rc); old binary kept"
+    exit 1
+fi
+
 # ----- install --------------------------------------------------------------
 # Once the old binary has been saved as folio.prev, any later failure puts it
 # back and says so, so a failed install never leaves a broken folio behind.
 has_prev=0
+prev_version=
 fail_restore() { # fail_restore <step>
     step=$1
     if [ "$has_prev" = 1 ]; then
@@ -178,14 +235,27 @@ fail_restore() { # fail_restore <step>
     exit 1
 }
 
-# Keep one old binary for a rollback.
+# Keep one old binary for a rollback. Only overwrite folio.prev when the
+# current folio actually runs (same --version check); otherwise keep the
+# existing folio.prev so a broken current binary cannot destroy it.
 if [ -f "$DST" ]; then
-    if ! cp "$DST" "$PREV" 2>/dev/null; then
-        echo "INSTALL FAILED: could not save $PREV"
-        log "could not save $PREV; old binary kept"
-        exit 1
+    if old_version=$(version_of "$DST"); then
+        if ! cp "$DST" "$PREV" 2>/dev/null; then
+            echo "INSTALL FAILED: could not save $PREV"
+            log "could not save $PREV; old binary kept"
+            exit 1
+        fi
+        has_prev=1
+        prev_version=$old_version
+    else
+        log "current binary does not run (--version failed); keeping existing $PREV"
+        if [ -f "$PREV" ]; then
+            has_prev=1
+            if ! prev_version=$(version_of "$PREV"); then
+                prev_version="(existing $PREV, version unknown)"
+            fi
+        fi
     fi
-    has_prev=1
 fi
 
 if ! mv "$NEW" "$DST" 2>/dev/null; then
@@ -209,4 +279,11 @@ if [ "$got2" != "$want" ]; then
 fi
 
 echo "INSTALLED $(first8 "$want")…$(last8 "$want")"
-log "installed $want (previous kept as $PREV)"
+echo "  installed version: $new_version"
+if [ "$has_prev" = 1 ]; then
+    echo "  kept as prev: $prev_version"
+    log "installed $want ($new_version) (previous kept as $PREV: $prev_version)"
+else
+    echo "  kept as prev: none"
+    log "installed $want ($new_version) (no previous binary kept)"
+fi
