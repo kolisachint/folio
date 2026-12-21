@@ -19,8 +19,10 @@
 # ~/kindle-logs/<UTC date>/.
 #
 # Env:
-#   KINDLE_VOL    the Kindle volume (default: the one of /Volumes/Kindle and
-#                 /Volumes/KINDLE; refuses if none or if both exist)
+#   KINDLE_VOL    the Kindle volume (default: the one Kindle volume under
+#                 $VOLUMES_DIR, matched case-insensitively; refuses if none
+#                 or if two distinct volumes are mounted)
+#   VOLUMES_DIR   where volumes are mounted (default /Volumes)
 #   KINDLE_STAGE  the staged kit (default ~/kindle-stage/latest)
 #   KINDLE_LOGS   log destination root (default ~/kindle-logs)
 
@@ -53,15 +55,38 @@ if [ -n "${KINDLE_VOL:-}" ]; then
     VOL="$KINDLE_VOL"
     [ -d "$VOL" ] || die "KINDLE_VOL is not a directory: $VOL"
 else
+    # /Volumes is case-insensitive on macOS, so /Volumes/Kindle and
+    # /Volumes/KINDLE can name the same mount. Enumerate the volumes,
+    # match the basename case-insensitively, and dedupe by real path and
+    # inode; only two distinct volumes is an error.
+    VOLUMES_DIR="${VOLUMES_DIR:-/Volumes}"
     FOUND=()
-    for cand in /Volumes/Kindle /Volumes/KINDLE; do
-        [ -d "$cand" ] && FOUND+=("$cand")
+    SEEN=()
+    for cand in "$VOLUMES_DIR"/*; do
+        [ -d "$cand" ] || continue
+        base=$(basename "$cand" | tr '[:upper:]' '[:lower:]')
+        [ "$base" = "kindle" ] || continue
+        real=$(cd "$cand" 2>/dev/null && pwd -P) || continue
+        ino=$(ls -di "$cand" 2>/dev/null | awk '{ print $1 }') || continue
+        key="$real|$ino"
+        dup=0
+        for seen in ${SEEN[@]+"${SEEN[@]}"}; do
+            if [ "$seen" = "$key" ]; then
+                dup=1
+                break
+            fi
+        done
+        if [ "$dup" -eq 1 ]; then
+            continue
+        fi
+        SEEN+=("$key")
+        FOUND+=("$cand")
     done
     if [ "${#FOUND[@]}" -eq 0 ]; then
-        die "no Kindle volume mounted (looked for /Volumes/Kindle and /Volumes/KINDLE); plug in the Kindle and try again"
+        die "no Kindle volume mounted under $VOLUMES_DIR (no case-insensitive match for 'kindle'); plug in the Kindle and try again"
     fi
     if [ "${#FOUND[@]}" -gt 1 ]; then
-        die "two Kindle volumes mounted (${FOUND[*]}); set KINDLE_VOL to pick one"
+        die "two distinct Kindle volumes mounted (${FOUND[*]}); set KINDLE_VOL to pick one"
     fi
     VOL="${FOUND[0]}"
 fi
