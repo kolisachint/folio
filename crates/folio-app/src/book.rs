@@ -70,10 +70,20 @@ const PDF_MAX_RASTER_PX: u64 = 16_000_000;
 const PDF_CACHE_RADIUS: usize = 2;
 const PDF_CACHE_ENTRIES: usize = 4;
 const PDF_CACHE_BYTES: usize = 40_000_000;
-/// Aspect (width / height) assumed for a PDF page not rendered yet: US
-/// Letter. A wrong guess only costs a second render when it changes which
-/// side of the view the page fits to.
-const PDF_GUESS_ASPECT: f32 = 612.0 / 792.0;
+/// Trim the white margins of PDF pages, so the content fills the view
+/// (`Book::set_pdf_trim` turns it off; there is no setting for it yet).
+const PDF_TRIM: bool = true;
+/// Longer side of the low-res render that finds a page's content box.
+const PDF_TRIM_SIDE: u32 = 400;
+/// A pixel darker than this (after `tone_map`) is ink.
+const PDF_TRIM_INK: u8 = 240;
+/// A row or column needs this many ink pixels to count, so isolated
+/// specks (scan dust) do not hold the margin open.
+const PDF_TRIM_MIN_INK: usize = 3;
+/// White kept around the content box: this share of the page's longer
+/// side, and at least `PDF_TRIM_MIN_PAD` pixels of the low-res render.
+const PDF_TRIM_PAD: f32 = 0.015;
+const PDF_TRIM_MIN_PAD: f32 = 4.0;
 /// Tone curve for rendered PDF pages on 16-level e-ink: out = in^GAMMA.
 /// Above 1 it darkens the anti-aliased midtones so thin strokes read as
 /// solid black, while pure white stays white and black stays black.
@@ -176,8 +186,11 @@ enum Store {
         pages: usize,
         /// Rasterised pages, newest first. Each is rendered 1:1 for its view.
         rendered: Vec<(PdfView, GrayImage)>,
-        /// Page aspect (width / height), known once a page has rendered.
-        aspects: HashMap<usize, f32>,
+        /// Content box of each page looked at, as fractions of the page
+        /// `[x0, y0, x1, y1]`; `None` for a blank page.
+        boxes: HashMap<usize, Option<[f32; 4]>>,
+        /// Trim margins (`PDF_TRIM`).
+        trim: bool,
         /// The view last asked for: `(view_w, view_h, zoom_pct)`. Layout
         /// (`pdf:` images) and `pdf_image` use it.
         view: (u32, u32, u32),
@@ -307,9 +320,22 @@ impl Book {
         self.pdf_view_image(i, w, h, zoom).cloned()
     }
 
+    /// Turns PDF margin trimming on or off (on by default, `PDF_TRIM`).
+    pub fn set_pdf_trim(&mut self, on: bool) {
+        if let Store::Pdf { trim, rendered, .. } = &mut self.store {
+            if *trim != on {
+                *trim = on;
+                rendered.clear();
+            }
+        }
+    }
+
     /// PDF page `i` rasterised for a `view_w` x `view_h` view at
     /// `zoom_pct`, so one raster pixel is one screen pixel: `pdf_view::fit`
-    /// of the result at `zoom_pct` has scale 1. A raster past
+    /// of the result at `zoom_pct` has scale 1. With trimming on, the
+    /// raster is only the page's content box (see `pdf_trim_box`), so
+    /// 100% fits the content, not the paper, and pan stops at its edges.
+    /// A raster past
     /// `PDF_MAX_RASTER_PX` is rendered smaller and the view enlarges it.
     /// Tone-mapped for e-ink and quantised to 16 grays. Cached: the same
     /// page and view (any pan) never renders twice in a row.
@@ -324,7 +350,8 @@ impl Book {
             doc,
             pages,
             rendered,
-            aspects,
+            boxes,
+            trim,
             view,
         } = &mut self.store
         else {
@@ -345,19 +372,28 @@ impl Book {
             rendered.insert(0, hit);
             return rendered.first().map(|(_, img)| img);
         }
-        let guess = aspects
-            .get(&i)
-            .or_else(|| aspects.values().next())
-            .copied()
-            .unwrap_or(PDF_GUESS_ASPECT);
-        let side = |aspect| pdf_render_side(aspect, view_w, view_h, zoom_pct, PDF_MAX_RASTER_PX);
-        let mut img = render_pdf(doc, i, side(guess))?;
-        let aspect = img.w as f32 / img.h as f32;
-        aspects.insert(i, aspect);
-        // The guessed aspect fitted the page to the wrong side: once more.
-        if side(aspect).abs_diff(side(guess)) > 1 {
-            img = render_pdf(doc, i, side(aspect))?;
-        }
+        let (pw, ph) = doc.page_size(i).ok()?;
+        let b = if *trim {
+            pdf_trim_box(doc, boxes, i, *pages)
+        } else {
+            [0.0, 0.0, 1.0, 1.0]
+        };
+        let (bw, bh) = ((b[2] - b[0]) * pw, (b[3] - b[1]) * ph);
+        let scale = pdf_scale(bw, bh, view_w, view_h, zoom_pct, PDF_MAX_RASTER_PX);
+        let size = (
+            ((bw * scale).floor() as u32).max(1),
+            ((bh * scale).floor() as u32).max(1),
+        );
+        #[cfg(test)]
+        renders::bump();
+        let gray = doc
+            .render_region(i, scale, (b[0] * pw * scale, b[1] * ph * scale), size)
+            .ok()?;
+        let mut img = GrayImage {
+            w: gray.w,
+            h: gray.h,
+            pixels: gray.gray,
+        };
         tone_map(&mut img.pixels);
         rendered.insert(0, (key, img));
         rendered.retain(|(k, _)| k.page.abs_diff(i) <= PDF_CACHE_RADIUS);
@@ -372,33 +408,88 @@ impl Book {
     }
 }
 
-/// Rasterises page `i` with its longer side `side` pixels.
-fn render_pdf(doc: &PdfDoc, i: usize, side: u32) -> Option<GrayImage> {
-    #[cfg(test)]
-    renders::bump();
-    let gray = doc.render_page(i, side).ok()?;
-    Some(GrayImage {
-        w: gray.w,
-        h: gray.h,
-        pixels: gray.gray,
-    })
+/// The box of page `i` to show, as fractions of the page: the union of
+/// the content boxes of page `i` and its two neighbours. The union keeps
+/// the scale steady across page turns (a short last page, a page number
+/// on one side, odd and even margins) and, unlike a running union of the
+/// whole book, does not depend on which pages were read first. A blank
+/// page `i` is shown whole. Boxes are found once per page and cached.
+fn pdf_trim_box(
+    doc: &PdfDoc,
+    boxes: &mut HashMap<usize, Option<[f32; 4]>>,
+    i: usize,
+    pages: usize,
+) -> [f32; 4] {
+    let mut get = |p: usize| *boxes.entry(p).or_insert_with(|| content_box(doc, p));
+    let Some(mut u) = get(i) else {
+        return [0.0, 0.0, 1.0, 1.0];
+    };
+    for n in [i.wrapping_sub(1), i + 1] {
+        if n < pages {
+            if let Some(b) = get(n) {
+                u = [
+                    u[0].min(b[0]),
+                    u[1].min(b[1]),
+                    u[2].max(b[2]),
+                    u[3].max(b[3]),
+                ];
+            }
+        }
+    }
+    u
 }
 
-/// Longer side, in pixels, of a page of `aspect` (width / height) fitted
-/// into `view_w` x `view_h` and zoomed to `zoom_pct`, so it renders 1:1.
-/// Shrunk so the raster has at most `max_px` pixels.
-fn pdf_render_side(aspect: f32, view_w: u32, view_h: u32, zoom_pct: u32, max_px: u64) -> u32 {
-    let aspect = if aspect.is_finite() && aspect > 0.0 {
-        aspect
-    } else {
-        PDF_GUESS_ASPECT
+/// Content box of page `p` from a low-res render: rows and columns with
+/// at least `PDF_TRIM_MIN_INK` ink pixels, padded. `None` when blank (or
+/// when the page does not render: it is then shown whole).
+fn content_box(doc: &PdfDoc, p: usize) -> Option<[f32; 4]> {
+    let page = doc.render_page(p, PDF_TRIM_SIDE).ok()?;
+    let mut px = page.gray;
+    tone_map(&mut px);
+    ink_box(&px, page.w, page.h)
+}
+
+/// The padded box around the ink in a `w` x `h` gray raster, as fractions.
+fn ink_box(px: &[u8], w: u32, h: u32) -> Option<[f32; 4]> {
+    let (w, h) = (w as usize, h as usize);
+    let mut rows = vec![0usize; h];
+    let mut cols = vec![0usize; w];
+    for (y, row) in px.chunks_exact(w).enumerate() {
+        for (x, &v) in row.iter().enumerate() {
+            if v < PDF_TRIM_INK {
+                rows[y] += 1;
+                cols[x] += 1;
+            }
+        }
+    }
+    let span = |counts: &[usize]| {
+        let first = counts.iter().position(|&n| n >= PDF_TRIM_MIN_INK)?;
+        let last = counts.iter().rposition(|&n| n >= PDF_TRIM_MIN_INK)?;
+        Some((first as f32, last as f32 + 1.0))
     };
-    let z = zoom_pct.max(1) as f64 / 100.0;
-    let h = (view_h.max(1) as f64).min(view_w.max(1) as f64 / aspect as f64) * z;
-    let w = h * aspect as f64;
-    let shrink = (max_px as f64 / (w * h)).sqrt().min(1.0);
-    // Floor so the capped raster stays under `max_px`; hayro floors too.
-    ((w.max(h) * shrink).floor() as u32).clamp(1, u16::MAX as u32)
+    let (x0, x1) = span(&cols)?;
+    let (y0, y1) = span(&rows)?;
+    let pad = (PDF_TRIM_PAD * w.max(h) as f32).max(PDF_TRIM_MIN_PAD);
+    let (w, h) = (w as f32, h as f32);
+    Some([
+        (x0 - pad).max(0.0) / w,
+        (y0 - pad).max(0.0) / h,
+        (x1 + pad).min(w) / w,
+        (y1 + pad).min(h) / h,
+    ])
+}
+
+/// Pixels per point for a `bw` x `bh` point box fitted into
+/// `view_w` x `view_h` and zoomed to `zoom_pct`, so it renders 1:1.
+/// Lowered so the raster has at most `max_px` pixels.
+fn pdf_scale(bw: f32, bh: f32, view_w: u32, view_h: u32, zoom_pct: u32, max_px: u64) -> f32 {
+    let (bw, bh) = (f64::from(bw.max(1.0)), f64::from(bh.max(1.0)));
+    let z = f64::from(zoom_pct.max(1)) / 100.0;
+    let s = (f64::from(view_w.max(1)) / bw).min(f64::from(view_h.max(1)) / bh) * z;
+    let shrink = (max_px as f64 / (bw * bh * s * s)).sqrt().min(1.0);
+    // Each side stays a valid u16 for the renderer.
+    let s = (s * shrink).min(f64::from(u16::MAX) / bw.max(bh));
+    s as f32
 }
 
 /// Applies `PDF_GAMMA` and quantises to the 16 grays the panel shows
@@ -603,7 +694,8 @@ fn open_pdf(path: &Path, rel: &str, name: &str) -> Result<Book, BookError> {
             doc,
             pages,
             rendered: Vec::new(),
-            aspects: HashMap::new(),
+            boxes: HashMap::new(),
+            trim: PDF_TRIM,
             view: (PDF_DEFAULT_VIEW.0, PDF_DEFAULT_VIEW.1, 100),
         },
     })
@@ -870,6 +962,8 @@ mod tests {
         use crate::pdf_view;
         let (vw, vh) = PDF_DEFAULT_VIEW;
         let (_d, mut b) = fixture_pdf();
+        // The whole page, to compare with the old whole-page path.
+        b.set_pdf_trim(false);
         let fit100 = b.pdf_view_image(0, vw, vh, 100).unwrap();
         let (w100, h100) = (fit100.w, fit100.h);
         assert_eq!(h100.abs_diff(vh), 0, "portrait page fits the view height");
@@ -934,36 +1028,155 @@ mod tests {
     }
 
     #[test]
-    fn pdf_render_side_fits_the_view_and_caps_pixels() {
-        let letter = 612.0 / 792.0;
-        // Portrait view: the page fits the height.
-        assert_eq!(
-            pdf_render_side(letter, 600, 688, 100, PDF_MAX_RASTER_PX),
-            688
-        );
-        assert_eq!(
-            pdf_render_side(letter, 600, 688, 300, PDF_MAX_RASTER_PX),
-            2064
-        );
+    fn pdf_scale_fits_the_view_and_caps_pixels() {
+        let px = |bw: f32, bh: f32, s: f32| ((bw * s).floor(), (bh * s).floor());
+        // Portrait view: a Letter page fits the height.
+        let s = pdf_scale(612.0, 792.0, 600, 688, 100, PDF_MAX_RASTER_PX);
+        assert_eq!(px(612.0, 792.0, s).1, 688.0);
+        let s = pdf_scale(612.0, 792.0, 600, 688, 300, PDF_MAX_RASTER_PX);
+        assert_eq!(px(612.0, 792.0, s).1, 2064.0);
         // Landscape view: a whole portrait page still fits the height.
-        assert_eq!(
-            pdf_render_side(letter, 800, 552, 100, PDF_MAX_RASTER_PX),
-            552
-        );
-        // A landscape page in a portrait view fits the width.
-        let wide = 792.0 / 612.0;
-        let side = pdf_render_side(wide, 600, 688, 100, PDF_MAX_RASTER_PX);
-        assert!(side.abs_diff(600) <= 1, "side {side}");
+        let s = pdf_scale(612.0, 792.0, 800, 552, 100, PDF_MAX_RASTER_PX);
+        assert_eq!(px(612.0, 792.0, s).1, 552.0);
+        // A wide (trimmed or landscape) box in a portrait view fits the width.
+        let s = pdf_scale(792.0, 400.0, 600, 688, 100, PDF_MAX_RASTER_PX);
+        assert!((px(792.0, 400.0, s).0 - 600.0).abs() <= 1.0);
         // Past the cap the raster shrinks to fit it.
         for (vw, vh, z) in [(800, 552, 300), (4000, 4000, 300), (600, 688, 300)] {
             let cap = 1_000_000;
-            let side = pdf_render_side(letter, vw, vh, z, cap) as f64;
-            let px = side * (side * letter as f64);
-            assert!(px <= cap as f64, "{px} px > {cap}");
-            assert!(px > cap as f64 * 0.98, "{px} px, cap not used");
+            let (w, h) = px(612.0, 792.0, pdf_scale(612.0, 792.0, vw, vh, z, cap));
+            assert!(w * h <= cap as f32, "{} px > {cap}", w * h);
+            assert!(w * h > cap as f32 * 0.98, "{} px, cap not used", w * h);
         }
-        let big = pdf_render_side(letter, 4000, 4000, 300, PDF_MAX_RASTER_PX) as f64;
-        assert!(big * big * letter as f64 <= PDF_MAX_RASTER_PX as f64);
+        let s = pdf_scale(612.0, 792.0, 4000, 4000, 300, PDF_MAX_RASTER_PX);
+        let (w, h) = px(612.0, 792.0, s);
+        assert!(w * h <= PDF_MAX_RASTER_PX as f32);
+    }
+
+    /// Ink pixels of page `p` rendered whole at `side`, as page fractions.
+    fn ink_points(doc: &PdfDoc, p: usize, side: u32) -> Vec<(f32, f32)> {
+        let page = doc.render_page(p, side).unwrap();
+        let mut px = page.gray;
+        tone_map(&mut px);
+        let w = page.w as usize;
+        px.iter()
+            .enumerate()
+            .filter(|(_, &v)| v < PDF_TRIM_INK)
+            .map(|(k, _)| {
+                (
+                    (k % w) as f32 / page.w as f32,
+                    (k / w) as f32 / page.h as f32,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pdf_trim_box_is_tighter_than_the_page_and_holds_all_ink() {
+        let (d, _) = fixture_pdf();
+        let doc = PdfDoc::open(fs::read(d.path().join("three.pdf")).unwrap()).unwrap();
+        let mut boxes = HashMap::new();
+        for p in 0..3 {
+            let own = content_box(&doc, p).expect("page has ink");
+            let b = pdf_trim_box(&doc, &mut boxes, p, 3);
+            // One-inch margins of a Letter page: about 12% each side.
+            assert!(b[0] > 0.05 && b[1] > 0.03, "page {p}: {b:?}");
+            assert!(b[2] < 0.95 && b[3] < 0.97, "page {p}: {b:?}");
+            // The shown box holds the page's own box (the union with its
+            // neighbours only grows it) and every ink pixel, at high res.
+            assert!(b[0] <= own[0] && b[1] <= own[1] && b[2] >= own[2] && b[3] >= own[3]);
+            for (x, y) in ink_points(&doc, p, 1600) {
+                assert!(
+                    x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3],
+                    "page {p}: ink at ({x}, {y}) outside {b:?}"
+                );
+            }
+        }
+        assert_eq!(boxes.len(), 3, "each page looked at once");
+    }
+
+    #[test]
+    fn trimmed_page_fills_the_view_at_100_percent() {
+        let (vw, vh) = PDF_DEFAULT_VIEW;
+        let (_d, mut b) = fixture_pdf();
+        let ink = |img: &GrayImage| img.pixels.iter().filter(|&&v| v < 128).count();
+        let trimmed = b.pdf_view_image(0, vw, vh, 100).unwrap().clone();
+        b.set_pdf_trim(false);
+        let whole = b.pdf_view_image(0, vw, vh, 100).unwrap().clone();
+        // One side fills the view, 1:1, and the content is drawn larger.
+        assert!(trimmed.w.abs_diff(vw) <= 1 || trimmed.h.abs_diff(vh) <= 1);
+        let f = crate::pdf_view::fit(trimmed.w, trimmed.h, vw, vh, 100);
+        assert!((f.scale - 1.0).abs() < 0.01, "scale {}", f.scale);
+        assert!(
+            ink(&trimmed) > ink(&whole) * 3 / 2,
+            "trimmed {} vs whole {}",
+            ink(&trimmed),
+            ink(&whole)
+        );
+    }
+
+    #[test]
+    fn blank_page_is_not_trimmed() {
+        let d = tempdir().unwrap();
+        write_pdf(d.path(), "doc.pdf", "T", &["", "Text"]);
+        let mut b = Book::open(d.path(), "doc.pdf").unwrap();
+        let Store::Pdf { doc, .. } = &b.store else {
+            unreachable!()
+        };
+        assert_eq!(content_box(doc, 0), None);
+        let mut boxes = HashMap::new();
+        assert_eq!(pdf_trim_box(doc, &mut boxes, 0, 2), [0.0, 0.0, 1.0, 1.0]);
+        let (vw, vh) = PDF_DEFAULT_VIEW;
+        let trimmed = b.pdf_view_image(0, vw, vh, 100).unwrap().clone();
+        b.set_pdf_trim(false);
+        let whole = b.pdf_view_image(0, vw, vh, 100).unwrap();
+        assert_eq!((trimmed.w, trimmed.h), (whole.w, whole.h));
+    }
+
+    #[test]
+    fn ink_box_ignores_specks_and_pads() {
+        let (w, h) = (100u32, 200u32);
+        let mut px = vec![255u8; (w * h) as usize];
+        // A lone speck: blank.
+        px[(10 * w + 10) as usize] = 0;
+        assert_eq!(ink_box(&px, w, h), None);
+        // A block of ink at x 40..60, y 80..120: padded by 1.5% of 200 = 3,
+        // raised to the 4 px minimum. The speck does not widen it.
+        for y in 80..120 {
+            for x in 40..60 {
+                px[(y * w + x) as usize] = 0;
+            }
+        }
+        let b = ink_box(&px, w, h).unwrap();
+        assert_eq!(b, [36.0 / 100.0, 76.0 / 200.0, 64.0 / 100.0, 124.0 / 200.0]);
+    }
+
+    #[test]
+    fn pan_clamps_inside_the_trimmed_box() {
+        use crate::pdf_view;
+        let (vw, vh) = PDF_DEFAULT_VIEW;
+        let (_d, mut b) = fixture_pdf();
+        let img = b.pdf_view_image(0, vw, vh, 300).unwrap().clone();
+        let f = pdf_view::fit(img.w, img.h, vw, vh, 300);
+        assert!((f.scale - 1.0).abs() < 0.01);
+        // The raster is the trimmed box only, larger than the view at 300%.
+        assert!(img.w > vw && img.h > vh);
+        // Far pan stops at the box's far edge, not the paper's.
+        let far = pdf_view::offset(f, vw, vh, Some((-100_000, -100_000)));
+        assert_eq!(far.0, vw as i32 - img.w as i32);
+        assert_eq!(far.1, vh as i32 - img.h as i32);
+        assert_eq!(pdf_view::offset(f, vw, vh, Some((50, 50))), (0, 0));
+        // Every view pixel at the far corner comes from the box: no paper
+        // outside it, so the last column is the box's last column.
+        let mut c = Canvas::new(vw, vh);
+        pdf_view::draw(&img, f, far, vw, vh, 0, &mut c);
+        for y in 0..vh {
+            let src = (y as i32 - far.1) as u32;
+            assert_eq!(
+                c.pixels[(y * vw + vw - 1) as usize],
+                img.pixels[(src * img.w + img.w - 1) as usize]
+            );
+        }
     }
 
     #[test]
