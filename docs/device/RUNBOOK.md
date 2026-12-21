@@ -211,7 +211,7 @@ Before the first Folio launch, check that the stock UI home screen is showing an
    - Battery 8% or below: Folio exits to the stock UI. Wait for the stock home screen, then charge on the Mac cable.
    - Keep-awake not confirmed twice in a row (about 2 minutes): Folio exits to the stock UI. Wait for the stock home screen, then pull the logs (Phase H step 2).
 
-   **If every try to start the stock UI fails** (about 60 s of retries), the launcher reboots the Kindle. The stock UI comes back after the reboot. A reboot is not a suspend. Wait up to 2 minutes, then follow §7.5 if it does not come back.
+   **If every try to start the stock UI fails** (about 60 s of retries), the launcher reboots the Kindle. The stock UI comes back after the reboot. A reboot is not a suspend. If the Kindle rebooted (boot screen, then the stock home screen), tap **Folio keep awake** at once and check it prints KEEP-AWAKE OK. Wait up to 2 minutes, then follow §7.5 if it does not come back.
 
    If-fail (other): the launcher restores the stock UI and writes why to `log.txt`. Tap Exit and stop. STOP: the device stops responding; follow §7.5.
 
@@ -245,7 +245,7 @@ Before the first Folio launch, check that the stock UI home screen is showing an
 
    If the stock UI is already running when Folio exits, the restore counts as success. After the stock UI returns, the launcher sets `preventScreenSaver` to 1 again at 10, 30, 60 and 120 s. Do not change it by hand.
 
-   If the stock UI does not start after the retries, the launcher reboots the Kindle; the stock UI comes back after the reboot (not a suspend). If it still does not come back within 2 minutes, follow §7.5.
+   If the stock UI does not start after the retries, the launcher reboots the Kindle; the stock UI comes back after the reboot (not a suspend). If the Kindle rebooted (boot screen, then the stock home screen), tap **Folio keep awake** at once and check it prints KEEP-AWAKE OK. If it still does not come back within 2 minutes, follow §7.5.
 
    If the screen says `UI RESTORE FAILED - see RUNBOOK 7.5`: wait up to 2 minutes, then follow §7.5. Photograph the screen and note the time. If-fail (other): tap Exit again once. STOP: the screen stays on Folio; follow §7.5.
 
@@ -938,6 +938,7 @@ SSH is not available (Step 2.5). Tests 7 and 8 need SSH: mark them "skipped: no 
 | 11 | Copy a book and edit config over USB, then eject | Plug in. On the Mac, copy a `.txt` into `KINDLE/folio/books/` and set `size = 30` in `[reader]` of `config.toml`. Eject. | After eject the Library shows the new book and the reader uses size 30. `log.txt` has `USB: ejected; rescanning books and config`. Nothing was written to the drive while it was plugged in. |
 | 12 | Upload refused while connected | Open Upload and note the address. Plug in. From the iPhone, try to send a file to the address. Eject. Open Upload again. | While plugged in, the upload page does not load and no file lands in `books/`. After eject, Upload starts again and accepts a file. |
 | 13 | Device never suspends during plug and unplug | Plug and unplug the USB cable 5 times, once while awake and once while asleep. Then leave the cable in for 15 min. | Folio never stops responding. Each plug shows the USB screen and each eject returns to the Library. `power-probe.txt` shows `preventScreenSaver` 1. |
+| 14 | Keep-awake across a reboot (verify) | Tap **Folio keep awake** on the stock UI and check it prints `KEEP-AWAKE OK`. Tap **Settings > ⋮ > Restart** and wait for the stock home screen. Run the power probe (§7.3) and copy `power-probe.txt` to the Mac: it reads `preventScreenSaver` without setting it. Then tap **Folio keep awake** again and check it prints `KEEP-AWAKE OK`. Keep both `keep-awake.log` lines. | `power-probe.txt` records the value after the restart, before the second tap. Both taps print `KEEP-AWAKE OK: preventScreenSaver = 1`. The keep-awake tap sets the value before it reads it back, so only the probe shows whether the value survived the reboot. |
 
 If any test shows the device suspended (no response to touch, screen not changing, or the device off): do not repeat it. Follow §7.5 and record the step in FACTS.md. Then check `keep_awake` in `config.toml`, the launcher's `preventScreenSaver` line, and whether the value `1` is right for this firmware (`device_facts.rs`, `POWERD_PREVENT_SCREENSAVER_VALUES`).
 
@@ -947,7 +948,7 @@ This is the one recovery procedure. Phases B, D, E, G and H and §7.4 all point 
 
 **Frozen Folio or working Folio?** A frozen Folio keeps its last frame on the screen. An e-ink screen does not go dark, so a frozen Folio looks like a normal page. Tap the screen three times, about 10 seconds apart. A working Folio changes after a tap: a page turn in the reader, or a toast or selected row in the Library. If nothing changes, Folio is frozen. A frozen Folio does not exit by itself, so the launcher never restores the stock UI.
 
-1. **Wait up to 2 minutes for the stock home screen.** This covers a Folio exit or crash. The launcher retries starting the stock UI for about 60 s. If every try fails, it reboots the Kindle, and the stock UI comes back after the reboot. A reboot is not a suspend. If Folio is frozen, skip to step 2.
+1. **Wait up to 2 minutes for the stock home screen.** This covers a Folio exit or crash. The launcher retries starting the stock UI for about 60 s. If every try fails, it reboots the Kindle, and the stock UI comes back after the reboot. A reboot is not a suspend. If the Kindle rebooted (boot screen, then the stock home screen), tap **Folio keep awake** at once and check it prints KEEP-AWAKE OK. If Folio is frozen, skip to step 2.
 2. **If there is no stock home screen, plug the USB cable into the Mac.** Watch `ls /Volumes/` for up to 10 minutes. The stock UI wakes on USB (owner-confirmed). Plugging in is the one exception to "do not plug in while Folio runs" (Phase G): a frozen Folio cannot be exited by tap.
 3. **If there is still nothing after 10 minutes, unplug the cable** and leave the Kindle unplugged until the battery is completely flat. This can take weeks. While the cable is in, the battery stays charged and never drains, so the cable must come out for this step. When the battery is flat, plug in the charger (the Mac USB) and let it boot.
 
