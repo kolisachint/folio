@@ -111,8 +111,9 @@ jobs:
           echo "notes for [$VERSION]:"
           cat "$notes"
 
+      # No argument: reads rust-toolchain.toml (channel, components, targets).
       - name: Install pinned toolchain
-        run: rustup show
+        run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
         with:

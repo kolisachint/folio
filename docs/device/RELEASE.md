@@ -132,5 +132,6 @@ For a quick device try without a tag, `scripts/stage-device-kit.sh` +
 tree (`--allow-dirty` for uncommitted builds). That binary's MANIFEST has
 `dirty: yes` and `built: yes`; a release kit has `dirty: no` and
 `built: no-build` (the workflow stages the binary it just built, with
-`--no-build`). A dirty kit is fine for testing, but it is not a release
-and must never be described as one.
+`--no-build`), and on the detached tag checkout its `branch:` line is the
+tag (`git describe --tags --exact-match`). A dirty kit is fine for
+testing, but it is not a release and must never be described as one.

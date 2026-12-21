@@ -152,9 +152,21 @@ STAGE="${KINDLE_STAGE:-$HOME/kindle-stage/latest}"
 [ -f "$STAGE/MANIFEST.txt" ] || die "no MANIFEST.txt in $STAGE"
 STAGE=$(cd "$STAGE" && pwd -P)
 
-# sha256 of a staged file, from MANIFEST.txt.
+# sha256 of a staged file, from MANIFEST.txt. Field 1 is the hash; the rest
+# of the line (spaces included) is the path, as stage-device-kit.sh writes it.
 manifest_sha() {
-    awk -v p="$1" 'NF == 2 && $1 ~ /^[0-9a-f]+$/ && $2 == p { print $1; found = 1 } END { exit !found }' "$STAGE/MANIFEST.txt"
+    awk -v p="$1" '
+        {
+            hash = $1
+            path = $0
+            sub(/^[^ ]+ +/, "", path)
+            if (hash ~ /^[0-9a-f]+$/ && path == p) {
+                print hash
+                found = 1
+            }
+        }
+        END { exit !found }
+    ' "$STAGE/MANIFEST.txt"
 }
 
 # Build the copy list: "<source relative path>|<destination path>|<skip if exists>".

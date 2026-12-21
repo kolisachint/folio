@@ -63,6 +63,11 @@ fi
 SHA=$(git rev-parse HEAD)
 SHORT=$(git rev-parse --short HEAD)
 BRANCH=$(git rev-parse --abbrev-ref HEAD)
+if [ "$BRANCH" = "HEAD" ]; then
+    # Detached HEAD: a release tag checkout (or a bare sha). Record the tag
+    # when HEAD is exactly on one, so a release MANIFEST names the tag.
+    BRANCH=$(git describe --tags --exact-match 2>/dev/null || echo "detached@$SHORT")
+fi
 UTC_DATE=$(date -u +%Y-%m-%d)
 UTC_STAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
