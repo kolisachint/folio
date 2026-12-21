@@ -143,6 +143,27 @@ fn wrap(fonts: &mut Fonts, face: Face, px: f32, text: &str, max_w: f32) -> Vec<S
     out
 }
 
+/// Wrap `text` into at most `max_lines` lines, ending the last kept line with
+/// an ellipsis when more text was cut.
+fn wrap_capped(
+    fonts: &mut Fonts,
+    face: Face,
+    px: f32,
+    text: &str,
+    max_w: f32,
+    max_lines: usize,
+) -> Vec<String> {
+    let mut lines = wrap(fonts, face, px, text, max_w);
+    if lines.len() > max_lines {
+        lines.truncate(max_lines);
+        if let Some(last) = lines.last_mut() {
+            let cut = format!("{last}…");
+            *last = fit(fonts, face, px, &cut, max_w);
+        }
+    }
+    lines
+}
+
 /// Text at `x` on `baseline`, in `ink` (0 black, 136 grey, 255 white on black).
 #[allow(clippy::too_many_arguments)]
 fn text(
@@ -519,7 +540,7 @@ pub fn draw_library(fonts: &mut Fonts, c: &mut Canvas, view: &LibraryView) {
     );
     match view.toast {
         Some(msg) => {
-            let lines = wrap(fonts, Face::SansBold, 20.0, msg, 180.0);
+            let lines = wrap_capped(fonts, Face::SansBold, 20.0, msg, 180.0, DIALOG_MAX_LINES);
             lines_centred(
                 fonts,
                 c,
@@ -1963,6 +1984,51 @@ mod tests {
         }
         assert_eq!(px(&c, 300, 148), BLACK, "the rule stays");
         assert_eq!(px(&c, 300, 120), WHITE, "the strip stays white");
+    }
+
+    #[test]
+    fn toast_is_capped_at_three_lines_with_an_ellipsis() {
+        let mut fonts = Fonts::new();
+        let name = format!("{}.epub", "book ".repeat(23));
+        assert_eq!(name.len(), 120);
+        let msg = format!("Uploaded {name}");
+        let lines = wrap_capped(
+            &mut fonts,
+            Face::SansBold,
+            20.0,
+            &msg,
+            180.0,
+            DIALOG_MAX_LINES,
+        );
+        assert_eq!(lines.len(), DIALOG_MAX_LINES);
+        assert!(lines.last().unwrap().ends_with('…'));
+        for line in &lines {
+            assert!(fonts.measure_text(Face::SansBold, 20.0, line) <= 180.0);
+        }
+    }
+
+    #[test]
+    fn long_toast_stays_inside_the_toast_cell() {
+        let mut fonts = Fonts::new();
+        let name = format!("{}.epub", "book ".repeat(23));
+        let msg = format!("Uploaded {name}");
+        let mut plain = blank();
+        draw_library(&mut fonts, &mut plain, &view(&rows(5), 0, 1, None));
+        let mut toast = blank();
+        draw_library(&mut fonts, &mut toast, &view(&rows(5), 0, 1, Some(&msg)));
+        let mut changed = 0;
+        for y in 0..800 {
+            for x in 0..600 {
+                if px(&plain, x, y) != px(&toast, x, y) {
+                    changed += 1;
+                    assert!(
+                        (200..400).contains(&x) && (692..800).contains(&y),
+                        "toast ink at {x},{y} is outside its cell"
+                    );
+                }
+            }
+        }
+        assert!(changed > 0, "the toast drew something");
     }
 
     #[test]
