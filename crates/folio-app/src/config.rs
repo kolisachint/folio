@@ -35,8 +35,12 @@ pub struct Reader {
     /// Font size in pixels. The reader's Aa buttons step through
     /// `app::FONT_STEPS`, and this is the saved step.
     pub size: f32,
-    /// Side margins in pixels.
+    /// Side margins in pixels. Default 12.
     pub margins: u32,
+    /// Marker written with the margins once they are on the 12 px default
+    /// scheme. A file without it that says `margins = 40` was written by an
+    /// older Folio (whose default was 40), so it is read as 12.
+    pub margins_v2: bool,
 }
 
 /// The `[power]` table (AGENTS.md: the power button is broken).
@@ -126,18 +130,55 @@ impl Default for Reader {
     fn default() -> Self {
         Reader {
             size: 26.0,
-            margins: 40,
+            margins: DEFAULT_MARGINS,
+            margins_v2: false,
         }
     }
 }
 
+/// Reader side margins, in pixels. The screen is small: the text uses most of it.
+pub const DEFAULT_MARGINS: u32 = 12;
+/// The side margin older Folio versions used and wrote to `config.toml`.
+const OLD_DEFAULT_MARGINS: u32 = 40;
+
 impl Config {
     /// Parse config text. On error, returns defaults plus the error message.
+    /// An old `margins = 40` without the `margins_v2` marker becomes 12
+    /// (see [`Config::margins_migrated`]).
     pub fn parse(text: &str) -> (Config, Option<String>) {
         match toml::from_str::<Config>(text) {
-            Ok(config) => (config, None),
+            Ok(mut config) => {
+                if config.margins_migrated() {
+                    config.reader.margins = DEFAULT_MARGINS;
+                }
+                (config, None)
+            }
             Err(e) => (Config::default(), Some(e.to_string())),
         }
+    }
+
+    /// True when the file holds the old default margin (40) and no
+    /// `margins_v2` marker: it was written by an older Folio, not chosen.
+    /// `parse` then uses 12, and the app writes 12 and the marker back.
+    pub fn margins_migrated(&self) -> bool {
+        !self.reader.margins_v2 && self.reader.margins == OLD_DEFAULT_MARGINS
+    }
+
+    /// True when the margins came from the old default and must be written
+    /// back (12 and the marker) so the file says what is used.
+    pub fn needs_margin_write(text: &str) -> bool {
+        toml::from_str::<Config>(text).is_ok_and(|c| c.margins_migrated())
+    }
+
+    /// Writes `[reader] margins = 12` and `margins_v2 = true`.
+    pub fn save_migrated_margins(path: &Path) -> Result<(), String> {
+        save_key(
+            path,
+            "reader",
+            "margins",
+            toml::Value::Integer(i64::from(DEFAULT_MARGINS)),
+        )?;
+        save_key(path, "reader", "margins_v2", toml::Value::Boolean(true))
     }
 
     /// Save the reader font size (in pixels) to `[reader] size` in the file.
@@ -216,7 +257,7 @@ mod tests {
         let (c, err) = Config::parse("");
         assert!(err.is_none());
         assert_eq!(c.reader.size, 26.0);
-        assert_eq!(c.reader.margins, 40);
+        assert_eq!(c.reader.margins, 12);
         assert!(c.wifi.is_none());
         assert!(c.debug.open.is_none());
         assert!(c.touch.is_empty());
@@ -277,7 +318,7 @@ left = "prev"
         let (c, err) = Config::parse("[reader]\nsize = 17.5\n");
         assert!(err.is_none());
         assert_eq!(c.reader.size, 17.5);
-        assert_eq!(c.reader.margins, 40);
+        assert_eq!(c.reader.margins, 12);
     }
 
     #[test]
@@ -300,7 +341,7 @@ left = "prev"
     fn wrong_type_gives_defaults_and_error() {
         let (c, err) = Config::parse("[reader]\nmargins = \"wide\"\n");
         assert!(err.is_some());
-        assert_eq!(c.reader.margins, 40);
+        assert_eq!(c.reader.margins, 12);
     }
 
     #[test]
@@ -356,5 +397,34 @@ left = "prev"
             Config::load(&path).0.display.orientation,
             Orientation::Portrait
         );
+    }
+
+    #[test]
+    fn old_default_margins_migrate_to_12_unless_marked() {
+        let (c, _) = Config::parse("[reader]\nmargins = 40\n");
+        assert_eq!(c.reader.margins, 12, "old default from an older Folio");
+        assert!(Config::needs_margin_write("[reader]\nmargins = 40\n"));
+        let (c, _) = Config::parse("[reader]\nmargins = 40\nmargins_v2 = true\n");
+        assert_eq!(c.reader.margins, 40, "chosen after the change");
+        assert!(!Config::needs_margin_write(
+            "[reader]\nmargins = 40\nmargins_v2 = true\n"
+        ));
+        let (c, _) = Config::parse("[reader]\nmargins = 24\n");
+        assert_eq!(c.reader.margins, 24, "any other value is kept");
+        assert!(!Config::needs_margin_write("[reader]\nmargins = 24\n"));
+        assert!(!Config::needs_margin_write(""));
+    }
+
+    #[test]
+    fn migrated_margins_are_written_back_with_the_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[reader]\nsize = 30\nmargins = 40\n").unwrap();
+        Config::save_migrated_margins(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!Config::needs_margin_write(&text));
+        let (c, _) = Config::load(&path);
+        assert_eq!((c.reader.margins, c.reader.size), (12, 30.0));
+        assert!(c.reader.margins_v2);
     }
 }

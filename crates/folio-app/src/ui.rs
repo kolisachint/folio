@@ -15,7 +15,7 @@ use folio_layout::{Canvas, Face, Fonts};
 
 use crate::icons::{self, Dir};
 use crate::zones::{
-    self, Geom, Key, DIALOG_MAX_LINES, DIALOG_W, LIB_LIST_TOP, LIB_ROW_H, PAD_CELL, SLEEP_CORNER,
+    self, Geom, Key, DIALOG_MAX_LINES, DIALOG_W, LIB_ROW_H, PAD_CELL, SLEEP_CORNER,
 };
 
 const BLACK: u8 = 0;
@@ -217,8 +217,8 @@ fn lines_centred(
 
 /// Moon icon in the 100x100 top-left sleep corner. Drawn on every full screen.
 pub fn draw_sleep_mark(_fonts: &mut Fonts, c: &mut Canvas) {
-    let half = SLEEP_CORNER / 2;
-    icons::draw_centred(c, &icons::moon(), half, half, 48, BLACK);
+    let cy = geom(c).corner_h() / 2;
+    icons::draw_centred(c, &icons::moon(), SLEEP_CORNER / 2, cy, 48, BLACK);
 }
 
 /// Which sides of a frame are drawn.
@@ -386,6 +386,10 @@ pub fn draw_library(fonts: &mut Fonts, c: &mut Canvas, view: &LibraryView) {
 
     // Top bar: moon, path, rotate, Wi-Fi Upload and Exit, with the 4 px rule at y 96.
     draw_sleep_mark(fonts, c);
+    // The bar's buttons fill it less 8 px (portrait) or 4 px (landscape).
+    let bar_h = g.lib_top_h();
+    let pad = if g.landscape() { 4 } else { 8 };
+    let (by0, by1) = (pad, bar_h - 4 - pad);
     let title_w = (g.lib_rotate_x() - 8 - 116) as f32;
     let title = fit(fonts, Face::SansBold, TITLE_PX, view.title, title_w);
     text(
@@ -394,7 +398,7 @@ pub fn draw_library(fonts: &mut Fonts, c: &mut Canvas, view: &LibraryView) {
         Face::SansBold,
         TITLE_PX,
         116.0,
-        line_baseline(0.0, 96.0, TITLE_PX),
+        line_baseline(0.0, (bar_h - 4) as f32, TITLE_PX),
         &title,
         BLACK,
     );
@@ -404,7 +408,7 @@ pub fn draw_library(fonts: &mut Fonts, c: &mut Canvas, view: &LibraryView) {
         fonts,
         c,
         Button {
-            rect: (rx + 8, 8, rx + 92, 92),
+            rect: (rx + 8, by0, rx + 92, by1),
             label: "",
             px: BUTTON_PX,
             style: Style::Normal,
@@ -418,7 +422,7 @@ pub fn draw_library(fonts: &mut Fonts, c: &mut Canvas, view: &LibraryView) {
         fonts,
         c,
         Button {
-            rect: (wx + 8, 8, wx + 92, 92),
+            rect: (wx + 8, by0, wx + 92, by1),
             label: "",
             px: BUTTON_PX,
             style: Style::Normal,
@@ -432,7 +436,7 @@ pub fn draw_library(fonts: &mut Fonts, c: &mut Canvas, view: &LibraryView) {
         fonts,
         c,
         Button {
-            rect: (ex + 8, 8, ex + 92, 92),
+            rect: (ex + 8, by0, ex + 92, by1),
             label: "Exit",
             px: BUTTON_PX,
             style: Style::Normal,
@@ -441,10 +445,11 @@ pub fn draw_library(fonts: &mut Fonts, c: &mut Canvas, view: &LibraryView) {
             open_left: false,
         },
     );
-    fill(c, 0, 96, w, 4, BLACK);
+    fill(c, 0, bar_h - 4, w, 4, BLACK);
 
     // Action row: four cells (150 px in portrait) sharing their edges, y 104 to 184.
     let action_w = g.lib_action_w();
+    let (action_top, action_bottom) = g.lib_action_y();
     let actions = [
         ("Back", Some(icons::chevron(Dir::Left))),
         ("Folder", Some(icons::plus())),
@@ -464,7 +469,7 @@ pub fn draw_library(fonts: &mut Fonts, c: &mut Canvas, view: &LibraryView) {
             fonts,
             c,
             Button {
-                rect: (x0, 104, x1, 184),
+                rect: (x0, action_top, x1, action_bottom),
                 label,
                 px: BUTTON_PX,
                 style,
@@ -474,7 +479,7 @@ pub fn draw_library(fonts: &mut Fonts, c: &mut Canvas, view: &LibraryView) {
             },
         );
     }
-    fill(c, 0, 184, w, 4, BLACK);
+    fill(c, 0, action_bottom, w, 4, BLACK);
 
     // List: rows of 100 px (5 in portrait, 3 in landscape).
     if view.empty {
@@ -509,7 +514,8 @@ pub fn draw_library(fonts: &mut Fonts, c: &mut Canvas, view: &LibraryView) {
         );
     }
     for (i, row) in view.rows.iter().take(g.lib_rows()).enumerate() {
-        draw_row(fonts, c, row, LIB_LIST_TOP + i as i32 * LIB_ROW_H);
+        let top = g.lib_list_top() + i as i32 * g.lib_row_h();
+        draw_row(fonts, c, row, top, g.lib_row_h());
     }
     let nav_top = g.lib_nav_top();
     fill(c, 0, nav_top - 4, w, 4, BLACK);
@@ -567,7 +573,9 @@ pub fn draw_library(fonts: &mut Fonts, c: &mut Canvas, view: &LibraryView) {
     match view.toast {
         Some(msg) => {
             let max_w = (right_x - mid_x - 20) as f32;
-            let lines = wrap_capped(fonts, Face::SansBold, 20.0, msg, max_w, DIALOG_MAX_LINES);
+            // Three lines fit the 108 px portrait row, two the landscape one.
+            let max_lines = if g.landscape() { 2 } else { DIALOG_MAX_LINES };
+            let lines = wrap_capped(fonts, Face::SansBold, 20.0, msg, max_w, max_lines);
             lines_centred(
                 fonts,
                 c,
@@ -598,24 +606,26 @@ pub fn draw_library(fonts: &mut Fonts, c: &mut Canvas, view: &LibraryView) {
 
 /// One library row at `top` (demo `.lrow`): a 48 px select box, the icon,
 /// the name and the meta line. A selected row is inverted.
-fn draw_row(fonts: &mut Fonts, c: &mut Canvas, row: &LibraryRow, top: i32) {
+fn draw_row(fonts: &mut Fonts, c: &mut Canvas, row: &LibraryRow, top: i32, row_h: i32) {
     let w = c.width as i32;
     let (ink, paper) = if row.selected {
         (WHITE, BLACK)
     } else {
         (BLACK, WHITE)
     };
-    fill(c, 0, top, w, LIB_ROW_H, paper);
+    fill(c, 0, top, w, row_h, paper);
     if !row.selected {
-        fill(c, 0, top + LIB_ROW_H - 4, w, 4, BLACK);
+        fill(c, 0, top + row_h - 4, w, 4, BLACK);
     }
 
     // Select box: 48 px at (26, 24) in the row, 4 px frame, filled when selected.
-    let box_rect = (26, top + 24, 74, top + 72);
+    // Laid out for 100 px rows; shorter rows keep it centred.
+    let dy = (row_h - LIB_ROW_H) / 2;
+    let box_rect = (26, top + 24 + dy, 74, top + 72 + dy);
     fill(
         c,
         26,
-        top + 24,
+        top + 24 + dy,
         48,
         48,
         if row.selected { WHITE } else { paper },
@@ -637,7 +647,7 @@ fn draw_row(fonts: &mut Fonts, c: &mut Canvas, row: &LibraryRow, top: i32) {
     } else {
         icons::book()
     };
-    icons::draw(c, &icon, 116, top + 28, 40, ink);
+    icons::draw(c, &icon, 116, top + 28 + dy, 40, ink);
 
     let text_w = (w - 192) as f32;
     let name = fit(fonts, Face::SansBold, ROW_NAME_PX, &row.name, text_w);
@@ -647,7 +657,7 @@ fn draw_row(fonts: &mut Fonts, c: &mut Canvas, row: &LibraryRow, top: i32) {
         Face::SansBold,
         ROW_NAME_PX,
         176.0,
-        (top + 43) as f32,
+        (top + 43 + dy) as f32,
         &name,
         ink,
     );
@@ -659,7 +669,7 @@ fn draw_row(fonts: &mut Fonts, c: &mut Canvas, row: &LibraryRow, top: i32) {
         Face::Sans,
         ROW_META_PX,
         176.0,
-        (top + 75) as f32,
+        (top + 75 + dy) as f32,
         &meta,
         meta_ink,
     );

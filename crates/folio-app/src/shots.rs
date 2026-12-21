@@ -301,6 +301,7 @@ fn ltap(x: i32, y: i32) -> Gesture {
 /// Opens a root-level book by file name on the landscape Library.
 fn open_book_landscape(app: &mut MockApp, root: &Path, name: &str) -> Result<(), String> {
     let g = Geom::LANDSCAPE;
+    const L: Geom = Geom::LANDSCAPE;
     let items = library::list_folder(&root.join("books"), "").map_err(|e| e.to_string())?;
     let index = items
         .iter()
@@ -319,7 +320,7 @@ fn open_book_landscape(app: &mut MockApp, root: &Path, name: &str) -> Result<(),
         app.on_gesture(ltap(50, nav_y));
     }
     let on_page = (index % g.lib_rows()) as i32;
-    app.on_gesture(ltap(400, LIB_LIST_TOP + on_page * LIB_ROW_H + 50));
+    app.on_gesture(ltap(400, L.lib_list_top() + on_page * L.lib_row_h() + 50));
     Ok(())
 }
 
@@ -343,10 +344,11 @@ pub fn render_landscape(out: &Path) -> Result<Vec<PathBuf>, String> {
     app.upload_addr = "127.0.0.1:0".to_string();
     app.start().map_err(|e| format!("start: {e:?}"))?;
     let g = Geom::LANDSCAPE;
-    let action = |i: i32| ltap(i * g.lib_action_w() + 75, 140);
+    const L: Geom = Geom::LANDSCAPE;
+    let action = |i: i32| ltap(i * g.lib_action_w() + 75, 90);
     snap(&app, out, "library", &mut made)?;
 
-    app.on_gesture(ltap(50, LIB_LIST_TOP + 2 * LIB_ROW_H + 50)); // select row 2
+    app.on_gesture(ltap(50, L.lib_list_top() + 2 * L.lib_row_h() + 50)); // select row 2
     snap(&app, out, "library-selected", &mut made)?;
     app.on_gesture(action(2)); // Move
     snap(&app, out, "move", &mut made)?;

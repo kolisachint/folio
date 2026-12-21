@@ -77,7 +77,7 @@ fn px(frame: &[u8], w: u32, x: i32, y: i32) -> u8 {
 fn open_landscape(app: &mut TestApp, rel: &str) {
     let i = app.listing.iter().position(|it| it.rel() == rel).unwrap() as i32;
     assert!((i as usize) < L.lib_rows(), "{rel} is on a later page");
-    app.on_gesture(ltap(400, LIB_LIST_TOP + i * LIB_ROW_H + 50));
+    app.on_gesture(ltap(400, L.lib_list_top() + i * L.lib_row_h() + 50));
     assert!(matches!(app.screen(), Screen::Reader { bar: false }));
 }
 
@@ -175,14 +175,14 @@ fn landscape_library_fills_800_by_600_without_overflow() {
     // The Next button's right edge and the nav row's bottom edge are on screen.
     assert_eq!(at(798, 550), 0, "Next right edge");
     assert_eq!(at(700, 598), 0, "nav bottom edge");
-    assert_eq!(at(400, 490), 0, "rule above the nav row");
+    assert_eq!(at(400, L.lib_nav_top() - 2), 0, "rule above the nav row");
     // Rotate, Wi-Fi and Exit frames sit at the right of the top bar.
-    assert_eq!(at(509, 50), 0, "rotate button frame");
-    assert_eq!(at(609, 50), 0, "Wi-Fi button frame");
-    assert_eq!(at(790, 50), 0, "Exit button frame");
+    assert_eq!(at(509, 30), 0, "rotate button frame");
+    assert_eq!(at(609, 30), 0, "Wi-Fi button frame");
+    assert_eq!(at(790, 30), 0, "Exit button frame");
     // Row text never reaches the right edge: only the row rules are there.
-    for y in LIB_LIST_TOP..L.lib_list_bottom() {
-        let in_rule = (y - LIB_LIST_TOP) % LIB_ROW_H >= LIB_ROW_H - 4;
+    for y in L.lib_list_top()..L.lib_list_bottom() {
+        let in_rule = (y - L.lib_list_top()) % L.lib_row_h() >= L.lib_row_h() - 4;
         if in_rule {
             continue;
         }
@@ -190,8 +190,9 @@ fn landscape_library_fills_800_by_600_without_overflow() {
             assert_eq!(at(x, y), 255, "ink at {x},{y}");
         }
     }
-    // Three rows a page: a tap on row 2 opens the third item.
-    assert_eq!(app.page_count(), app.listing.len().div_ceil(3));
+    // Five rows a page, as in portrait.
+    assert_eq!(L.lib_rows(), 5);
+    assert_eq!(app.page_count(), app.listing.len().div_ceil(5));
 }
 
 #[test]
@@ -203,19 +204,24 @@ fn landscape_reader_text_stays_inside_the_margins() {
         let f = logical(&app);
         assert_eq!(f.len(), 800 * 600);
         let mut ink = 0;
-        for y in 0..540 {
+        // Above the footer band (26 px); 12 px side margins, a few px of
+        // glyph overhang allowed.
+        for y in 0..574 {
             for x in 0..800 {
                 if px(&f, 800, x, y) < 128 {
                     ink += 1;
-                    assert!((30..770).contains(&x), "ink at {x},{y} in the margin");
+                    assert!((8..792).contains(&x), "ink at {x},{y} in the margin");
                 }
             }
         }
         assert!(ink > 1000, "the page has text");
         app.on_gesture(ltap(750, 300));
     }
-    // The page is laid out at 800 x 600.
+    // The page is laid out at 800 x 600, and the footer's progress bar is
+    // on screen at the top of its band.
     assert_eq!((app.settings.width, app.settings.height), (800, 600));
+    let f = logical(&app);
+    assert!(px(&f, 800, 2, 574) < 200, "progress bar at y 574");
 }
 
 /// The text offset of the page on screen.
@@ -384,7 +390,7 @@ fn landscape_screens_draw_at_800_by_600() {
     app.on_gesture(ltap(400, 300));
     assert!(!app.is_sleeping());
     // New folder keyboard: Cancel on row 4 (x 480..640 at 80 px keys).
-    app.on_gesture(ltap(L.lib_action_w() + 75, 140));
+    app.on_gesture(ltap(L.lib_action_w() + 75, 90));
     assert!(matches!(
         app.screen(),
         Screen::Library {
@@ -399,4 +405,22 @@ fn landscape_screens_draw_at_800_by_600() {
     assert_eq!(app.display.present_count(), before + 1, "exit frame drawn");
     let f = logical(&app);
     assert!(f.iter().any(|&p| p < 128));
+}
+
+#[test]
+fn old_default_margins_are_migrated_at_start() {
+    let (_dir, mut app) = setup("[reader]\nsize = 30\nmargins = 40\n");
+    assert_eq!(app.settings.margin_px, 12, "read as 12");
+    app.start().unwrap();
+    let (c, _) = Config::load(&app.paths.config);
+    assert_eq!((c.reader.margins, c.reader.size), (12, 30.0));
+    assert!(c.reader.margins_v2, "marker written");
+    // A 40 chosen after that is kept.
+    fs::write(
+        &app.paths.config,
+        "[reader]\nmargins = 40\nmargins_v2 = true\n",
+    )
+    .unwrap();
+    app.reload_config();
+    assert_eq!(app.settings.margin_px, 40);
 }

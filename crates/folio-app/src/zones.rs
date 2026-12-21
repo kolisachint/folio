@@ -21,6 +21,8 @@ pub const BAR_H: i32 = 80;
 
 /// Height of the library's bottom nav row.
 pub const LIB_NAV_H: i32 = 108;
+/// Landscape: height of the compact library top bar (and the sleep corner).
+pub const LAND_TOP_H: i32 = 64;
 /// Width of a dialog card (delete, move, new folder).
 pub const DIALOG_W: i32 = 520;
 /// Tallest delete dialog: three message lines.
@@ -74,16 +76,75 @@ impl Geom {
         (0..self.w).contains(&x) && (0..self.h).contains(&y)
     }
 
-    // ---- Library ----
+    /// Height of the sleep corner: 100, or 64 in landscape (the height of
+    /// the compact top bar there, so the corner never covers a button).
+    pub fn corner_h(self) -> i32 {
+        if self.landscape() {
+            LAND_TOP_H
+        } else {
+            SLEEP_CORNER
+        }
+    }
 
-    /// Rows on a full library page: 5 in portrait, 3 in landscape.
+    fn in_sleep_corner(self, x: i32, y: i32) -> bool {
+        (0..SLEEP_CORNER).contains(&x) && (0..self.corner_h()).contains(&y)
+    }
+
+    // ---- Library ----
+    //
+    // Landscape is compact so 5 rows fit in 600 px: a 64 px top bar (56 px
+    // buttons), a 56 px action row, 82 px rows and a 62 px nav row.
+
+    /// Height of the library top bar, its 4 px rule included.
+    pub fn lib_top_h(self) -> i32 {
+        if self.landscape() {
+            LAND_TOP_H
+        } else {
+            LIB_TOP_H
+        }
+    }
+
+    /// Top and bottom of the action row.
+    pub fn lib_action_y(self) -> (i32, i32) {
+        if self.landscape() {
+            (LAND_TOP_H, LAND_TOP_H + 56)
+        } else {
+            (LIB_ACTION_TOP, LIB_ACTION_BOTTOM)
+        }
+    }
+
+    /// Top of the list.
+    pub fn lib_list_top(self) -> i32 {
+        self.lib_action_y().1 + 4
+    }
+
+    /// Height of one library row.
+    pub fn lib_row_h(self) -> i32 {
+        if self.landscape() {
+            82
+        } else {
+            LIB_ROW_H
+        }
+    }
+
+    /// Smallest height of the bottom nav row.
+    fn lib_nav_min_h(self) -> i32 {
+        if self.landscape() {
+            60
+        } else {
+            LIB_NAV_H
+        }
+    }
+
+    /// Rows on a full library page: 5 in portrait and in landscape.
     pub fn lib_rows(self) -> usize {
-        ((self.h - LIB_LIST_TOP - 4 - LIB_NAV_H) / LIB_ROW_H).max(1) as usize
+        ((self.h - self.lib_list_top() - 4 - self.lib_nav_min_h()) / self.lib_row_h()).max(1)
+            as usize
     }
 
     /// Bottom of the list.
     pub fn lib_list_bottom(self) -> i32 {
-        LIB_LIST_TOP + self.lib_rows() as i32 * LIB_ROW_H
+        self.lib_list_top() + self.lib_rows() as i32 * self.lib_row_h()
     }
 
     /// Top of the bottom nav row.
@@ -589,10 +650,6 @@ pub enum Hit {
     Key(Key),
 }
 
-fn in_sleep_corner(x: i32, y: i32) -> bool {
-    (0..SLEEP_CORNER).contains(&x) && (0..SLEEP_CORNER).contains(&y)
-}
-
 /// Hit test for the reader.
 ///
 /// `menu` is true while the menu is shown. `pdf_zoomed` is true for a PDF
@@ -601,7 +658,7 @@ pub fn reader_hit(g: Geom, x: i32, y: i32, menu: bool, pdf_zoomed: bool) -> Hit 
     if !g.on_screen(x, y) {
         return Hit::Nothing;
     }
-    if in_sleep_corner(x, y) {
+    if g.in_sleep_corner(x, y) {
         return Hit::Sleep;
     }
     if !menu {
@@ -676,10 +733,10 @@ pub fn library_hit(
     if !g.on_screen(x, y) {
         return Hit::Nothing;
     }
-    if in_sleep_corner(x, y) {
+    if g.in_sleep_corner(x, y) {
         return Hit::Sleep;
     }
-    if y < LIB_TOP_H {
+    if y < g.lib_top_h() {
         return if x < g.lib_rotate_x() {
             Hit::Nothing
         } else if x < g.lib_wifi_x() {
@@ -690,11 +747,13 @@ pub fn library_hit(
             Hit::BarButton(1)
         };
     }
-    if (LIB_ACTION_TOP..LIB_ACTION_BOTTOM).contains(&y) {
+    let (action_top, action_bottom) = g.lib_action_y();
+    if (action_top..action_bottom).contains(&y) {
         return Hit::LibAction(((x / g.lib_action_w()) as usize).min(3));
     }
-    if (LIB_LIST_TOP..g.lib_list_bottom()).contains(&y) {
-        let row = ((y - LIB_LIST_TOP) / LIB_ROW_H) as usize;
+    let list_top = g.lib_list_top();
+    if (list_top..g.lib_list_bottom()).contains(&y) {
+        let row = ((y - list_top) / g.lib_row_h()) as usize;
         if row >= rows_on_page {
             return Hit::Nothing;
         }
@@ -730,7 +789,7 @@ pub fn end_hit(g: Geom, x: i32, y: i32) -> Hit {
     if !g.on_screen(x, y) {
         return Hit::Nothing;
     }
-    if in_sleep_corner(x, y) {
+    if g.in_sleep_corner(x, y) {
         return Hit::Sleep;
     }
     let (x0, y0, x1, y1) = g.end_button();
@@ -756,7 +815,7 @@ pub fn upload_hit(g: Geom, x: i32, y: i32, retry_shown: bool) -> Hit {
     if !g.on_screen(x, y) {
         return Hit::Nothing;
     }
-    if in_sleep_corner(x, y) {
+    if g.in_sleep_corner(x, y) {
         return Hit::Sleep;
     }
     if y < LIB_TOP_H && x >= g.upload_done_x() {
@@ -781,7 +840,7 @@ pub const UPLOAD_DONE_X: i32 = 450;
 
 /// Hit test for the confirm dialog (Delete). `lines` is the message's line count.
 pub fn dialog_hit(geom: Geom, x: i32, y: i32, lines: usize) -> Hit {
-    if in_sleep_corner(x, y) {
+    if geom.in_sleep_corner(x, y) {
         return Hit::Sleep;
     }
     let g = dialog_geom(geom, lines);
@@ -813,7 +872,7 @@ pub fn move_hit(
     has_prev: bool,
     has_next: bool,
 ) -> Hit {
-    if in_sleep_corner(x, y) {
+    if geom.in_sleep_corner(x, y) {
         return Hit::Sleep;
     }
     let paged = has_prev || has_next;
@@ -850,7 +909,7 @@ pub fn move_hit(
 
 /// Hit test for the New folder screen: the keyboard keys.
 pub fn newfolder_hit(g: Geom, x: i32, y: i32, numeric: bool) -> Hit {
-    if in_sleep_corner(x, y) {
+    if g.in_sleep_corner(x, y) {
         return Hit::Sleep;
     }
     if !(g.kb_top()..g.h).contains(&y) || !(0..g.w).contains(&x) {
@@ -1333,9 +1392,9 @@ mod tests {
     fn rotate_button_sits_left_of_wifi_in_both_orientations() {
         assert_eq!(library_hit(P, 350, 50, 5, false, false), Hit::Rotate);
         assert_eq!(library_hit(P, 450, 50, 5, false, false), Hit::BarButton(0));
-        assert_eq!(library_hit(L, 550, 50, 3, false, false), Hit::Rotate);
-        assert_eq!(library_hit(L, 650, 50, 3, false, false), Hit::BarButton(0));
-        assert_eq!(library_hit(L, 750, 50, 3, false, false), Hit::BarButton(1));
+        assert_eq!(library_hit(L, 550, 30, 5, false, false), Hit::Rotate);
+        assert_eq!(library_hit(L, 650, 30, 5, false, false), Hit::BarButton(0));
+        assert_eq!(library_hit(L, 750, 30, 5, false, false), Hit::BarButton(1));
         assert_eq!(
             library_hit(L, 400, 50, 3, false, false),
             Hit::Nothing,
@@ -1344,32 +1403,45 @@ mod tests {
     }
 
     #[test]
-    fn landscape_library_has_three_rows_and_fits_600_px() {
-        assert_eq!(L.lib_rows(), 3);
-        assert_eq!(L.lib_list_bottom(), 488);
-        assert_eq!(L.lib_nav_top(), 492);
-        assert_eq!(L.h - L.lib_nav_top(), LIB_NAV_H, "nav row keeps its height");
-        assert_eq!(library_hit(L, 799, 140, 3, false, false), Hit::LibAction(3));
-        assert_eq!(library_hit(L, 210, 140, 3, false, false), Hit::LibAction(1));
+    fn landscape_library_has_five_rows_and_fits_600_px() {
+        assert_eq!(L.lib_rows(), 5);
+        assert_eq!(L.lib_list_top(), 124);
+        assert_eq!(L.lib_list_bottom(), 534);
+        assert_eq!(L.lib_nav_top(), 538);
+        assert!(L.h - L.lib_nav_top() >= 56, "nav row is a touch target");
+        assert!(L.lib_row_h() >= 56 && L.lib_action_y().1 - L.lib_action_y().0 >= 56);
+        assert_eq!(library_hit(L, 799, 90, 5, false, false), Hit::LibAction(3));
+        assert_eq!(library_hit(L, 210, 90, 5, false, false), Hit::LibAction(1));
         assert_eq!(
-            library_hit(L, 400, 450, 3, false, false),
-            Hit::LibRowBody(2)
+            library_hit(L, 50, 90, 5, false, false),
+            Hit::LibAction(0),
+            "below the corner"
+        );
+        assert_eq!(library_hit(L, 50, 40, 5, false, false), Hit::Sleep);
+        assert_eq!(
+            library_hit(L, 400, 130, 5, false, false),
+            Hit::LibRowBody(0)
         );
         assert_eq!(
-            library_hit(L, 400, 490, 3, true, true),
+            library_hit(L, 400, 530, 5, false, false),
+            Hit::LibRowBody(4)
+        );
+        assert_eq!(library_hit(L, 50, 530, 5, false, false), Hit::LibSelect(4));
+        assert_eq!(
+            library_hit(L, 400, 536, 5, true, true),
             Hit::Nothing,
             "rule"
         );
         assert_eq!(
-            library_hit(L, 100, 550, 3, true, true),
+            library_hit(L, 100, 570, 5, true, true),
             Hit::LibraryPrevPage
         );
-        assert_eq!(library_hit(L, 400, 550, 3, true, true), Hit::Nothing);
+        assert_eq!(library_hit(L, 400, 570, 5, true, true), Hit::Nothing);
         assert_eq!(
-            library_hit(L, 700, 599, 3, true, true),
+            library_hit(L, 700, 599, 5, true, true),
             Hit::LibraryNextPage
         );
-        assert_eq!(library_hit(L, 700, 600, 3, true, true), Hit::Nothing, "off");
+        assert_eq!(library_hit(L, 700, 600, 5, true, true), Hit::Nothing, "off");
     }
 
     #[test]

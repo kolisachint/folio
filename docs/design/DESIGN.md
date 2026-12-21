@@ -320,7 +320,7 @@ psk  = "changeme"
 
 [reader]
 size = 26
-margins = 40                # pixels
+margins = 12                # pixels; an old `margins = 40` without margins_v2 is read as 12 and rewritten
 
 [display]
 orientation = "portrait"    # or "landscape"; set by the Library's rotate button
@@ -378,7 +378,7 @@ orientation = "portrait"    # or "landscape"; set by the Library's rotate button
 
 Screen is 600x800 px in portrait. All sizes below are in pixels. Every screen change is a full GC16 refresh.
 
-**Landscape.** The rotate button on the Library's top bar (left of Wi-Fi Upload) switches the whole UI between portrait and landscape; its icon shows the shape it switches to. Landscape is the device turned clockwise, USB port on the left: the screen is 800 wide and 600 tall. The app draws every screen into a canvas of the logical size and turns the frame in software before the panel update (`folio-hal` `rotation.rs`); the framebuffer's own rotation is never changed. Touches are turned back in one place (`App::on_gesture`). The choice is saved as `[display] orientation` and restored at start. In landscape the same layout is stretched or moved (`zones::Geom`): the Library shows 3 rows a page, dialogs sit centred clear of the sleep corner, the keyboard has 80 px keys and 70 px rows, and EPUB, TXT and Markdown are laid out again at 800x600 with the position kept by text offset (EPUB page counts are cached per orientation). A PDF fills the width: a forward tap scrolls down one screen less a 48 px overlap, and at the page's bottom turns to the next page at its top; a back tap scrolls up, and at the top goes to the previous page at its bottom. Portrait PDF is unchanged. Turning the panel is a full GC16 refresh like any screen change.
+**Landscape.** The rotate button on the Library's top bar (left of Wi-Fi Upload) switches the whole UI between portrait and landscape; its icon shows the shape it switches to. Landscape is the device turned clockwise, USB port on the left: the screen is 800 wide and 600 tall. The app draws every screen into a canvas of the logical size and turns the frame in software before the panel update (`folio-hal` `rotation.rs`); the framebuffer's own rotation is never changed. Touches are turned back in one place (`App::on_gesture`). The choice is saved as `[display] orientation` and restored at start. In landscape the same layout is stretched or moved (`zones::Geom`): the Library is compact (64 px top bar, 56 px action row, 82 px rows, a 64x100 sleep corner) and shows 5 rows a page, dialogs sit centred clear of the sleep corner, the keyboard has 80 px keys and 70 px rows, and EPUB, TXT and Markdown are laid out again at 800x600 with the position kept by text offset (EPUB page counts are cached per orientation). A PDF fills the width, rendered 1:1 at 800 px from its trimmed content box: a forward tap scrolls down one screen less a 48 px overlap, and at the page's bottom turns to the next page at its top; a back tap scrolls up, and at the top goes to the previous page at its bottom. Portrait PDF is unchanged. Turning the panel is a full GC16 refresh like any screen change.
 
 **Touch rules (checked in this order):**
 
@@ -398,7 +398,7 @@ The library lists one folder at a time. Folders are real subdirectories of `book
 
 - Top bar: moon (sleep corner), path, rotate (portrait or landscape), Wi-Fi Upload icon, Exit to Kindle.
 - Action row: [‹ Back] [+ Folder] [Move] [Delete]. Back is disabled at Home. Move and Delete are disabled when nothing is selected. A disabled button keeps its place and is drawn with a dashed border.
-- 5 rows of 100 px (3 in landscape). Each has a select box (tap to select). Tapping a folder opens it; tapping a book opens it at its saved position. Long-press a row to select it. One item can be selected at a time, and a selected row is shown inverted.
+- 5 rows of 100 px (5 rows of 82 px in landscape). Each has a select box (tap to select). Tapping a folder opens it; tapping a book opens it at its saved position. Long-press a row to select it. One item can be selected at a time, and a selected row is shown inverted.
 - Folders come first, then books, each A to Z.
 - Meta line: "EPUB · 1.8 MB · 42%" (or "Not started"), and "Folder · 3 items".
 - Bottom nav: [‹ Prev] page label [Next ›]. A message (for example "Moved X to Fiction") replaces the page label until the next tap.

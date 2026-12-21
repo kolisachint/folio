@@ -98,10 +98,11 @@ pub const FONT_STEPS: [f32; 8] = [18.0, 20.0, 23.0, 26.0, 30.0, 34.0, 40.0, 48.0
 /// Default font step: 26 px.
 const DEFAULT_FONT_STEP: usize = 3;
 /// Reader view for a PDF page: the content area between the margins, full
-/// width, from `PDF_VIEW_TOP` to `PDF_VIEW_BOTTOM` above the screen's bottom
-/// edge (600 x 688 in portrait, 800 x 488 in landscape).
-const PDF_VIEW_TOP: u32 = 48;
-const PDF_VIEW_BOTTOM: u32 = 64;
+/// width, from `PDF_VIEW_TOP` down to the footer band (600 x 770 in
+/// portrait, 800 x 570 in landscape). The page is trimmed to its content,
+/// so the view keeps almost no chrome of its own.
+const PDF_VIEW_TOP: u32 = 4;
+const PDF_VIEW_BOTTOM: u32 = folio_layout::FOOTER_PX;
 /// Landscape PDF scroll: a forward tap moves the page up by the view height
 /// less this overlap, so the line at the fold shows on both screens.
 const PDF_SCROLL_OVERLAP: i32 = 48;
@@ -809,6 +810,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         } else if let Err(e) = self.paths.prepare() {
             self.log(&format!("prepare: {e}"));
         }
+        self.migrate_margins_file();
         let (lib, msg) = Library::load(&self.paths.library);
         self.lib = lib;
         if let Some(m) = msg {
@@ -2153,8 +2155,29 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             self.orientation = self.config.display.orientation;
             self.apply_screen_size();
         }
+        self.migrate_margins_file();
         // Keep-awake is only ever set to 1 (AGENTS.md), so re-assert it.
         self.assert_keep_awake("config reload");
+    }
+
+    /// An older Folio wrote `margins = 40` (its default) to config.toml.
+    /// `Config::parse` already reads that as 12; this writes 12 and the
+    /// `margins_v2` marker back, so the file says what is used and a later
+    /// 40 typed by the owner is kept. Never while the Mac has the drive.
+    fn migrate_margins_file(&mut self) {
+        if !self.writes_allowed() {
+            return;
+        }
+        let Ok(text) = fs::read_to_string(&self.paths.config) else {
+            return;
+        };
+        if !Config::needs_margin_write(&text) {
+            return;
+        }
+        match Config::save_migrated_margins(&self.paths.config) {
+            Ok(()) => self.log("config: margins 40 (old default) changed to 12"),
+            Err(e) => self.log(&format!("config: margins not migrated: {e}")),
+        }
     }
 
     /// Shows the "Returning to Kindle…" frame, unless the Mac has the drive.
