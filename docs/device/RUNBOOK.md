@@ -129,6 +129,8 @@ How this session works:
 
    **Two messages to know before the first launch.** If **Folio** shows `Folio NOT started: binary missing or cannot run` (exit 4), the launcher ran the binary with `--version` before stopping the UI and refused to start. STOP all Folio tests this session. Do not tap **Folio** again. Photograph the screen, plug in, pull the logs (Phase H step 2), eject, and send the logs back. If an exit shows `UI RESTORE FAILED - see RUNBOOK 7.5`, wait up to 2 minutes for the stock home screen, then follow §7.5. Photograph the screen and note the time.
 
+**Battery gate.** The launcher also refuses to start below 20% battery, with `Folio NOT started: battery N% (charge to 50% first)`. The stock UI is untouched. Charge on the Mac cable to at least 50%, then tap **Folio** again (Phase G has the full list).
+
 ### Phase E: stock-UI keep-awake proof (recoverable)
 
 This test is safe to fail: the stock UI is running, and plugging USB into the Mac wakes it from the screensaver (owner-confirmed). That is why it comes before any Folio run.
@@ -194,12 +196,21 @@ Do not start this phase if Phase E failed.
 
 Before the first Folio launch, check that the stock UI home screen is showing and the battery is at least 50%.
 
-1. **Tap "Folio"** in the library. The launcher sets `preventScreenSaver` 1 and reads it back. It stops the stock UI only if the read-back is 1. While Folio runs, a guardian loop sets it to 1 again every 30 s. Folio also re-asserts it every 60 s (and while soft-asleep), reads it back, and logs each result. If Folio cannot confirm it, the screen shows the toast "Keep-awake not confirmed. Tap Exit." Tap Exit.
+1. **Tap "Folio"** in the library. The launcher sets `preventScreenSaver` 1 and reads it back. It stops the stock UI only if the read-back is 1. While Folio runs, a guardian loop sets it to 1 again every 30 s. Folio also re-asserts it every 60 s (and while soft-asleep), reads it back, and logs each result. If Folio cannot confirm it, the screen shows the toast "Keep-awake not confirmed. Tap Exit." Tap Exit. If it still cannot confirm it about 2 minutes later, Folio exits to the stock UI by itself (see the exit rules below).
 
    Pass: Folio draws the Library and the launcher log has the read-back as 1. Messages you may see when you tap **Folio**:
    - `Folio is already starting/running`: another launch holds the launch lock. Wait a minute. Do not tap **Folio** again. If the same message shows after a minute, STOP and send the logs back.
+   - `Folio NOT started: battery N% (charge to 50% first)`: the battery is below 20%. The stock UI was not touched, so the stock home screen is still up. Do not tap **Folio** again until it is charged: plug in the Mac cable, charge to at least 50%, then tap **Folio** once.
    - `Folio NOT started: keep-awake not confirmed (read: …)`: the stock UI was not stopped. Do not tap **Folio** again. STOP: pull the logs (Phase H step 2) and send them back.
    - `Folio NOT started: binary missing or cannot run` (exit 4): STOP all Folio tests this session: do not tap **Folio** again. Photograph the screen, plug in, pull the logs (Phase H step 2), eject, and send the logs back.
+   - Folio not started, and `log.txt` says `stop lab126_gui failed`: the stock UI stayed up. Folio did not start. STOP: pull the logs (Phase H step 2) and send them back.
+
+   **Exit rules (Folio does these by itself).** Every exit first draws "Returning to Kindle…", then returns to the stock UI.
+   - Battery 15% or below: the toast `Battery low: N%. Charge soon.` shows. Keep reading, but charge soon.
+   - Battery 8% or below: Folio exits to the stock UI. Wait for the stock home screen, then charge on the Mac cable.
+   - Keep-awake not confirmed twice in a row (about 2 minutes): Folio exits to the stock UI. Wait for the stock home screen, then pull the logs (Phase H step 2).
+
+   **If every try to start the stock UI fails** (about 60 s of retries), the launcher reboots the Kindle. The stock UI comes back after the reboot. A reboot is not a suspend. Wait up to 2 minutes, then follow §7.5 if it does not come back.
 
    If-fail (other): the launcher restores the stock UI and writes why to `log.txt`. Tap Exit and stop. STOP: the device stops responding; follow §7.5.
 
@@ -230,6 +241,10 @@ Before the first Folio launch, check that the stock UI home screen is showing an
    Pass: the Folio "Returning to Kindle…" frame shows, then the stock home screen comes back, and `log.txt` has the line `UI restored, exit code N`. Do not rely on on-screen "Folio stopped…" text: it may not show once the UI restarts. After Exit, wait up to 2 minutes: the launcher retries starting the stock UI for about 60 s. If you tap Exit and the screen is still on Folio, wait before you tap again.
 
    If the launcher is killed instead (no message), a guardian starts the stock UI with the same retries, so wait up to 2 minutes.
+
+   If the stock UI is already running when Folio exits, the restore counts as success. After the stock UI returns, the launcher sets `preventScreenSaver` to 1 again at 10, 30, 60 and 120 s. Do not change it by hand.
+
+   If the stock UI does not start after the retries, the launcher reboots the Kindle; the stock UI comes back after the reboot (not a suspend). If it still does not come back within 2 minutes, follow §7.5.
 
    If the screen says `UI RESTORE FAILED - see RUNBOOK 7.5`: wait up to 2 minutes, then follow §7.5. Photograph the screen and note the time. If-fail (other): tap Exit again once. STOP: the screen stays on Folio; follow §7.5.
 
