@@ -13,7 +13,7 @@
 | v4 | Owner answered §11 questions; MIT licensing constraints added; Dropbox moved to v1.1. |
 | v5 | Languages set (English, Hindi, Marathi); Devanagari text pipeline; .txt support added. |
 | v6 | Complexity cut: English-only v1; v1 ends with Amazon disabled (not deleted); 5 crates; full refresh per page; corner-tap sleep. Devanagari, Dropbox, own Wi-Fi/power and strip move to v1.1. |
-| v7 | Screens and interaction (§7.7), storage and data (§7.8), runtime rules (§7.9). Owner decisions: centre-tap bar, Wi-Fi only while Upload is open, long-press delete, " (2)" on name clash, sleep frame, Exit to Kindle, sleep corner moved to top-left, positions keyed by path (known limit). Fixed: airplane mode vs Upload, fonts embedded (not mmap), lipc via CLI tools, M3/M4 open a debug path. Runbook split out (docs/RUNBOOK.md); pre-jailbreak USB copy, wipe risk accepted. |
+| v7 | Screens and interaction (§7.7), storage and data (§7.8), runtime rules (§7.9). Owner decisions: centre-tap bar, Wi-Fi only while Upload is open, long-press delete, " (2)" on name clash, sleep frame, Exit to Kindle, sleep corner moved to top-left, positions keyed by path (known limit). Fixed: airplane mode vs Upload, fonts embedded (not mmap), lipc via CLI tools, M3/M4 open a debug path. Runbook split out (docs/device/RUNBOOK.md); pre-jailbreak USB copy, wipe risk accepted. |
 | v8 | v1 UI update: folders and Move, reader menu with font steps and PDF zoom, Upload with a folder picker, restyled sleep and end screens (§7.7). Landscape is deferred. |
 | v9 | v1 candidate update (2026-10-20): format fixtures and end-to-end tests for EPUB, PDF, TXT and Markdown; EPUB whole-book page counts; the reader menu blanks the band under its title strip, so no half-cut line shows (§7.7); `folio render --formats`; soft sleep and keep-awake, as the power button is broken (§7.9); CI workflow under `.github/workflows/`. Touch confirmed as zforce2 on the device. Cable wake is no longer relied on. |
 | v10 | v2 UI (2026-12-21): the v2 prototype `docs/design/prototype/folio-v2.html` is adopted, with the owner decisions in §7.7 (GC16 everywhere, toasts until the next tap, FAT-safe keyboard). Repo reorganised: docs under `docs/design`, `docs/device` and `docs/sessions`; launchers under `launchers/`. Keep-awake now has a read-back, a launcher guardian loop and a launcher gate (§7.9). SSH is unavailable on the device, so the procedures use scriptlets and USB copy (RUNBOOK). |
@@ -115,7 +115,7 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 | Storage | 4 GB eMMC | Owner's device |
 | Display | 6", 600x800, 167 ppi, e-ink | Owner's device |
 | Framebuffer | `/dev/fb0` via the mxcfb driver | Bit depth (verify) |
-| Touch | Infrared. zforce2 (`/dev/input/event0`, Type B multitouch, 16-byte events). | Read on the device 2026-10-11 (docs/device/FACTS.md). Calibration is still to check (RUNBOOK, "Next session / next steps", item 7). |
+| Touch | Infrared. zforce2 (`/dev/input/event0`, Type B multitouch, 16-byte events). | Read on the device 2026-10-11 (docs/device/FACTS.md). Calibration is still to check (RUNBOOK, "Still open after this session"). |
 | Input device | `/dev/input/eventN` | Check `/proc/bus/input/devices` on device |
 | Wi-Fi | 802.11n. Chip unknown. Interface `wlan0`. | Chip (verify) |
 | Bluetooth | 4.2, audio only. Not used. | Owner's device |
@@ -401,8 +401,8 @@ The library lists one folder at a time. Folders are real subdirectories of `book
 **Modals** (centred card, 4 px border; a tap outside cancels):
 
 - *Delete*: "Delete “Moby Dick”?" or "Delete folder “Fiction” and its 3 books?". [Cancel] [Delete].
-- *Move to*: Home and every folder except the current one, the item itself and its subfolders. Tap a row to move. Paged when there are more than 5.
-- *New folder*: a name field and an on-screen keyboard (letters on one page, digits and `- _ ( ) .` on the 123 page). Names may use letters, digits, spaces and `. - _ ( )`. `/ \ :` and leading dots are refused. A clash gets " 2", " 3" and so on. Letters are typed in capitals; there is no shift key in v1.
+- *Move to*: Home and every folder except the current one, the item itself and its subfolders. Destinations that would go past 3 levels are hidden. Tap a row to move. Paged when there are more than 5.
+- *New folder*: a name field and an on-screen keyboard (letters on one page, digits and `- _ ( ) .` on the 123 page). Names may use letters, digits, spaces and `. - _ ( )`. `/ \ :` and leading dots are refused. A clash gets " 2", " 3" and so on. Letters are lowercase; the first letter of an empty name is a capital (v2, see below).
 
 Moving a folder is refused if it would go into itself or below itself, or past the 3-level limit. Moving or deleting a book also moves or drops its reading position (positions are keyed by path, §7.8).
 
@@ -444,8 +444,8 @@ Only encrypted content documents count as DRM. Font obfuscation entries in `META
 
 **v2 changes (2026-12-21):** the v2 prototype `docs/design/prototype/folio-v2.html` is adopted. The spec here and `zones.rs` stay the pixel source of truth.
 
-- **Keyboard:** no Shift key. Letters are typed in capitals, and the symbol page offers FAT-safe symbols only.
-- **Toasts:** `Created “X”`, `Moved to <folder>`, `Deleted “X”`, and "Folders nest 3 levels deep at most" when a new folder or a move would pass the limit. A folder or move name clash gets the " 2" suffix (then " 3" and so on).
+- **Keyboard:** Letters are lowercase; the first letter of an empty name is a capital (a deliberate difference from the v2 prototype). The symbol page offers FAT-safe symbols only.
+- **Toasts:** `Created “X”`, `Moved to <folder>`, `Deleted “X”`, and "Folders nest 3 levels deep at most" when a new folder would pass the limit. A move never shows this toast: destinations that would pass the limit are hidden from the Move list. A folder or move name clash gets the " 2" suffix (then " 3" and so on).
 - **Upload:** Done returns to where you came from (Library or reader). The Library rescans on each upload and shows `Uploaded X`.
 - **PDF:** a page turn resets pan. A zoom keeps pan proportional.
 - **Reader footer:** the chapter title on the left.
@@ -540,7 +540,7 @@ Idle: with `[power] sleep_after_minutes` (default 10, 0 = never), Folio soft-sle
 
 **Stop signals and exit:** SIGHUP, SIGINT and SIGTERM set a stop flag. The loop checks it and returns, and so does every other exit: the Exit button, an input or display error, and a caught panic. All of them run `App::shutdown`: save position and library, Wi-Fi off, upload stopped. A `kill -9` cannot be caught. The launcher then restores the stock UI, and `preventScreenSaver` stays 1, so the stock UI still does not suspend.
 
-**USB drive mode (implemented 2026-10-21, host-tested; device behaviour (verify)):** `folio-hal::usb` reads the gadget state from the sysfs node in `device_facts::USB_STATE_PATH` (candidate `/sys/devices/virtual/android_usb/android0/state`). `CONFIGURED` means the Mac has the drive. `CONNECTED` and `DISCONNECTED` mean it does not. Any other text, or an unreadable node, is unknown: Folio keeps the state it had and logs the first unknown read once. `USB_STATE_PATH` stays `None` until the node is read on the Kindle (`folio-ssh-probe.sh` prints it; docs/device/FACTS.md). Until then every read fails with `Unverified`, so the feature is inert and USB is never seen as connected. The app polls the state on every tick. While awake that is every 500 ms. While asleep the input wait is bounded to 2 s, so a plug-in is seen within about 2 s, and a tap still ends the wait at once. The state never triggers a redraw by itself.
+**USB drive mode (implemented 2026-10-21, host-tested; device behaviour (verify)):** `folio-hal::usb` reads the gadget state from the sysfs node in `device_facts::USB_STATE_PATH` (candidate `/sys/devices/virtual/android_usb/android0/state`). `CONFIGURED` means the Mac has the drive. `CONNECTED` and `DISCONNECTED` mean it does not. Any other text, or an unreadable node, is unknown: Folio keeps the state it had and logs the first unknown read once. `USB_STATE_PATH` stays `None` until the node is read on the Kindle (`folio-usb-probe.sh` reads it; docs/device/FACTS.md). Until then every read fails with `Unverified`, so the feature is inert and USB is never seen as connected. The app polls the state on every tick. While awake that is every 500 ms. While asleep the input wait is bounded to 2 s, so a plug-in is seen within about 2 s, and a tap still ends the wait at once. The state never triggers a redraw by itself.
 
 - **Connect (`CONFIGURED`):** a soft sleep wakes. Folio drops the open book, stops the Upload server and turns Wi-Fi off. It shows "USB connected. Eject on the Mac to continue.". Taps only redraw that screen. The power press, the corner tap and idle time do not sleep the device.
 - **Uploads stop on connect.** A request in flight checks the stop flag before each write, create and rename. That covers the body stream, the temp file and zip extraction into `tmp/`, which checks per entry, per directory and per write. A stopped request writes and deletes nothing more, and nothing reaches `books/`. Any temp files it left are cleared on eject.
