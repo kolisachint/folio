@@ -47,7 +47,7 @@ How this session works:
 
    It builds `folio-app` for `armv7-unknown-linux-musleabi` through `cargo-locked.sh` (locked), checks the binary is static ARM EABI5 soft-float, and stages `~/kindle-stage/latest` (a symlink to `~/kindle-stage/<UTC date>-<short sha>/`) with `folio/folio.new`, `folio/folio.new.sha256`, `documents/` (the scriptlets from `launchers/scriptlets/`), `folio/books/` (the reading fixtures) and `MANIFEST.txt` (sha256 of every staged file).
 
-   Pass: the script ends by printing `staged: ...`, `latest: ...`, `8 scriptlets` and `15 fixtures`. If-fail: read the first error. The script refuses a dirty tree (commit, or pass `--allow-dirty`) and refuses a binary that is not static soft-float ARM. Do not switch to `musleabihf`. STOP: no staged kit, no device step.
+   Pass: the script ends by printing `staged: ...`, `latest: ...`, `9 scriptlets` and `15 fixtures`. If-fail: read the first error. The script refuses a dirty tree (commit, or pass `--allow-dirty`) and refuses a binary that is not static soft-float ARM. Do not switch to `musleabihf`. STOP: no staged kit, no device step.
 
    A draft GitHub release kit (documented in `docs/device/RELEASE.md`, being written) is an alternative source for the same contents.
 
@@ -93,7 +93,7 @@ How this session works:
    scripts/copy-to-kindle.sh
    ```
 
-   It copies `documents/*.sh` (8 scriptlets) to `KINDLE/documents/`, `folio.new` and `folio.new.sha256` to `KINDLE/folio/`, and the fixtures (15 books) to `KINDLE/folio/books/` (existing books are kept). It checks every copied file against `MANIFEST.txt`. It never writes `KINDLE/folio/folio`: the "Folio install" scriptlet owns that file.
+   It copies `documents/*.sh` (9 scriptlets) to `KINDLE/documents/`, `folio.new` and `folio.new.sha256` to `KINDLE/folio/`, and the fixtures (15 books) to `KINDLE/folio/books/` (existing books are kept). It checks every copied file against `MANIFEST.txt`. It never writes `KINDLE/folio/folio`: the "Folio install" scriptlet owns that file.
 
    Pass: the last lines say `verified ... copied files against MANIFEST.txt` and `Now eject: diskutil eject /Volumes/KINDLE`. If-fail: read the error (space, checksum mismatch) and run the script once more. STOP: it fails again; do not copy files by hand.
 
