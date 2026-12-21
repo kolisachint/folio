@@ -82,18 +82,20 @@ Build the ARM binary:
 `.cargo/config.toml` links it with `rust-lld` (zig is not needed).
 Then check the binary with `readelf` and `sha256sum`. See RUNBOOK §4 and §5.2.
 
-## CI
+## CI and releases
 
-The workflow is `.github/workflows/ci.yml`. It becomes active on GitHub once this branch is pushed by someone with workflow permission. It runs on pull requests and on pushes to `main`:
+CI is `.github/workflows/ci.yml`. On pull requests and pushes to `main` and
+`folio-*` it runs host fmt, clippy and tests, the launcher guards
+(`scripts/check-scriptlets.sh`), the ARM build (checked static and soft-float
+by `scripts/verify-arm-binary.sh`) and cargo deny, behind one required
+`ci-ok` check.
 
-- **fmt check.** Runs `cargo fmt --all -- --check`.
-- **test (host).** Clippy with warnings denied, then `cargo test --workspace --locked`.
-- **build armv7 (Kindle).** Builds the release binary for `armv7-unknown-linux-musleabi` with `--locked`, checks that it is an ARM and statically linked, prints its SHA-256, and uploads it as the artifact `folio-armv7`.
-- **cargo deny.** Runs `cargo deny check` with the rules in `deny.toml`.
-
-The toolchain is pinned by `rust-toolchain.toml`, which the jobs install with `rustup show`.
-
-Until it runs on GitHub, run the same checks locally.
+A `vX.Y.Z` tag, cut locally with `scripts/release.sh` (it prints the push
+commands, it never pushes), runs `.github/workflows/release.yml`. It re-runs
+CI, builds the ARM binary, stages the device kit and drafts a GitHub release
+with `folio-kit-<ver>.tar.gz`, `folio-armv7-<ver>` and `SHA256SUMS`. The draft
+is published by hand only after the on-device acceptance checklist passes.
+Full flow: [docs/device/RELEASE.md](docs/device/RELEASE.md).
 
 ## KUAL launcher
 

@@ -113,7 +113,10 @@ while IFS= read -r f; do
             fn_line = NR; fn_prevent = 0; next
         }
         /^}/ { fn = ""; fn_prevent = 0 }
-        /lipc-set-prop[[:space:]]+com\.lab126\.powerd[[:space:]]+preventScreenSaver[[:space:]]+1/ {
+        # POWERD=com.lab126.powerd lets "$POWERD" stand for the publisher.
+        /^[[:space:]]*POWERD="?com\.lab126\.powerd"?[[:space:]]*$/ { powerd_var = 1 }
+        /lipc-set-prop[[:space:]]+com\.lab126\.powerd[[:space:]]+preventScreenSaver[[:space:]]+1/ ||
+        (powerd_var && /lipc-set-prop[[:space:]]+"?\$\{?POWERD\}?"?[[:space:]]+preventScreenSaver[[:space:]]+1/) {
             if (fn != "") fn_prevent = 1
             file_prevent = NR; file_prevent_fn = fn
         }
