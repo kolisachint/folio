@@ -181,7 +181,7 @@ Do not start this phase if Phase E failed.
    Pass: Folio draws the Library and the launcher log has the read-back as 1. If-fail: the launcher restores the stock UI and writes why to `log.txt`. Tap Exit and stop. STOP: the device goes dark; follow §7.5.
 
 2. **Acceptance tests** (§7.4), short tests first: 1, 3, then 2, 4, 6.
-   - Test 3 needs `sleep_after_minutes = 1` in `config.toml`. Set it over USB BEFORE tapping **Folio** (while Folio runs, USB drive mode is inert until `USB_STATE_PATH` is set), and set it back to 10 after the test.
+   - Test 3 needs `sleep_after_minutes = 1` in `config.toml`. Set it over USB BEFORE tapping **Folio**. To restore it after the test: tap **Exit** first, wait for the stock UI, then plug in and edit `config.toml` from the Mac back to 10. Eject, then relaunch Folio if more tests remain.
    - Tests 7 and 8 need SSH: mark them "skipped: no SSH".
    - Test 9: tap "Folio power probe" as in Phase F.
    - Test 5 plugs into the Mac while Folio runs: mark it "skipped until USB_STATE_PATH is set". Tests 10 to 13 also need `USB_STATE_PATH`: mark them "skipped until set" (unless a later binary with it set has passed Phases A to D).
@@ -882,7 +882,7 @@ SSH is not available (Step 2.5). Tests 7 and 8 need SSH: mark them "skipped: no 
 |---|------|-------|-----------|
 | 1 | Corner soft sleep and tap wake, 5 cycles | Open a book. Tap the top-left corner. Wait 2 min. Tap anywhere. Repeat 5 times. | Each time the frame reads "Sleeping" / "Tap anywhere to wake". Each tap returns to the same page with a full refresh. `log.txt` has no `suspend` error. |
 | 2 | Long sleep, tap wakes | Corner-sleep Folio and leave it for 1 hour, unplugged. Tap anywhere. | Tap wakes Folio. No reboot, no charger needed. |
-| 3 | Idle soft sleep | Set `sleep_after_minutes = 1` in `config.toml` over USB. Leave Folio untouched for 2 min. Tap anywhere. Reset to 10 after. | Frame appears after about 1 min. Tap wakes. `log.txt` has `idle for 1 min: soft sleep`. |
+| 3 | Idle soft sleep | Set `sleep_after_minutes = 1` in `config.toml` over USB before starting Folio. Leave Folio untouched for 2 min. Tap anywhere. To restore: tap **Exit** first, then plug in and edit `config.toml` from the Mac back to 10. Eject, then relaunch Folio if more tests remain. | Frame appears after about 1 min. Tap wakes. `log.txt` has `idle for 1 min: soft sleep`. |
 | 4 | Upload then sleep | Open Upload. Send one file from the iPhone. Tap the corner. Check the upload page from the iPhone. Tap anywhere. | The upload page is unreachable while asleep (Wi-Fi off). The new file is in the Library after the tap. |
 | 5 | Cable plug while in Folio | **Skipped until `USB_STATE_PATH` is set.** Plug in the charger (the Mac USB) while Folio is awake. Plug in the USB cable while Folio is awake. Unplug the cable. Do not run this while Folio runs on the current binary: Folio cannot tell the Mac has the drive. | Folio keeps running and does not exit. The charger does not change the screen. The USB cable shows the USB screen (test 10). Eject returns to the Library. Never suspends. |
 | 6 | Stock UI does not suspend | Done in Phase E: the stock UI stayed idle, unplugged, for 25+ minutes. Do not repeat it; after the session, check the probe. | Phase E passed, and `/mnt/us/folio/power-probe.txt` shows `preventScreenSaver` 1. |
