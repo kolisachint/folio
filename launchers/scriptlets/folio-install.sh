@@ -22,6 +22,9 @@ SUM=$DIR/folio.new.sha256
 DST=$DIR/folio
 PREV=$DIR/folio.prev
 LOG=$DIR/install.log
+LOCK_DIR=/tmp/folio-launch.lock
+LOCK_HELD=0
+PROC_ROOT=${PROC_ROOT:-/proc}
 
 mkdir -p "$DIR"
 
@@ -109,6 +112,75 @@ brun() {
     br_rc=0
     wait "$br_pid" || br_rc=$?
     return "$br_rc"
+}
+
+# Single-instance lock, shared with the launcher and m1. mkdir is atomic on
+# tmpfs. A live pid whose command line mentions folio holds it; anything else
+# is stale and is stolen once.
+release_lock() {
+    if [ "$LOCK_HELD" = 1 ]; then
+        if [ "$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d '[:space:]')" = "$$" ]; then
+            rm -rf "$LOCK_DIR" 2>/dev/null || :
+        fi
+        LOCK_HELD=0
+    fi
+}
+
+lock_pid() { cat "$LOCK_DIR/pid" 2>/dev/null | tr -d '[:space:]'; }
+
+pid_is_folio() { # pid_is_folio <pid>: alive and its cmdline mentions folio
+    lp_pid=$1
+    kill -0 "$lp_pid" 2>/dev/null || return 1
+    lp_cmd=$(tr '\000' ' ' < "$PROC_ROOT/$lp_pid/cmdline" 2>/dev/null)
+    case "$lp_cmd" in
+        *folio*) return 0 ;;
+    esac
+    return 1
+}
+
+acquire_lock() {
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+        echo $$ > "$LOCK_DIR/pid" 2>/dev/null || :
+        LOCK_HELD=1
+        return 0
+    fi
+    holder=$(lock_pid)
+    lp_try=0
+    # An empty pid can be the instant between mkdir and writing the pid file:
+    # re-read a few times before calling it stale.
+    while [ -z "$holder" ] && [ "$lp_try" -lt 3 ]; do
+        sleep 1
+        lp_try=$((lp_try + 1))
+        holder=$(lock_pid)
+    done
+    case "$holder" in
+        ''|*[!0-9]*) holder= ;;
+    esac
+    if [ -n "$holder" ] && pid_is_folio "$holder"; then
+        return 1
+    fi
+    # Stale: steal atomically, then re-check the pid we judged stale.
+    lp_stale=$LOCK_DIR.stale.$$
+    rm -rf "$lp_stale" 2>/dev/null || :
+    if ! mv "$LOCK_DIR" "$lp_stale" 2>/dev/null; then
+        return 1
+    fi
+    holder2=$(cat "$lp_stale/pid" 2>/dev/null | tr -d '[:space:]')
+    case "$holder2" in
+        ''|*[!0-9]*) holder2= ;;
+    esac
+    if [ "$holder2" != "$holder" ]; then
+        # Someone retook it between our read and the steal: put it back.
+        mv "$lp_stale" "$LOCK_DIR" 2>/dev/null || rm -rf "$lp_stale" 2>/dev/null || :
+        return 1
+    fi
+    rm -rf "$lp_stale" 2>/dev/null || :
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+        echo $$ > "$LOCK_DIR/pid" 2>/dev/null || :
+        LOCK_HELD=1
+        return 0
+    fi
+    return 1
 }
 
 # The running binary must not be replaced under its own feet.
@@ -259,6 +331,13 @@ if [ "$new_rc" -ne 0 ]; then
     exit 1
 fi
 
+# Same launch lock as the launcher and m1: no install while Folio is starting.
+if ! acquire_lock; then
+    echo "Folio is running or starting; exit it first"
+    log "refused: launch lock held"
+    exit 1
+fi
+
 # ----- install --------------------------------------------------------------
 # Once the old binary has been saved as folio.prev, any later failure puts it
 # back and says so, so a failed install never leaves a broken folio behind.
@@ -266,9 +345,10 @@ has_prev=0
 prev_version=
 fail_restore() { # fail_restore <step>
     step=$1
+    restored=0
     if [ "$has_prev" = 1 ]; then
-        # Restoring means the old binary is executable again and byte-for-byte
-        # the saved copy. Only then is it safe to report it as restored.
+        # Restoring means the old binary is executable again, byte-for-byte
+        # the saved copy, and it runs. Only then is it safe to say so.
         if cp "$PREV" "$DST" 2>/dev/null &&
            chmod 755 "$DST" 2>/dev/null &&
            [ -x "$DST" ]; then
@@ -277,12 +357,16 @@ fail_restore() { # fail_restore <step>
             dst_hash=$(sha256_of "$DST")
             dst_hash=$(printf '%s\n' "$dst_hash" | cut -d ' ' -f 1 | tr -d '\r')
             if [ -n "$prev_hash" ] && is_sha256 "$prev_hash" &&
-               [ "$dst_hash" = "$prev_hash" ]; then
-                echo "INSTALL FAILED: $step; old binary restored"
-                log "INSTALL FAILED: $step; old binary restored from $PREV"
-                exit 1
+               [ "$dst_hash" = "$prev_hash" ] &&
+               version_of "$DST" >/dev/null; then
+                restored=1
             fi
         fi
+    fi
+    if [ "$restored" = 1 ]; then
+        echo "INSTALL FAILED: $step; old binary restored"
+        log "INSTALL FAILED: $step; old binary restored from $PREV"
+    elif [ "$has_prev" = 1 ]; then
         echo "INSTALL FAILED: $step"
         echo "INSTALL FAILED: COULD NOT RESTORE old binary — do not tap Folio"
         log "INSTALL FAILED: $step; could not restore $PREV to $DST"
@@ -290,17 +374,30 @@ fail_restore() { # fail_restore <step>
         echo "INSTALL FAILED: $step"
         log "INSTALL FAILED: $step (no previous binary)"
     fi
+    release_lock
     exit 1
 }
 
 # Keep one old binary for a rollback. Only overwrite folio.prev when the
-# current folio actually runs (same --version check); otherwise keep the
-# existing folio.prev so a broken current binary cannot destroy it.
+# current folio actually runs (same --version check), and verify the copy.
+# A pre-existing prev counts only if it runs too.
 if [ -f "$DST" ]; then
     if old_version=$(version_of "$DST"); then
         if ! cp "$DST" "$PREV" 2>/dev/null; then
             echo "INSTALL FAILED: could not save $PREV"
             log "could not save $PREV; old binary kept"
+            release_lock
+            exit 1
+        fi
+        sync 2>/dev/null || :
+        old_hash=$(sha256_of "$DST")
+        old_hash=$(printf '%s\n' "$old_hash" | cut -d ' ' -f 1 | tr -d '\r')
+        prev_hash=$(sha256_of "$PREV")
+        prev_hash=$(printf '%s\n' "$prev_hash" | cut -d ' ' -f 1 | tr -d '\r')
+        if ! is_sha256 "$prev_hash" || [ "$prev_hash" != "$old_hash" ]; then
+            echo "INSTALL FAILED: folio.prev does not match the current binary"
+            log "folio.prev hash mismatch after copy; old binary kept"
+            release_lock
             exit 1
         fi
         has_prev=1
@@ -308,12 +405,21 @@ if [ -f "$DST" ]; then
     else
         log "current binary does not run (--version failed); keeping existing $PREV"
         if [ -f "$PREV" ]; then
-            has_prev=1
-            if ! prev_version=$(version_of "$PREV"); then
-                prev_version="(existing $PREV, version unknown)"
+            if prev_version=$(version_of "$PREV"); then
+                has_prev=1
+            else
+                log "existing $PREV does not run; not counted as a rollback"
             fi
         fi
     fi
+fi
+
+# Last check: Folio must not have started while we were working.
+if command -v pidof >/dev/null 2>&1 && pidof folio >/dev/null 2>&1; then
+    echo "INSTALL FAILED: folio is running - exit Folio first"
+    log "refused before mv: folio is running"
+    release_lock
+    exit 1
 fi
 
 if ! mv "$NEW" "$DST" 2>/dev/null; then
@@ -345,3 +451,4 @@ else
     echo "  kept as prev: none"
     log "installed $want ($new_version) (no previous binary kept)"
 fi
+release_lock
