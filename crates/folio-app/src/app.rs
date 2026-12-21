@@ -1917,17 +1917,22 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.push(&canvas);
     }
 
-    /// Shows the exit frame, saves the reading position and the library, stops
-    /// the upload server and turns Wi-Fi off. `folio run` calls this on every
-    /// exit: the Exit button, a stop signal, keep-awake or battery exit, a
-    /// display or input error, and a panic (DESIGN §7.9).
+    /// Saves the reading position and the library, stops the upload server,
+    /// turns Wi-Fi off, and only then shows the exit frame. `folio run`
+    /// calls this on every exit: the Exit button, a stop signal, keep-awake
+    /// or battery exit, a display or input error, and a panic (§7.9). The
+    /// saves are skipped while the Mac has the drive (`writes_allowed`).
     pub fn shutdown(&mut self) {
-        self.show_exit_frame();
         if matches!(self.screen, Screen::Reader { .. } | Screen::EndOfBook) {
             self.save_position();
         }
-        self.stop_upload();
         self.save_library();
+        self.stop_upload();
+        // Last, and guarded: a render panic here must not skip the saves
+        // above or escape shutdown.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.show_exit_frame();
+        }));
     }
 
     /// Stops the upload server and turns Wi-Fi off.
@@ -2437,6 +2442,47 @@ mod tests {
             }
             self.inner.present(gray, mode)
         }
+    }
+
+    /// A display that wraps `MockDisplay`. While `panic` is set, every present panics.
+    struct PanicDisplay {
+        inner: MockDisplay,
+        panic: Rc<Cell<bool>>,
+    }
+
+    impl Display for PanicDisplay {
+        fn size(&self) -> (u32, u32) {
+            self.inner.size()
+        }
+
+        fn present(&mut self, gray: &[u8], mode: RefreshMode) -> Result<(), HalError> {
+            if self.panic.get() {
+                panic!("panel exploded");
+            }
+            self.inner.present(gray, mode)
+        }
+    }
+
+    fn panic_app(
+        panic: Rc<Cell<bool>>,
+    ) -> (TempDir, App<PanicDisplay, MockPower, MockWifi, MockUsb>) {
+        let dir = tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        fs::create_dir_all(&paths.books).unwrap();
+        fs::write(paths.books.join("long.txt"), words(3000)).unwrap();
+        let display = PanicDisplay {
+            inner: MockDisplay::new(600, 800),
+            panic,
+        };
+        let app = App::new(
+            display,
+            MockPower::default(),
+            MockWifi::default(),
+            MockUsb::default(),
+            paths,
+            Config::default(),
+        );
+        (dir, app)
     }
 
     fn flaky_app(
@@ -3467,6 +3513,34 @@ mod tests {
         assert!(!app.wifi.enabled);
         assert!(app.upload.is_none());
         assert!(app.paths.library.exists());
+    }
+
+    #[test]
+    fn shutdown_saves_and_stops_upload_even_if_the_exit_frame_panics() {
+        let explode = Rc::new(Cell::new(false));
+        let (_dir, mut app) = panic_app(explode.clone());
+        app.upload_addr = "127.0.0.1:0".to_string();
+        app.wifi_iface = "lo0".to_string();
+        app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
+        app.start().unwrap();
+        app.open_book("long.txt");
+        app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // menu
+        app.on_gesture(Gesture::Tap { x: 350, y: 40 }); // Wi-Fi Upload
+        assert!(app.upload.is_some());
+        assert!(app.wifi.enabled);
+        let _ = fs::remove_file(&app.paths.library);
+
+        // The exit-frame render panics: shutdown must still save first,
+        // stop the upload, turn Wi-Fi off, and catch the panic.
+        explode.set(true);
+        app.shutdown();
+        assert!(
+            app.paths.library.exists(),
+            "library saved even though the exit frame panicked"
+        );
+        assert!(app.upload.is_none(), "upload stopped");
+        assert!(!app.wifi.enabled, "Wi-Fi off");
+        assert!(app.exit_frame_drawn);
     }
 
     #[test]
