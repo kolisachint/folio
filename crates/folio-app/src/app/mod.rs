@@ -301,6 +301,83 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// When the position last changed while dirty. The deferred save is
     /// flushed on a tick once it is [`POSITION_FLUSH_AFTER`] old.
     pos_dirty_at: Option<Instant>,
+    /// Stage timings (ms) of the present an action just did: canvas draw,
+    /// panel push, raster fetch/render, library save. Set by
+    /// `present_kind` and the reader draws, read by `perf_done`.
+    perf_draw_ms: u64,
+    perf_panel_ms: u64,
+    perf_render_ms: u64,
+    perf_save_ms: u64,
+    /// Slow-action samples kept in memory, summarised to the log on book
+    /// close, soft sleep and exit. Never written per page turn.
+    perf: PerfStats,
+}
+
+/// One measured action: total wall time and its stages, in milliseconds.
+#[derive(Debug, Clone, Copy, Default)]
+struct PerfSample {
+    total: u64,
+    render: u64,
+    draw: u64,
+    panel: u64,
+    save: u64,
+}
+
+/// Samples per action kind, bounded. Summarised (count, median, worst, per
+/// stage) to the log when a book closes, on soft sleep and on exit, so the
+/// owner's log shows where time goes without writing to flash per turn.
+#[derive(Debug, Default)]
+struct PerfStats {
+    by_kind: BTreeMap<String, Vec<PerfSample>>,
+}
+
+/// Most samples kept per kind; the oldest drops past it.
+const PERF_MAX_PER_KIND: usize = 512;
+
+fn perf_median(values: &[u64]) -> u64 {
+    let mut sorted: Vec<u64> = values.to_vec();
+    sorted.sort_unstable();
+    sorted.get(sorted.len() / 2).copied().unwrap_or(0)
+}
+
+impl PerfStats {
+    fn record(&mut self, kind: &str, sample: PerfSample) {
+        let samples = self.by_kind.entry(kind.to_string()).or_default();
+        if samples.len() >= PERF_MAX_PER_KIND {
+            samples.remove(0);
+        }
+        samples.push(sample);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.by_kind.is_empty()
+    }
+
+    fn clear(&mut self) {
+        self.by_kind.clear();
+    }
+
+    /// One summary line per kind, alphabetical.
+    fn summary_lines(&self) -> Vec<String> {
+        self.by_kind
+            .iter()
+            .map(|(kind, samples)| {
+                let pick = |f: fn(&PerfSample) -> u64| {
+                    perf_median(&samples.iter().map(f).collect::<Vec<_>>())
+                };
+                let worst = samples.iter().map(|s| s.total).max().unwrap_or(0);
+                format!(
+                    "perf: {kind} n={} median={}ms worst={worst}ms render={}ms draw={}ms panel={}ms save={}ms",
+                    samples.len(),
+                    pick(|s| s.total),
+                    pick(|s| s.render),
+                    pick(|s| s.draw),
+                    pick(|s| s.panel),
+                    pick(|s| s.save),
+                )
+            })
+            .collect()
+    }
 }
 
 fn log_line(path: &Path, msg: &str) {
@@ -420,6 +497,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             start_note: None,
             pos_dirty: false,
             pos_dirty_at: None,
+            perf_draw_ms: 0,
+            perf_panel_ms: 0,
+            perf_render_ms: 0,
+            perf_save_ms: 0,
+            perf: PerfStats::default(),
         }
     }
 
@@ -902,10 +984,50 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.take_pending_battery_toast();
         let mut canvas = self.new_canvas();
         let mut scene = Scene::default();
+        let at = Instant::now();
         self.draw_screen(&mut canvas, &mut scene);
+        self.perf_draw_ms = at.elapsed().as_millis() as u64;
         self.scene = scene;
         self.last_minute = clock::minute();
+        let at = Instant::now();
         self.push(&canvas, kind);
+        self.perf_panel_ms = at.elapsed().as_millis() as u64;
+    }
+
+    /// Starts a measured action: clears the stage counters a previous
+    /// action left behind and returns the start instant for `perf_done`.
+    pub(super) fn perf_begin(&mut self) -> Instant {
+        self.perf_render_ms = 0;
+        self.perf_save_ms = 0;
+        Instant::now()
+    }
+
+    /// Records the action that `perf_begin` started, with the stage
+    /// timings its present (and any save) left behind. In memory only.
+    pub(super) fn perf_done(&mut self, kind: &str, at: Instant) {
+        self.perf.record(
+            kind,
+            PerfSample {
+                total: at.elapsed().as_millis() as u64,
+                render: self.perf_render_ms,
+                draw: self.perf_draw_ms,
+                panel: self.perf_panel_ms,
+                save: self.perf_save_ms,
+            },
+        );
+    }
+
+    /// Writes the perf summary lines to the log and clears the samples.
+    /// Called on book close, soft sleep and exit. While the Mac has the
+    /// drive the lines are held for eject, like every log line.
+    pub(super) fn flush_perf(&mut self) {
+        if self.perf.is_empty() {
+            return;
+        }
+        for line in self.perf.summary_lines() {
+            self.log(&line);
+        }
+        self.perf.clear();
     }
 
     /// The status line's values: clock, battery (cached), Wi-Fi when the server is up.
@@ -1187,6 +1309,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             self.save_position();
         }
         self.flush_position();
+        self.flush_perf();
         self.save_library();
         self.stop_upload();
         // Last, and guarded: a render panic here must not skip the saves
@@ -1343,8 +1466,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if !self.writes_allowed() {
             return;
         }
+        let at = Instant::now();
         match self.lib.save(&self.paths.library) {
             Ok(()) => {
+                self.perf_save_ms = at.elapsed().as_millis() as u64;
                 self.pos_dirty = false;
                 self.pos_dirty_at = None;
             }

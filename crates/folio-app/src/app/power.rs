@@ -281,6 +281,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             self.save_position();
         }
         self.stop_upload();
+        self.flush_perf();
         self.save_library();
         if matches!(self.screen, Screen::Upload) {
             // Wake up on Home, not on a dead Upload screen. Building Home
@@ -440,6 +441,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.covers.set_writes_allowed(false);
         // Logged after the flag is set, so the line is held, not written.
         self.log("USB: the Mac has the drive; writes stop until eject");
+        // Held with the other lines: written to the log on eject.
+        self.flush_perf();
         self.reader = None;
         self.stop_upload();
         self.sleeping = false;

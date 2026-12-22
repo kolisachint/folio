@@ -109,6 +109,62 @@ fn deferred_position_flushes_on_shutdown_sleep_close_and_usb() {
 }
 
 #[test]
+fn perf_summary_is_kept_in_memory_until_the_book_closes() {
+    let (_dir, mut app) = setup();
+    fs::write(
+        app.paths.books.join("Manual.pdf"),
+        crate::book::sample_pdf("Manual", &["First page", "Second page", "Third page"]),
+    )
+    .unwrap();
+    app.start().unwrap();
+    tap_tile(&mut app, "Manual.pdf");
+    app.on_gesture(next());
+    open_menu(&mut app);
+    tap_action(&mut app, &Action::Bigger);
+    // Nothing perf-shaped reaches the log per turn or per zoom.
+    let log = String::from_utf8_lossy(&file_bytes(&app.paths.log).unwrap_or_default()).into_owned();
+    assert!(!log.contains("perf:"), "log before close:\n{log}");
+    // Closing the book writes one summary line per action kind. The menu
+    // is still up from the zoom, so its Books button is on screen.
+    tap_action(&mut app, &Action::Books);
+    let log = String::from_utf8_lossy(&file_bytes(&app.paths.log).unwrap_or_default()).into_owned();
+    assert!(
+        log.contains("perf: turn pdf n=1"),
+        "log after close:\n{log}"
+    );
+    assert!(
+        log.contains("perf: zoom pdf n=1"),
+        "log after close:\n{log}"
+    );
+    assert!(app.perf.is_empty(), "samples cleared after the summary");
+}
+
+#[test]
+fn perf_stats_summarise_median_worst_and_stages() {
+    let mut stats = PerfStats::default();
+    for total in [10u64, 30, 20, 500] {
+        stats.record(
+            "turn pdf",
+            PerfSample {
+                total,
+                render: total / 2,
+                draw: 3,
+                panel: 400,
+                save: 0,
+            },
+        );
+    }
+    let lines = stats.summary_lines();
+    assert_eq!(lines.len(), 1);
+    // Sorted totals 10,20,30,500: median is the upper middle, worst 500.
+    assert!(lines[0].contains("n=4"), "{}", lines[0]);
+    assert!(lines[0].contains("median=30ms"), "{}", lines[0]);
+    assert!(lines[0].contains("worst=500ms"), "{}", lines[0]);
+    assert!(lines[0].contains("panel=400ms"), "{}", lines[0]);
+    assert!(lines[0].contains("save=0ms"), "{}", lines[0]);
+}
+
+#[test]
 fn epub_page_counts_fill_in_then_are_cached() {
     let (_dir, mut app) = setup();
     write_epub(&app.paths.books.join("novel.epub"), 3);

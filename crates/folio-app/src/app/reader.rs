@@ -436,6 +436,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             Some(n) => (n, &mut r.narrow_cache),
             None => (&self.settings, &mut r.cache),
         };
+        let at = Instant::now();
         let page = paginate_cached(
             &mut self.fonts,
             settings,
@@ -446,6 +447,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         );
         work::PAGES.with(|c| c.set(c.get() + 1));
         render_clipped(&mut self.fonts, &page, c, dy, max_y);
+        self.perf_render_ms = at.elapsed().as_millis() as u64;
     }
 
     /// Where the top edge of the open sheet is, in portrait (`None` without a
@@ -516,10 +518,15 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let dest = r.geom.dest();
         let clip = r.geom.view();
         let idx = r.chapter_idx;
-        let Some((img, place)) = r.book.pdf_view_at(idx, dest, clip) else {
+        let at = Instant::now();
+        let view = r.book.pdf_view_at(idx, dest, clip);
+        let render_ms = at.elapsed().as_millis() as u64;
+        let Some((img, place)) = view else {
+            self.perf_render_ms = render_ms;
             return;
         };
         pdf_geom::draw(img, place, clip, c);
+        self.perf_render_ms = render_ms;
     }
 
     // ----- Contents, places and the Back button -----
@@ -636,6 +643,12 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let Some(from) = self.mark_here() else {
             return;
         };
+        let at = self.perf_begin();
+        let kind = if self.is_pdf() {
+            "jump pdf"
+        } else {
+            "jump text"
+        };
         if self.go_spot(spot) {
             if let Some(to) = self.mark_here() {
                 if let Some(r) = self.reader.as_mut() {
@@ -645,6 +658,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             self.defer_position();
         }
         self.present();
+        self.perf_done(kind, at);
     }
 
     /// The Back button's label, "Back to page 12" (the book's page), while there is a place to go back to.
@@ -657,6 +671,12 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// The Back button: back to the place the last jump started from.
     fn jump_back(&mut self) {
+        let at = self.perf_begin();
+        let kind = if self.is_pdf() {
+            "jump pdf"
+        } else {
+            "jump text"
+        };
         let Some(r) = self.reader.as_mut() else {
             return;
         };
@@ -665,6 +685,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             self.defer_position();
         }
         self.present();
+        self.perf_done(kind, at);
     }
 
     /// The Contents sheet: a contents entry (its index in `Book::toc`) goes there.
@@ -749,6 +770,12 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let Some(from) = self.mark_here() else {
             return;
         };
+        let at = self.perf_begin();
+        let kind = if self.is_pdf() {
+            "jump pdf"
+        } else {
+            "jump text"
+        };
         let loaded = {
             let (fonts, settings) = (&mut self.fonts, &self.settings);
             match self.reader.as_mut() {
@@ -759,6 +786,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         };
         if !loaded {
             self.present();
+            self.perf_done(kind, at);
             return;
         }
         if let Some(r) = self.reader.as_mut() {
@@ -776,6 +804,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
         self.defer_position();
         self.present();
+        self.perf_done(kind, at);
     }
 
     // ----- Opening and leaving books -----
@@ -783,6 +812,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// Opens `rel` at its saved place, or from the start if it was finished.
     /// A finished book's mark is cleared only once the book has loaded.
     pub(super) fn open_book(&mut self, rel: &str) {
+        // The previous book's perf summary goes to the log now.
+        self.flush_perf();
         let mut canvas = self.new_canvas();
         views::screens::draw_message(&mut self.fonts, &mut canvas, "Opening…", "");
         self.push(&canvas, Kind::Full);
@@ -896,8 +927,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if !self.writes_allowed() {
             return false;
         }
+        let at = Instant::now();
         match self.lib.save(&self.paths.library) {
             Ok(()) => {
+                self.perf_save_ms = at.elapsed().as_millis() as u64;
                 self.pos_dirty = false;
                 self.pos_dirty_at = None;
                 true
@@ -969,6 +1002,12 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// The menu's arrows do not set `tail` (as the prototype's `page(d)`); a tap
     /// or flick on the page does (its `step`). The last page ends the book.
     fn page_turn(&mut self, forward: bool, tail: bool) {
+        let at = self.perf_begin();
+        let kind = if self.is_pdf() {
+            "turn pdf"
+        } else {
+            "turn text"
+        };
         let menu = self.menu;
         let outcome = {
             let (fonts, settings) = (&mut self.fonts, &self.settings);
@@ -1029,6 +1068,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 // later, so the library serialise + fsync never delays it.
                 self.present_turn();
                 self.defer_position();
+                self.perf_done(kind, at);
             }
             PageTurn::Finished => self.finish_book(),
             PageTurn::None => {}
@@ -1045,16 +1085,19 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.menu = false;
         self.save_position();
         self.present_full();
+        self.flush_perf();
     }
 
     /// A tap on the page, forward or back: a zoomed PDF first pans to its next
     /// part (as the prototype's `step`), and only then turns the page.
     fn tap_page(&mut self, forward: bool) {
+        let at = self.perf_begin();
         if let Some(r) = self.reader.as_mut() {
             if r.book.format == Format::Pdf {
                 r.map_big = false;
                 if r.geom.step(forward) {
                     self.present();
+                    self.perf_done("pan pdf", at);
                     return;
                 }
             }
@@ -1151,6 +1194,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             }
             return;
         }
+        let at = self.perf_begin();
         let Some(r) = self.reader.as_mut() else {
             return;
         };
@@ -1163,6 +1207,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 self.tap_page(dx < 0);
             } else {
                 self.present();
+                self.perf_done("pan pdf", at);
             }
         } else if flick {
             self.tap_page(dx < 0);
@@ -1186,6 +1231,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// corner map a touch only makes it big (as the prototype's `map`). `rect` is
     /// the map's picture.
     fn map_to_point(&mut self, rect: folio_hal::Rect, x: i32, y: i32) {
+        let at = self.perf_begin();
         let fx = (x - rect.x) as f32 / rect.w.max(1) as f32;
         let fy = (y - rect.y) as f32 / rect.h.max(1) as f32;
         let menu = self.menu;
@@ -1196,6 +1242,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             r.map_big = true;
         }
         self.present();
+        self.perf_done("pan pdf", at);
     }
 
     /// A pinch on the page. A PDF shows its zoom ("1.75×") and applies it at
@@ -1212,6 +1259,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         };
         if self.is_pdf() {
             let permille = (ratio * 1000.0).round().min(u32::MAX as f32) as u32;
+            let at = end.then(|| self.perf_begin());
             let Some(r) = self.reader.as_mut() else {
                 return;
             };
@@ -1220,6 +1268,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 r.map_big = r.geom.zoomed();
                 self.bubble = None;
                 self.present();
+                if let Some(at) = at {
+                    self.perf_done("pinch pdf", at);
+                }
                 return;
             }
             let text = format!("{:.2}×", r.geom.pinch_zoom(permille));
@@ -1235,7 +1286,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             if step != self.font_step {
                 self.resize_text(step);
             } else if shown {
+                let at = self.perf_begin();
                 self.present();
+                self.perf_done("pinch bubble", at);
             }
             return;
         }
@@ -1245,8 +1298,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// Shows the pinch bubble, redrawn only when its text changes.
     fn pinch_bubble(&mut self, text: String) {
         if self.bubble.as_deref() != Some(text.as_str()) {
+            let at = self.perf_begin();
             self.bubble = Some(text);
             self.present();
+            self.perf_done("pinch bubble", at);
         }
     }
 
@@ -1323,10 +1378,12 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if step == self.font_step {
             return;
         }
+        let at = self.perf_begin();
         self.set_font_step(step);
         self.layout_changed();
         self.defer_position();
         self.present();
+        self.perf_done("resize text", at);
     }
 
     /// Letters sheet: 0 book, 1 clear, 2 kids. Applied and saved at once.
@@ -1416,15 +1473,18 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// Zooms a PDF one step in or out, about the middle of the view.
     fn pdf_zoom(&mut self, up: bool) {
+        let at = self.perf_begin();
         if let Some(r) = self.reader.as_mut() {
             r.geom.zoom_step(up);
             r.map_big = r.geom.zoomed();
         }
         self.present();
+        self.perf_done("zoom pdf", at);
     }
 
     /// Fit: the page's whole width (or the whole page), as the prototype's Full page.
     fn pdf_fit(&mut self) {
+        let at = self.perf_begin();
         if let Some(r) = self.reader.as_mut() {
             if r.book.format == Format::Pdf {
                 r.geom.fit();
@@ -1432,6 +1492,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             }
         }
         self.present();
+        self.perf_done("zoom pdf", at);
     }
 }
 

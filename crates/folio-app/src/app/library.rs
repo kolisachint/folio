@@ -305,8 +305,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.folder = folder;
         self.screen = Screen::Home;
         // Book close: a deferred reading position is written before the
-        // book is dropped, so leaving a book never loses the place.
+        // book is dropped, so leaving a book never loses the place, and
+        // the perf summary for the book goes to the log.
         self.flush_position();
+        self.flush_perf();
         self.reader = None;
         self.menu = false;
         self.sheet = None;
