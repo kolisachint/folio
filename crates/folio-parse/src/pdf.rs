@@ -570,6 +570,53 @@ mod tests {
         assert!(doc.render_region(0, 1.0, (0.0, 0.0), (0, 10)).is_err());
     }
 
+    // Measured (release, host): reusing one RenderCache across renders of
+    // the same pages was within noise of a fresh cache per render
+    // (~68 ms vs ~70 ms for 20 renders), and RenderCache<'a> cannot be
+    // stored in PdfDoc without extending lifetimes past the Pdf borrow
+    // it was built from. So PdfDoc keeps the fresh-cache-per-render path
+    // hayro calls the slower documented one; this pins that reusing a
+    // cache (in one scope) would not change any pixels if that changes.
+    #[test]
+    fn reused_cache_renders_the_same_pixels() {
+        let doc =
+            PdfDoc::open(sample_pdf("T", &["Hello cache world", "Second page here"])).unwrap();
+        // Fresh cache each render (current PdfDoc behaviour via render_page).
+        let t = std::time::Instant::now();
+        let mut fresh = Vec::new();
+        for _ in 0..3 {
+            for i in 0..2 {
+                fresh.push(doc.render_page(i, 1200).unwrap().gray);
+            }
+        }
+        let _ = t.elapsed();
+        // One cache reused across renders, in one scope (as hayro intends).
+        let pages = doc.pdf.pages();
+        let cache = RenderCache::new();
+        let t = std::time::Instant::now();
+        let mut reused = Vec::new();
+        for _ in 0..3 {
+            for page in pages.iter() {
+                let (pw, ph) = page.render_dimensions();
+                let scale = 1200f32 / pw.max(ph);
+                let pix = hayro::render(
+                    page,
+                    &cache,
+                    &InterpreterSettings::default(),
+                    &RenderSettings::default(),
+                    &PixmapSettings {
+                        x_scale: scale,
+                        y_scale: scale,
+                        bg_color: WHITE,
+                    },
+                );
+                reused.push(to_page(&pix).unwrap().gray);
+            }
+        }
+        let _ = t.elapsed();
+        assert_eq!(fresh, reused, "persistent cache changes pixels");
+    }
+
     #[test]
     fn rejects_junk_empty_and_bad_index() {
         assert!(matches!(

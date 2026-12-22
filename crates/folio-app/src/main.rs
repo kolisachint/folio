@@ -32,6 +32,7 @@ fn main() {
         Some("m1") => m1(),
         Some("run") => run_cmd(&args[1..]),
         Some("render") => render_cmd(&args[1..]),
+        Some("bench") => bench_cmd(&args[1..]),
         Some(other) => {
             eprintln!("folio: unknown command `{other}`");
             print_usage();
@@ -53,6 +54,7 @@ fn print_usage() {
     println!(
         "  folio render --landscape DIR             write PNG shots of landscape screens to DIR"
     );
+    println!("  folio bench                                time page turns and zooms (host, relative only)");
 }
 
 /// M1 check (RUNBOOK §5): draw a test frame and show it on the panel.
@@ -281,18 +283,30 @@ fn run_loop(
             }
         }
         let timeout = Some(poll_timeout_ms(app.is_sleeping(), app.covers_busy()));
-        match input.next_event(timeout) {
+        let timed_out = match input.next_event(timeout) {
             Ok(Some(g)) => {
                 if app.on_gesture(g) == Outcome::Exit {
                     return 0;
                 }
+                false
             }
-            Ok(None) => {}
+            // The wait timed out (or a signal interrupted it, which the
+            // stop flag below also covers).
+            Ok(None) => true,
             Err(e) => {
                 eprintln!("folio run: input: {e}");
                 return 1;
             }
-        }
+        };
+        // A wait is idle only if it really timed out with nothing down:
+        // a drag reports no gesture until it lifts, so its waits time
+        // out too, and background work then would stall the drag. A stop
+        // signal arriving during the wait also ends idleness.
+        let touching = input.touching();
+        app.set_touching(touching);
+        app.set_wait_idle(
+            timed_out && !touching && !STOP.load(std::sync::atomic::Ordering::SeqCst),
+        );
         app.on_tick();
         if app.exit_requested() {
             return 0;
@@ -489,6 +503,426 @@ fn run_render(opts: &RenderOpts) -> Result<(), String> {
     println!("chapters: {chapters}");
     println!("pages written: {written} to {}", opts.out.display());
     Ok(())
+}
+
+// ----- bench: host timings for page turns and zooms -----
+//
+// `folio bench` times the work a page turn or a zoom step does on the CPU,
+// with a release build on the host. Host numbers are only relative: the
+// Kindle's Cortex-A9 is far slower, and the panel wait (~0.5 s) is not
+// included. The generated PDF has 12 dense text pages; the text fixture is
+// one long .txt chapter. Each line is the median of its repetitions.
+
+fn bench_cmd(_args: &[String]) -> i32 {
+    use folio_app::book::Book;
+    use folio_app::library::Library;
+    use folio_app::pdf_geom::{self, Panel, PdfGeom};
+    use folio_layout::layout::{page_starts, paginate_cached, PageCache};
+    use folio_layout::{render_clipped, Canvas, Fonts, Settings};
+    use std::time::Instant;
+
+    fn median_ms(mut samples: Vec<f64>) -> (f64, f64) {
+        samples.sort_by(|a, b| a.total_cmp(b));
+        let min = samples.first().copied().unwrap_or(0.0);
+        let med = samples.get(samples.len() / 2).copied().unwrap_or(0.0);
+        (med, min)
+    }
+    fn report(name: &str, samples: Vec<f64>) {
+        let (med, min) = median_ms(samples);
+        println!("bench {name:<44} median {med:8.2} ms  min {min:8.2} ms");
+    }
+    fn timed<F: FnMut()>(reps: usize, mut f: F) -> Vec<f64> {
+        // One warm-up, then `reps` measured runs.
+        f();
+        let mut out = Vec::with_capacity(reps);
+        for _ in 0..reps {
+            let at = Instant::now();
+            f();
+            out.push(at.elapsed().as_secs_f64() * 1000.0);
+        }
+        out
+    }
+
+    // Drops every cached raster (toggling trim clears them), so a timed
+    // render really renders instead of hitting a previous bench op's cache.
+    fn cold(b: &mut Book) {
+        b.set_pdf_trim(false);
+        b.set_pdf_trim(true);
+    }
+
+    let dir = std::env::temp_dir().join(format!("folio-bench-{}", process::id()));
+    let _ = fs::create_dir_all(&dir);
+    let cleanup = || {
+        let _ = fs::remove_dir_all(&dir);
+    };
+    // Dense 12-page PDF: 48 lines of 10 pt text per page, with some rules.
+    let pdf_pages: Vec<String> = (0..12)
+        .map(|p| {
+            let mut s = String::from("BT /F1 10 Tf 36 750 Td ");
+            for line in 0..48 {
+                let text = format!(
+                    "Page {} line {:02}: the quick brown fox jumps over the lazy dog {}. {}",
+                    p + 1,
+                    line + 1,
+                    line * 7 % 13,
+                    clock_word((line * 31 + p * 7) % 40)
+                );
+                s.push_str(&format!("({}) Tj 0 -14 Td ", pdf_escape_bench(&text)));
+            }
+            s.push_str("0 20 Td 500 0 0 2 re f ET");
+            s
+        })
+        .collect();
+    let pdf_texts: Vec<&str> = pdf_pages.iter().map(String::as_str).collect();
+    // `sample_pdf` writes one 24 pt line per page; the streams above use the
+    // `) Tj ... Td (` trick instead, so build the file around them directly.
+    if let Some(code) = bench_pdf(&dir, &pdf_texts) {
+        return code;
+    }
+    // One long text chapter (~60 pages at 26 px).
+    let mut txt = String::from("Bench book\n\n");
+    let para = "The quick brown fox jumps over the lazy dog while the library keeps \
+its folders in order. Every book keeps its place when it is moved, and every \
+page turn is a full refresh on the panel.";
+    for i in 0..240 {
+        txt.push_str(&format!("{para} Paragraph {}.\n\n", i + 1));
+    }
+    if let Err(e) = fs::write(dir.join("bench.txt"), &txt) {
+        eprintln!("folio bench: {e}");
+        cleanup();
+        return 1;
+    }
+    println!("bench: host timings, relative only (panel wait excluded)");
+
+    // -- Library save: what a deferred position save avoids on every turn. --
+    {
+        let mut lib = Library::default();
+        for i in 0..400 {
+            lib.record_open(&format!("books/book-{i}.epub"));
+        }
+        let path = dir.join("library.json");
+        report(
+            "library_save_400_books",
+            timed(5, || {
+                lib.save(&path).unwrap();
+            }),
+        );
+    }
+
+    // -- PDF: trim ratio (cold boxes), full renders, draws, zoom, pan. --
+    let mut book = match Book::open(&dir, "bench.pdf") {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("folio bench: {e}");
+            cleanup();
+            return 1;
+        }
+    };
+    {
+        let mut samples = Vec::new();
+        for p in 0..book.spine_len() {
+            let at = Instant::now();
+            std::hint::black_box(book.pdf_page_ratio(p));
+            samples.push(at.elapsed().as_secs_f64() * 1000.0);
+        }
+        report("pdf_trim_ratio_first_call_per_page", samples);
+    }
+    // Full-page renders at the reader's widths, cycling pages so the single
+    // held raster never serves the next call.
+    for width in [600u32, 1500, 2400] {
+        let mut page = 0usize;
+        let n = book.spine_len();
+        report(
+            &format!("pdf_page_at_w{width}_cycling"),
+            timed(7, || {
+                cold(&mut book);
+                std::hint::black_box(book.pdf_page_at(page, width).map(|i| i.pixels.len()));
+                page = (page + 1) % n;
+            }),
+        );
+    }
+    // Turn back: page 0, page 1, page 0 again. This now measures a cache
+    // hit (page 0 stays in the bounded raster cache); before the cache
+    // it measured a full re-render, because only one raster was held.
+    {
+        let mut samples = Vec::new();
+        for _ in 0..7 {
+            book.pdf_page_at(0, 600);
+            book.pdf_page_at(1, 600);
+            let at = Instant::now();
+            std::hint::black_box(book.pdf_page_at(0, 600).map(|i| i.pixels.len()));
+            samples.push(at.elapsed().as_secs_f64() * 1000.0);
+        }
+        report("pdf_turn_back_w600_cache_hit", samples);
+    }
+    // Draws at a fixed raster: shrink, enlarge, one-to-one, into 600x800.
+    {
+        let big = book.pdf_page_at(0, 2400).unwrap().clone();
+        let small = book.pdf_page_at(0, 600).unwrap().clone();
+        let mut canvas = Canvas::new(600, 800);
+        let clip600 = folio_hal::Rect::full(600, 800);
+        report(
+            "pdf_draw_shrink_2400_to_600",
+            timed(20, || {
+                pdf_geom::draw(&big, (0.0, 0.0, 600.0, 800.0), clip600, &mut canvas);
+                std::hint::black_box(canvas.pixels[300]);
+            }),
+        );
+        report(
+            "pdf_draw_enlarge_600_to_1800_clip600",
+            timed(20, || {
+                pdf_geom::draw(
+                    &small,
+                    (-600.0, -200.0, 1800.0, 2400.0),
+                    clip600,
+                    &mut canvas,
+                );
+                std::hint::black_box(canvas.pixels[300]);
+            }),
+        );
+        report(
+            "pdf_draw_one_to_one_600",
+            timed(20, || {
+                pdf_geom::draw(&small, (0.0, 0.0, 600.0, 800.0), clip600, &mut canvas);
+                std::hint::black_box(canvas.pixels[300]);
+            }),
+        );
+        // Zoom step and pan through the reader's geometry at zoom 1..3.
+        let (pw, ph) = book.pdf_page_ratio(0).unwrap();
+        let mut geom = PdfGeom::new();
+        geom.set_page(pw, ph);
+        geom.set_screen(false, Panel::None);
+        geom.zoom_to(2.5, 300.0, 400.0);
+        geom.sync();
+        let (dest, view) = (geom.dest(), geom.view());
+        let w = (dest.2.round().max(1.0) as u32).min(2400);
+        let mut page = 0usize;
+        let n = book.spine_len();
+        report(
+            "pdf_zoom25_region_render_and_draw",
+            timed(7, || {
+                cold(&mut book);
+                let (img, place) = book.pdf_view_at(page, dest, view).unwrap();
+                let img = img.clone();
+                pdf_geom::draw(&img, place, view, &mut canvas);
+                std::hint::black_box(canvas.pixels[300]);
+                page = (page + 1) % n;
+            }),
+        );
+        // Pan: same page and width, only the offset changes.
+        book.pdf_page_at(0, w);
+        let mut pans = 0;
+        report(
+            "pdf_pan_cached_zoom25_draw_only",
+            timed(20, || {
+                geom.pan_by(if pans % 2 == 0 { -24.0 } else { 24.0 }, 0.0);
+                let img = book.pdf_page_at(0, w).unwrap().clone();
+                pdf_geom::draw(&img, geom.dest(), view, &mut canvas);
+                std::hint::black_box(canvas.pixels[300]);
+                pans += 1;
+            }),
+        );
+        // Six tap-steps across a zoomed page, each on a fresh page: whole
+        // raster once plus six draws, versus one region render per step.
+        let base = geom.clone();
+        let mut seq_page = 0usize;
+        report(
+            "pdf_pan_seq6_zoom25_full_then_draws",
+            timed(5, || {
+                cold(&mut book);
+                let img = book.pdf_page_at(seq_page % n, w).unwrap().clone();
+                let mut g = base.clone();
+                g.px = 0.0;
+                g.py = 0.0;
+                for _ in 0..6 {
+                    pdf_geom::draw(&img, g.dest(), view, &mut canvas);
+                    g.pan_by(-528.0, 0.0);
+                }
+                std::hint::black_box(canvas.pixels[300]);
+                seq_page += 1;
+            }),
+        );
+        let mut seq_page = 0usize;
+        report(
+            "pdf_pan_seq6_zoom25_region_each_step",
+            timed(5, || {
+                cold(&mut book);
+                let mut g = base.clone();
+                g.px = 0.0;
+                g.py = 0.0;
+                for _ in 0..6 {
+                    let (img, place) = book.pdf_view_at(seq_page % n, g.dest(), view).unwrap();
+                    let img = img.clone();
+                    pdf_geom::draw(&img, place, view, &mut canvas);
+                    g.pan_by(-528.0, 0.0);
+                }
+                std::hint::black_box(canvas.pixels[300]);
+                seq_page += 1;
+            }),
+        );
+        // Landscape at zoom 3 through the reader's view path.
+        {
+            let mut land = PdfGeom::new();
+            land.set_page(pw, ph);
+            land.set_screen(true, Panel::None);
+            land.zoom_to(3.0, 400.0, 300.0);
+            land.sync();
+            let (ldest, lview) = (land.dest(), land.view());
+            let mut canvas = Canvas::new(800, 600);
+            let mut page = 0usize;
+            {
+                let (img, place) = book.pdf_view_at(0, ldest, lview).unwrap();
+                println!(
+                    "bench pdf_zoom3_landscape dest {ldest:?} view {lview:?} -> img {}x{} place {place:?}",
+                    img.w, img.h
+                );
+            }
+            report(
+                "pdf_zoom3_landscape_region_render_and_draw",
+                timed(7, || {
+                    cold(&mut book);
+                    let (img, place) = book.pdf_view_at(page, ldest, lview).unwrap();
+                    let img = img.clone();
+                    pdf_geom::draw(&img, place, lview, &mut canvas);
+                    std::hint::black_box(canvas.pixels[300]);
+                    page = (page + 1) % n;
+                }),
+            );
+        }
+    }
+    drop(book);
+
+    // -- Text: page turn (paginate + render one page) and size change. --
+    for (label, width, height) in [("portrait", 600u32, 800u32), ("landscape", 800, 600)] {
+        let mut book = match Book::open(&dir, "bench.txt") {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("folio bench: {e}");
+                cleanup();
+                return 1;
+            }
+        };
+        let chapter = book.chapter(0).unwrap();
+        let mut fonts = Fonts::new();
+        let mut settings = Settings {
+            size_px: 26.0,
+            width,
+            height,
+            ..Settings::default()
+        };
+        let starts = page_starts(&mut fonts, &settings, &chapter, &mut book.images());
+        report(
+            &format!("text_{label}_pages_in_chapter"),
+            vec![starts.len() as f64],
+        );
+        let mut cache = PageCache::new();
+        let mut canvas = Canvas::new(width, height);
+        let mut at = 0usize;
+        report(
+            &format!("text_{label}_turn_paginate_and_render"),
+            timed(20, || {
+                let start = starts[at % starts.len()];
+                let page = paginate_cached(
+                    &mut fonts,
+                    &settings,
+                    &chapter,
+                    start,
+                    &mut book.images(),
+                    &mut cache,
+                );
+                render_clipped(&mut fonts, &page, &mut canvas, 0, height as i32);
+                std::hint::black_box(canvas.pixels[300]);
+                at += 1;
+            }),
+        );
+        settings.size_px = 30.0;
+        report(
+            &format!("text_{label}_size_change_relayout_chapter"),
+            timed(7, || {
+                std::hint::black_box(
+                    page_starts(&mut fonts, &settings, &chapter, &mut book.images()).len(),
+                );
+            }),
+        );
+    }
+    cleanup();
+    0
+}
+
+fn clock_word(i: usize) -> &'static str {
+    const WORDS: [&str; 41] = [
+        "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india",
+        "juliet", "kilo", "lima", "mike", "november", "oscar", "papa", "quebec", "romeo", "sierra",
+        "tango", "uniform", "victor", "whiskey", "xray", "yankee", "zulu", "one", "two", "three",
+        "four", "five", "six", "seven", "eight", "nine", "ten", "north", "south", "east", "west",
+        "river",
+    ];
+    WORDS[i % WORDS.len()]
+}
+
+fn pdf_escape_bench(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('(', "\\(")
+        .replace(')', "\\)")
+}
+
+/// Writes `bench.pdf` (12 pages, MediaBox Letter) around the given content
+/// streams. `Some(code)` is an exit code on failure.
+fn bench_pdf(dir: &Path, streams: &[&str]) -> Option<i32> {
+    let mut objs: Vec<Vec<u8>> = Vec::new();
+    objs.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+    let kids: String = (0..streams.len())
+        .map(|i| format!("{} 0 R ", 4 + i * 2))
+        .collect();
+    objs.push(format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", streams.len()).into_bytes());
+    objs.push(b"<< /Title (Folio Bench) /Author (Folio Test) >>".to_vec());
+    for (i, stream) in streams.iter().enumerate() {
+        let cont = 5 + i * 2;
+        objs.push(
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+                 /Resources << /Font << /F1 {} 0 R >> >> /Contents {cont} 0 R >>",
+                4 + streams.len() * 2
+            )
+            .into_bytes(),
+        );
+        objs.push(
+            format!(
+                "<< /Length {} >>\nstream\n{stream}\nendstream",
+                stream.len()
+            )
+            .into_bytes(),
+        );
+    }
+    objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = vec![0usize];
+    for (i, body) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref_at = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n", objs.len() + 1).as_bytes());
+    out.extend_from_slice(b"0000000000 65535 f \n");
+    for off in offsets.iter().skip(1) {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R /Info 3 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    match fs::write(dir.join("bench.pdf"), out) {
+        Ok(()) => None,
+        Err(e) => {
+            eprintln!("folio bench: {e}");
+            Some(1)
+        }
+    }
 }
 
 #[cfg(test)]

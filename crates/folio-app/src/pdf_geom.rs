@@ -450,7 +450,12 @@ pub fn draw(img: &GrayImage, dest: (f32, f32, f32, f32), clip: Rect, c: &mut Can
         fill_clip(c, (x0, x1), (y0, y1));
         return;
     }
-    let one_to_one = dw.round() as u32 == img.w && dh.round() as u32 == img.h;
+    // Copy only when the dest is exactly the raster's size. A merely
+    // rounded match must resample: the copy would snap to the integer
+    // grid while a whole-page draw of a near-matching dest resamples,
+    // and region vs whole draws would then sample glyph edges on
+    // different grids (white in one, gray in the other).
+    let one_to_one = dw == img.w as f32 && dh == img.h as f32;
     if one_to_one {
         copy(
             (img, dx.round() as i64, dy.round() as i64),
@@ -503,6 +508,12 @@ fn copy(
 
 /// Resamples a raster of any size into `dest`. Each screen pixel samples the
 /// source at its centre: a box average when shrinking, bilinear when enlarging.
+///
+/// The per-column (and per-row) sampling maths is done once, not per pixel:
+/// the same `f32` expressions as a direct per-pixel loop, cached, so the
+/// results are pixel-identical. Box averages sum integer runs (edge pixels
+/// clamped into the raster keep their repeat counts, as before); bilinear
+/// keeps the same float lerp on pre-clamped indices.
 fn resample(
     img: &GrayImage,
     (dx, dy, dw, dh): (f32, f32, f32, f32),
@@ -513,60 +524,131 @@ fn resample(
     // Source pixels per screen pixel.
     let kx = img.w as f32 / dw;
     let ky = img.h as f32 / dh;
-    let shrink = kx > 1.0 || ky > 1.0;
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let u = (x as f32 + 0.5 - dx) * kx;
-            let v = (y as f32 + 0.5 - dy) * ky;
-            let inside = u >= 0.0 && v >= 0.0 && u < img.w as f32 && v < img.h as f32;
-            let value = if !inside {
-                255
-            } else if shrink {
-                footprint(img, (u, v), (kx, ky))
-            } else {
-                bilinear(img, u, v)
-            };
-            c.pixels[(y * c.width + x) as usize] = value;
-        }
+    if kx > 1.0 || ky > 1.0 {
+        resample_shrink(img, (dx, dy, kx, ky), (x0, x1), (y0, y1), c);
+    } else {
+        resample_bilinear(img, (dx, dy, kx, ky), (x0, x1), (y0, y1), c);
     }
 }
 
-/// The source pixel at `(x, y)`, with the coordinates clamped to the raster.
-fn at(img: &GrayImage, x: i64, y: i64) -> u32 {
-    let x = x.clamp(0, img.w as i64 - 1) as usize;
-    let y = y.clamp(0, img.h as i64 - 1) as usize;
-    img.pixels[y * img.w as usize + x] as u32
+/// One dest column's box: clamped source columns with repeat counts, how
+/// many samples they make, and whether the column is inside the raster.
+struct BoxSpan {
+    runs: Vec<(usize, u32)>,
+    n: u32,
+    inside: bool,
 }
 
-/// Average of the source pixels one screen pixel covers: the box of `k`
-/// source pixels per side around `(u, v)`. Keeps text readable when shrunk.
-fn footprint(img: &GrayImage, (u, v): (f32, f32), (kx, ky): (f32, f32)) -> u8 {
-    let (rx, ry) = (kx / 2.0, ky / 2.0);
-    let (x0, x1) = ((u - rx).floor() as i64, (u + rx).ceil() as i64);
-    let (y0, y1) = ((v - ry).floor() as i64, (v + ry).ceil() as i64);
-    let mut sum = 0u32;
+/// The box one dest coordinate covers: source indices from
+/// `floor(u - k/2)` to `ceil(u + k/2)` (at least one), clamped to the
+/// raster with duplicates merged into runs.
+fn box_span(u: f32, k: f32, limit: i64) -> BoxSpan {
+    let r = k / 2.0;
+    let b0 = (u - r).floor() as i64;
+    let b1 = (u + r).ceil() as i64;
+    let mut runs: Vec<(usize, u32)> = Vec::new();
     let mut n = 0u32;
-    for y in y0..y1.max(y0 + 1) {
-        for x in x0..x1.max(x0 + 1) {
-            sum += at(img, x, y);
-            n += 1;
+    for i in b0..b1.max(b0 + 1) {
+        let clamped = i.clamp(0, limit - 1) as usize;
+        n += 1;
+        match runs.last_mut() {
+            Some((last, count)) if *last == clamped => *count += 1,
+            _ => runs.push((clamped, 1)),
         }
     }
-    (sum / n.max(1)) as u8
+    BoxSpan {
+        runs,
+        n,
+        inside: u >= 0.0 && u < limit as f32,
+    }
 }
 
-/// Bilinear sample at source coordinate `(u, v)`, for enlarged pages.
-fn bilinear(img: &GrayImage, u: f32, v: f32) -> u8 {
-    let (fx, fy) = (u - 0.5, v - 0.5);
-    let (x0, y0) = (fx.floor() as i64, fy.floor() as i64);
-    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
-    let p00 = at(img, x0, y0) as f32;
-    let p10 = at(img, x0 + 1, y0) as f32;
-    let p01 = at(img, x0, y0 + 1) as f32;
-    let p11 = at(img, x0 + 1, y0 + 1) as f32;
-    let top = p00 + (p10 - p00) * tx;
-    let bottom = p01 + (p11 - p01) * tx;
-    (top + (bottom - top) * ty).round().clamp(0.0, 255.0) as u8
+/// Box-average resample (shrinking). See [`resample`].
+#[allow(clippy::too_many_arguments)]
+fn resample_shrink(
+    img: &GrayImage,
+    (dx, dy, kx, ky): (f32, f32, f32, f32),
+    (x0, x1): (u32, u32),
+    (y0, y1): (u32, u32),
+    c: &mut Canvas,
+) {
+    let iw = img.w as usize;
+    let cols: Vec<BoxSpan> = (x0..x1)
+        .map(|x| box_span((x as f32 + 0.5 - dx) * kx, kx, img.w as i64))
+        .collect();
+    for y in y0..y1 {
+        let row_span = box_span((y as f32 + 0.5 - dy) * ky, ky, img.h as i64);
+        let out = (y * c.width + x0) as usize;
+        for (i, col) in cols.iter().enumerate() {
+            let value = if !col.inside || !row_span.inside {
+                255
+            } else {
+                let mut sum = 0u32;
+                for &(sy, rn) in &row_span.runs {
+                    let base = sy * iw;
+                    for &(sx, cn) in &col.runs {
+                        sum += img.pixels[base + sx] as u32 * (rn * cn);
+                    }
+                }
+                (sum / (col.n * row_span.n).max(1)) as u8
+            };
+            c.pixels[out + i] = value;
+        }
+    }
+}
+
+/// One bilinear coordinate: the two clamped source indices, the fraction
+/// between them, and whether it is inside the raster.
+struct BilinSpan {
+    lo: usize,
+    hi: usize,
+    frac: f32,
+    inside: bool,
+}
+
+fn bilin_span(u: f32, limit: i64) -> BilinSpan {
+    let f = u - 0.5;
+    let lo = f.floor() as i64;
+    BilinSpan {
+        lo: lo.clamp(0, limit - 1) as usize,
+        hi: (lo + 1).clamp(0, limit - 1) as usize,
+        frac: f - lo as f32,
+        inside: u >= 0.0 && u < limit as f32,
+    }
+}
+
+/// Bilinear resample (enlarging). See [`resample`].
+#[allow(clippy::too_many_arguments)]
+fn resample_bilinear(
+    img: &GrayImage,
+    (dx, dy, kx, ky): (f32, f32, f32, f32),
+    (x0, x1): (u32, u32),
+    (y0, y1): (u32, u32),
+    c: &mut Canvas,
+) {
+    let iw = img.w as usize;
+    let cols: Vec<BilinSpan> = (x0..x1)
+        .map(|x| bilin_span((x as f32 + 0.5 - dx) * kx, img.w as i64))
+        .collect();
+    for y in y0..y1 {
+        let row = bilin_span((y as f32 + 0.5 - dy) * ky, img.h as i64);
+        let out = (y * c.width + x0) as usize;
+        let (base0, base1) = (row.lo * iw, row.hi * iw);
+        for (i, col) in cols.iter().enumerate() {
+            let value = if !col.inside || !row.inside {
+                255
+            } else {
+                let p00 = img.pixels[base0 + col.lo] as f32;
+                let p10 = img.pixels[base0 + col.hi] as f32;
+                let p01 = img.pixels[base1 + col.lo] as f32;
+                let p11 = img.pixels[base1 + col.hi] as f32;
+                let top = p00 + (p10 - p00) * col.frac;
+                let bottom = p01 + (p11 - p01) * col.frac;
+                (top + (bottom - top) * row.frac).round().clamp(0.0, 255.0) as u8
+            };
+            c.pixels[out + i] = value;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1132,6 +1214,41 @@ mod tests {
         let mut c = Canvas::new(8, 1);
         draw(&img, (0.0, 0.0, 8.0, 1.0), Rect::full(8, 1), &mut c);
         assert!(c.pixels[0] < c.pixels[4] && c.pixels[4] < c.pixels[7]);
+    }
+
+    #[test]
+    fn resample_matches_the_direct_formulas_at_edges() {
+        // Shrink 4x4 -> 2x2: exact 2x2 block averages.
+        let mut img = grey(4, 4, 0);
+        for (i, p) in img.pixels.iter_mut().enumerate() {
+            *p = ((i + 1) * 10) as u8;
+        }
+        // values 10..160 row-major by tens
+        let mut c = Canvas::new(2, 2);
+        draw(&img, (0.0, 0.0, 2.0, 2.0), Rect::full(2, 2), &mut c);
+        assert_eq!(c.pixels, vec![35, 55, 115, 135]);
+        // Shrink with the box hanging off the left edge: the clamped edge
+        // pixel counts three times, exactly as the direct loop did.
+        // img 8x8, value = column*10; dest x=0 has u=0, box -2..2.
+        let mut img = grey(8, 8, 0);
+        for y in 0..8 {
+            for x in 0..8 {
+                img.pixels[y * 8 + x] = (x * 10) as u8;
+            }
+        }
+        let mut c = Canvas::new(2, 8);
+        draw(&img, (0.5, 0.0, 2.0, 8.0), Rect::full(2, 8), &mut c);
+        assert_eq!(c.pixels[0], 2, "(0*3 + 10) / 4");
+        assert_eq!(c.pixels[1], 35, "u=4: (20+30+40+50)/4");
+        // Enlarge 2x1 -> 8x1 bilinear, hand-computed points.
+        let mut img = grey(2, 1, 0);
+        img.pixels[1] = 200;
+        let mut c = Canvas::new(8, 1);
+        draw(&img, (0.0, 0.0, 8.0, 1.0), Rect::full(8, 1), &mut c);
+        assert_eq!(c.pixels[0], 0);
+        assert_eq!(c.pixels[2], 25);
+        assert_eq!(c.pixels[4], 125);
+        assert_eq!(c.pixels[7], 200);
     }
 
     #[test]

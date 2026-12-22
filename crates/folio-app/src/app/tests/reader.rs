@@ -1,6 +1,7 @@
 //! Tests for reading a book: positions, page counts, text size and end of book.
 
 use super::*;
+use crate::library::Position;
 
 #[test]
 fn reading_saves_progress_and_turns_pages() {
@@ -13,13 +14,419 @@ fn reading_saves_progress_and_turns_pages() {
     for _ in 0..3 {
         app.on_gesture(next());
     }
+    // The turn shows at once; the position is applied in memory and only
+    // written by the deferred flush, so the file still has the old place.
+    let entry = app.lib.books["long.txt"].clone();
+    assert!(entry.pos.block > 0 || entry.pos.char > 0, "in memory");
+    assert!(app.pos_dirty, "write deferred");
+    let (lib, _) = Library::load(&app.paths.library);
+    assert_eq!(
+        lib.books["long.txt"].pos,
+        Position::default(),
+        "not yet on disk"
+    );
+    // A tick once the flush is due writes it.
+    app.pos_dirty_at = Some(Instant::now() - Duration::from_secs(10));
+    app.on_tick();
     let (lib, _) = Library::load(&app.paths.library);
     let entry = lib.books["long.txt"].clone();
-    assert!(entry.pos.block > 0 || entry.pos.char > 0);
+    assert!(entry.pos.block > 0 || entry.pos.char > 0, "flushed on tick");
+    assert!(!app.pos_dirty);
 
     let before = app.reader.as_ref().unwrap().page;
     app.on_gesture(prev());
     assert_eq!(app.reader.as_ref().unwrap().page, before - 1);
+}
+
+fn disk_pos(app: &TestApp, rel: &str) -> Position {
+    let (lib, _) = Library::load(&app.paths.library);
+    lib.books[rel].pos
+}
+
+#[test]
+fn deferred_position_flushes_on_shutdown_sleep_close_and_usb() {
+    // Shutdown.
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    app.on_gesture(next());
+    assert!(app.pos_dirty);
+    app.shutdown();
+    assert!(!app.pos_dirty);
+    assert!(
+        disk_pos(&app, "long.txt").block > 0 || disk_pos(&app, "long.txt").char > 0,
+        "shutdown flushes"
+    );
+
+    // Soft sleep.
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    app.on_gesture(next());
+    app.do_sleep();
+    assert!(!app.pos_dirty);
+    assert!(
+        disk_pos(&app, "long.txt").block > 0 || disk_pos(&app, "long.txt").char > 0,
+        "sleep flushes"
+    );
+
+    // Book close (the Books button goes Home).
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    app.on_gesture(next());
+    return_home(&mut app);
+    assert!(!app.pos_dirty);
+    assert!(
+        disk_pos(&app, "long.txt").block > 0 || disk_pos(&app, "long.txt").char > 0,
+        "close flushes"
+    );
+
+    // USB export: the flush lands before the drive becomes the Mac's.
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    app.on_gesture(next());
+    assert!(app.pos_dirty);
+    plug_in(&mut app);
+    assert!(!app.pos_dirty, "export flushed");
+    assert!(
+        disk_pos(&app, "long.txt").block > 0 || disk_pos(&app, "long.txt").char > 0,
+        "export flushes"
+    );
+    // While exported, a forced dirty flag is never written.
+    app.pos_dirty = true;
+    let before = file_bytes(&app.paths.library);
+    app.flush_position();
+    assert_eq!(
+        file_bytes(&app.paths.library),
+        before,
+        "writes_allowed respected"
+    );
+    assert!(app.pos_dirty, "still dirty while exported");
+    unplug(&mut app);
+    assert!(!app.pos_dirty, "eject flushes");
+}
+
+#[test]
+fn flush_deadline_counts_from_the_first_unsaved_turn() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    app.on_gesture(next());
+    let first = app.pos_dirty_at.expect("dirty timestamp");
+    app.on_gesture(next());
+    app.on_gesture(next());
+    assert_eq!(
+        app.pos_dirty_at,
+        Some(first),
+        "later turns do not push the flush deadline out"
+    );
+    // >3 s since the FIRST turn, with a turn just now: the tick flushes
+    // the latest place. Continuous fast turning cannot defer forever.
+    app.pos_dirty_at = Some(Instant::now() - Duration::from_secs(10));
+    app.on_tick();
+    assert!(!app.pos_dirty, "flushed on the first-turn deadline");
+    let pos = disk_pos(&app, "long.txt");
+    assert!(
+        pos.block > 0 || pos.char > 0,
+        "latest place on disk: {pos:?}"
+    );
+}
+
+#[test]
+fn a_failed_save_stays_dirty_and_retries_at_a_bounded_rate() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    app.on_gesture(next());
+    assert!(app.pos_dirty);
+    // Make the save fail: library.json replaced by a directory, so the
+    // rename over it cannot succeed.
+    fs::remove_file(&app.paths.library).unwrap();
+    fs::create_dir(&app.paths.library).unwrap();
+    let failures = |app: &TestApp| {
+        String::from_utf8_lossy(&file_bytes(&app.paths.log).unwrap_or_default())
+            .matches("save library:")
+            .count()
+    };
+    app.pos_dirty_at = Some(Instant::now() - Duration::from_secs(10));
+    app.on_tick();
+    assert!(app.pos_dirty, "failed save stays dirty");
+    let after_first = failures(&app);
+    assert!(after_first >= 1, "the failure was logged");
+    // No retry on the next tick: the deadline was pushed out a full
+    // flush interval by the failure.
+    app.on_tick();
+    assert_eq!(failures(&app), after_first, "no retry next tick");
+    assert!(app.pos_dirty);
+    // Repaired, and due again: the retry lands the place.
+    fs::remove_dir(&app.paths.library).unwrap();
+    app.pos_dirty_at = Some(Instant::now() - Duration::from_secs(10));
+    app.on_tick();
+    assert!(!app.pos_dirty);
+    let pos = disk_pos(&app, "long.txt");
+    assert!(
+        pos.block > 0 || pos.char > 0,
+        "place landed on retry: {pos:?}"
+    );
+}
+
+#[test]
+fn perf_summary_is_kept_in_memory_until_the_book_closes() {
+    let (_dir, mut app) = setup();
+    fs::write(
+        app.paths.books.join("Manual.pdf"),
+        crate::book::sample_pdf("Manual", &["First page", "Second page", "Third page"]),
+    )
+    .unwrap();
+    app.start().unwrap();
+    tap_tile(&mut app, "Manual.pdf");
+    app.on_gesture(next());
+    open_menu(&mut app);
+    tap_action(&mut app, &Action::Bigger);
+    // Nothing perf-shaped reaches the log per turn or per zoom.
+    let log = String::from_utf8_lossy(&file_bytes(&app.paths.log).unwrap_or_default()).into_owned();
+    assert!(!log.contains("perf:"), "log before close:\n{log}");
+    // Closing the book writes one summary line per action kind. The menu
+    // is still up from the zoom, so its Books button is on screen.
+    tap_action(&mut app, &Action::Books);
+    let log = String::from_utf8_lossy(&file_bytes(&app.paths.log).unwrap_or_default()).into_owned();
+    assert!(
+        log.contains("perf: turn pdf n=1"),
+        "log after close:\n{log}"
+    );
+    assert!(
+        log.contains("perf: zoom pdf n=1"),
+        "log after close:\n{log}"
+    );
+    assert!(app.perf.is_empty(), "samples cleared after the summary");
+}
+
+#[test]
+fn perf_stats_summarise_median_worst_and_stages() {
+    let mut stats = PerfStats::default();
+    for total in [10u64, 30, 20, 500] {
+        stats.record(
+            "turn pdf",
+            PerfSample {
+                total,
+                render: total / 2,
+                draw: 3,
+                panel: 400,
+                save: 0,
+            },
+        );
+    }
+    let lines = stats.summary_lines();
+    assert_eq!(lines.len(), 1);
+    // Sorted totals 10,20,30,500: median is the upper middle, worst 500.
+    assert!(lines[0].contains("n=4"), "{}", lines[0]);
+    assert!(lines[0].contains("median=30ms"), "{}", lines[0]);
+    assert!(lines[0].contains("worst=500ms"), "{}", lines[0]);
+    assert!(lines[0].contains("panel=400ms"), "{}", lines[0]);
+    assert!(lines[0].contains("save=0ms"), "{}", lines[0]);
+}
+
+#[test]
+fn pdf_next_page_is_prefetched_on_ticks_not_while_asleep() {
+    let (_dir, mut app) = setup();
+    fs::write(
+        app.paths.books.join("Manual.pdf"),
+        crate::book::sample_pdf("Manual", &["First page", "Second page", "Third page"]),
+    )
+    .unwrap();
+    app.start().unwrap();
+    tap_tile(&mut app, "Manual.pdf");
+    let cached =
+        |app: &TestApp, page: usize| app.reader.as_ref().unwrap().book.pdf_raster_cached(page);
+    let prefetch = |app: &TestApp| app.reader.as_ref().unwrap().prefetch;
+    let idle_tick = |app: &mut TestApp| {
+        app.set_wait_idle(true);
+        app.on_tick();
+    };
+    assert!(!cached(&app, 1), "nothing prefetched yet");
+    // Asleep, even idle-flagged ticks do no background work.
+    app.do_sleep();
+    for _ in 0..10 {
+        idle_tick(&mut app);
+    }
+    assert!(!cached(&app, 1), "no prefetch while soft-asleep");
+    assert_eq!(prefetch(&app), None, "no prefetch started asleep");
+    // Awake: the waking gesture's own tick (not idle) starts nothing.
+    app.on_gesture(next()); // wakes; the gesture itself does nothing else
+    app.set_wait_idle(false); // as the run loop does for a gesture tick
+    app.on_tick();
+    assert_eq!(prefetch(&app), None, "no prefetch on a post-gesture tick");
+    // Idle ticks warm the trim boxes one per tick, then rasterise page 1
+    // on its own tick: after the first idle tick there is still no raster.
+    idle_tick(&mut app);
+    assert_eq!(prefetch(&app), Some((1, 1)), "one trim box warmed");
+    assert!(
+        !cached(&app, 1),
+        "raster is a later tick than the trim boxes"
+    );
+    for _ in 0..12 {
+        idle_tick(&mut app);
+    }
+    assert!(cached(&app, 1), "page 1 prefetched");
+    assert_eq!(prefetch(&app), Some((1, 4)), "prefetch finished");
+    assert!(!cached(&app, 2), "at most one page of prefetch");
+    // Done: further idle ticks do no more work.
+    for _ in 0..5 {
+        idle_tick(&mut app);
+    }
+    assert_eq!(prefetch(&app), Some((1, 4)));
+    assert!(!cached(&app, 2));
+    // Turning to page 1 prefetches page 2 in turn, on idle ticks.
+    app.set_wait_idle(false);
+    app.on_gesture(next());
+    assert_eq!(app.reader.as_ref().unwrap().chapter_idx, 1);
+    for _ in 0..12 {
+        idle_tick(&mut app);
+    }
+    assert!(cached(&app, 2), "page 2 prefetched after the turn");
+}
+
+#[test]
+fn quick_page_turns_do_no_prefetch_render_between_them() {
+    let (_dir, mut app) = setup();
+    fs::write(
+        app.paths.books.join("Manual.pdf"),
+        crate::book::sample_pdf(
+            "Manual",
+            &["First page", "Second page", "Third page", "Fourth"],
+        ),
+    )
+    .unwrap();
+    app.start().unwrap();
+    tap_tile(&mut app, "Manual.pdf");
+    let cached =
+        |app: &TestApp, page: usize| app.reader.as_ref().unwrap().book.pdf_raster_cached(page);
+    // Turn, tick (post-gesture), turn, tick: no idle tick happens, so no
+    // prefetch stage runs and nothing is rendered ahead of the turns.
+    // (The pages turned TO are of course rasterised by their own draws.)
+    for _ in 0..2 {
+        app.on_gesture(next());
+        app.on_tick();
+    }
+    assert_eq!(app.reader.as_ref().unwrap().chapter_idx, 2);
+    assert!(
+        !cached(&app, 3),
+        "the page after the quick turns was not prefetched"
+    );
+    assert_eq!(
+        app.reader.as_ref().unwrap().prefetch,
+        None,
+        "prefetch never started"
+    );
+}
+
+#[test]
+fn background_work_stays_off_while_a_finger_is_down() {
+    // Prefetch: even idle-flagged ticks do nothing while touching.
+    let (_dir, mut app) = setup();
+    fs::write(
+        app.paths.books.join("Manual.pdf"),
+        crate::book::sample_pdf("Manual", &["First page", "Second page"]),
+    )
+    .unwrap();
+    app.start().unwrap();
+    tap_tile(&mut app, "Manual.pdf");
+    app.set_touching(true);
+    app.set_wait_idle(true);
+    for _ in 0..8 {
+        app.on_tick();
+    }
+    assert_eq!(
+        app.reader.as_ref().unwrap().prefetch,
+        None,
+        "no prefetch while a finger is down (a drag's waits are not idle)"
+    );
+    app.set_touching(false);
+    for _ in 0..8 {
+        app.on_tick();
+    }
+    assert!(
+        app.reader.as_ref().unwrap().book.pdf_raster_cached(1),
+        "prefetch resumes once the finger lifts"
+    );
+    // Counting: no slices while touching, resumes after.
+    let (_dir, mut app) = setup();
+    write_epub(&app.paths.books.join("novel.epub"), 3);
+    app.start().unwrap();
+    app.open_book("novel.epub");
+    app.set_touching(true);
+    for _ in 0..5 {
+        app.on_tick();
+    }
+    let r = app.reader.as_ref().unwrap();
+    assert!(
+        !r.counts.as_ref().unwrap().is_complete(),
+        "no counting while a finger is down"
+    );
+    assert!(r.counting.is_none(), "no count started while touching");
+    app.set_touching(false);
+    for _ in 0..12 {
+        app.on_tick();
+    }
+    assert!(
+        app.reader
+            .as_ref()
+            .unwrap()
+            .counts
+            .as_ref()
+            .unwrap()
+            .is_complete(),
+        "counting resumes after the finger lifts"
+    );
+}
+
+#[test]
+fn counting_slice_ends_mid_chapter_and_resumes_to_the_fresh_count() {
+    let (_dir, mut app) = setup();
+    write_epub(&app.paths.books.join("novel.epub"), 3);
+    app.start().unwrap();
+    app.open_book("novel.epub");
+    // A zero budget ends every slice after the first page laid out, so
+    // the partial state must exist after one tick, mid-chapter.
+    app.count_budget = Duration::ZERO;
+    app.on_tick();
+    let r = app.reader.as_ref().unwrap();
+    assert!(
+        r.counting.is_some(),
+        "a slice really ended mid-chapter: partial count kept"
+    );
+    assert!(
+        !r.counts.as_ref().unwrap().is_complete(),
+        "not complete after one zero-budget tick"
+    );
+    // Resumed slices finish the book, landing on the one-go numbers.
+    let mut ticks = 1;
+    while !app
+        .reader
+        .as_ref()
+        .unwrap()
+        .counts
+        .as_ref()
+        .unwrap()
+        .is_complete()
+    {
+        app.on_tick();
+        ticks += 1;
+        assert!(ticks < 1000, "counting never finishes");
+    }
+    assert!(ticks > 1, "resume took several slices");
+    assert!(
+        app.reader.as_ref().unwrap().counting.is_none(),
+        "no partial count left behind"
+    );
+    let fresh = fresh_chapter_counts(&mut app);
+    let counts = app.reader.as_ref().unwrap().counts.as_ref().unwrap();
+    let got: Vec<u32> = (0..fresh.len())
+        .map(|i| counts.chapter_len(i).unwrap())
+        .collect();
+    assert_eq!(got, fresh, "resumed count equals the one-go count");
 }
 
 #[test]

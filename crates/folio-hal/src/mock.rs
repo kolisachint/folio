@@ -83,6 +83,8 @@ impl Display for MockDisplay {
 #[derive(Debug, Default, Clone)]
 pub struct MockInput {
     queue: VecDeque<Gesture>,
+    /// What `touching` reports. Tests set it to simulate a finger down.
+    pub touching: bool,
 }
 
 impl MockInput {
@@ -104,6 +106,10 @@ impl MockInput {
 impl Input for MockInput {
     fn next_event(&mut self, _timeout_ms: Option<u32>) -> Result<Option<Gesture>, HalError> {
         Ok(self.queue.pop_front())
+    }
+
+    fn touching(&self) -> bool {
+        self.touching
     }
 }
 

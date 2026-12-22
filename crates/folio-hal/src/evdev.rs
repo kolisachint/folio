@@ -592,6 +592,14 @@ impl EvdevInput {
 
 #[cfg(target_os = "linux")]
 impl Input for EvdevInput {
+    /// A finger down whose gesture has not finished: a press still
+    /// counting (not stuck), or a finger of a running pinch. Mirrors the
+    /// recognizer's ignored fingers, so a resting ghost contact stops
+    /// counting after `STUCK_MS` however long it stays down.
+    fn touching(&self) -> bool {
+        self.gestures.any_active(self.now_ms())
+    }
+
     fn next_event(&mut self, timeout_ms: Option<u32>) -> Result<Option<Gesture>, HalError> {
         let user_deadline = timeout_ms
             .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms as u64));
@@ -1554,6 +1562,26 @@ mod tests {
         }
 
         #[test]
+        fn touching_is_true_from_down_until_lift_through_a_drag() {
+            let (mut r, mut w) = input(GestureConfig::default());
+            assert!(!r.touching());
+            send(&mut w, &touch_down(0, 1, 100, 300));
+            // A drag reports nothing until the lift, but the wait that
+            // times out is not idle: a finger is down.
+            assert_eq!(r.next_event(Some(50)).unwrap(), None);
+            assert!(r.touching(), "finger down mid-drag");
+            send(&mut w, &[(EV_ABS, ABS_MT_POSITION_X, 150), SYN]);
+            assert_eq!(r.next_event(Some(50)).unwrap(), None);
+            assert!(r.touching(), "still down while moving");
+            send(&mut w, &touch_up(0));
+            assert!(matches!(
+                r.next_event(Some(500)).unwrap(),
+                Some(Gesture::Swipe { .. })
+            ));
+            assert!(!r.touching(), "lifted");
+        }
+
+        #[test]
         fn single_touch_tap_still_works() {
             let (mut r, mut w) = input(GestureConfig::default());
             send(
@@ -2275,6 +2303,39 @@ mod tests {
                     Gesture::Tap { x: 300, y: 200 },
                     Gesture::Release,
                 ]
+            );
+        }
+
+        #[test]
+        fn touching_stops_counting_a_finger_still_for_10_s() {
+            // A finger lands at 1 s and never lifts. While it is fresh it
+            // counts; once it has been still for STUCK_MS it is a ghost
+            // the recognizer ignores, and must not block idle work for
+            // ever. A later move does not revive it.
+            let mut sim = Sim::new(true);
+            sim.at(at_ms(1_000), down(0, 1, 100, 200));
+            sim.advance_ms(2_000);
+            sim.deliver();
+            assert_eq!(
+                sim.r.next_event(Some(0)).unwrap(),
+                Some(Gesture::LongPress { x: 100, y: 200 })
+            );
+            assert!(sim.r.touching(), "fresh press counts");
+            sim.advance_ms(10_000); // now 12 s; still since 1 s
+            assert!(!sim.r.touching(), "stuck finger no longer counts");
+            sim.at(
+                at_ms(12_000),
+                vec![
+                    (EV_ABS, ABS_MT_SLOT, 0),
+                    (EV_ABS, ABS_MT_POSITION_X, 300),
+                    SYN,
+                ],
+            );
+            sim.deliver();
+            while sim.r.next_event(Some(0)).unwrap().is_some() {}
+            assert!(
+                !sim.r.touching(),
+                "moving an ignored finger revives nothing"
             );
         }
 

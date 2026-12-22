@@ -38,13 +38,13 @@ use crate::scene::{
 };
 use crate::views::sheets::rows_per_page;
 
-/// Widest raster the PDF page is drawn from, in pixels. Zoom 3 in landscape
-/// is about 2 400 px wide; this bounds the bitmap no matter the zoom.
-const PDF_RASTER_MAX_W: u32 = 2400;
-
 /// The portrait menu moves the text down this far, from the top margin to
 /// just under the top bar (`.pan` at y 66).
 const MENU_TEXT_DY: i32 = 60;
+
+/// Time slice for page counting per tick. A chapter layout is resumed
+/// across ticks, so input waits at most about this long for counting.
+pub(super) const COUNT_BUDGET: Duration = Duration::from_millis(30);
 
 /// Work the reader does, counted on each thread so that a test can pin what a
 /// step costs. Reading them costs nothing the screen can see.
@@ -106,6 +106,27 @@ pub(super) struct ReaderState {
     pub(super) cache: PageCache,
     /// Text: the same for the narrow page beside an open landscape panel.
     pub(super) narrow_cache: PageCache,
+    /// PDF: idle-tick prefetch of the next page, as (page, stage). Stages
+    /// warm the trim boxes of target-1/target/target+1 one per tick, then
+    /// rasterise the target as the forward turn would show it. At most
+    /// one page ahead, only while awake and idle (see `prefetch_pdf_next`).
+    pub(super) prefetch: Option<(usize, usize)>,
+    /// EPUB page counting in progress, resumed across ticks in bounded
+    /// slices so a tap never waits for a whole chapter layout.
+    pub(super) counting: Option<Counting>,
+}
+
+/// One chapter being counted page by page (see `count_next_chapter`).
+pub(super) struct Counting {
+    chapter: usize,
+    /// The chapter being laid out.
+    text: Chapter,
+    /// Start of the next page to lay out.
+    next: Pos,
+    /// Pages laid out so far.
+    pages: u32,
+    /// Line memo across the pages of this count, as `page_starts` keeps.
+    cache: PageCache,
 }
 
 impl ReaderState {
@@ -162,6 +183,19 @@ pub(super) fn count_key(
         reader.font.index(),
         reader.spacing == crate::config::Spacing::Wide,
     )
+}
+
+/// Stores finished counts in the library and saves it, when every chapter
+/// has been counted (the tail of the old one-chapter-per-tick counting).
+fn finish_counts<D: Display, P: Power, W: Wifi, U: Usb>(
+    app: &mut App<D, P, W, U>,
+    done: Option<pagecount::Cached>,
+    rel: &str,
+) {
+    if let Some(cached) = done {
+        app.lib.books.entry(rel.to_string()).or_default().pages = Some(cached);
+        app.save_library();
+    }
 }
 
 /// Lays out a chapter's pages at `settings`: where each page starts. Always at
@@ -278,11 +312,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         } else {
             r.page > 0 || r.chapter_idx > 0
         };
-        let thumb = if pdf {
-            r.book.pdf_thumb(page).cloned()
-        } else {
-            None
-        };
+        // Borrowed, not cloned: the draws below only read it, alongside
+        // `self.fonts` (a disjoint field), so no copy is needed per draw.
+        let thumb = if pdf { r.book.pdf_thumb(page) } else { None };
         let view_rect = r.geom.map_view();
         let zoomed_pan = pdf && r.geom.zoomed() && {
             let (mx, my) = r.geom.lim();
@@ -440,6 +472,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             Some(n) => (n, &mut r.narrow_cache),
             None => (&self.settings, &mut r.cache),
         };
+        let at = Instant::now();
         let page = paginate_cached(
             &mut self.fonts,
             settings,
@@ -450,6 +483,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         );
         work::PAGES.with(|c| c.set(c.get() + 1));
         render_clipped(&mut self.fonts, &page, c, dy, max_y);
+        self.perf_render_ms = at.elapsed().as_millis() as u64;
     }
 
     /// Where the top edge of the open sheet is, in portrait (`None` without a
@@ -510,19 +544,25 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         w.saturating_sub(side)
     }
 
-    /// The PDF page at the current zoom and pan, in the view.
+    /// The PDF page at the current zoom and pan, in the view. Zoomed in,
+    /// only the visible region is rasterised (`Book::pdf_view_at`): at
+    /// zoom 3 that is a screenful instead of a 2400 px-wide page.
     fn draw_pdf_page(&mut self, c: &mut Canvas) {
         let Some(r) = self.reader.as_mut() else {
             return;
         };
         let dest = r.geom.dest();
         let clip = r.geom.view();
-        let w = (dest.2.round().max(1.0) as u32).min(PDF_RASTER_MAX_W);
         let idx = r.chapter_idx;
-        let Some(img) = r.book.pdf_page_at(idx, w) else {
+        let at = Instant::now();
+        let view = r.book.pdf_view_at(idx, dest, clip);
+        let render_ms = at.elapsed().as_millis() as u64;
+        let Some((img, place)) = view else {
+            self.perf_render_ms = render_ms;
             return;
         };
-        pdf_geom::draw(img, dest, clip, c);
+        pdf_geom::draw(img, place, clip, c);
+        self.perf_render_ms = render_ms;
     }
 
     // ----- Contents, places and the Back button -----
@@ -639,15 +679,22 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let Some(from) = self.mark_here() else {
             return;
         };
+        let at = self.perf_begin();
+        let kind = if self.is_pdf() {
+            "jump pdf"
+        } else {
+            "jump text"
+        };
         if self.go_spot(spot) {
             if let Some(to) = self.mark_here() {
                 if let Some(r) = self.reader.as_mut() {
                     r.back.jump(from, to);
                 }
             }
-            self.save_position();
+            self.defer_position();
         }
         self.present();
+        self.perf_done(kind, at);
     }
 
     /// The Back button's label, "Back to page 12" (the book's page), while there is a place to go back to.
@@ -660,14 +707,21 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// The Back button: back to the place the last jump started from.
     fn jump_back(&mut self) {
+        let at = self.perf_begin();
+        let kind = if self.is_pdf() {
+            "jump pdf"
+        } else {
+            "jump text"
+        };
         let Some(r) = self.reader.as_mut() else {
             return;
         };
         if let Some((spot, _)) = r.back.take() {
             self.go_spot(spot);
-            self.save_position();
+            self.defer_position();
         }
         self.present();
+        self.perf_done(kind, at);
     }
 
     /// The Contents sheet: a contents entry (its index in `Book::toc`) goes there.
@@ -752,6 +806,12 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let Some(from) = self.mark_here() else {
             return;
         };
+        let at = self.perf_begin();
+        let kind = if self.is_pdf() {
+            "jump pdf"
+        } else {
+            "jump text"
+        };
         let loaded = {
             let (fonts, settings) = (&mut self.fonts, &self.settings);
             match self.reader.as_mut() {
@@ -762,6 +822,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         };
         if !loaded {
             self.present();
+            self.perf_done(kind, at);
             return;
         }
         if let Some(r) = self.reader.as_mut() {
@@ -777,8 +838,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 r.back.jump(from, to);
             }
         }
-        self.save_position();
+        self.defer_position();
         self.present();
+        self.perf_done(kind, at);
     }
 
     // ----- Opening and leaving books -----
@@ -786,6 +848,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// Opens `rel` at its saved place, or from the start if it was finished.
     /// A finished book's mark is cleared only once the book has loaded.
     pub(super) fn open_book(&mut self, rel: &str) {
+        // The previous book's perf summary goes to the log now.
+        self.flush_perf();
         let mut canvas = self.new_canvas();
         views::screens::draw_message(&mut self.fonts, &mut canvas, "Opening…", "");
         self.push(&canvas, Kind::Full);
@@ -865,6 +929,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             counts,
             cache: PageCache::new(),
             narrow_cache: PageCache::new(),
+            prefetch: None,
+            counting: None,
         };
         if r.book.format == Format::Pdf {
             enter_pdf_page(&mut r, idx, false);
@@ -872,12 +938,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         Ok(r)
     }
 
-    pub(super) fn save_position(&mut self) {
+    /// Applies the reading place to the in-memory library. False when no
+    /// book is open or writes are not allowed (the Mac has the drive).
+    fn apply_position(&mut self) -> bool {
         let Some(r) = self.reader.as_ref() else {
-            return;
+            return false;
         };
         if !self.writes_allowed() {
-            return;
+            return false;
         }
         let (block, ch) = r.anchor;
         let pos = Position {
@@ -888,8 +956,80 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         };
         let rel = r.rel.clone();
         self.lib.set_position(&rel, pos);
-        if let Err(e) = self.lib.save(&self.paths.library) {
-            log_line(&self.paths.log, &format!("save library: {e}"));
+        true
+    }
+
+    /// Writes the library now (serialise, fsync, rename). True on success;
+    /// a failure is logged and the position stays dirty for a later retry.
+    fn write_library(&mut self) -> bool {
+        if !self.writes_allowed() {
+            return false;
+        }
+        let at = Instant::now();
+        match self.lib.save(&self.paths.library) {
+            Ok(()) => {
+                self.perf_save_ms = at.elapsed().as_millis() as u64;
+                self.pos_dirty = false;
+                self.pos_dirty_at = None;
+                true
+            }
+            Err(e) => {
+                log_line(&self.paths.log, &format!("save library: {e}"));
+                // Stay dirty, but retry at a bounded rate: the next
+                // tick flush is a full flush interval away, not next tick.
+                if self.pos_dirty {
+                    self.pos_dirty_at = Some(Instant::now());
+                }
+                false
+            }
+        }
+    }
+
+    /// Saves the reading position to `library.json` now. For the once-per-
+    /// book moments (open, finish, sleep, exit); page turns use
+    /// [`Self::defer_position`] so the flash write never delays the page.
+    pub(super) fn save_position(&mut self) {
+        if self.apply_position() {
+            self.write_library();
+        }
+    }
+
+    /// Applies the reading position in memory and marks it for a deferred
+    /// write. The write is flushed by the next tick once
+    /// `POSITION_FLUSH_AFTER` has passed, and at once on soft sleep, exit,
+    /// book close and USB export (see `flush_position`), so a place is
+    /// never more than a few seconds from disk.
+    pub(super) fn defer_position(&mut self) {
+        if self.apply_position() {
+            // The flush deadline counts from the FIRST unsaved turn, so
+            // continuous fast turning still saves within the interval:
+            // later turns update the place in memory, not the deadline.
+            if !self.pos_dirty {
+                self.pos_dirty_at = Some(Instant::now());
+            }
+            self.pos_dirty = true;
+        }
+    }
+
+    /// Writes a deferred position now, if any. No-op while the Mac has the
+    /// drive (`writes_allowed`); the in-memory place is kept and written on
+    /// the next allowed flush.
+    pub(super) fn flush_position(&mut self) {
+        if self.pos_dirty {
+            self.write_library();
+        }
+    }
+
+    /// A deferred position at least `POSITION_FLUSH_AFTER` old is flushed.
+    /// Called from `on_tick` while awake, so the write lands between page
+    /// turns instead of delaying one.
+    pub(super) fn flush_position_if_due(&mut self) {
+        let due = self.pos_dirty
+            && self
+                .pos_dirty_at
+                .is_some_and(|at| at.elapsed() >= POSITION_FLUSH_AFTER);
+        if due {
+            self.flush_position();
         }
     }
 
@@ -911,6 +1051,12 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// The menu's arrows do not set `tail` (as the prototype's `page(d)`); a tap
     /// or flick on the page does (its `step`). The last page ends the book.
     fn page_turn(&mut self, forward: bool, tail: bool) {
+        let at = self.perf_begin();
+        let kind = if self.is_pdf() {
+            "turn pdf"
+        } else {
+            "turn text"
+        };
         let menu = self.menu;
         let outcome = {
             let (fonts, settings) = (&mut self.fonts, &self.settings);
@@ -966,8 +1112,12 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 if let Some(r) = self.reader.as_mut() {
                     r.back.page_turn(menu);
                 }
-                self.save_position();
+                // The page is shown first; the position is only applied in
+                // memory here and written by a tick flush a few seconds
+                // later, so the library serialise + fsync never delays it.
                 self.present_turn();
+                self.defer_position();
+                self.perf_done(kind, at);
             }
             PageTurn::Finished => self.finish_book(),
             PageTurn::None => {}
@@ -984,16 +1134,19 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.menu = false;
         self.save_position();
         self.present_full();
+        self.flush_perf();
     }
 
     /// A tap on the page, forward or back: a zoomed PDF first pans to its next
     /// part (as the prototype's `step`), and only then turns the page.
     fn tap_page(&mut self, forward: bool) {
+        let at = self.perf_begin();
         if let Some(r) = self.reader.as_mut() {
             if r.book.format == Format::Pdf {
                 r.map_big = false;
                 if r.geom.step(forward) {
                     self.present();
+                    self.perf_done("pan pdf", at);
                     return;
                 }
             }
@@ -1001,41 +1154,178 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.page_turn(forward, !forward);
     }
 
-    /// Lays one more EPUB chapter out to count its pages (spec: Reader footer).
-    /// One chapter per tick keeps input responsive. When the whole book is
-    /// counted, the counts are cached in `library.json`.
+    /// Lays out EPUB chapters to count their pages (spec: Reader footer),
+    /// resuming across ticks in slices of at most `COUNT_BUDGET`, so a tap
+    /// never waits for a whole chapter layout. One chapter finishes per
+    /// tick at most, as before. When the whole book is counted, the counts
+    /// are cached in `library.json`. A layout change drops the count in
+    /// progress (`restart_counts`), so pages laid out under the old
+    /// settings are never recorded under the new key.
     pub(super) fn count_next_chapter(&mut self) {
-        if !matches!(self.screen, Screen::Reader | Screen::EndOfBook) {
+        if !matches!(self.screen, Screen::Reader | Screen::EndOfBook) || self.finger_down {
             return;
         }
+        // Start a count for the next unknown chapter if none is running.
+        // An unreadable chapter counts as one page, as before.
+        let unreadable = {
+            let Some(r) = self.reader.as_mut() else {
+                return;
+            };
+            if r.counting.is_some() {
+                None
+            } else {
+                let idx = r.counts.as_ref().and_then(|c| c.next_unknown());
+                match idx {
+                    None => return,
+                    Some(idx) => match r.book.chapter(idx) {
+                        Ok(text) => {
+                            r.counting = Some(Counting {
+                                chapter: idx,
+                                text,
+                                next: (0, 0),
+                                pages: 0,
+                                cache: PageCache::new(),
+                            });
+                            None
+                        }
+                        Err(_) => Some(idx),
+                    },
+                }
+            }
+        };
+        if let Some(idx) = unreadable {
+            let outcome = {
+                let r = self.reader.as_mut().expect("reader checked");
+                let rel = r.rel.clone();
+                let done = r
+                    .counts
+                    .as_mut()
+                    .map(|counts| {
+                        counts.set(idx, 1);
+                        counts.to_cached()
+                    })
+                    .unwrap_or_default();
+                (done, rel)
+            };
+            self.log(&format!(
+                "page count: chapter {idx} of {} cannot be read",
+                outcome.1
+            ));
+            finish_counts(self, outcome.0, &outcome.1);
+            return;
+        }
+        // Take the count out so fonts, settings and the book's images can
+        // be borrowed alongside it, lay pages out until the slice is
+        // spent, then put it back unless the chapter finished.
+        let mut counting = {
+            let r = self.reader.as_mut().expect("reader checked");
+            r.counting.take().expect("counting started above")
+        };
+        let deadline = Instant::now() + self.count_budget;
+        let (fonts, settings) = (&mut self.fonts, &self.settings);
+        loop {
+            let r = self.reader.as_mut().expect("reader checked");
+            let page = paginate_cached(
+                fonts,
+                settings,
+                &counting.text,
+                counting.next,
+                &mut r.book.images(),
+                &mut counting.cache,
+            );
+            counting.pages += 1;
+            work::PAGES.with(|c| c.set(c.get() + 1));
+            if page.at_chapter_end || page.end <= page.start {
+                break;
+            }
+            counting.next = page.end;
+            if Instant::now() >= deadline {
+                let r = self.reader.as_mut().expect("reader checked");
+                r.counting = Some(counting);
+                return;
+            }
+        }
+        let (pages, idx) = (counting.pages.max(1), counting.chapter);
+        let outcome = {
+            let r = self.reader.as_mut().expect("reader checked");
+            let rel = r.rel.clone();
+            let done = r
+                .counts
+                .as_mut()
+                .map(|counts| {
+                    counts.set(idx, pages);
+                    counts.to_cached()
+                })
+                .unwrap_or_default();
+            (done, rel)
+        };
+        finish_counts(self, outcome.0, &outcome.1);
+    }
+
+    /// One idle-tick slice of PDF prefetch: warm one trim box of the next
+    /// page, or (last stage) rasterise it as a forward turn would show
+    /// it. At most one page ahead, only while awake with no finger down;
+    /// a touch between ticks always finds the prefetch paused, and the
+    /// step in progress is a single bounded render. No-op for text books.
+    pub(super) fn prefetch_pdf_next(&mut self) {
+        if self.finger_down || !matches!(self.screen, Screen::Reader) {
+            return;
+        }
+        let (land, panel) = (self.landscape(), self.reader_panel());
         let Some(r) = self.reader.as_mut() else {
             return;
         };
-        let Some(counts) = r.counts.as_mut() else {
+        if r.book.format != Format::Pdf {
             return;
         };
-        let Some(idx) = counts.next_unknown() else {
+        let target = r.chapter_idx + 1;
+        if target >= r.book.spine_len() {
             return;
-        };
-        let (pages, failed) = match r.book.chapter(idx) {
-            Ok(ch) => (
-                layout_chapter(&mut self.fonts, &self.settings, &ch, &mut r.book.images()).len()
-                    as u32,
-                false,
-            ),
-            Err(_) => (1, true),
-        };
-        counts.set(idx, pages);
-        let done = counts.to_cached();
-        let rel = r.rel.clone();
-        if failed {
-            self.log(&format!(
-                "page count: chapter {idx} of {rel} cannot be read"
-            ));
         }
-        if let Some(cached) = done {
-            self.lib.books.entry(rel).or_default().pages = Some(cached);
-            self.save_library();
+        // Done for this target: idle ticks do no more work (battery).
+        if matches!(r.prefetch, Some((p, 4)) if p == target) {
+            return;
+        }
+        let (page, stage) = match r.prefetch {
+            Some((p, s)) if p == target => (p, s),
+            _ => (target, 0),
+        };
+        // Trim boxes to warm, one per tick: previous, target, next.
+        let mut warm = [None, None, None];
+        let mut slots = 0;
+        if target > 0 {
+            warm[slots] = Some(target - 1);
+            slots += 1;
+        }
+        warm[slots] = Some(target);
+        slots += 1;
+        if target + 1 < r.book.spine_len() {
+            warm[slots] = Some(target + 1);
+        }
+        if stage < 3 {
+            if let Some(p) = warm[stage] {
+                r.book.pdf_warm_box(p);
+            }
+            r.prefetch = Some((page, stage + 1));
+            return;
+        }
+        if stage == 3 {
+            // Rasterise as the forward turn will draw it: same zoom and
+            // screen, pan at the top-left. A hit if already cached.
+            if let Some((w, h)) = r.book.pdf_page_ratio(target) {
+                let mut g = r.geom.clone();
+                g.set_page(w, h);
+                g.set_screen(land, panel);
+                g.sync();
+                g.enter_page(false);
+                let (dest, clip) = (g.dest(), g.view());
+                // The guarded form: if the on-screen raster plus this one
+                // would exceed the cache cap, the prefetch is skipped
+                // rather than evicting what is being read. Either way the
+                // stage is done until the page changes.
+                r.book.pdf_prefetch_view(target, dest, clip);
+            }
+            r.prefetch = Some((page, 4));
         }
     }
 
@@ -1090,6 +1380,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             }
             return;
         }
+        let at = self.perf_begin();
         let Some(r) = self.reader.as_mut() else {
             return;
         };
@@ -1102,6 +1393,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 self.tap_page(dx < 0);
             } else {
                 self.present();
+                self.perf_done("pan pdf", at);
             }
         } else if flick {
             self.tap_page(dx < 0);
@@ -1125,6 +1417,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// corner map a touch only makes it big (as the prototype's `map`). `rect` is
     /// the map's picture.
     fn map_to_point(&mut self, rect: folio_hal::Rect, x: i32, y: i32) {
+        let at = self.perf_begin();
         let fx = (x - rect.x) as f32 / rect.w.max(1) as f32;
         let fy = (y - rect.y) as f32 / rect.h.max(1) as f32;
         let menu = self.menu;
@@ -1135,6 +1428,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             r.map_big = true;
         }
         self.present();
+        self.perf_done("pan pdf", at);
     }
 
     /// A pinch on the page. A PDF shows its zoom ("1.75×") and applies it at
@@ -1151,6 +1445,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         };
         if self.is_pdf() {
             let permille = (ratio * 1000.0).round().min(u32::MAX as f32) as u32;
+            let at = end.then(|| self.perf_begin());
             let Some(r) = self.reader.as_mut() else {
                 return;
             };
@@ -1159,6 +1454,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 r.map_big = r.geom.zoomed();
                 self.bubble = None;
                 self.present();
+                if let Some(at) = at {
+                    self.perf_done("pinch pdf", at);
+                }
                 return;
             }
             let text = format!("{:.2}×", r.geom.pinch_zoom(permille));
@@ -1174,7 +1472,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             if step != self.font_step {
                 self.resize_text(step);
             } else if shown {
+                let at = self.perf_begin();
                 self.present();
+                self.perf_done("pinch bubble", at);
             }
             return;
         }
@@ -1184,8 +1484,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// Shows the pinch bubble, redrawn only when its text changes.
     fn pinch_bubble(&mut self, text: String) {
         if self.bubble.as_deref() != Some(text.as_str()) {
+            let at = self.perf_begin();
             self.bubble = Some(text);
             self.present();
+            self.perf_done("pinch bubble", at);
         }
     }
 
@@ -1262,10 +1564,12 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if step == self.font_step {
             return;
         }
+        let at = self.perf_begin();
         self.set_font_step(step);
         self.layout_changed();
-        self.save_position();
+        self.defer_position();
         self.present();
+        self.perf_done("resize text", at);
     }
 
     /// Letters sheet: 0 book, 1 clear, 2 kids. Applied and saved at once.
@@ -1279,6 +1583,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.settings.family = family_of(font);
         self.save_typography();
         self.layout_changed();
+        // A face change is rare and already writes config: land the place
+        // on disk with it, so a reload always sees the same page.
+        self.flush_position();
         self.present();
     }
 
@@ -1288,6 +1595,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.settings.roomy = wide;
         self.save_typography();
         self.layout_changed();
+        self.flush_position();
         self.present();
     }
 
@@ -1344,6 +1652,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let mut counts = Counts::new(key);
         counts.set(r.chapter_idx, r.starts.len() as u32);
         r.counts = Some(counts);
+        // Pages counted under the old layout are dropped with the counts.
+        r.counting = None;
         if let Some(entry) = self.lib.books.get_mut(&r.rel) {
             entry.pages = None;
         }
@@ -1351,15 +1661,18 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// Zooms a PDF one step in or out, about the middle of the view.
     fn pdf_zoom(&mut self, up: bool) {
+        let at = self.perf_begin();
         if let Some(r) = self.reader.as_mut() {
             r.geom.zoom_step(up);
             r.map_big = r.geom.zoomed();
         }
         self.present();
+        self.perf_done("zoom pdf", at);
     }
 
     /// Fit: the page's whole width (or the whole page), as the prototype's Full page.
     fn pdf_fit(&mut self) {
+        let at = self.perf_begin();
         if let Some(r) = self.reader.as_mut() {
             if r.book.format == Format::Pdf {
                 r.geom.fit();
@@ -1367,6 +1680,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             }
         }
         self.present();
+        self.perf_done("zoom pdf", at);
     }
 }
 

@@ -108,6 +108,12 @@ const MAX_PRESENT_FAILURES: u32 = 3;
 /// Log lines kept in memory while the Mac has the drive. The oldest go first.
 const LOG_HELD_LINES: usize = 200;
 
+/// How long a deferred reading-position save may wait before a tick flushes
+/// it to `library.json`. Page turns apply the position in memory at once and
+/// present the page; the flash write (serialise the whole library, fsync,
+/// rename) happens here instead of on the turn path.
+const POSITION_FLUSH_AFTER: Duration = Duration::from_secs(3);
+
 /// How often keep-awake is re-asserted while Folio runs. powerd can be told
 /// again while soft-asleep or while the Mac has the drive: lipc writes nothing
 /// to `/mnt/us`.
@@ -289,6 +295,101 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// Version line to log at the start of `start`, after the first USB poll
     /// (so it is held, not written, while the Mac has the drive).
     start_note: Option<String>,
+    /// The reading position has been applied to the in-memory library but
+    /// not written to `library.json` yet (see `defer_position`).
+    pos_dirty: bool,
+    /// When the position last changed while dirty. The deferred save is
+    /// flushed on a tick once it is [`POSITION_FLUSH_AFTER`] old.
+    pos_dirty_at: Option<Instant>,
+    /// Stage timings (ms) of the present an action just did: canvas draw,
+    /// panel push, raster fetch/render, library save. Set by
+    /// `present_kind` and the reader draws, read by `perf_done`.
+    perf_draw_ms: u64,
+    perf_panel_ms: u64,
+    perf_render_ms: u64,
+    perf_save_ms: u64,
+    /// Slow-action samples kept in memory, summarised to the log on book
+    /// close, soft sleep and exit. Never written per page turn.
+    perf: PerfStats,
+    /// True when the run loop's last input wait timed out with no gesture.
+    /// Set by `folio run` before each `on_tick`; the PDF prefetch only
+    /// starts on such an idle tick, never right after a gesture.
+    last_wait_idle: bool,
+    /// A finger is down right now (from `Input::touching`, set by the run
+    /// loop before each tick). While true, no background work runs at
+    /// all: a drag reports nothing until it lifts, so its waits look
+    /// like timeouts and must not be treated as idle.
+    touch_down: bool,
+    /// Time slice for page counting per tick. Tests set it to zero to
+    /// force a slice to end mid-chapter deterministically.
+    count_budget: Duration,
+}
+
+/// One measured action: total wall time and its stages, in milliseconds.
+#[derive(Debug, Clone, Copy, Default)]
+struct PerfSample {
+    total: u64,
+    render: u64,
+    draw: u64,
+    panel: u64,
+    save: u64,
+}
+
+/// Samples per action kind, bounded. Summarised (count, median, worst, per
+/// stage) to the log when a book closes, on soft sleep and on exit, so the
+/// owner's log shows where time goes without writing to flash per turn.
+#[derive(Debug, Default)]
+struct PerfStats {
+    by_kind: BTreeMap<String, Vec<PerfSample>>,
+}
+
+/// Most samples kept per kind; the oldest drops past it.
+const PERF_MAX_PER_KIND: usize = 512;
+
+fn perf_median(values: &[u64]) -> u64 {
+    let mut sorted: Vec<u64> = values.to_vec();
+    sorted.sort_unstable();
+    sorted.get(sorted.len() / 2).copied().unwrap_or(0)
+}
+
+impl PerfStats {
+    fn record(&mut self, kind: &str, sample: PerfSample) {
+        let samples = self.by_kind.entry(kind.to_string()).or_default();
+        if samples.len() >= PERF_MAX_PER_KIND {
+            samples.remove(0);
+        }
+        samples.push(sample);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.by_kind.is_empty()
+    }
+
+    fn clear(&mut self) {
+        self.by_kind.clear();
+    }
+
+    /// One summary line per kind, alphabetical.
+    fn summary_lines(&self) -> Vec<String> {
+        self.by_kind
+            .iter()
+            .map(|(kind, samples)| {
+                let pick = |f: fn(&PerfSample) -> u64| {
+                    perf_median(&samples.iter().map(f).collect::<Vec<_>>())
+                };
+                let worst = samples.iter().map(|s| s.total).max().unwrap_or(0);
+                format!(
+                    "perf: {kind} n={} median={}ms worst={worst}ms render={}ms draw={}ms panel={}ms save={}ms",
+                    samples.len(),
+                    pick(|s| s.total),
+                    pick(|s| s.render),
+                    pick(|s| s.draw),
+                    pick(|s| s.panel),
+                    pick(|s| s.save),
+                )
+            })
+            .collect()
+    }
 }
 
 fn log_line(path: &Path, msg: &str) {
@@ -406,6 +507,16 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             battery_error_logged: false,
             exit_frame_drawn: false,
             start_note: None,
+            pos_dirty: false,
+            pos_dirty_at: None,
+            perf_draw_ms: 0,
+            perf_panel_ms: 0,
+            perf_render_ms: 0,
+            perf_save_ms: 0,
+            perf: PerfStats::default(),
+            last_wait_idle: false,
+            touch_down: false,
+            count_budget: reader::COUNT_BUDGET,
         }
     }
 
@@ -723,6 +834,20 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         matches!(self.screen, Screen::Reader) && self.sheet.is_none() && !self.tip
     }
 
+    /// Tells `on_tick` whether the input wait before it timed out with
+    /// no gesture (`true`) or a gesture arrived (`false`). The run loop
+    /// sets this on every iteration; tests set it to simulate idle ticks.
+    pub fn set_wait_idle(&mut self, idle: bool) {
+        self.last_wait_idle = idle;
+    }
+
+    /// Tells `on_tick` whether any finger is down (`Input::touching`).
+    /// The run loop sets this before each tick alongside `set_wait_idle`;
+    /// a wait that timed out during a drag is not idle.
+    pub fn set_touching(&mut self, touching: bool) {
+        self.touch_down = touching;
+    }
+
     pub fn screen(&self) -> &Screen {
         &self.screen
     }
@@ -888,10 +1013,50 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.take_pending_battery_toast();
         let mut canvas = self.new_canvas();
         let mut scene = Scene::default();
+        let at = Instant::now();
         self.draw_screen(&mut canvas, &mut scene);
+        self.perf_draw_ms = at.elapsed().as_millis() as u64;
         self.scene = scene;
         self.last_minute = clock::minute();
+        let at = Instant::now();
         self.push(&canvas, kind);
+        self.perf_panel_ms = at.elapsed().as_millis() as u64;
+    }
+
+    /// Starts a measured action: clears the stage counters a previous
+    /// action left behind and returns the start instant for `perf_done`.
+    pub(super) fn perf_begin(&mut self) -> Instant {
+        self.perf_render_ms = 0;
+        self.perf_save_ms = 0;
+        Instant::now()
+    }
+
+    /// Records the action that `perf_begin` started, with the stage
+    /// timings its present (and any save) left behind. In memory only.
+    pub(super) fn perf_done(&mut self, kind: &str, at: Instant) {
+        self.perf.record(
+            kind,
+            PerfSample {
+                total: at.elapsed().as_millis() as u64,
+                render: self.perf_render_ms,
+                draw: self.perf_draw_ms,
+                panel: self.perf_panel_ms,
+                save: self.perf_save_ms,
+            },
+        );
+    }
+
+    /// Writes the perf summary lines to the log and clears the samples.
+    /// Called on book close, soft sleep and exit. While the Mac has the
+    /// drive the lines are held for eject, like every log line.
+    pub(super) fn flush_perf(&mut self) {
+        if self.perf.is_empty() {
+            return;
+        }
+        for line in self.perf.summary_lines() {
+            self.log(&line);
+        }
+        self.perf.clear();
     }
 
     /// The status line's values: clock, battery (cached), Wi-Fi when the server is up.
@@ -1048,12 +1213,28 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if self.usb_exported || self.sleeping {
             return;
         }
+        // A deferred reading position is written between turns, a few
+        // seconds after the last one, never on the turn path itself.
+        self.flush_position_if_due();
         self.check_idle_at(Instant::now());
         if self.sleeping {
             return;
         }
-        // Page counting only runs while awake: a sleeping device does no work.
-        self.count_next_chapter();
+        // Idle work, in bounded slices, a tap away: prefetch the next PDF
+        // page, then count pages. Page counting only runs while awake: a
+        // sleeping device does no work. The prefetch starts only on a
+        // tick whose input wait timed out with no gesture: on the tick
+        // right after a gesture the reader may be about to turn again,
+        // and a raster render must not sit between two quick turns.
+        if self.last_wait_idle && !self.touch_down {
+            self.prefetch_pdf_next();
+        }
+        // Counting slices are time-bounded (30 ms), so they need not wait
+        // for a fully idle tick like the prefetch; but they stay off
+        // entirely while a finger is down, mid-drag or held.
+        if !self.touch_down {
+            self.count_next_chapter();
+        }
         if matches!(self.screen, Screen::Upload)
             && self.upload.is_none()
             && matches!(self.upload_state, UploadState::TurningOn)
@@ -1169,6 +1350,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if matches!(self.screen, Screen::Reader | Screen::EndOfBook) {
             self.save_position();
         }
+        self.flush_position();
+        self.flush_perf();
         self.save_library();
         self.stop_upload();
         // Last, and guarded: a render panic here must not skip the saves
@@ -1319,13 +1502,20 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.book_metadata(&rel).title
     }
 
-    /// Writes the reading position into the library and saves it. Skipped while the drive is out.
-    pub(super) fn save_library(&self) {
+    /// Writes the whole library and saves it. Skipped while the drive is out.
+    /// A successful write also persists any deferred reading position.
+    pub(super) fn save_library(&mut self) {
         if !self.writes_allowed() {
             return;
         }
-        if let Err(e) = self.lib.save(&self.paths.library) {
-            self.log(&format!("save library: {e}"));
+        let at = Instant::now();
+        match self.lib.save(&self.paths.library) {
+            Ok(()) => {
+                self.perf_save_ms = at.elapsed().as_millis() as u64;
+                self.pos_dirty = false;
+                self.pos_dirty_at = None;
+            }
+            Err(e) => self.log(&format!("save library: {e}")),
         }
     }
 

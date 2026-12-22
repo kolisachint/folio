@@ -281,6 +281,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             self.save_position();
         }
         self.stop_upload();
+        self.flush_perf();
         self.save_library();
         if matches!(self.screen, Screen::Upload) {
             // Wake up on Home, not on a dead Upload screen. Building Home
@@ -430,12 +431,18 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// The Mac has the drive. Wake, drop the open book, stop the upload server
     /// and show the USB screen. Nothing is written from here until eject.
     fn usb_connect(&mut self) {
+        // Last write before the drive is the Mac's: flush a deferred reading
+        // position now, while writes are still allowed. After the flag is
+        // set nothing is written until eject (the reader is dropped below).
+        self.flush_position();
         self.usb_exported = true;
         self.woken_touch = None;
         DRIVE_EXPORTED.store(true, Ordering::SeqCst);
         self.covers.set_writes_allowed(false);
         // Logged after the flag is set, so the line is held, not written.
         self.log("USB: the Mac has the drive; writes stop until eject");
+        // Held with the other lines: written to the log on eject.
+        self.flush_perf();
         self.reader = None;
         self.stop_upload();
         self.sleeping = false;
