@@ -301,6 +301,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.sleeping = true;
         self.woken_touch = None;
         self.show_sleep_frame();
+        // Saved above, then settle the panel: the wait can block up to 10 s.
+        self.wait_display_idle();
     }
 
     /// Draws the soft-sleep frame and shows it with a full refresh.
@@ -457,6 +459,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.lock_taps = 0;
         self.screen = Screen::Usb;
         self.present_full();
+        self.wait_display_idle();
     }
 
     /// The Mac released the drive. Rescan books, re-read config, return to the

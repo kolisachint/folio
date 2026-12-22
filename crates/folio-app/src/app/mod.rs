@@ -985,6 +985,25 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
     }
 
+    /// Waits for the last presented frame to finish on the panel. Called
+    /// after the sleep frame, the exit frame and the USB screen frame.
+    /// `Display::present` only sends a frame and waits for the previous one
+    /// on the next write, so these callers settle the panel explicitly.
+    ///
+    /// An error is logged and never panics or counts as a present failure:
+    /// no frame was lost, and the panel may still have finished the update.
+    /// Callers save the position and library BEFORE this call, because the
+    /// wait can block for up to 10 s (two 5 s kernel waits).
+    fn wait_display_idle(&mut self) {
+        let result = self.display.wait_idle();
+        if let Some(note) = self.display.take_note() {
+            self.log(&format!("display: {note}"));
+        }
+        if let Err(e) = result {
+            self.log(&format!("display wait: {e:?}"));
+        }
+    }
+
     /// Returns the display error that must stop `folio run`, if one was recorded.
     pub fn check_display(&mut self) -> Result<(), HalError> {
         match self.display_fault.take() {
@@ -1359,6 +1378,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.show_exit_frame();
         }));
+        // After the exit frame and after the saves above: the wait can block
+        // for up to 10 s, and the drive must not be left with the place unsaved.
+        self.wait_display_idle();
     }
 
     /// The Turn button: switch portrait and landscape, save it to

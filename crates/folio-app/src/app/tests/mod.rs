@@ -14,7 +14,7 @@ use super::*;
 use crate::scene::Action;
 use folio_hal::mock::{MockDisplay, MockPower, MockUsb, MockWifi};
 use folio_hal::RefreshMode;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::rc::Rc;
 use tempfile::{tempdir, TempDir};
@@ -47,6 +47,61 @@ impl Display for FlakyDisplay {
             return Err(HalError::Format("panel offline".into()));
         }
         self.inner.present(gray, mode)
+    }
+}
+
+/// A display that wraps `MockDisplay`. On each `wait_idle` it records what
+/// `library.json` holds and how many frames were presented, so a test can
+/// check the saves and the frame came before the panel wait. While `fail`
+/// is set, `wait_idle` errors.
+pub(super) struct WaitWatchDisplay {
+    inner: MockDisplay,
+    library: std::path::PathBuf,
+    fail: Rc<Cell<bool>>,
+    seen: Rc<RefCell<Vec<(u32, String)>>>,
+}
+
+impl WaitWatchDisplay {
+    pub(super) fn new(
+        library: std::path::PathBuf,
+        fail: Rc<Cell<bool>>,
+    ) -> (Self, Rc<RefCell<Vec<(u32, String)>>>) {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        (
+            WaitWatchDisplay {
+                inner: MockDisplay::new(600, 800),
+                library,
+                fail,
+                seen: seen.clone(),
+            },
+            seen,
+        )
+    }
+
+    pub(super) fn present_count(&self) -> u32 {
+        self.inner.present_count()
+    }
+}
+
+impl Display for WaitWatchDisplay {
+    fn size(&self) -> (u32, u32) {
+        self.inner.size()
+    }
+
+    fn present(&mut self, gray: &[u8], mode: RefreshMode) -> Result<(), HalError> {
+        self.inner.present(gray, mode)
+    }
+
+    fn wait_idle(&mut self) -> Result<(), HalError> {
+        let saved = fs::read_to_string(&self.library).unwrap_or_default();
+        self.seen
+            .borrow_mut()
+            .push((self.inner.present_count(), saved));
+        self.inner.wait_idle()?;
+        if self.fail.get() {
+            return Err(HalError::Format("panel wait timed out".into()));
+        }
+        Ok(())
     }
 }
 
@@ -455,6 +510,131 @@ fn shutdown_saves_the_reading_position() {
 
     app.shutdown();
     assert!(app.paths.library.exists());
+}
+
+fn wait_watch_app(
+    fail: Rc<Cell<bool>>,
+) -> (
+    TempDir,
+    App<WaitWatchDisplay, MockPower, MockWifi, MockUsb>,
+    Rc<RefCell<Vec<(u32, String)>>>,
+) {
+    let dir = tempdir().unwrap();
+    let paths = Paths::new(dir.path());
+    fs::create_dir_all(&paths.books).unwrap();
+    fs::write(paths.books.join("long.txt"), words(3000)).unwrap();
+    let mut config = Config::default();
+    config.ui.tip_seen = true;
+    let (display, seen) = WaitWatchDisplay::new(paths.library.clone(), fail);
+    let app = App::new(
+        display,
+        MockPower::default(),
+        MockWifi::default(),
+        MockUsb::default(),
+        paths,
+        config,
+    );
+    (dir, app, seen)
+}
+
+#[test]
+fn shutdown_saves_before_the_exit_frame_wait() {
+    let (_dir, mut app, seen) = wait_watch_app(Rc::new(Cell::new(false)));
+    app.start().unwrap();
+    app.open_book("long.txt");
+    app.on_gesture(next());
+    assert!(app.pos_dirty, "page turn deferred the save");
+    let _ = fs::remove_file(&app.paths.library);
+
+    app.shutdown();
+
+    let seen = seen.borrow();
+    assert_eq!(seen.len(), 1, "the exit frame is waited on once");
+    let (presents, saved) = &seen[0];
+    assert_eq!(
+        *presents,
+        app.display.present_count(),
+        "the exit frame was sent first"
+    );
+    assert_eq!(
+        saved,
+        &fs::read_to_string(&app.paths.library).unwrap(),
+        "library.json was written before wait_idle"
+    );
+    let (lib, _) = Library::load(&app.paths.library);
+    let pos = lib.books["long.txt"].pos;
+    assert!(
+        pos.block > 0 || pos.char > 0,
+        "position saved before wait: {pos:?}"
+    );
+}
+
+#[test]
+fn soft_sleep_saves_before_the_sleep_frame_wait() {
+    let (_dir, mut app, seen) = wait_watch_app(Rc::new(Cell::new(false)));
+    app.start().unwrap();
+    app.open_book("long.txt");
+    app.on_gesture(next());
+    assert!(app.pos_dirty, "page turn deferred the save");
+    let _ = fs::remove_file(&app.paths.library);
+
+    app.do_sleep();
+
+    assert!(app.sleeping);
+    let seen = seen.borrow();
+    assert_eq!(seen.len(), 1, "the sleep frame is waited on once");
+    let (presents, saved) = &seen[0];
+    assert_eq!(
+        *presents,
+        app.display.present_count(),
+        "the sleep frame was sent first"
+    );
+    assert_eq!(
+        saved,
+        &fs::read_to_string(&app.paths.library).unwrap(),
+        "library.json was written before wait_idle"
+    );
+    let (lib, _) = Library::load(&app.paths.library);
+    let pos = lib.books["long.txt"].pos;
+    assert!(
+        pos.block > 0 || pos.char > 0,
+        "position saved before wait: {pos:?}"
+    );
+}
+
+#[test]
+fn usb_connect_waits_for_its_frame() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    let waits = app.display.wait_idle_count();
+    plug_in(&mut app);
+    assert_eq!(app.display.wait_idle_count(), waits + 1);
+}
+
+#[test]
+fn wait_idle_error_is_logged_and_not_a_present_failure() {
+    let (_dir, mut app, seen) = wait_watch_app(Rc::new(Cell::new(true)));
+    app.start().unwrap();
+    app.open_book("long.txt");
+    app.shutdown();
+    assert_eq!(seen.borrow().len(), 1);
+    assert_eq!(
+        app.present_failures, 0,
+        "a wait error is not a present failure"
+    );
+    assert!(
+        app.display_fault.is_none(),
+        "a wait error does not fault the display"
+    );
+    let log = String::from_utf8_lossy(&fs::read(&app.paths.log).unwrap_or_default()).into_owned();
+    assert!(
+        log.contains("display wait:"),
+        "the wait error is logged:\n{log}"
+    );
+    assert!(
+        !log.contains("present ("),
+        "not logged as a present failure:\n{log}"
+    );
 }
 
 pub(super) fn log_text(app: &TestApp) -> String {
