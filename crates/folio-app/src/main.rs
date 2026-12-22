@@ -641,7 +641,9 @@ page turn is a full refresh on the panel.";
             }),
         );
     }
-    // Turn back: page 0, page 1, page 0 again (the held raster was dropped).
+    // Turn back: page 0, page 1, page 0 again. This now measures a cache
+    // hit (page 0 stays in the bounded raster cache); before the cache
+    // it measured a full re-render, because only one raster was held.
     {
         let mut samples = Vec::new();
         for _ in 0..7 {
@@ -651,7 +653,7 @@ page turn is a full refresh on the panel.";
             std::hint::black_box(book.pdf_page_at(0, 600).map(|i| i.pixels.len()));
             samples.push(at.elapsed().as_secs_f64() * 1000.0);
         }
-        report("pdf_turn_back_to_prev_page_w600", samples);
+        report("pdf_turn_back_w600_cache_hit", samples);
     }
     // Draws at a fixed raster: shrink, enlarge, one-to-one, into 600x800.
     {
