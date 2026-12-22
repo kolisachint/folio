@@ -143,24 +143,25 @@ pub fn parse_wakeup_enabled(text: &str) -> Result<bool, HalError> {
 }
 
 /// The bd7181x interrupt total in `/proc/interrupts` text: the sum of
-/// the numeric counts on the line whose action name is exactly
-/// `bd7181x` (not `bd7181x-power` or `bd7181x-rtc`). An error when no
-/// such line exists or it carries no count, so the caller never
-/// guesses.
+/// the numeric counts on the line whose LAST token is exactly
+/// `bd7181x` (the real `322: 25 bd7181x bd7181x-power` line has
+/// `bd7181x` only as its chip column, and `bd7181x-rtc` lines likewise
+/// must not match). An error when no such line exists or it carries
+/// no count, so the caller never guesses.
 pub fn parse_pmic_interrupt_count(text: &str) -> Result<u64, HalError> {
     for line in text.lines() {
         let tokens: Vec<&str> = line.split_whitespace().collect();
-        if !tokens.contains(&"bd7181x") {
+        // The action name is the LAST token: the real lines include
+        // `322: 25 bd7181x bd7181x-power`, where `bd7181x` is only the
+        // chip column and the last token names bd7181x-power.
+        if tokens.last() != Some(&"bd7181x") {
             continue;
         }
         // The first token is the irq number (`276:`); every all-digit
-        // token after it up to the name is a per-cpu count.
+        // token after it is a per-cpu count.
         let mut total: u64 = 0;
         let mut seen_count = false;
         for tok in tokens.iter().skip(1) {
-            if *tok == "bd7181x" {
-                break;
-            }
             if tok.bytes().all(|b| b.is_ascii_digit()) && !tok.is_empty() {
                 let n: u64 = tok
                     .parse()
@@ -301,17 +302,40 @@ mod tests {
 
     #[test]
     fn pmic_interrupt_count_matches_only_the_exact_bd7181x_name() {
-        // The measured shape, with the decoy lines around it.
-        let text = "           CPU0\n 51:          0       GIC  rtc alarm\n 276:         25   gpio-mxc  bd7181x\n322:         25   bd7181x-power\n331:          0   bd7181x-rtc\n";
-        assert_eq!(parse_pmic_interrupt_count(text).unwrap(), 25);
-        // Per-cpu counts sum.
+        // The real measured lines (wake-check log): only 276 ends in
+        // bd7181x; 322/330/331 carry it as the chip column with
+        // bd7181x-power / bd7181x-rtc last. Counts are made distinct
+        // so the selected line is provable, in several orders.
+        let l276 = "276:         25  gpio-mxc  bd7181x";
+        let l322 = "322:         25   bd7181x  bd7181x-power";
+        let l330 = "330:          0   bd7181x  bd7181x-power";
+        let l331 = "331:          0   bd7181x  bd7181x-rtc";
+        let distinct = |s: &str| s.replace("25", "112");
+        for order in [
+            format!("{}\n{}\n{}\n{}\n", distinct(l276), l322, l330, l331),
+            format!("{}\n{}\n{}\n{}\n", l331, l330, l322, distinct(l276)),
+            format!("{}\n{}\n{}\n{}\n", l322, distinct(l276), l331, l330),
+        ] {
+            assert_eq!(
+                parse_pmic_interrupt_count(&order).unwrap(),
+                112,
+                "order:\n{order}"
+            );
+        }
+        // Per-cpu counts on the matched line sum.
         assert_eq!(
             parse_pmic_interrupt_count("276: 25 3 gpio-mxc bd7181x\n").unwrap(),
             28
         );
-        // Only decoys: no exact line is an error, never a guess.
-        assert!(parse_pmic_interrupt_count("322: 25 bd7181x-power\n").is_err());
-        assert!(parse_pmic_interrupt_count("331: 0 bd7181x-rtc\n").is_err());
+        // Only decoy lines (chip column present, last token differs):
+        // no matching line is an error, never a guess.
+        for decoys in [
+            "322: 25 bd7181x bd7181x-power\n",
+            "331: 0 bd7181x bd7181x-rtc\n",
+            "322: 25 bd7181x-power\n",
+        ] {
+            assert!(parse_pmic_interrupt_count(decoys).is_err(), "{decoys:?}");
+        }
         // The exact line without counts is an error too.
         assert!(parse_pmic_interrupt_count("276: gpio-mxc bd7181x\n").is_err());
         assert!(parse_pmic_interrupt_count("").is_err());
