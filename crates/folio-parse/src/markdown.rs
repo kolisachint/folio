@@ -77,6 +77,7 @@ pub fn parse(src: &str) -> (Meta, Chapter) {
     let chapter = Chapter {
         blocks: b.blocks,
         byte_offsets: b.offsets,
+        anchors: Vec::new(),
     };
     (meta, chapter)
 }

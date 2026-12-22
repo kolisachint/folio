@@ -9,16 +9,28 @@
 //! demand. Callers cache rendered pages; a fresh [`RenderCache`] per render
 //! is the documented slower path, bought back by that cache.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_interpret::InterpreterSettings;
+use hayro::hayro_syntax::object::{
+    Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, String as PdfString,
+};
 use hayro::hayro_syntax::LoadPdfError;
 use hayro::hayro_syntax::Pdf;
 use hayro::kurbo::Affine;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
+
+/// Most outline entries [`PdfDoc::outline`] reads. A longer outline is cut.
+pub const MAX_OUTLINE_ITEMS: usize = 2000;
+/// Deepest outline level followed, and deepest name-tree node read.
+const MAX_OUTLINE_DEPTH: usize = 32;
+/// Most outline items and name-tree nodes visited. A hostile file with
+/// endless links stops here instead of running on.
+const MAX_OUTLINE_NODES: usize = 20_000;
 
 /// A PDF that parsed. Owns the file bytes.
 pub struct PdfDoc {
@@ -66,6 +78,47 @@ impl PdfDoc {
     pub fn meta(&self) -> (Option<String>, Option<String>) {
         let m = self.pdf.metadata();
         (decode_text(&m.title), decode_text(&m.author))
+    }
+
+    /// The outline (bookmarks) as `(title, page)` with 0-based page indexes.
+    /// Items are read in document order, nested ones included, then sorted
+    /// by page with only the first item of each page kept, as the
+    /// prototype does. Items whose destination is missing, unknown or
+    /// untitled are skipped. Link cycles and deep nesting are cut off, and
+    /// at most `MAX_OUTLINE_ITEMS` items are read. Destinations may be
+    /// explicit arrays, `/Dest` names or strings (looked up in the
+    /// `/Dests` dictionary and the `/Names` tree), or `GoTo` actions.
+    pub fn outline(&self) -> Vec<(String, usize)> {
+        let mut items = self.outline_in_order();
+        items.sort_by_key(|(_, page)| *page);
+        items.dedup_by_key(|(_, page)| *page);
+        items
+    }
+
+    fn outline_in_order(&self) -> Vec<(String, usize)> {
+        let xref = self.pdf.xref();
+        let Some(catalog) = xref.get::<Dict<'_>>(xref.root_id()) else {
+            return Vec::new();
+        };
+        let pages: HashMap<ObjectIdentifier, usize> = self
+            .pdf
+            .pages()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, page)| Some((page.raw().obj_id()?, i)))
+            .collect();
+        let mut walk = OutlineWalk {
+            pages,
+            named: HashMap::new(),
+            out: Vec::new(),
+            seen: HashSet::new(),
+            budget: MAX_OUTLINE_NODES,
+        };
+        walk.add_named(&catalog);
+        if let Some(root) = catalog.get::<Dict<'_>>("Outlines") {
+            walk.walk(root.get::<Dict<'_>>("First"), 0);
+        }
+        walk.out
     }
 
     /// Renders page `index` to 8-bit gray, scaled so the longer side is at
@@ -185,26 +238,187 @@ fn over_white_to_luma(rgba: &[u8]) -> Vec<u8> {
     out
 }
 
-/// PDF text string: UTF-16BE with BOM, else bytes as-is. Empty means absent.
+/// PDF text string, trimmed. Empty means absent.
 fn decode_text(raw: &Option<Vec<u8>>) -> Option<String> {
-    let bytes = raw.as_ref()?;
-    let s = if bytes.starts_with(&[0xFE, 0xFF]) {
-        let units: Vec<u16> = bytes[2..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| u16::from_be_bytes([c[0], c[1]]))
-            .collect();
-        String::from_utf16_lossy(&units)
-    } else {
-        String::from_utf8_lossy(bytes).into_owned()
-    };
-    let s = s.trim().to_string();
+    let s = decode_pdf_text(raw.as_ref()?).trim().to_string();
     if s.is_empty() {
         None
     } else {
         Some(s)
     }
+}
+
+/// Decodes a PDF text string. UTF-16BE with a BOM, UTF-8 with a BOM, or
+/// UTF-8 without one; anything else is PDFDocEncoding, which is Latin-1
+/// with typographic characters in 0x80..=0x9E.
+fn decode_pdf_text(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_be_bytes(*c))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        String::from_utf8_lossy(rest).into_owned()
+    } else if let Ok(s) = std::str::from_utf8(bytes) {
+        s.to_string()
+    } else {
+        bytes.iter().map(|&b| pdf_doc_char(b)).collect()
+    }
+}
+
+/// PDFDocEncoding characters 0x80..=0x9E, in order (PDF 1.7, Annex D).
+const PDF_DOC_80: [char; 31] = [
+    '\u{2022}', '\u{2020}', '\u{2021}', '\u{2026}', '\u{2014}', '\u{2013}', '\u{0192}', '\u{2044}',
+    '\u{2039}', '\u{203A}', '\u{2212}', '\u{2030}', '\u{201E}', '\u{201C}', '\u{201D}', '\u{2018}',
+    '\u{2019}', '\u{201A}', '\u{2122}', '\u{FB01}', '\u{FB02}', '\u{0141}', '\u{0152}', '\u{0160}',
+    '\u{0178}', '\u{017D}', '\u{0131}', '\u{0142}', '\u{0153}', '\u{0161}', '\u{017E}',
+];
+
+/// One byte of PDFDocEncoding as a character.
+fn pdf_doc_char(b: u8) -> char {
+    match b {
+        0x80..=0x9E => PDF_DOC_80[usize::from(b - 0x80)],
+        0x9F => '\u{FFFD}',
+        0xA0 => '\u{20AC}',
+        _ => char::from(b),
+    }
+}
+
+/// Walks the outline of one document, collecting `(title, page)`.
+struct OutlineWalk {
+    /// Page object -> 0-based page index.
+    pages: HashMap<ObjectIdentifier, usize>,
+    /// Named destination -> 0-based page index.
+    named: HashMap<Vec<u8>, usize>,
+    /// Entries found so far, in document order.
+    out: Vec<(String, usize)>,
+    /// Outline items already walked, so a link cycle stops.
+    seen: HashSet<ObjectIdentifier>,
+    /// Nodes left to visit.
+    budget: usize,
+}
+
+impl OutlineWalk {
+    /// Takes one unit of the node budget; false when it is spent.
+    fn spend(&mut self) -> bool {
+        if self.budget == 0 {
+            return false;
+        }
+        self.budget -= 1;
+        true
+    }
+
+    /// The 0-based page a destination names, if it names one: an explicit
+    /// `[page /XYZ ...]` array, a `/D` entry (an action or a named
+    /// destination's dictionary), or a name found in `named`. A page given
+    /// by number rather than by reference is not followed.
+    fn page_of(&self, dest: Object<'_>) -> Option<usize> {
+        let target = match dest {
+            Object::Dict(d) => d.get::<Object<'_>>("D")?,
+            other => other,
+        };
+        match target {
+            Object::Array(a) => match a.raw_iter().next()? {
+                MaybeRef::Ref(r) => self.pages.get(&ObjectIdentifier::from(r)).copied(),
+                MaybeRef::NotRef(_) => None,
+            },
+            Object::Name(n) => self.named.get(n.as_ref()).copied(),
+            Object::String(s) => self.named.get(s.as_bytes()).copied(),
+            _ => None,
+        }
+    }
+
+    /// Adds the named destinations from the catalog's `/Dests` dictionary
+    /// and from the `/Names` `/Dests` name tree. First definition wins.
+    fn add_named(&mut self, catalog: &Dict<'_>) {
+        if let Some(dests) = catalog.get::<Dict<'_>>("Dests") {
+            let keys: Vec<Vec<u8>> = dests.keys().map(|k| k.as_ref().to_vec()).collect();
+            for key in keys {
+                let page = dests
+                    .get::<Object<'_>>(&key)
+                    .and_then(|dest| self.page_of(dest));
+                if let Some(page) = page {
+                    self.named.entry(key).or_insert(page);
+                }
+            }
+        }
+        let tree = catalog
+            .get::<Dict<'_>>("Names")
+            .and_then(|names| names.get::<Dict<'_>>("Dests"));
+        if let Some(tree) = tree {
+            self.add_name_tree(&tree, 0);
+        }
+    }
+
+    /// Reads one node of a name tree: its `/Names` pairs, then its `/Kids`.
+    fn add_name_tree(&mut self, node: &Dict<'_>, depth: usize) {
+        if depth > MAX_OUTLINE_DEPTH || !self.spend() {
+            return;
+        }
+        if let Some(names) = node.get::<Array<'_>>("Names") {
+            let items: Vec<Object<'_>> = names.iter::<Object<'_>>().collect();
+            for pair in items.as_chunks::<2>().0 {
+                if let Object::String(key) = &pair[0] {
+                    if let Some(page) = self.page_of(pair[1].clone()) {
+                        self.named.entry(key.as_bytes().to_vec()).or_insert(page);
+                    }
+                }
+            }
+        }
+        if let Some(kids) = node.get::<Array<'_>>("Kids") {
+            for kid in kids.iter::<Dict<'_>>() {
+                self.add_name_tree(&kid, depth + 1);
+            }
+        }
+    }
+
+    /// Walks a chain of sibling items from `first`, each item before its
+    /// children. Stops at the item cap, the depth cap, the node budget, or
+    /// an item already seen.
+    fn walk(&mut self, first: Option<Dict<'_>>, depth: usize) {
+        let mut next = first;
+        while let Some(item) = next {
+            if self.out.len() >= MAX_OUTLINE_ITEMS || !self.spend() {
+                return;
+            }
+            if let Some(id) = item.obj_id() {
+                if !self.seen.insert(id) {
+                    return;
+                }
+            }
+            let dest = item.get::<Object<'_>>("Dest").or_else(|| go_to_dest(&item));
+            let page = dest.and_then(|d| self.page_of(d));
+            let title = item
+                .get::<PdfString<'_>>("Title")
+                .map(|t| {
+                    let text = decode_pdf_text(t.as_bytes());
+                    text.split_whitespace().collect::<Vec<_>>().join(" ")
+                })
+                .unwrap_or_default();
+            if let Some(page) = page {
+                if !title.is_empty() {
+                    self.out.push((title, page));
+                }
+            }
+            if depth < MAX_OUTLINE_DEPTH {
+                self.walk(item.get::<Dict<'_>>("First"), depth + 1);
+            }
+            next = item.get::<Dict<'_>>("Next");
+        }
+    }
+}
+
+/// The `/D` of an item's `/A` action, when the action is a `GoTo`.
+fn go_to_dest<'a>(item: &Dict<'a>) -> Option<Object<'a>> {
+    let action = item.get::<Dict<'a>>("A")?;
+    let kind = action.get::<Name<'a>>("S")?;
+    if kind.as_ref() != &b"GoTo"[..] {
+        return None;
+    }
+    action.get::<Object<'a>>("D")
 }
 
 #[derive(Debug)]
@@ -381,5 +595,202 @@ mod tests {
             utf16.extend_from_slice(&u.to_be_bytes());
         }
         assert_eq!(decode_text(&Some(utf16)), Some("Héllo".to_string()));
+    }
+
+    /// A PDF from object bodies: `objs[i]` is object `i + 1`. Written with a
+    /// correct xref, so only the objects matter.
+    fn pdf_of(objs: &[String]) -> Vec<u8> {
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref_at = out.len();
+        out.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes(),
+        );
+        for off in offsets {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
+                objs.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    /// A three-page PDF with an outline. `items[i]` is object `11 + i` (at
+    /// most 8 items, so the objects below stay put), and `names` is the body
+    /// of object 21, the name tree that the catalog's `/Names` points at.
+    /// Object 10 is the outline root, listing the items as siblings.
+    fn outline_pdf(items: &[&str], names: &str) -> Vec<u8> {
+        assert!(items.len() <= 8);
+        let mut objs: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 10 0 R /Names 20 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".into(),
+        ];
+        for _ in 0..3 {
+            objs.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".into());
+        }
+        while objs.len() < 9 {
+            objs.push("null".into());
+        }
+        let root = match items.len() {
+            0 => "<< /Type /Outlines /Count 0 >>".to_string(),
+            n => format!(
+                "<< /Type /Outlines /First 11 0 R /Last {} 0 R /Count {n} >>",
+                10 + n
+            ),
+        };
+        objs.push(root);
+        objs.extend(items.iter().map(|s| s.to_string()));
+        while objs.len() < 19 {
+            objs.push("null".into());
+        }
+        objs.push("<< /Dests 21 0 R >>".into());
+        objs.push(names.to_string());
+        pdf_of(&objs)
+    }
+
+    fn outline_of(items: &[&str], names: &str) -> Vec<(String, usize)> {
+        PdfDoc::open(outline_pdf(items, names)).unwrap().outline()
+    }
+
+    #[test]
+    fn outline_follows_children_siblings_and_named_destinations() {
+        let items = [
+            // Ch One: page 2 (index 1), with one child.
+            "<< /Title (Ch One) /Next 12 0 R /First 14 0 R /Last 14 0 R /Dest [4 0 R /XYZ 0 792 0] >>",
+            // Ch Two: UTF-16BE title with a BOM, page 3 (index 2).
+            "<< /Title <FEFF00430068002000540077006F> /Next 13 0 R /Dest [5 0 R /Fit] >>",
+            // Unknown named destination: skipped.
+            "<< /Title (Gone) /Dest (missing) >>",
+            // The child, reached through a name in the name tree: page 1 (index 0).
+            "<< /Title (Sub of one) /Parent 11 0 R /Dest (named) >>",
+        ];
+        let got = outline_of(&items, "<< /Names [(named) [3 0 R /Fit]] >>");
+        assert_eq!(
+            got,
+            vec![
+                ("Sub of one".to_string(), 0),
+                ("Ch One".to_string(), 1),
+                ("Ch Two".to_string(), 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn outline_reads_goto_actions_and_skips_untitled_and_unresolvable_items() {
+        let items = [
+            "<< /Title (Action) /A << /S /GoTo /D [4 0 R /Fit] >> >>",
+            "<< /Title (Uri) /A << /S /URI /URI (http://example.invalid) >> >>",
+            "<< /Dest [4 0 R /Fit] >>",
+            // A page given by number, not by reference, is not followed.
+            "<< /Title (Numbered) /Dest [1 /XYZ 0 0 0] >>",
+            "<< /Title (   ) /Dest [3 0 R /Fit] >>",
+        ];
+        assert_eq!(
+            outline_of(&items, "<< /Names [] >>"),
+            vec![("Action".to_string(), 1)]
+        );
+    }
+
+    #[test]
+    fn outline_cycles_are_cut_and_terminate() {
+        // Next links that loop back to an item already read.
+        let items = [
+            "<< /Title (One) /Dest [3 0 R /Fit] /Next 12 0 R >>",
+            "<< /Title (Two) /Dest [4 0 R /Fit] /Next 11 0 R >>",
+        ];
+        assert_eq!(
+            outline_of(&items, "<< >>"),
+            vec![("One".to_string(), 0), ("Two".to_string(), 1)]
+        );
+        // A child link back to its own parent.
+        let items = ["<< /Title (Self) /Dest [3 0 R /Fit] /First 11 0 R >>"];
+        assert_eq!(outline_of(&items, "<< >>"), vec![("Self".to_string(), 0)]);
+    }
+
+    #[test]
+    fn outline_is_sorted_by_page_and_keeps_the_first_item_per_page() {
+        let items = [
+            "<< /Title (Late) /Next 12 0 R /Dest [5 0 R /Fit] >>",
+            "<< /Title (Early) /Next 13 0 R /Dest [3 0 R /Fit] >>",
+            "<< /Title (Early again) /Dest [3 0 R /Fit] >>",
+        ];
+        assert_eq!(
+            outline_of(&items, "<< >>"),
+            vec![("Early".to_string(), 0), ("Late".to_string(), 2)]
+        );
+    }
+
+    #[test]
+    fn document_without_outline_has_none() {
+        let doc = PdfDoc::open(sample_pdf("T", &["One", "Two"])).unwrap();
+        assert!(doc.outline().is_empty());
+    }
+
+    #[test]
+    fn outline_is_capped_at_max_outline_items() {
+        // A catalog, the page tree, one page per item and one item per page.
+        let n = MAX_OUTLINE_ITEMS + 100;
+        let first_page = 3;
+        let outline_obj = first_page + n;
+        let first_item = outline_obj + 1;
+        let mut objs = vec![
+            format!("<< /Type /Catalog /Pages 2 0 R /Outlines {outline_obj} 0 R >>"),
+            format!(
+                "<< /Type /Pages /Kids [{}] /Count {n} >>",
+                (0..n)
+                    .map(|i| format!("{} 0 R", first_page + i))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+        ];
+        for _ in 0..n {
+            objs.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".into());
+        }
+        objs.push(format!(
+            "<< /Type /Outlines /First {first_item} 0 R /Last {} 0 R /Count {n} >>",
+            first_item + n - 1
+        ));
+        for i in 0..n {
+            let next = if i + 1 < n {
+                format!("/Next {} 0 R ", first_item + i + 1)
+            } else {
+                String::new()
+            };
+            objs.push(format!(
+                "<< /Title (Item {i}) /Parent {outline_obj} 0 R {next}/Dest [{} 0 R /Fit] >>",
+                first_page + i
+            ));
+        }
+        let doc = PdfDoc::open(pdf_of(&objs)).unwrap();
+        let got = doc.outline();
+        assert_eq!(got.len(), MAX_OUTLINE_ITEMS);
+        assert_eq!(got[0], ("Item 0".to_string(), 0));
+        assert_eq!(
+            got.last(),
+            Some(&(
+                format!("Item {}", MAX_OUTLINE_ITEMS - 1),
+                MAX_OUTLINE_ITEMS - 1
+            ))
+        );
+    }
+
+    #[test]
+    fn pdf_text_strings_decode_as_pdfdoc_and_utf8() {
+        // PDFDocEncoding: Latin-1 for most bytes, typographic marks in 0x80..=0x9E.
+        assert_eq!(decode_pdf_text(b"Caf\xE9"), "Café");
+        assert_eq!(decode_pdf_text(&[0x80, 0x9E]), "•ž");
+        assert_eq!(decode_pdf_text(&[0xA0]), "€");
+        // UTF-8 with or without a BOM, and UTF-16BE with a BOM.
+        assert_eq!(decode_pdf_text("é".as_bytes()), "é");
+        assert_eq!(decode_pdf_text(b"\xEF\xBB\xBFHi"), "Hi");
+        assert_eq!(decode_pdf_text(&[0xFE, 0xFF, 0x00, 0x41]), "A");
     }
 }

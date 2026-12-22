@@ -23,6 +23,10 @@ pub struct Chapter {
     /// Same length as `blocks` for `.md` and `.txt` (used for the "42%"
     /// footer); empty for EPUB.
     pub byte_offsets: Vec<usize>,
+    /// Element ids in the source (`id` on any element, and `<a name>`), each
+    /// with the index of the top-level block it is in or just before, so a
+    /// TOC fragment can be turned into a block. Empty for other formats.
+    pub anchors: Vec<(String, usize)>,
 }
 
 impl Chapter {
@@ -278,6 +282,7 @@ mod tests {
                 Block::Paragraph(vec![Run::plain("more")]),
             ],
             byte_offsets: Vec::new(),
+            anchors: Vec::new(),
         };
         assert_eq!(ch.first_heading().as_deref(), Some("One"));
         assert_eq!(ch.heading_at_or_before(0), None);

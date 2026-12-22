@@ -69,6 +69,7 @@ fn plain_paragraphs() {
     let ch = Chapter {
         blocks: (0..4).map(|_| para(LOREM)).collect(),
         byte_offsets: vec![],
+        anchors: vec![],
     };
     check("plain", ch, &mut NoImages);
 }
@@ -113,6 +114,7 @@ fn markdown_like() {
         Chapter {
             blocks,
             byte_offsets: vec![],
+            anchors: vec![],
         },
         &mut NoImages,
     );
@@ -131,6 +133,7 @@ fn table() {
         Chapter {
             blocks: vec![Block::Table { rows }],
             byte_offsets: vec![],
+            anchors: vec![],
         },
         &mut NoImages,
     );
@@ -161,6 +164,7 @@ fn image() {
         Chapter {
             blocks,
             byte_offsets: vec![],
+            anchors: vec![],
         },
         &mut OnlyG,
     );
@@ -174,6 +178,7 @@ fn long_paragraph() {
         Chapter {
             blocks: vec![para(&text)],
             byte_offsets: vec![],
+            anchors: vec![],
         },
         &mut NoImages,
     );

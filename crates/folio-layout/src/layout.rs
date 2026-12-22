@@ -735,6 +735,7 @@ mod tests {
         Chapter {
             blocks,
             byte_offsets: vec![],
+            anchors: vec![],
         }
     }
 

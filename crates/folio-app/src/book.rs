@@ -4,6 +4,7 @@
 //! A folder holds one `.md` file at its root or in one subfolder, with its
 //! images next to it. Only text is parsed here; images are decoded on demand.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, File};
@@ -11,7 +12,7 @@ use std::io::{self, BufReader, Cursor};
 use std::path::{Path, PathBuf};
 
 use crate::limits::{MAX_IMAGE_BYTES, MAX_PDF_BYTES, MAX_TEXT_BYTES};
-use folio_doc::{Block, Chapter, Meta};
+use folio_doc::{runs_text, Block, Chapter, Meta, Run};
 use folio_layout::{GrayImage, ImageSource};
 use folio_parse::pdf::{PdfDoc, PdfError};
 use folio_parse::{markdown, Epub};
@@ -168,6 +169,25 @@ pub struct Book {
     /// Size of the text file in bytes; for EPUB, the size of the .epub file.
     size: u64,
     store: Store,
+    /// The table of contents, built by the first [`Book::toc`] call.
+    toc: Option<Vec<TocEntry>>,
+}
+
+/// Most contents entries a book shows. A longer TOC is cut.
+const TOC_MAX: usize = 2000;
+
+/// One entry of a book's table of contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TocEntry {
+    /// The label as shown (see [`toc_title`]).
+    pub title: String,
+    /// Where the entry starts: the EPUB spine index, the 0-based PDF page,
+    /// or 0 for Markdown.
+    pub spine: usize,
+    /// EPUB: the `#fragment` inside the spine document, if the link has one.
+    pub fragment: Option<String>,
+    /// Markdown: the top-level block of the heading.
+    pub block: Option<usize>,
 }
 
 enum Store {
@@ -268,8 +288,169 @@ impl Book {
                         alt: format!("Page {}", i + 1),
                     }],
                     byte_offsets: vec![],
+                    anchors: vec![],
                 })
             }
+        }
+    }
+
+    /// The table of contents, built on the first call and cached. EPUB:
+    /// the nav or NCX entries, or one entry per spine document with a
+    /// label when the book has none. PDF: the outline. Markdown: its
+    /// level 1 and 2 headings. Text: none.
+    pub fn toc(&mut self) -> &[TocEntry] {
+        if self.toc.is_none() {
+            let mut entries = self.build_toc();
+            entries.truncate(TOC_MAX);
+            self.toc = Some(entries);
+        }
+        self.toc.as_deref().unwrap_or(&[])
+    }
+
+    fn build_toc(&self) -> Vec<TocEntry> {
+        let entry = |title: String, spine, fragment, block| TocEntry {
+            title,
+            spine,
+            fragment,
+            block,
+        };
+        match &self.store {
+            Store::Epub(ep) => {
+                let items = ep.toc();
+                if items.is_empty() {
+                    (0..ep.spine_len())
+                        .filter_map(|i| {
+                            let title = toc_title(&ep.chapter_title(i)?)?;
+                            Some(entry(title, i, None, None))
+                        })
+                        .collect()
+                } else {
+                    items
+                        .into_iter()
+                        .filter_map(|item| {
+                            let title = toc_title(&item.title)?;
+                            Some(entry(title, item.spine, item.fragment, None))
+                        })
+                        .collect()
+                }
+            }
+            Store::Md { chapter, .. } => chapter
+                .blocks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| match b {
+                    Block::Heading { level, text } if *level <= 2 => {
+                        let title = toc_title(&runs_text(text))?;
+                        Some(entry(title, 0, None, Some(i)))
+                    }
+                    _ => None,
+                })
+                .collect(),
+            Store::Pdf { doc, .. } => doc
+                .outline()
+                .into_iter()
+                .filter_map(|(title, page)| Some(entry(toc_title(&title)?, page, None, None)))
+                .collect(),
+            Store::Txt { .. } => Vec::new(),
+        }
+    }
+
+    /// The top-level block of `e` inside its loaded `chapter`: the entry's
+    /// own block, else the block of its fragment's anchor, else 0. Clamped
+    /// to the chapter's last block.
+    pub fn toc_block(chapter: &Chapter, e: &TocEntry) -> usize {
+        let block = e
+            .block
+            .or_else(|| {
+                let frag = e.fragment.as_deref()?;
+                chapter
+                    .anchors
+                    .iter()
+                    .find(|(id, _)| id == frag)
+                    .map(|(_, b)| *b)
+            })
+            .unwrap_or(0);
+        block.min(chapter.blocks.len().saturating_sub(1))
+    }
+
+    /// Index into [`Book::toc`] of the last entry at or before `block` of
+    /// chapter `chapter_idx`, whose loaded content is `chapter`. Entries in
+    /// earlier chapters all count as before; entries in later ones do not.
+    /// `None` when the place comes before every entry.
+    pub fn toc_index(
+        &mut self,
+        chapter_idx: usize,
+        chapter: &Chapter,
+        block: usize,
+    ) -> Option<usize> {
+        let entries = self.toc();
+        // (spine, block, index) of the best entry so far. A later entry
+        // at the same place wins, so list order breaks ties.
+        let mut best: Option<(usize, usize, usize)> = None;
+        for (i, e) in entries.iter().enumerate() {
+            let at = match e.spine.cmp(&chapter_idx) {
+                Ordering::Less => (e.spine, 0),
+                Ordering::Equal => {
+                    let b = Self::toc_block(chapter, e);
+                    if b > block {
+                        continue;
+                    }
+                    (e.spine, b)
+                }
+                Ordering::Greater => continue,
+            };
+            if best.is_none_or(|(s, b, _)| at >= (s, b)) {
+                best = Some((at.0, at.1, i));
+            }
+        }
+        best.map(|(_, _, i)| i)
+    }
+
+    /// Words of text from `block` (starting `ch` chars into it) to the end
+    /// of `chapter`, or up to but not including block `until_block`. The
+    /// caller turns this into minutes at its reading speed.
+    pub fn words_after(
+        chapter: &Chapter,
+        block: usize,
+        ch: usize,
+        until_block: Option<usize>,
+    ) -> usize {
+        let end = until_block
+            .unwrap_or(chapter.blocks.len())
+            .min(chapter.blocks.len());
+        let mut words = 0;
+        let mut pieces = Vec::new();
+        for (i, b) in chapter.blocks.iter().enumerate().take(end).skip(block) {
+            pieces.clear();
+            block_pieces(b, &mut pieces);
+            // A block break ends a word; the chars to skip apply to the
+            // first block only.
+            let mut skip = if i == block { ch } else { 0 };
+            let mut in_word = false;
+            for piece in &pieces {
+                match piece {
+                    Some(text) => {
+                        let text = skip_chars(text, &mut skip);
+                        count_words(text, &mut in_word, &mut words);
+                    }
+                    None => in_word = false,
+                }
+            }
+        }
+        words
+    }
+
+    /// The cover image, scaled to cover a `max_w` x `max_h` box. `None`
+    /// for formats without one and on any failure.
+    fn cover(&mut self, max_w: u32, max_h: u32) -> Option<GrayImage> {
+        match &mut self.store {
+            Store::Epub(ep) => {
+                let path = ep.cover_path()?;
+                let bytes = ep.read_resource(&path).ok()?;
+                Some(cover_fit(decode_luma(&bytes)?, max_w, max_h))
+            }
+            Store::Pdf { doc, .. } => pdf_cover(doc, max_w, max_h),
+            Store::Md { .. } | Store::Txt { .. } => None,
         }
     }
 
@@ -449,6 +630,106 @@ fn content_box(doc: &PdfDoc, p: usize) -> Option<[f32; 4]> {
     ink_box(&px, page.w, page.h)
 }
 
+/// Cover of a PDF: page 1 trimmed like the reader, rendered at the target
+/// size so that it is not resampled twice. Aspect fill, centre crop.
+fn pdf_cover(doc: &PdfDoc, max_w: u32, max_h: u32) -> Option<GrayImage> {
+    let (pw, ph) = doc.page_size(0).ok()?;
+    let b = content_box(doc, 0).unwrap_or([0.0, 0.0, 1.0, 1.0]);
+    let (bw, bh) = ((b[2] - b[0]) * pw, (b[3] - b[1]) * ph);
+    // The scale at which the trimmed box covers the target; the overflow
+    // on the longer side is cropped equally from both ends.
+    let scale = (max_w as f32 / bw.max(1.0)).max(max_h as f32 / bh.max(1.0));
+    let x = b[0] * pw * scale + (bw * scale - max_w as f32) / 2.0;
+    let y = b[1] * ph * scale + (bh * scale - max_h as f32) / 2.0;
+    let gray = doc.render_region(0, scale, (x, y), (max_w, max_h)).ok()?;
+    let mut pixels = gray.gray;
+    tone_map(&mut pixels);
+    Some(GrayImage {
+        w: gray.w,
+        h: gray.h,
+        pixels,
+    })
+}
+
+/// A TOC label as shown, as the prototype's `tok()` writes it: whitespace
+/// collapsed, a leading "CHAPTER" written "Chapter", and one trailing full
+/// stop dropped. `None` when nothing is left.
+fn toc_title(raw: &str) -> Option<String> {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cased = match collapsed.strip_prefix("CHAPTER") {
+        Some(rest) => format!("Chapter{rest}"),
+        None => collapsed.to_string(),
+    };
+    let title = cased
+        .strip_suffix('.')
+        .unwrap_or(&cased)
+        .trim_end()
+        .to_string();
+    (!title.is_empty()).then_some(title)
+}
+
+/// The text of a block as pieces in reading order: `Some(text)` for text,
+/// `None` where one block or item ends and the next begins.
+fn block_pieces<'a>(b: &'a Block, out: &mut Vec<Option<&'a str>>) {
+    match b {
+        Block::Heading { text, .. } | Block::Paragraph(text) => runs_pieces(text, out),
+        Block::List { items, .. } => {
+            for item in items {
+                for block in item {
+                    block_pieces(block, out);
+                }
+                out.push(None);
+            }
+        }
+        Block::Quote(blocks) => {
+            for block in blocks {
+                block_pieces(block, out);
+                out.push(None);
+            }
+        }
+        Block::Code(text) => out.push(Some(text.as_str())),
+        Block::Table { rows } => {
+            for cell in rows.iter().flatten() {
+                runs_pieces(cell, out);
+                out.push(None);
+            }
+        }
+        Block::Image { .. } | Block::Rule => {}
+    }
+}
+
+fn runs_pieces<'a>(runs: &'a [Run], out: &mut Vec<Option<&'a str>>) {
+    out.extend(runs.iter().map(|r| Some(r.text.as_str())));
+}
+
+/// `text` without its first `*n` chars; `*n` is left as what was not
+/// skipped. Chars are counted as `Block::text_len` counts them.
+fn skip_chars<'a>(text: &'a str, n: &mut usize) -> &'a str {
+    if *n == 0 {
+        return text;
+    }
+    let chars = text.chars().count();
+    if *n >= chars {
+        *n -= chars;
+        return "";
+    }
+    let at = text.char_indices().nth(*n).map_or(text.len(), |(at, _)| at);
+    *n = 0;
+    &text[at..]
+}
+
+/// Adds the words of `text` to `words`. `in_word` carries over between pieces.
+fn count_words(text: &str, in_word: &mut bool, words: &mut usize) {
+    for c in text.chars() {
+        if c.is_whitespace() {
+            *in_word = false;
+        } else if !*in_word {
+            *in_word = true;
+            *words += 1;
+        }
+    }
+}
+
 /// The padded box around the ink in a `w` x `h` gray raster, as fractions.
 fn ink_box(px: &[u8], w: u32, h: u32) -> Option<[f32; 4]> {
     let (w, h) = (w as usize, h as usize);
@@ -561,6 +842,18 @@ pub fn title_author(books_dir: &Path, rel: &str) -> (String, Option<String>) {
     (m.title, m.author)
 }
 
+/// The cover of the book at `books_dir/rel`, scaled to cover a `max_w` x
+/// `max_h` box (aspect fill, centre crop), as 8-bit gray. EPUB: the cover
+/// image named by the package. PDF: page 1, trimmed like the reader. `None`
+/// for other formats, for a size that is empty or too large, and on any
+/// failure. Obeys the same decode limits as page images.
+pub fn cover_image(books_dir: &Path, rel: &str, max_w: u32, max_h: u32) -> Option<GrayImage> {
+    if max_w == 0 || max_h == 0 || u64::from(max_w) * u64::from(max_h) > PDF_MAX_RASTER_PX {
+        return None;
+    }
+    Book::open(books_dir, rel).ok()?.cover(max_w, max_h)
+}
+
 /// Page count for PDFs (the Library shows "Pg n/count").
 /// `None` for other formats and on any error.
 pub fn page_count(books_dir: &Path, rel: &str) -> Option<usize> {
@@ -639,6 +932,7 @@ fn open_epub(path: &Path, rel: &str, name: &str) -> Result<Book, BookError> {
         name: name.to_string(),
         size,
         store: Store::Epub(epub),
+        toc: None,
     })
 }
 
@@ -669,6 +963,7 @@ fn md_book(
             root: books_dir.to_path_buf(),
             dir_rel,
         },
+        toc: None,
     })
 }
 
@@ -698,6 +993,7 @@ fn open_pdf(path: &Path, rel: &str, name: &str) -> Result<Book, BookError> {
             trim: PDF_TRIM,
             view: (PDF_DEFAULT_VIEW.0, PDF_DEFAULT_VIEW.1, 100),
         },
+        toc: None,
     })
 }
 
@@ -712,6 +1008,7 @@ fn open_txt(path: &Path, rel: &str, name: &str) -> Result<Book, BookError> {
         name: name.to_string(),
         size: bytes.len() as u64,
         store: Store::Txt { chapter },
+        toc: None,
     })
 }
 
@@ -724,17 +1021,23 @@ fn read_capped(path: &Path, name: &str) -> Result<Vec<u8>, BookError> {
 
 /// Decodes an image, refuses huge ones, and shrinks it to fit the page box.
 fn decode(bytes: &[u8]) -> Option<GrayImage> {
+    decode_luma(bytes).map(fit)
+}
+
+/// Decodes an image to 8-bit gray at its own size, refusing one over the
+/// decode limits (`MAX_PIXELS`, `MAX_SIDE`, `MAX_DECODE_ALLOC`).
+fn decode_luma(bytes: &[u8]) -> Option<GrayImage> {
     let (w, h) = image_reader(bytes)?.into_dimensions().ok()?;
     if u64::from(w) * u64::from(h) > MAX_PIXELS {
         return None;
     }
     let luma = image_reader(bytes)?.decode().ok()?.to_luma8();
     let (w, h) = luma.dimensions();
-    Some(fit(GrayImage {
+    Some(GrayImage {
         w,
         h,
         pixels: luma.into_raw(),
-    }))
+    })
 }
 
 /// A format-guessing reader over `bytes`, with decode limits set.
@@ -762,8 +1065,40 @@ fn fit(src: GrayImage) -> GrayImage {
     );
     let nw = ((f64::from(src.w) * scale).floor() as u32).clamp(1, MAX_W);
     let nh = ((f64::from(src.h) * scale).floor() as u32).clamp(1, MAX_H);
+    resample(&src, nw, nh)
+}
+
+/// Scales `src` to cover a `max_w` x `max_h` box: cropped to the same
+/// aspect ratio, centred, then resampled to the box size.
+fn cover_fit(src: GrayImage, max_w: u32, max_h: u32) -> GrayImage {
     let (sw, sh) = (u64::from(src.w), u64::from(src.h));
-    let (dw, dh) = (u64::from(nw), u64::from(nh));
+    let (tw, th) = (u64::from(max_w.max(1)), u64::from(max_h.max(1)));
+    // Compared by cross-multiplying, so that the ratios stay integers.
+    let (cw, ch) = if sw * th > sh * tw {
+        (sh * tw / th, sh)
+    } else {
+        (sw, sw * th / tw)
+    };
+    let (cw, ch) = (cw.max(1), ch.max(1));
+    let (x0, y0) = ((sw - cw) / 2, (sh - ch) / 2);
+    let mut pixels = Vec::with_capacity((cw * ch) as usize);
+    for y in y0..y0 + ch {
+        let row = (y * sw) as usize;
+        pixels.extend_from_slice(&src.pixels[row + x0 as usize..row + (x0 + cw) as usize]);
+    }
+    let cropped = GrayImage {
+        w: cw as u32,
+        h: ch as u32,
+        pixels,
+    };
+    resample(&cropped, max_w.max(1), max_h.max(1))
+}
+
+/// Box-average resample of `src` to `dw` x `dh` (both at least 1). Upscaling
+/// repeats source pixels.
+fn resample(src: &GrayImage, dw: u32, dh: u32) -> GrayImage {
+    let (sw, sh) = (u64::from(src.w), u64::from(src.h));
+    let (dw, dh) = (u64::from(dw), u64::from(dh));
     let mut out = vec![0u8; (dw * dh) as usize];
     for y in 0..dh {
         let y0 = y * sh / dh;
@@ -784,8 +1119,8 @@ fn fit(src: GrayImage) -> GrayImage {
         }
     }
     GrayImage {
-        w: nw,
-        h: nh,
+        w: dw as u32,
+        h: dh as u32,
         pixels: out,
     }
 }
@@ -1334,5 +1669,435 @@ mod tests {
         assert_eq!(b.progress_label(0, 99), "100%");
         assert_eq!(epub_progress(3, 10), "Ch 4/10 · 30%");
         assert_eq!(epub_progress(0, 0), "Ch 1/1 · 0%");
+    }
+
+    /// A zip with `files` (name, bytes), as an EPUB or any archive would be.
+    fn zip_bytes(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        use std::io::Write;
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        for (name, data) in files {
+            w.start_file(*name, o).unwrap();
+            w.write_all(data).unwrap();
+        }
+        w.finish().unwrap().into_inner()
+    }
+
+    const CONTAINER: &str = r#"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>"#;
+
+    /// An EPUB whose package has `manifest` and `spine` and whose nav is
+    /// `nav`, next to the given extra files (paths under OEBPS/).
+    fn epub_with(manifest: &str, spine: &str, nav: &str, extra: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        let opf = format!(
+            r#"<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Book</dc:title></metadata>
+  <manifest>{manifest}<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest>
+  <spine>{spine}</spine>
+</package>"#
+        );
+        let mut files: Vec<(&str, Vec<u8>)> = vec![
+            ("mimetype", b"application/epub+zip".to_vec()),
+            ("META-INF/container.xml", CONTAINER.as_bytes().to_vec()),
+            ("OEBPS/content.opf", opf.into_bytes()),
+            ("OEBPS/nav.xhtml", nav.as_bytes().to_vec()),
+        ];
+        files.extend(extra.iter().map(|(n, d)| (*n, d.clone())));
+        zip_bytes(&files)
+    }
+
+    const NAV_HTML: &str = r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body>
+        <nav epub:type="toc"><ol>
+          <li><a href="text/c1.xhtml#s1">CHAPTER 1. Loomings.</a>
+            <ol><li><a href="text/c1.xhtml#s2">  Sub&#32;part </a></li></ol></li>
+          <li><a href="text/c2.xhtml">अध्याय १.</a></li>
+        </ol></nav>
+    </body></html>"#;
+
+    fn two_chapter_epub(dir: &Path) -> &'static str {
+        let c1 = r#"<h2 id="s1">One</h2><p>Words here now</p><h2 id="s2">Two</h2><p>more</p>"#;
+        let c2 = "<p>Second file text</p>";
+        let manifest = r#"<item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/>
+            <item id="c2" href="text/c2.xhtml" media-type="application/xhtml+xml"/>"#;
+        let bytes = epub_with(
+            manifest,
+            r#"<itemref idref="c1"/><itemref idref="c2"/>"#,
+            NAV_HTML,
+            &[
+                ("OEBPS/text/c1.xhtml", page_xhtml(c1).into_bytes()),
+                ("OEBPS/text/c2.xhtml", page_xhtml(c2).into_bytes()),
+            ],
+        );
+        write(dir, "book.epub", &bytes);
+        "book.epub"
+    }
+
+    fn page_xhtml(body: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title></head><body>{body}</body></html>"#
+        )
+    }
+
+    fn entry(title: &str, spine: usize, fragment: Option<&str>, block: Option<usize>) -> TocEntry {
+        TocEntry {
+            title: title.to_string(),
+            spine,
+            fragment: fragment.map(str::to_string),
+            block,
+        }
+    }
+
+    #[test]
+    fn toc_title_writes_chapter_and_drops_one_full_stop() {
+        assert_eq!(
+            toc_title("CHAPTER 1. Loomings.").as_deref(),
+            Some("Chapter 1. Loomings")
+        );
+        assert_eq!(toc_title("  Part   two  ").as_deref(), Some("Part two"));
+        assert_eq!(toc_title("Done..").as_deref(), Some("Done."));
+        assert_eq!(toc_title("Chapter. x").as_deref(), Some("Chapter. x"));
+        assert_eq!(toc_title("अध्याय १.").as_deref(), Some("अध्याय १"));
+        assert_eq!(toc_title(" . "), None);
+        assert_eq!(toc_title("   "), None);
+    }
+
+    #[test]
+    fn epub_toc_has_fragments_and_devanagari_titles_and_is_cached() {
+        let dir = tempdir().unwrap();
+        let mut b = Book::open(dir.path(), two_chapter_epub(dir.path())).unwrap();
+        assert_eq!(
+            b.toc(),
+            [
+                entry("Chapter 1. Loomings", 0, Some("s1"), None),
+                entry("Sub part", 0, Some("s2"), None),
+                entry("अध्याय १", 1, None, None),
+            ]
+        );
+        // Cached: the same slice again, without a second parse.
+        let first = b.toc().as_ptr();
+        assert_eq!(b.toc().as_ptr(), first);
+    }
+
+    #[test]
+    fn epub_toc_is_empty_without_a_readable_nav() {
+        let dir = tempdir().unwrap();
+        let bytes = epub_with(
+            r#"<item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/>"#,
+            r#"<itemref idref="c1"/>"#,
+            "<html><body>not a nav</body></html>",
+            &[("OEBPS/text/c1.xhtml", page_xhtml("<p>x</p>").into_bytes())],
+        );
+        write(dir.path(), "n.epub", &bytes);
+        let mut b = Book::open(dir.path(), "n.epub").unwrap();
+        assert!(b.toc().is_empty());
+    }
+
+    #[test]
+    fn epub_toc_entry_into_a_missing_file_keeps_its_place() {
+        let dir = tempdir().unwrap();
+        let nav = r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body>
+            <nav epub:type="toc"><ol><li><a href="text/gone.xhtml#top">Lost part</a></li></ol></nav>
+        </body></html>"#;
+        let bytes = epub_with(
+            r#"<item id="g" href="text/gone.xhtml" media-type="application/xhtml+xml"/>"#,
+            r#"<itemref idref="g"/>"#,
+            nav,
+            &[],
+        );
+        write(dir.path(), "m.epub", &bytes);
+        let mut b = Book::open(dir.path(), "m.epub").unwrap();
+        let toc = b.toc().to_vec();
+        assert_eq!(toc, [entry("Lost part", 0, Some("top"), None)]);
+        // The missing document reads as a one-line note, and the fragment has no anchor.
+        let ch = b.chapter(0).unwrap();
+        assert_eq!(Book::toc_block(&ch, &toc[0]), 0);
+    }
+
+    #[test]
+    fn epub_toc_blocks_and_indexes_follow_the_reading_position() {
+        let dir = tempdir().unwrap();
+        let mut b = Book::open(dir.path(), two_chapter_epub(dir.path())).unwrap();
+        let c1 = b.chapter(0).unwrap();
+        let toc = b.toc().to_vec();
+        // "One" is block 0 and "Two" is block 2 of chapter 1.
+        assert_eq!(Book::toc_block(&c1, &toc[0]), 0);
+        assert_eq!(Book::toc_block(&c1, &toc[1]), 2);
+        assert_eq!(b.toc_index(0, &c1, 0), Some(0));
+        assert_eq!(b.toc_index(0, &c1, 1), Some(0));
+        assert_eq!(b.toc_index(0, &c1, 2), Some(1));
+        assert_eq!(b.toc_index(0, &c1, 3), Some(1));
+        let c2 = b.chapter(1).unwrap();
+        assert_eq!(b.toc_index(1, &c2, 0), Some(2));
+    }
+
+    #[test]
+    fn markdown_toc_is_levels_one_and_two_with_blocks() {
+        let dir = tempdir().unwrap();
+        let mut b = md_fixture(
+            dir.path(),
+            "# Title\n\n## Part A\n\ntext\n\n### Deep\n\n## CHAPTER 2. Done.\n\nbody\n",
+        );
+        let toc = b.toc().to_vec();
+        assert_eq!(
+            toc,
+            [
+                entry("Title", 0, None, Some(0)),
+                entry("Part A", 0, None, Some(1)),
+                entry("Chapter 2. Done", 0, None, Some(4)),
+            ]
+        );
+        let ch = b.chapter(0).unwrap();
+        assert_eq!(Book::toc_block(&ch, &toc[2]), 4);
+        assert_eq!(b.toc_index(0, &ch, 3), Some(1));
+        assert_eq!(b.toc_index(0, &ch, 4), Some(2));
+        // A place before the first entry has none.
+        let mut early = md_fixture(dir.path(), "Intro text\n\n# A\n");
+        let ch = early.chapter(0).unwrap();
+        assert_eq!(early.toc_index(0, &ch, 0), None);
+        assert_eq!(early.toc_index(0, &ch, 1), Some(0));
+    }
+
+    fn md_fixture(dir: &Path, text: &str) -> Book {
+        write(dir, "b.md", text.as_bytes());
+        Book::open(dir, "b.md").unwrap()
+    }
+
+    #[test]
+    fn text_books_have_no_toc() {
+        let dir = tempdir().unwrap();
+        write(dir.path(), "t.txt", b"Just some text.\n\nMore.");
+        let mut b = Book::open(dir.path(), "t.txt").unwrap();
+        assert!(b.toc().is_empty());
+        let ch = b.chapter(0).unwrap();
+        assert_eq!(b.toc_index(0, &ch, 0), None);
+    }
+
+    /// A three-page PDF whose outline has "CHAPTER 2. Two." on page 1 and
+    /// "Part One" on page 2 (0-based).
+    fn pdf_with_outline() -> Vec<u8> {
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+            "<< /Type /Outlines /First 6 0 R /Last 7 0 R /Count 2 >>",
+            "<< /Title (Part One) /Next 7 0 R /Dest [4 0 R /Fit] >>",
+            "<< /Title (CHAPTER 2. Two.) /Dest [3 0 R /Fit] >>",
+        ];
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref_at = out.len();
+        out.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes(),
+        );
+        for off in offsets {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
+                objs.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    #[test]
+    fn pdf_toc_is_the_outline_with_pages_as_spine() {
+        let dir = tempdir().unwrap();
+        write(dir.path(), "o.pdf", &pdf_with_outline());
+        let mut b = Book::open(dir.path(), "o.pdf").unwrap();
+        assert_eq!(
+            b.toc(),
+            [
+                entry("Chapter 2. Two", 0, None, None),
+                entry("Part One", 1, None, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn words_after_counts_from_a_place_to_the_end_or_a_block() {
+        let ch = Chapter {
+            blocks: vec![
+                Block::Paragraph(vec![Run::plain("one two three")]),
+                Block::Paragraph(vec![Run::plain("four five")]),
+                Block::Heading {
+                    level: 2,
+                    text: vec![Run::plain("six")],
+                },
+                Block::List {
+                    ordered: false,
+                    start: 1,
+                    items: vec![
+                        vec![Block::Paragraph(vec![Run::plain("seven eight")])],
+                        vec![Block::Paragraph(vec![Run::plain("nine")])],
+                    ],
+                },
+                Block::Table {
+                    rows: vec![vec![vec![Run::plain("ten")], vec![Run::plain("eleven")]]],
+                },
+                Block::Image {
+                    src: "x.png".into(),
+                    alt: "twelve".into(),
+                },
+                Block::Rule,
+            ],
+            byte_offsets: vec![],
+            anchors: vec![],
+        };
+        // Items and table cells are separate words, and alt text is not text.
+        assert_eq!(Book::words_after(&ch, 0, 0, None), 11);
+        // Four chars in: "one " is skipped.
+        assert_eq!(Book::words_after(&ch, 0, 4, None), 10);
+        assert_eq!(Book::words_after(&ch, 0, 0, Some(2)), 5);
+        assert_eq!(Book::words_after(&ch, 2, 0, Some(4)), 4);
+        assert_eq!(Book::words_after(&ch, 5, 0, None), 0);
+        assert_eq!(Book::words_after(&ch, 3, 0, Some(3)), 0);
+        assert_eq!(Book::words_after(&ch, 9, 0, None), 0);
+        // Chars are counted, not bytes: "é " is one char.
+        let accents = Chapter {
+            blocks: vec![Block::Paragraph(vec![Run::plain("héllo wörld")])],
+            byte_offsets: vec![],
+            anchors: vec![],
+        };
+        assert_eq!(Book::words_after(&accents, 0, 6, None), 1);
+        assert_eq!(Book::words_after(&accents, 0, 0, None), 2);
+    }
+
+    #[test]
+    fn toc_block_uses_the_entry_block_else_the_anchor_else_zero() {
+        let ch = Chapter {
+            blocks: vec![Block::Rule, Block::Rule, Block::Rule],
+            byte_offsets: vec![],
+            anchors: vec![("a".into(), 2), ("far".into(), 9)],
+        };
+        assert_eq!(Book::toc_block(&ch, &entry("x", 0, None, Some(1))), 1);
+        assert_eq!(Book::toc_block(&ch, &entry("x", 0, Some("a"), None)), 2);
+        assert_eq!(Book::toc_block(&ch, &entry("x", 0, Some("nope"), None)), 0);
+        assert_eq!(Book::toc_block(&ch, &entry("x", 0, None, None)), 0);
+        // Clamped to the last block.
+        assert_eq!(Book::toc_block(&ch, &entry("x", 0, Some("far"), None)), 2);
+        assert_eq!(Book::toc_block(&ch, &entry("x", 0, None, Some(7))), 2);
+        assert_eq!(
+            Book::toc_block(&Chapter::default(), &entry("x", 0, None, Some(3))),
+            0
+        );
+    }
+
+    fn png_cover_epub(manifest: &str, image: &str) -> Vec<u8> {
+        epub_with(
+            &format!(
+                r#"<item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/>{manifest}"#
+            ),
+            r#"<itemref idref="c1"/>"#,
+            NAV_HTML,
+            &[
+                ("OEBPS/text/c1.xhtml", page_xhtml("<p>x</p>").into_bytes()),
+                (image, png_bytes(200, 100)),
+            ],
+        )
+    }
+
+    #[test]
+    fn epub_cover_is_scaled_to_cover_the_box() {
+        let dir = tempdir().unwrap();
+        write(
+            dir.path(),
+            "c.epub",
+            &png_cover_epub(
+                r#"<item id="cover-img" href="images/cover.png" media-type="image/png" properties="cover-image"/>"#,
+                "OEBPS/images/cover.png",
+            ),
+        );
+        let img = cover_image(dir.path(), "c.epub", 60, 80).unwrap();
+        assert_eq!((img.w, img.h), (60, 80));
+        assert_eq!(img.pixels.len(), 60 * 80);
+        // A box past the raster budget is refused.
+        assert!(cover_image(dir.path(), "c.epub", 10_000, 10_000).is_none());
+        assert!(cover_image(dir.path(), "c.epub", 0, 80).is_none());
+        assert!(cover_image(dir.path(), "missing.epub", 60, 80).is_none());
+    }
+
+    #[test]
+    fn epub_cover_is_none_without_a_cover_or_with_a_broken_image() {
+        let dir = tempdir().unwrap();
+        write(
+            dir.path(),
+            "n.epub",
+            &png_cover_epub(
+                r#"<item id="pic" href="images/pic.png" media-type="image/png"/>"#,
+                "OEBPS/images/pic.png",
+            ),
+        );
+        assert!(cover_image(dir.path(), "n.epub", 60, 80).is_none());
+        let bytes = epub_with(
+            r#"<item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/>
+               <item id="cover" href="images/cover.png" media-type="image/png" properties="cover-image"/>"#,
+            r#"<itemref idref="c1"/>"#,
+            NAV_HTML,
+            &[
+                ("OEBPS/text/c1.xhtml", page_xhtml("<p>x</p>").into_bytes()),
+                ("OEBPS/images/cover.png", b"not a png".to_vec()),
+            ],
+        );
+        write(dir.path(), "bad.epub", &bytes);
+        assert!(cover_image(dir.path(), "bad.epub", 60, 80).is_none());
+    }
+
+    #[test]
+    fn pdf_cover_is_page_one_at_the_requested_size() {
+        let dir = tempdir().unwrap();
+        write(
+            dir.path(),
+            "p.pdf",
+            &sample_pdf("Cover", &["First page", "Second"]),
+        );
+        let img = cover_image(dir.path(), "p.pdf", 100, 140).unwrap();
+        assert_eq!((img.w, img.h), (100, 140));
+        assert!(img.pixels.iter().any(|&v| v < 128), "page one has ink");
+        assert!(cover_image(dir.path(), "p.pdf", 16_000, 16_000).is_none());
+    }
+
+    #[test]
+    fn cover_is_none_for_markdown_and_text() {
+        let dir = tempdir().unwrap();
+        write(dir.path(), "b.md", b"# Title\n\nText\n");
+        write(dir.path(), "t.txt", b"Plain");
+        assert!(cover_image(dir.path(), "b.md", 60, 80).is_none());
+        assert!(cover_image(dir.path(), "t.txt", 60, 80).is_none());
+    }
+
+    #[test]
+    fn cover_fit_crops_the_centre_to_the_box_aspect() {
+        // A 100 x 50 ramp (value = column). A 20 x 40 box keeps the centre 25 columns.
+        let src = GrayImage {
+            w: 100,
+            h: 50,
+            pixels: (0..50).flat_map(|_| 0..100u8).collect(),
+        };
+        let out = cover_fit(src, 20, 40);
+        assert_eq!((out.w, out.h), (20, 40));
+        let lo = *out.pixels.iter().min().unwrap();
+        let hi = *out.pixels.iter().max().unwrap();
+        assert!(lo >= 37 && hi <= 61, "kept columns {lo}..={hi}");
+        // A square box is taller than this source's aspect: the height is cropped, the width kept.
+        let tall = GrayImage {
+            w: 10,
+            h: 40,
+            pixels: vec![200; 400],
+        };
+        let out = cover_fit(tall, 30, 30);
+        assert_eq!((out.w, out.h), (30, 30));
+        assert!(out.pixels.iter().all(|&v| v == 200));
     }
 }
