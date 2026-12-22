@@ -27,5 +27,6 @@ pub mod shots;
 pub mod storage;
 pub mod ui;
 pub mod upload;
+pub mod views;
 pub mod zipcheck;
 pub mod zones;
