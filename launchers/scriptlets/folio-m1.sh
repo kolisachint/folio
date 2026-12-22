@@ -195,6 +195,35 @@ acquire_lock() {
     return 1
 }
 
+# elf_is_hard_float <file>: true when the ELF e_flags (offset 36, 4 bytes
+# little-endian) has the hard-float bit 0x400 (bit 2 of byte 37). A header
+# that cannot be read or is shorter than 40 bytes is treated as hard-float,
+# so the CPU gate applies. Uses od/hexdump/awk, the tools the ELF header
+# check uses.
+elf_is_hard_float() {
+    ehf_file=$1
+    ehf_hdr=
+    if command -v od >/dev/null 2>&1; then
+        if ehf_hdr=$(od -An -tx1 -N 40 "$ehf_file" 2>/dev/null); then :; else ehf_hdr=; fi
+    fi
+    ehf_hdr=$(printf '%s' "$ehf_hdr" | tr -s ' \t\n' ' ')
+    if [ -z "$ehf_hdr" ] && command -v hexdump >/dev/null 2>&1; then
+        if ehf_hdr=$(hexdump -v -e '1/1 "%02x "' -n 40 "$ehf_file" 2>/dev/null); then :; else ehf_hdr=; fi
+        ehf_hdr=$(printf '%s' "$ehf_hdr" | tr -s ' \t\n' ' ')
+    fi
+    ehf_byte=
+    if [ -n "$ehf_hdr" ]; then
+        ehf_byte=$(printf '%s\n' "$ehf_hdr" | awk '{ if (NF >= 40) print $38 }')
+    fi
+    if [ -z "$ehf_byte" ]; then
+        return 0
+    fi
+    case "$ehf_byte" in
+        *[4567cdefABCDEF]) return 0 ;;
+    esac
+    return 1
+}
+
 # Features the hard-float Cortex-A9 binary needs in /proc/cpuinfo. The
 # release binary uses VFPv3 scalar instructions (no NEON) and uses the high
 # double registers d16-d31 (s32-s63), so it needs vfpv3 and 32 D registers:
@@ -444,17 +473,6 @@ case "$bg_batt" in
         ;;
 esac
 
-# CPU preflight: the binary is hard-float for Cortex-A9 and uses VFPv3 with
-# d16-d31. Without vfpv3 and neon/vfpd32 in /proc/cpuinfo it would die with
-# SIGILL, so refuse before running it and before the UI is stopped.
-cpu_problem=
-if ! cpu_problem=$(cpu_feature_problem); then
-    log "cpu preflight failed: $cpu_problem"
-    echo "Folio M1 NOT started: $cpu_problem"
-    release_lock
-    exit 7
-fi
-
 # Preflight on the /tmp copy, before the UI is stopped: it must exist and run
 # (--version prints "folio <ver> (<sha>, <date>)").
 log "copying binary to /tmp"
@@ -470,6 +488,20 @@ if [ ! -x "$TMP" ]; then
     release_lock
     exit 4
 fi
+
+# CPU preflight on the binary that will really run ($TMP): only a hard-float
+# binary needs VFPv3 with d16-d31; the older soft-float binary runs on any
+# ARM. An unreadable or short header counts as hard-float.
+if elf_is_hard_float "$TMP"; then
+    cpu_problem=
+    if ! cpu_problem=$(cpu_feature_problem); then
+        log "cpu preflight failed: $cpu_problem"
+        echo "Folio M1 NOT started: $cpu_problem"
+        release_lock
+        exit 7
+    fi
+fi
+
 version=$(brun 10 "$TMP" --version 2>/dev/null)
 vrc=$?
 version=$(printf '%s\n' "$version" | head -n 1)

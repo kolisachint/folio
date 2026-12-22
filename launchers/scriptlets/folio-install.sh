@@ -184,6 +184,35 @@ acquire_lock() {
     return 1
 }
 
+# elf_is_hard_float <file>: true when the ELF e_flags (offset 36, 4 bytes
+# little-endian) has the hard-float bit 0x400 (bit 2 of byte 37). A header
+# that cannot be read or is shorter than 40 bytes is treated as hard-float,
+# so the CPU gate applies. Uses od/hexdump/awk, the tools the ELF header
+# check uses.
+elf_is_hard_float() {
+    ehf_file=$1
+    ehf_hdr=
+    if command -v od >/dev/null 2>&1; then
+        if ehf_hdr=$(od -An -tx1 -N 40 "$ehf_file" 2>/dev/null); then :; else ehf_hdr=; fi
+    fi
+    ehf_hdr=$(printf '%s' "$ehf_hdr" | tr -s ' \t\n' ' ')
+    if [ -z "$ehf_hdr" ] && command -v hexdump >/dev/null 2>&1; then
+        if ehf_hdr=$(hexdump -v -e '1/1 "%02x "' -n 40 "$ehf_file" 2>/dev/null); then :; else ehf_hdr=; fi
+        ehf_hdr=$(printf '%s' "$ehf_hdr" | tr -s ' \t\n' ' ')
+    fi
+    ehf_byte=
+    if [ -n "$ehf_hdr" ]; then
+        ehf_byte=$(printf '%s\n' "$ehf_hdr" | awk '{ if (NF >= 40) print $38 }')
+    fi
+    if [ -z "$ehf_byte" ]; then
+        return 0
+    fi
+    case "$ehf_byte" in
+        *[4567cdefABCDEF]) return 0 ;;
+    esac
+    return 1
+}
+
 # Features the hard-float Cortex-A9 binary needs in /proc/cpuinfo. The
 # release binary uses VFPv3 scalar instructions (no NEON) and uses the high
 # double registers d16-d31 (s32-s63), so it needs vfpv3 and 32 D registers:
@@ -340,14 +369,18 @@ if [ "$elf_ok" != "yes" ]; then
 fi
 
 # ----- CPU features ---------------------------------------------------------
-# The binary is built hard-float for Cortex-A9 and uses VFPv3 with d16-d31.
-# Without vfpv3 and neon/vfpd32 it would crash with SIGILL, so refuse before
-# running --version or touching the old binary.
-cpu_problem=
-if ! cpu_problem=$(cpu_feature_problem); then
-    echo "INSTALL FAILED: $cpu_problem"
-    log "cpu preflight failed: $cpu_problem; old binary kept"
-    exit 1
+# Only a hard-float target needs VFP (the older soft-float binary does not).
+# An unreadable or short ELF header counts as hard-float, so the gate applies.
+if elf_is_hard_float "$NEW"; then
+    # The hard-float Cortex-A9 build uses VFPv3 with d16-d31. Without vfpv3
+    # and neon/vfpd32 it would crash with SIGILL, so refuse before running
+    # --version or touching the old binary.
+    cpu_problem=
+    if ! cpu_problem=$(cpu_feature_problem); then
+        echo "INSTALL FAILED: $cpu_problem"
+        log "cpu preflight failed: $cpu_problem; old binary kept"
+        exit 1
+    fi
 fi
 
 # ----- preflight the new binary ---------------------------------------------

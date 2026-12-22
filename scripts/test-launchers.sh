@@ -295,11 +295,51 @@ chmod() {
     fi
     "$T_CHMOD" "$@"
 }
+# Synthetic ELF header bytes for a script stub, which cannot be a real ARM
+# ELF and executable on the host. FAKE_ELF_KIND=hard (default), soft or
+# short. Only a 40-byte read (the e_flags read) is intercepted; the real
+# header checks on real fixture files are passed through untouched.
+fake_elf_header() {
+    case "${FAKE_ELF_KIND:-hard}" in
+        soft)
+            echo "7f 45 4c 46 01 01 01 00 00 00 00 00 00 00 00 00 02 00 28 00 01 00 00 00 38 6d 7a 00 34 00 00 00 ec 84 d3 00 00 02 00 05"
+            ;;
+        short)
+            echo "7f 45 4c 46 01 01 01 00 00 00 00 00 00 00 00 00 02 00 28 00"
+            ;;
+        *)
+            echo "7f 45 4c 46 01 01 01 00 00 00 00 00 00 00 00 00 02 00 28 00 01 00 00 00 89 a6 7a 00 34 00 00 00 3c 46 33 01 00 04 00 05"
+            ;;
+    esac
+}
+# Route a 40-byte read of a non-ELF (script stub) to the synthetic header.
+fake_elf_for() { # fake_elf_for <file>
+    [ -f "$1" ] || return 1
+    fef_magic=$("$T_OD" -An -tx1 -N 4 "$1" 2>/dev/null | tr -d ' \t\n')
+    [ "$fef_magic" != "7f454c46" ] || return 1
+    fake_elf_header
+}
 # Optional od/hexdump failures for the ELF header fallback tests.
 od() {
     if [ "${FAKE_OD_FAIL:-0}" = 1 ]; then
         echo "od $*" >> "$CALL_LOG"
         return 1
+    fi
+    od_target=
+    od_n=
+    od_prev=
+    for od_arg in "$@"; do
+        if [ "$od_prev" = "-N" ]; then od_n=$od_arg; fi
+        case "$od_arg" in
+            -N*) od_n=${od_arg#-N} ;;
+            -*) ;;
+            *) od_target=$od_arg ;;
+        esac
+        od_prev=$od_arg
+    done
+    if [ "$od_n" = 40 ] && fake_elf_for "$od_target" >/dev/null 2>&1; then
+        fake_elf_header
+        return 0
     fi
     "$T_OD" "$@"
 }
@@ -307,6 +347,22 @@ hexdump() {
     if [ "${FAKE_HEXDUMP_FAIL:-0}" = 1 ]; then
         echo "hexdump $*" >> "$CALL_LOG"
         return 1
+    fi
+    hex_target=
+    hex_n=
+    hex_prev=
+    for hex_arg in "$@"; do
+        if [ "$hex_prev" = "-n" ]; then hex_n=$hex_arg; fi
+        case "$hex_arg" in
+            -n*) hex_n=${hex_arg#-n} ;;
+            -*) ;;
+            *) hex_target=$hex_arg ;;
+        esac
+        hex_prev=$hex_arg
+    done
+    if [ "$hex_n" = 40 ] && fake_elf_for "$hex_target" >/dev/null 2>&1; then
+        fake_elf_header
+        return 0
     fi
     "$T_HEXDUMP" "$@"
 }
@@ -489,6 +545,8 @@ new_scenario() { # new_scenario <name>: isolated root, lock, tmp, events, log
     export FAKE_OD_FAIL
     FAKE_HEXDUMP_FAIL=0
     export FAKE_HEXDUMP_FAIL
+    FAKE_ELF_KIND=hard
+    export FAKE_ELF_KIND
 }
 
 run_script() { # run_script <scriptlet-name>: sets OUT and CODE
