@@ -378,6 +378,16 @@ EOF
     chmod +x "$ROOT/folio/folio"
 }
 
+# Fake /proc/cpuinfo. The default is a Cortex-A9 like the KT3, with VFP.
+# Pass a features string to test a CPU or kernel without VFP.
+write_cpuinfo() {
+    if [ $# -ge 1 ]; then
+        printf 'Processor\t: ARMv7 Processor rev 10 (v7l)\nFeatures\t: %s\n' "$1" > "$PROC_ROOT/cpuinfo"
+    else
+        printf 'Processor\t: ARMv7 Processor rev 10 (v7l)\nFeatures\t: swp half thumb fastmult vfp edsp neon vfpv3 tls vfpd32\n' > "$PROC_ROOT/cpuinfo"
+    fi
+}
+
 # A runnable old binary, so folio-install.sh's --version check treats the
 # current folio as working and keeps it as folio.prev. Saved as $WORK/old.bin.
 old_folio() {
@@ -454,6 +464,7 @@ new_scenario() { # new_scenario <name>: isolated root, lock, tmp, events, log
     echo 1 > "$READBACK"
     rm -rf "$PROC_ROOT"
     mkdir -p "$PROC_ROOT"
+    write_cpuinfo
     write_folio
     FOLIO_TEST_MODE=exit0
     export FOLIO_TEST_MODE
@@ -1257,6 +1268,28 @@ run_script folio-launcher.sh
 check "launcher: logs the version line" \
     file_has "$ROOT/folio/log.txt" 'binary ok: folio 0.0.0 (deadbeef, 2026-01-01)'
 
+# ===== launcher/m1 CPU feature preflight =====
+new_scenario launcher-cpu-no-vfp
+write_cpuinfo "swp half thumb fastmult edsp tls"
+run_script folio-launcher.sh
+check "launcher: cpuinfo without vfp exits 7" [ "$CODE" -eq 7 ]
+check "launcher: cpuinfo without vfp message" \
+    out_has 'Folio NOT started: CPU or kernel lacks vfp'
+check "launcher: cpuinfo without vfp never stops the UI" log_lacks '^stop'
+check "launcher: cpuinfo without vfp never starts the UI" log_lacks '^start'
+check "launcher: cpuinfo without vfp never runs folio" log_lacks '^folio'
+check "launcher: cpuinfo without vfp releases the lock" [ ! -e "$FOLIO_LOCK" ]
+
+new_scenario launcher-cpuinfo-unreadable
+rm -f "$PROC_ROOT/cpuinfo"
+run_script folio-launcher.sh
+check "launcher: unreadable cpuinfo exits 7" [ "$CODE" -eq 7 ]
+check "launcher: unreadable cpuinfo message" \
+    out_has 'Folio NOT started: cannot read CPU features'
+check "launcher: unreadable cpuinfo never stops the UI" log_lacks '^stop'
+check "launcher: unreadable cpuinfo never starts the UI" log_lacks '^start'
+check "launcher: unreadable cpuinfo releases the lock" [ ! -e "$FOLIO_LOCK" ]
+
 new_scenario m1-version-fails
 FOLIO_VERSION_FAIL=1
 export FOLIO_VERSION_FAIL
@@ -1277,6 +1310,25 @@ check "m1: --version without folio prefix message" \
     out_has 'Folio M1 NOT started: binary missing or cannot run'
 check "m1: --version without folio prefix never stops the UI" \
     log_lacks '^stop'
+
+new_scenario m1-cpu-no-vfp
+write_cpuinfo "swp half thumb fastmult edsp tls"
+run_script folio-m1.sh
+check "m1: cpuinfo without vfp exits 7" [ "$CODE" -eq 7 ]
+check "m1: cpuinfo without vfp message" \
+    out_has 'Folio M1 NOT started: CPU or kernel lacks vfp'
+check "m1: cpuinfo without vfp never stops the UI" log_lacks '^stop'
+check "m1: cpuinfo without vfp never runs m1" log_lacks '^folio'
+check "m1: cpuinfo without vfp releases the lock" [ ! -e "$FOLIO_LOCK" ]
+
+new_scenario m1-cpuinfo-unreadable
+rm -f "$PROC_ROOT/cpuinfo"
+run_script folio-m1.sh
+check "m1: unreadable cpuinfo exits 7" [ "$CODE" -eq 7 ]
+check "m1: unreadable cpuinfo message" \
+    out_has 'Folio M1 NOT started: cannot read CPU features'
+check "m1: unreadable cpuinfo never stops the UI" log_lacks '^stop'
+check "m1: unreadable cpuinfo releases the lock" [ ! -e "$FOLIO_LOCK" ]
 
 # ===== folio-install.sh: checksum formats and atomicity =====
 new_scenario install-bsd-sha
@@ -1486,6 +1538,40 @@ run_script folio-install.sh
 check "install: broken prev not counted exits 0" [ "$CODE" -eq 0 ]
 check "install: broken prev not counted prints none" \
     out_has 'kept as prev: none'
+
+new_scenario install-cpu-no-vfp
+old_folio
+write_cpuinfo "swp half thumb fastmult edsp tls"
+write_arm_elf "$ROOT/folio/folio.new"
+printf '%s  folio.new\n' "$(sha256_of "$ROOT/folio/folio.new")" \
+    > "$ROOT/folio/folio.new.sha256"
+run_script folio-install.sh
+check "install: cpuinfo without vfp exits 1" [ "$CODE" -eq 1 ]
+check "install: cpuinfo without vfp message" \
+    out_has 'INSTALL FAILED: CPU or kernel lacks vfp'
+check "install: cpuinfo without vfp leaves the old binary untouched" \
+    cmp -s "$ROOT/folio/folio" "$WORK/old.bin"
+check "install: cpuinfo without vfp keeps folio.new" \
+    [ -e "$ROOT/folio/folio.new" ]
+check "install: cpuinfo without vfp writes no folio.prev" \
+    [ ! -e "$ROOT/folio/folio.prev" ]
+check "install: cpuinfo without vfp does not print INSTALLED" \
+    out_lacks 'INSTALLED'
+
+new_scenario install-cpuinfo-unreadable
+old_folio
+rm -f "$PROC_ROOT/cpuinfo"
+write_arm_elf "$ROOT/folio/folio.new"
+printf '%s  folio.new\n' "$(sha256_of "$ROOT/folio/folio.new")" \
+    > "$ROOT/folio/folio.new.sha256"
+run_script folio-install.sh
+check "install: unreadable cpuinfo exits 1" [ "$CODE" -eq 1 ]
+check "install: unreadable cpuinfo message" \
+    out_has 'INSTALL FAILED: cannot read CPU features'
+check "install: unreadable cpuinfo leaves the old binary untouched" \
+    cmp -s "$ROOT/folio/folio" "$WORK/old.bin"
+check "install: unreadable cpuinfo does not print INSTALLED" \
+    out_lacks 'INSTALLED'
 
 # ===== folio-usb-probe.sh: attached means /mnt/us is never touched =====
 new_scenario usb-probe-attached

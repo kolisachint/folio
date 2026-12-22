@@ -184,6 +184,37 @@ acquire_lock() {
     return 1
 }
 
+# Features the hard-float Cortex-A9 binary needs in /proc/cpuinfo. The
+# binary executes VFP instructions and would die with SIGILL without them.
+REQUIRED_FEATURE=vfp
+
+# cpu_feature_problem: succeeds when the Features line of /proc/cpuinfo lists
+# every required feature; otherwise prints a reason and returns 1. An
+# unreadable or missing cpuinfo fails closed. PROC_ROOT is overridable for
+# the host tests, like the other /proc reads.
+cpu_feature_problem() {
+    cfp_file=$PROC_ROOT/cpuinfo
+    cfp_features=
+    if [ -r "$cfp_file" ]; then
+        cfp_features=$(awk '
+            /^Features[[:space:]]*:/ {
+                sub(/^[^:]*:/, "")
+                gsub(/[[:space:]]+/, " ")
+                print
+                exit
+            }' "$cfp_file" 2>/dev/null)
+    fi
+    if [ -z "$cfp_features" ]; then
+        echo "cannot read CPU features from $cfp_file (need $REQUIRED_FEATURE)"
+        return 1
+    fi
+    case " $cfp_features " in
+        *" $REQUIRED_FEATURE "*) return 0 ;;
+    esac
+    echo "CPU or kernel lacks $REQUIRED_FEATURE (this build uses VFP)"
+    return 1
+}
+
 # The running binary must not be replaced under its own feet.
 if command -v pidof >/dev/null 2>&1 && pidof folio >/dev/null 2>&1; then
     echo "INSTALL FAILED: folio is running - exit Folio first"
@@ -294,6 +325,17 @@ if [ "$elf_ok" != "yes" ]; then
     echo "INSTALL FAILED: not an ARM binary"
     echo "  header: ${hdr:-unreadable}"
     log "not an ARM ELF binary: $NEW; old binary kept"
+    exit 1
+fi
+
+# ----- CPU features ---------------------------------------------------------
+# The binary is built hard-float for Cortex-A9 (VFP). Without VFP it would
+# crash with SIGILL, so refuse before running --version or touching the old
+# binary.
+cpu_problem=
+if ! cpu_problem=$(cpu_feature_problem); then
+    echo "INSTALL FAILED: $cpu_problem"
+    log "cpu preflight failed: $cpu_problem; old binary kept"
     exit 1
 fi
 

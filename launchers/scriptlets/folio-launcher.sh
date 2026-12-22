@@ -214,6 +214,37 @@ acquire_lock() {
     return 1
 }
 
+# Features the hard-float Cortex-A9 binary needs in /proc/cpuinfo. The
+# binary executes VFP instructions and would die with SIGILL without them.
+REQUIRED_FEATURE=vfp
+
+# cpu_feature_problem: succeeds when the Features line of /proc/cpuinfo lists
+# every required feature; otherwise prints a reason and returns 1. An
+# unreadable or missing cpuinfo fails closed. PROC_ROOT is overridable for
+# the host tests, like the other /proc reads.
+cpu_feature_problem() {
+    cfp_file=$PROC_ROOT/cpuinfo
+    cfp_features=
+    if [ -r "$cfp_file" ]; then
+        cfp_features=$(awk '
+            /^Features[[:space:]]*:/ {
+                sub(/^[^:]*:/, "")
+                gsub(/[[:space:]]+/, " ")
+                print
+                exit
+            }' "$cfp_file" 2>/dev/null)
+    fi
+    if [ -z "$cfp_features" ]; then
+        echo "cannot read CPU features from $cfp_file (need $REQUIRED_FEATURE)"
+        return 1
+    fi
+    case " $cfp_features " in
+        *" $REQUIRED_FEATURE "*) return 0 ;;
+    esac
+    echo "CPU or kernel lacks $REQUIRED_FEATURE (this build uses VFP)"
+    return 1
+}
+
 # Re-assert keep-awake every 30 s while Folio runs, and act as a watchdog: if
 # this launcher is gone (e.g. SIGKILL), wait until Folio is gone for two
 # consecutive checks, then make sure the UI is back. restore_ui kills it on
@@ -450,6 +481,17 @@ case "$bg_batt" in
         fi
         ;;
 esac
+
+# CPU preflight: the binary is hard-float for Cortex-A9 (VFP). Without VFP
+# in /proc/cpuinfo it would die with SIGILL, so refuse before running it and
+# before the UI is stopped.
+cpu_problem=
+if ! cpu_problem=$(cpu_feature_problem); then
+    log "cpu preflight failed: $cpu_problem"
+    echo "Folio NOT started: $cpu_problem"
+    release_lock
+    exit 7
+fi
 
 # Preflight: the binary must exist and run. Checked before the UI is stopped,
 # so a missing or broken binary leaves the stock UI up. --version prints

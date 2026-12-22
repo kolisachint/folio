@@ -75,6 +75,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   calls. Static binary with no interpreter, so the hard-float ABI is
   self-contained; the launchers and installer refuse unless `/proc/cpuinfo`
   lists `vfp`.
+- **VFP preflight in the launchers.** `folio-install.sh`, `folio-launcher.sh`
+  and `folio-m1.sh` read the `Features` line of `/proc/cpuinfo` and refuse
+  with a clear message (install exit 1, launchers exit 7) unless it lists
+  `vfp`. An unreadable cpuinfo also refuses. The check runs before the new
+  binary is executed and before `lab126_gui` is stopped, so a Kindle (or
+  kernel) without VFP keeps the stock UI and never crashes.
 - **Safety toasts.** The keep-awake toast now reads "Keep-awake not confirmed.
   Menu, then Exit to Kindle." A toast too long for the title line is wrapped
   into a band under the bar, so it is never cut. Under the Kids lock the lock
