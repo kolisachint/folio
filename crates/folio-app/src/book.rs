@@ -225,6 +225,10 @@ fn region_span(u_first: f32, u_last: f32, reach: f32, limit: f32) -> (u32, u32) 
 /// newest (front) entry? The front entry is the raster on screen (every
 /// draw touches its hit to the front), and `trim_rasters` pops from the
 /// back, so the front survives iff front + candidate fits the cap.
+/// With today's constants this cannot trigger (a raster is at most
+/// `PDF_MAX_RASTER_PX` pixels, and two of those fit under
+/// `PDF_RASTER_CACHE_BYTES`); it is kept, cheap, so that raising either
+/// constant cannot silently let a prefetch evict the page on screen.
 fn prefetch_would_evict_front(store: &Store, cand: u64) -> bool {
     matches!(store, Store::Pdf { rasters, .. } if rasters.first().is_some_and(|e| cand + e.img.pixels.len() as u64 > PDF_RASTER_CACHE_BYTES))
 }
