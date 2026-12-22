@@ -762,6 +762,15 @@ sleep_resume_helper() { # <elapsed> <usb|timer|timer-bd|timer-both|timer-charger
                 set_interrupts 10 22 6 2 0 4
                 set_charger_present
                 ;;
+            usb-snvs-unreadable)
+                # The snvs clock cannot be read after resume: since_epoch
+                # is gone (a directory in its place), so the script must
+                # take the uptime fallback for the elapsed time.
+                rm -f "$SYS_ROOT/class/rtc/rtc1/since_epoch" 2>/dev/null || :
+                mkdir "$SYS_ROOT/class/rtc/rtc1/since_epoch" 2>/dev/null || :
+                set_interrupts 10 22 6 2 0 4
+                set_charger_present
+                ;;
             usb-online-late)
                 # PMIC rose by the first resume read, but online lags and
                 # shows the charger only during the settle poll.
@@ -2958,6 +2967,7 @@ check "sleep usb: pass note written" note_present
 check "sleep usb: note format" sh -c 'grep -q "^v1 usb 30 $(uname -r) [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$" "$1"' _ "$ROOT/folio/state/charger-wake-ok"
 check "sleep usb: shared charger-wake fixture has valid note shape" \
     note_shape_ok "$REPO/crates/folio-app/tests/fixtures/charger-wake-ok.note" -
+
 check "sleep usb: script note matches shared charger-wake fixture shape" \
     note_shape_ok "$ROOT/folio/state/charger-wake-ok" "$(uname -r)"
 check "sleep usb: no temp note left" sh -c '! ls "$1"/charger-wake-ok.tmp.* >/dev/null 2>&1' _ "$ROOT/folio/state"
@@ -2986,6 +2996,18 @@ check "sleep usb: log battery before/after" sleep_log_has 'battery after:.*\(bef
 check "sleep usb: only keep-awake set-prop" \
     sh -c '! grep "^lipc-set-prop " "$1" | grep -v "preventScreenSaver 1$" | grep -q .' _ "$CALL_LOG"
 check "sleep usb: never stops/starts the UI" log_lacks '^(start|stop) lab126_gui'
+
+new_scenario sleep-usb-snvs-unreadable
+sleep_resume_helper 30 usb-snvs-unreadable
+run_script folio-sleep-test.sh
+wait "$SLEEP_HELPER_PID" 2>/dev/null || :
+check "sleep snvs unreadable: exits 0" [ "$CODE" -eq 0 ]
+check "sleep snvs unreadable: finishes" out_has 'SLEEP TEST DONE'
+check "sleep snvs unreadable: fallback elapsed logged" sleep_log_has 'RTC elapsed:'
+check "sleep snvs unreadable: alarms cleared" alarm_cleared
+check "sleep snvs unreadable: KEEP-AWAKE 1" out_has 'KEEP-AWAKE: 1'
+check "sleep snvs unreadable: no note" note_absent
+
 
 new_scenario sleep-wake-usb-online-late
 : > "$EVENTS_DIR/sleep_slow_resume"

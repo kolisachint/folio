@@ -668,7 +668,7 @@ else
         sleep_elapsed=$((rtc_resume - rtc_before))
         [ "$sleep_elapsed" -lt 0 ] && sleep_elapsed=0
     else
-        sleep_elapsed=$((now_secs - uptime_before))
+        sleep_elapsed=$(( $(now_secs) - uptime_before ))
         [ "$sleep_elapsed" -lt 0 ] && sleep_elapsed=0
     fi
     pmic_rose_early=0
