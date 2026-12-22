@@ -181,6 +181,9 @@ struct RasterEntry {
     width: u32,
     ox: u32,
     oy: u32,
+    /// True for a whole-page raster (its size is the page's raster size).
+    /// A region at offset (0, 0) is not whole, whatever its size.
+    whole: bool,
     img: GrayImage,
 }
 
@@ -202,6 +205,20 @@ struct PdfRenderParams {
 /// Bytes held by `rasters` (8-bit gray, so bytes are pixels).
 fn raster_bytes(rasters: &[RasterEntry]) -> u64 {
     rasters.iter().map(|e| e.img.pixels.len() as u64).sum()
+}
+
+/// Raster span covering every visible sample centre in `[u_first, u_last]`
+/// (full-raster coordinates): from `floor(u_first - reach)` to
+/// `ceil(u_last + reach) + 1` exclusive — the extra pixel is the bilinear
+/// neighbour of the last sample — clamped to `[0, limit]`. `reach` is at
+/// least half a source pixel (the bilinear span) and half the box-average
+/// footprint when shrinking. Rounding the start up or the size to nearest
+/// can end the span before the last visible sample, which the draw then
+/// paints white; this span cannot.
+fn region_span(u_first: f32, u_last: f32, reach: f32, limit: f32) -> (u32, u32) {
+    let lo = (u_first - reach).floor().clamp(0.0, (limit - 1.0).max(0.0));
+    let hi = ((u_last + reach).ceil() + 1.0).clamp(lo + 1.0, limit);
+    (lo as u32, (hi - lo) as u32)
 }
 
 /// Prefetch guard: would inserting a `cand`-byte raster force out the
@@ -586,7 +603,7 @@ impl Book {
             }
             match rasters
                 .iter()
-                .position(|e| e.page == i && e.width == width_px && e.ox == 0 && e.oy == 0)
+                .position(|e| e.page == i && e.width == width_px && e.whole)
             {
                 Some(at) => {
                     let entry = rasters.remove(at);
@@ -606,7 +623,7 @@ impl Book {
         let Store::Pdf { rasters, .. } = &mut self.store else {
             return None;
         };
-        Self::insert_raster(rasters, i, width_px, 0, 0, img);
+        Self::insert_raster(rasters, i, width_px, 0, 0, true, img);
         rasters.first().map(|e| &e.img)
     }
 
@@ -618,6 +635,7 @@ impl Book {
         width: u32,
         ox: u32,
         oy: u32,
+        whole: bool,
         img: GrayImage,
     ) {
         rasters.retain(|e| {
@@ -625,6 +643,7 @@ impl Book {
                 && e.width == width
                 && e.ox == ox
                 && e.oy == oy
+                && e.whole == whole
                 && e.img.w == img.w
                 && e.img.h == img.h)
         });
@@ -635,6 +654,7 @@ impl Book {
                 width,
                 ox,
                 oy,
+                whole,
                 img,
             },
         );
@@ -746,15 +766,28 @@ impl Book {
             return None;
         }
         let width_px = ((dw.round() as i64).clamp(1, PDF_RASTER_MAX_W as i64)) as u32;
+        let (dxr, dyr) = (dx.round() as i64, dy.round() as i64);
+        let (dwr, dhr) = (dw.round() as i64, dh.round() as i64);
+        let params = self.pdf_render_params(i, width_px);
+        let full_cand =
+            params.map(|p| (p.bw.round().max(1.0) as u64) * (p.bh.round().max(1.0) as u64));
+        // When the raster's rounded size is the dest's rounded size, the
+        // whole-page draw is a plain copy on the integer grid; return the
+        // snapped rect so it stays one (draw copies only on exact size
+        // equality), with the same pixels the rounded copy always gave.
+        let snap = params.and_then(|p| {
+            let (rw, rh) = (p.bw.round().max(1.0), p.bh.round().max(1.0));
+            (rw as i64 == dwr && rh as i64 == dhr).then_some((dxr as f32, dyr as f32, rw, rh))
+        });
         // A cached whole-page raster serves every pan: use it as before.
-        let full_cached = matches!(&self.store, Store::Pdf { rasters, .. } if rasters.iter().any(|e| e.page == i && e.width == width_px && e.ox == 0 && e.oy == 0));
+        let full_cached = matches!(&self.store, Store::Pdf { rasters, .. } if rasters.iter().any(|e| e.page == i && e.width == width_px && e.whole));
         if full_cached {
-            return self.pdf_page_at(i, width_px).map(|img| (img, dest));
+            return self
+                .pdf_page_at(i, width_px)
+                .map(|img| (img, snap.unwrap_or(dest)));
         }
         // Visible part of the (rounded) dest inside the clip, in screen
         // pixels: the same integer placement the one-to-one draw uses.
-        let (dxr, dyr) = (dx.round() as i64, dy.round() as i64);
-        let (dwr, dhr) = (dw.round() as i64, dh.round() as i64);
         let vx0 = (clip.x as i64).max(dxr);
         let vy0 = (clip.y as i64).max(dyr);
         let vx1 = (clip.x as i64 + clip.w as i64).min(dxr + dwr);
@@ -764,9 +797,6 @@ impl Book {
         // (which the pixel cap may have shrunk below the dest size):
         // offset and size in raster pixels, plus the dest rect that draws
         // it with the same sampling phase as the whole raster would get.
-        let params = self.pdf_render_params(i, width_px);
-        let full_cand =
-            params.map(|p| (p.bw.round().max(1.0) as u64) * (p.bh.round().max(1.0) as u64));
         let region = if vis_w > 0 && vis_h > 0 && (vis_w < dwr || vis_h < dhr) {
             let p = params?;
             let page_area = (dwr * dhr).max(1) as f32;
@@ -775,23 +805,33 @@ impl Book {
                 None
             } else {
                 let (rw, rh) = (p.bw.round().max(1.0), p.bh.round().max(1.0));
-                let ox = (((vx0 - dxr) as f32) * rw / dwr as f32)
-                    .round()
-                    .clamp(0.0, rw - 1.0);
-                let oy = (((vy0 - dyr) as f32) * rh / dhr as f32)
-                    .round()
-                    .clamp(0.0, rh - 1.0);
-                let sw =
-                    ((vis_w as f32 * rw / dwr as f32).round() as u32).clamp(1, (rw - ox) as u32);
-                let sh =
-                    ((vis_h as f32 * rh / dhr as f32).round() as u32).clamp(1, (rh - oy) as u32);
-                let place = (
-                    dx + ox * dw / rw,
-                    dy + oy * dh / rh,
-                    sw as f32 * dw / rw,
-                    sh as f32 * dh / rh,
-                );
-                Some((p, ox as u32, oy as u32, (sw, sh), place))
+                if rw as i64 == dwr && rh as i64 == dhr {
+                    // One-to-one: whole integers, placed exactly where the
+                    // whole raster's copy would put them (a plain copy).
+                    let (ox, oy) = ((vx0 - dxr) as u32, (vy0 - dyr) as u32);
+                    let (sw, sh) = (vis_w as u32, vis_h as u32);
+                    let place = (vx0 as f32, vy0 as f32, sw as f32, sh as f32);
+                    Some((p, ox, oy, (sw, sh), place))
+                } else {
+                    // Shrunk by the pixel cap or fractional dest: span every
+                    // visible sample centre (see `region_span`), and place
+                    // by exactly the integers rendered, at the same
+                    // sampling phase as the whole-raster draw.
+                    let (kx, ky) = (rw / dw, rh / dh);
+                    let u_first = (vx0 as f32 + 0.5 - dx) * kx;
+                    let u_last = (vx1 as f32 - 0.5 - dx) * kx;
+                    let v_first = (vy0 as f32 + 0.5 - dy) * ky;
+                    let v_last = (vy1 as f32 - 0.5 - dy) * ky;
+                    let (ox, sw) = region_span(u_first, u_last, (kx / 2.0).max(0.5), rw);
+                    let (oy, sh) = region_span(v_first, v_last, (ky / 2.0).max(0.5), rh);
+                    let place = (
+                        dx + ox as f32 * dw / rw,
+                        dy + oy as f32 * dh / rh,
+                        sw as f32 * dw / rw,
+                        sh as f32 * dh / rh,
+                    );
+                    Some((p, ox, oy, (sw, sh), place))
+                }
             }
         } else {
             None
@@ -802,7 +842,9 @@ impl Book {
             {
                 return None;
             }
-            return self.pdf_page_at(i, width_px).map(|img| (img, dest));
+            return self
+                .pdf_page_at(i, width_px)
+                .map(|img| (img, snap.unwrap_or(dest)));
         };
         // Cached region at this offset? Move it to the front and use it.
         let hit = {
@@ -833,7 +875,7 @@ impl Book {
             let Store::Pdf { rasters, .. } = &mut self.store else {
                 return None;
             };
-            Self::insert_raster(rasters, i, width_px, ox, oy, img);
+            Self::insert_raster(rasters, i, width_px, ox, oy, false, img);
         }
         let Store::Pdf { rasters, .. } = &mut self.store else {
             return None;
@@ -929,7 +971,7 @@ impl Book {
         };
         rasters
             .iter()
-            .find(|e| e.page == i && e.width >= PDF_THUMB_W && e.ox == 0 && e.oy == 0)
+            .find(|e| e.page == i && e.width >= PDF_THUMB_W && e.whole)
             .map(|e| shrink(&e.img, PDF_THUMB_W))
     }
 }
@@ -1737,6 +1779,7 @@ mod tests {
             width: 100,
             ox: 0,
             oy: 0,
+            whole: true,
             img: GrayImage {
                 w: px as u32,
                 h: 1,
@@ -2609,18 +2652,27 @@ mod width_tests {
             diff <= 4 && worst <= 17,
             "region differs too much from the full raster: {diff} px, worst {worst}: {where_:?}"
         );
-        // Drawn on screen, both pictures agree to the same tolerance.
+        // Drawn on screen (the whole raster through pdf_view_at's own
+        // placement, as the reader draws it), both pictures agree: no
+        // white-vs-ink pixel beyond one gray step, and only a handful
+        // of pixels differ by more than that.
+        let (_, fplace) = b.pdf_view_at(0, dest, view).unwrap();
         let mut a = Canvas::new(view.w, view.h);
         let mut c = Canvas::new(view.w, view.h);
-        pdf_geom::draw(&full, dest, view, &mut a);
+        pdf_geom::draw(&full, fplace, view, &mut a);
         pdf_geom::draw(&region, place, view, &mut c);
-        let drawn = a
-            .pixels
-            .iter()
-            .zip(&c.pixels)
-            .filter(|(x, y)| x != y)
-            .count();
-        assert!(drawn <= 4, "screen pictures differ in {drawn} px");
+        let (mut white_ink, mut big) = (0usize, 0usize);
+        for (x, y) in a.pixels.iter().zip(&c.pixels) {
+            let diff = (*x as i32 - *y as i32).abs();
+            if diff > 17 {
+                big += 1;
+                if *x == 255 || *y == 255 {
+                    white_ink += 1;
+                }
+            }
+        }
+        assert_eq!(white_ink, 0, "white-vs-ink pixels");
+        assert!(big <= 8, "screen pictures differ in {big} px by >1 step");
         // Asking again is a cache hit on the region (or the full raster).
         let before = renders::get();
         b.pdf_view_at(0, dest, view).unwrap();
@@ -2660,6 +2712,7 @@ mod width_tests {
                 width: 600,
                 ox: 0,
                 oy: 0,
+                whole: true,
                 img: GrayImage {
                     w: 1,
                     h: 1,
@@ -2682,6 +2735,147 @@ mod width_tests {
         assert_eq!(rasters[0].page, 0);
     }
 
+    /// One-page PDF of size `w` x `h` with black bars on all four edges
+    /// (so the trim box is the whole page and white-vs-ink mistakes at
+    /// the edges are visible) plus two lines of text.
+    fn edge_ink_pdf(w: u32, h: u32) -> Vec<u8> {
+        let stream = format!(
+            "0 g 0 0 {w} 12 re f 0 {} {w} 12 re f 0 0 12 {h} re f {} 0 12 {h} re f \
+             BT /F1 14 Tf 40 {} Td (Edge ink) Tj 0 -30 Td (More edge ink here) Tj ET",
+            h - 12,
+            w - 12,
+            h - 70
+        );
+        let objs: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
+            b"<< /Title (Edge) /Author (Folio Test) >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] \
+                 /Resources << /Font << /F1 6 0 R >> >> /Contents 5 0 R >>"
+            )
+            .into_bytes(),
+            format!(
+                "<< /Length {} >>\nstream\n{stream}\nendstream",
+                stream.len()
+            )
+            .into_bytes(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        ];
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = vec![0usize];
+        for (i, body) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_at = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n", objs.len() + 1).as_bytes());
+        out.extend_from_slice(b"0000000000 65535 f \n");
+        for off in offsets.iter().skip(1) {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R /Info 3 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
+                objs.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    #[test]
+    fn region_draws_match_whole_raster_at_every_edge() {
+        use crate::pdf_geom::{Panel, PdfGeom};
+        for (pw, ph) in [(612u32, 792u32), (541, 733), (400, 900), (900, 400)] {
+            let d = tempdir().unwrap();
+            fs::write(d.path().join("edge.pdf"), edge_ink_pdf(pw, ph)).unwrap();
+            let mut b = Book::open(d.path(), "edge.pdf").unwrap();
+            for land in [false, true] {
+                for zoom in [2.0f32, 2.5, 3.0] {
+                    let (w, h) = b.pdf_page_ratio(0).unwrap();
+                    let mut g = PdfGeom::new();
+                    g.set_page(w, h);
+                    g.set_screen(land, Panel::None);
+                    let v = g.view();
+                    g.zoom_to(
+                        zoom,
+                        v.x as f32 + v.w as f32 / 2.0,
+                        v.y as f32 + v.h as f32 / 2.0,
+                    );
+                    g.sync();
+                    let (mx, my) = g.lim();
+                    let mut pans: Vec<(f32, f32)> = Vec::new();
+                    for p in [
+                        (0.0, 0.0),
+                        (mx, 0.0),
+                        (0.0, my),
+                        (mx, my),
+                        (mx / 2.0, my / 2.0),
+                        (1.0, 1.0),
+                        ((mx - 1.0).max(0.0), (my - 1.0).max(0.0)),
+                    ] {
+                        if !pans.contains(&p) {
+                            pans.push(p);
+                        }
+                    }
+                    for (px, py) in pans {
+                        g.px = px;
+                        g.py = py;
+                        g.sync();
+                        let (dest, view) = (g.dest(), g.view());
+                        // Cold region render (the whole raster would make
+                        // pdf_view_at serve it instead), then the whole.
+                        b.set_pdf_trim(false);
+                        b.set_pdf_trim(true);
+                        let Some((rimg, place)) = b.pdf_view_at(0, dest, view) else {
+                            continue;
+                        };
+                        let (rimg, place) = (rimg.clone(), place);
+                        let width = (dest.2.round() as i64).clamp(1, 2400) as u32;
+                        let fimg = b.pdf_page_at(0, width).unwrap().clone();
+                        // The whole raster drawn as the reader draws it:
+                        // through pdf_view_at's placement for this dest.
+                        let (_, fplace) = b.pdf_view_at(0, dest, view).unwrap();
+                        let (sw, sh) = if land { (800, 600) } else { (600, 800) };
+                        let mut a = Canvas::new(sw, sh);
+                        let mut c = Canvas::new(sw, sh);
+                        pdf_geom::draw(&fimg, fplace, view, &mut a);
+                        pdf_geom::draw(&rimg, place, view, &mut c);
+                        let (mut white_ink, mut big) = (0usize, 0usize);
+                        let mut first: Vec<(usize, u8, u8)> = Vec::new();
+                        for (idx, (x, y)) in a.pixels.iter().zip(&c.pixels).enumerate() {
+                            if (*x as i32 - *y as i32).abs() > 17
+                                && (*x == 255 || *y == 255)
+                                && first.len() < 6
+                            {
+                                first.push((idx, *x, *y));
+                            }
+                            let diff = (*x as i32 - *y as i32).abs();
+                            if diff > 17 {
+                                big += 1;
+                                if *x == 255 || *y == 255 {
+                                    white_ink += 1;
+                                }
+                            }
+                        }
+                        assert_eq!(
+                            white_ink, 0,
+                            "white-vs-ink: page {pw}x{ph} land={land} zoom={zoom} pan=({px},{py}) dest={dest:?} place={place:?} rimg={}x{} fimg={}x{} first={first:?}",
+                            rimg.w, rimg.h, fimg.w, fimg.h
+                        );
+                        assert!(
+                            big <= 8,
+                            "{big} differing px: page {pw}x{ph} land={land} zoom={zoom} pan=({px},{py})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn fitted_view_uses_the_whole_page_raster() {
         use crate::pdf_geom::{Panel, PdfGeom};
@@ -2693,7 +2887,18 @@ mod width_tests {
         g.sync();
         let (dest, view) = (g.dest(), g.view());
         let (img, place) = b.pdf_view_at(0, dest, view).unwrap();
-        assert_eq!(place, dest, "whole page placed at dest");
+        // Placed at the snapped integer rect (the rounded dest), which
+        // is exactly where the old rounded-match copy drew it.
+        assert_eq!(
+            place,
+            (
+                dest.0.round(),
+                dest.1.round(),
+                dest.2.round(),
+                dest.3.round()
+            ),
+            "whole page placed at the snapped dest"
+        );
         assert_eq!(img.w, dest.2.round() as u32);
     }
 

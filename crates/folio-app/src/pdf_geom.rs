@@ -450,7 +450,12 @@ pub fn draw(img: &GrayImage, dest: (f32, f32, f32, f32), clip: Rect, c: &mut Can
         fill_clip(c, (x0, x1), (y0, y1));
         return;
     }
-    let one_to_one = dw.round() as u32 == img.w && dh.round() as u32 == img.h;
+    // Copy only when the dest is exactly the raster's size. A merely
+    // rounded match must resample: the copy would snap to the integer
+    // grid while a whole-page draw of a near-matching dest resamples,
+    // and region vs whole draws would then sample glyph edges on
+    // different grids (white in one, gray in the other).
+    let one_to_one = dw == img.w as f32 && dh == img.h as f32;
     if one_to_one {
         copy(
             (img, dx.round() as i64, dy.round() as i64),
