@@ -399,15 +399,18 @@ impl UpdateSequencer {
         }
     }
 
-    /// Waits for a pending update before the framebuffer is unmapped. Errors
-    /// are ignored, and the pending marker is cleared because the mapping is
-    /// going away.
+    /// Waits for a pending update before the framebuffer is unmapped, using
+    /// the same bounded policy as `wait_pending`: one retry after a timeout,
+    /// so at most two 5 s waits. The final error is ignored and the pending
+    /// marker is cleared because the mapping is going away.
     fn wait_before_drop<W>(&mut self, mut wait: W)
     where
         W: FnMut(u32) -> Result<(), HalError>,
     {
         if let Some(pending) = self.pending.take() {
-            let _ = wait(pending.marker);
+            if wait(pending.marker).is_err() {
+                let _ = wait(pending.marker);
+            }
         }
     }
 
@@ -1679,13 +1682,45 @@ mod sequencer_tests {
         .unwrap();
         assert_eq!(seq.pending_marker(), Some(1));
         let waited = RefCell::new(Vec::new());
+        // First wait times out, one retry also times out: two waits, error
+        // ignored, pending cleared.
         seq.wait_before_drop(|m| {
             waited.borrow_mut().push(m);
             Err(timeout_err())
         });
-        assert_eq!(*waited.borrow(), vec![1]);
+        assert_eq!(*waited.borrow(), vec![1, 1]);
         assert_eq!(seq.pending_marker(), None);
 
+        // First wait times out, the retry succeeds: still two waits.
+        seq.present(RefreshMode::Gc16Full, |_| Ok(()), || Ok(()), |_, _| Ok(()))
+            .unwrap();
+        waited.borrow_mut().clear();
+        let attempts = RefCell::new(0u32);
+        seq.wait_before_drop(|m| {
+            waited.borrow_mut().push(m);
+            let mut n = attempts.borrow_mut();
+            *n += 1;
+            if *n == 1 {
+                Err(timeout_err())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(*waited.borrow(), vec![2, 2]);
+        assert_eq!(seq.pending_marker(), None);
+
+        // A first wait that succeeds is not repeated.
+        seq.present(RefreshMode::Gc16Full, |_| Ok(()), || Ok(()), |_, _| Ok(()))
+            .unwrap();
+        waited.borrow_mut().clear();
+        seq.wait_before_drop(|m| {
+            waited.borrow_mut().push(m);
+            Ok(())
+        });
+        assert_eq!(*waited.borrow(), vec![3]);
+        assert_eq!(seq.pending_marker(), None);
+
+        // Nothing pending: no wait.
         waited.borrow_mut().clear();
         seq.wait_before_drop(|m| {
             waited.borrow_mut().push(m);
