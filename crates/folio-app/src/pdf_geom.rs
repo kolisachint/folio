@@ -1216,7 +1216,7 @@ mod tests {
         // Shrink 4x4 -> 2x2: exact 2x2 block averages.
         let mut img = grey(4, 4, 0);
         for (i, p) in img.pixels.iter_mut().enumerate() {
-            *p = (10 * (i as u8 + 1)).min(255);
+            *p = ((i + 1) * 10) as u8;
         }
         // values 10..160 row-major by tens
         let mut c = Canvas::new(2, 2);

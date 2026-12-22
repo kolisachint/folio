@@ -184,6 +184,10 @@ struct RasterEntry {
     img: GrayImage,
 }
 
+/// A page picture and the screen rect to draw it in (see
+/// [`Book::pdf_view_at`]).
+pub type PdfView<'a> = (&'a GrayImage, (f32, f32, f32, f32));
+
 /// Pixel geometry of one page rasterised at a width (see
 /// `Book::pdf_render_params`).
 struct PdfRenderParams {
@@ -706,7 +710,7 @@ impl Book {
         i: usize,
         dest: (f32, f32, f32, f32),
         clip: Rect,
-    ) -> Option<(&GrayImage, (f32, f32, f32, f32))> {
+    ) -> Option<PdfView<'_>> {
         let (dx, dy, dw, dh) = dest;
         if !(dw.is_finite() && dh.is_finite()) || dw < 1.0 || dh < 1.0 {
             return None;
@@ -2521,7 +2525,7 @@ mod width_tests {
         let (region, place) = (region.clone(), place);
         assert_eq!(renders::get() - start, 1, "one region render");
         // The region is the visible screenful, not the whole 1500 px page.
-        assert_eq!((region.w, region.h), (view.w as u32, view.h as u32));
+        assert_eq!((region.w, region.h), (view.w, view.h));
         // Placed over the view (within a pixel: the dest-to-raster scale
         // is not exact to the last fraction).
         assert!(
