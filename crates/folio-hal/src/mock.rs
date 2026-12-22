@@ -14,6 +14,7 @@ pub struct MockDisplay {
     height: u32,
     frame: Vec<u8>,
     presents: u32,
+    waits: u32,
     last_mode: Option<RefreshMode>,
 }
 
@@ -25,6 +26,7 @@ impl MockDisplay {
             height,
             frame: vec![255; width as usize * height as usize],
             presents: 0,
+            waits: 0,
             last_mode: None,
         }
     }
@@ -42,6 +44,11 @@ impl MockDisplay {
     /// The mode used for the last frame.
     pub fn last_mode(&self) -> Option<RefreshMode> {
         self.last_mode
+    }
+
+    /// How many times `wait_idle` was called.
+    pub fn wait_idle_count(&self) -> u32 {
+        self.waits
     }
 }
 
@@ -62,6 +69,11 @@ impl Display for MockDisplay {
         self.frame.extend_from_slice(gray);
         self.presents += 1;
         self.last_mode = Some(mode);
+        Ok(())
+    }
+
+    fn wait_idle(&mut self) -> Result<(), HalError> {
+        self.waits += 1;
         Ok(())
     }
 }
@@ -232,6 +244,9 @@ mod tests {
         assert_eq!(d.last_frame(), &[0, 1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(d.present_count(), 1);
         assert_eq!(d.last_mode(), Some(RefreshMode::Gc16Full));
+        assert_eq!(d.wait_idle_count(), 0);
+        d.wait_idle().unwrap();
+        assert_eq!(d.wait_idle_count(), 1);
     }
 
     #[test]

@@ -113,9 +113,19 @@ pub trait Display {
     fn size(&self) -> (u32, u32);
 
     /// Show a frame. `gray` is `w * h` bytes, 8-bit, 255 is white.
-    /// Converts to the framebuffer format, starts the update and waits for it
-    /// to finish.
+    /// Converts to the framebuffer format, starts the update and returns. A
+    /// previous update is waited for before the framebuffer is written, so a
+    /// frame never overwrites one the panel is still updating. Call
+    /// [`wait_idle`](Display::wait_idle) when the panel must be settled.
     fn present(&mut self, gray: &[u8], mode: RefreshMode) -> Result<(), HalError>;
+
+    /// Wait until the last presented frame has finished updating the panel.
+    /// The default is a no-op, so a display with no update in flight needs no
+    /// change. Call it before soft sleep, before exit hands the screen to the
+    /// stock UI, or before anything else that needs the panel settled.
+    fn wait_idle(&mut self) -> Result<(), HalError> {
+        Ok(())
+    }
 
     /// A note about the last `present` that the caller may log, such as a
     /// partial refresh that was sent as a full one. Each note comes back once.

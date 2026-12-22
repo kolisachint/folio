@@ -68,6 +68,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   releases with a device kit (see `docs/device/RELEASE.md`).
 
 ### Changed
+- **Deferred display update wait.** `KindleFb::present` waits for the
+  previous `MXCFB_WAIT_FOR_UPDATE_COMPLETE` marker just before the next
+  framebuffer write instead of blocking after every update. A failed or
+  timed-out wait keeps the frame pending (no write while an update is in
+  flight), logs a note once and returns the error so repeated failures still
+  reach the app's present-failure guard. A failed partial send is still
+  retried as a full one. `Display::wait_idle` was added (default no-op;
+  `MockDisplay` records calls) for the app to settle the panel before soft
+  sleep or exit, and `Drop` waits for a pending marker before unmapping.
 - **Faster Kindle build.** The ARM binary is built for
   `armv7-unknown-linux-musleabihf` (`-Ctarget-cpu=cortex-a9`) at
   `opt-level = 3` instead of soft-float `musleabi` at `opt-level = "s"`.
