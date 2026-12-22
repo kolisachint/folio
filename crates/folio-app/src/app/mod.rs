@@ -347,6 +347,10 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// Version line to log at the start of `start`, after the first USB poll
     /// (so it is held, not written, while the Mac has the drive).
     start_note: Option<String>,
+    /// A failed library save has been logged and no save has succeeded
+    /// since: further failures stay silent until one succeeds (a full
+    /// disk must not log-and-flash every minute).
+    save_error_logged: bool,
     /// The reading position has been applied to the in-memory library but
     /// not written to `library.json` yet (see `defer_position`).
     pos_dirty: bool,
@@ -641,6 +645,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             battery_error_logged: false,
             exit_frame_drawn: false,
             start_note: None,
+            save_error_logged: false,
             pos_dirty: false,
             pos_dirty_at: None,
             perf_draw_ms: 0,
@@ -1741,10 +1746,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 self.perf_save_ms = at.elapsed().as_millis() as u64;
                 self.pos_dirty = false;
                 self.pos_dirty_at = None;
+                self.save_error_logged = false;
                 true
             }
             Err(e) => {
-                self.log(&format!("save library: {e}"));
+                if !self.save_error_logged {
+                    self.save_error_logged = true;
+                    self.log(&format!("save library: {e}"));
+                }
                 false
             }
         }

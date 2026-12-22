@@ -636,11 +636,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.flush_position();
         self.flush_perf();
         // Never suspend on an unsaved library: the place and library
-        // must be on disk before the device freezes.
+        // must be on disk before the device freezes. The real-sleep
+        // frame is not up yet, so there is nothing to restore (and no
+        // full refresh to pay for every slow re-check on a full disk);
+        // the failure is logged once until a save succeeds.
+        // `save_library` logs the failure itself, once until a save
+        // succeeds, so a full disk stays silent on the slow re-checks.
         if !self.save_library() {
-            self.log("real sleep: saving the library failed; staying in soft sleep");
             self.real_sleep_next_check = Some(now + REAL_SLEEP_RECHECK_EVERY);
-            self.restore_soft_sleep_frame();
             return;
         }
         if !self.show_real_sleep_frame() {

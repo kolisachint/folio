@@ -2526,13 +2526,21 @@ fn a_failed_library_save_never_suspends_and_retries_later() {
     fs::create_dir_all(&app.paths.library).unwrap();
     assert!(!app.save_library(), "the save reports its failure");
     let t0 = Instant::now();
+    let presents_before = app.display.present_count();
     app.real_sleep_tick_at(t0);
     assert_eq!(suspend_count(&shared), 0, "unsaved: no suspend write");
     assert!(app.sleeping, "stays in soft sleep");
-    assert!(!app.sleep_frame_real, "the soft frame is restored");
-    assert!(
-        log_text(&app).contains("saving the library failed"),
-        "log was {}",
+    assert!(!app.sleep_frame_real, "the real frame was never shown");
+    assert_eq!(
+        app.display.present_count(),
+        presents_before,
+        "no pointless full refresh on a failed save"
+    );
+    assert_eq!(
+        log_text(&app).matches("save library:").count(),
+        1,
+        "the failure is logged once (by save_library):
+{}",
         log_text(&app)
     );
     // The slow re-check has not come due: guards unread on the retry.
@@ -2543,10 +2551,28 @@ fn a_failed_library_save_never_suspends_and_retries_later() {
         events_before + 1,
         "re-check later (tracking read only)"
     );
-    // Healing the path lets the next due attempt suspend.
-    fs::remove_dir(&app.paths.library).unwrap();
+    // Still broken at the next due check: silent (logged once), no
+    // refresh, still no suspend.
     app.real_sleep_tick_at(t0 + Duration::from_secs(61));
+    assert_eq!(suspend_count(&shared), 0);
+    assert_eq!(app.display.present_count(), presents_before);
+    let log = log_text(&app);
+    assert_eq!(log.matches("save library:").count(), 1, "{log}");
+    // Healing the path lets the next due attempt suspend (and a later
+    // failure logs again: the success cleared the once-only flag).
+    fs::remove_dir(&app.paths.library).unwrap();
+    app.real_sleep_tick_at(t0 + Duration::from_secs(122));
     assert_eq!(suspend_count(&shared), 1, "saves again, then suspends");
+    app.unexpected_wake_until = None;
+    fs::remove_file(&app.paths.library).unwrap();
+    fs::create_dir(&app.paths.library).unwrap();
+    app.real_sleep_tick_at(t0 + Duration::from_secs(200));
+    assert_eq!(suspend_count(&shared), 1, "broken again: no second suspend");
+    assert_eq!(
+        log_text(&app).matches("save library:").count(),
+        2,
+        "failure after a success logs again"
+    );
 }
 
 #[test]
