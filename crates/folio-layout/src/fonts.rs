@@ -1,14 +1,24 @@
-//! Embedded fonts, shaping and glyph rasterization with swash (DESIGN §7.6).
+//! Embedded fonts, shaping and glyph rasterization (DESIGN §7.6).
 //!
-//! Five static Noto instances are embedded with `include_bytes!`: serif in
-//! four styles for book text, and sans regular and bold for the UI chrome.
-//! Bold italic is not shipped; it uses Bold.
+//! Book text uses Noto Serif, Clear uses Noto Sans and Kids uses Andika.
+//! The UI chrome uses Noto Sans. Every family has a Devanagari partner for
+//! Hindi and Marathi titles and text: Noto Serif Devanagari, Noto Sans
+//! Devanagari, and Baloo 2 for Kids. All fonts are static OFL instances
+//! (see `assets/fonts/OFL.txt`).
+//!
+//! Latin runs are shaped and rasterized with swash. Devanagari runs are
+//! shaped with rustybuzz (swash has no Indic shaper) and rasterized with
+//! swash too. Clear and Kids have no italic file, so italic is a software
+//! slant of [`SLANT_DEG`]. Devanagari has no italic file in any family, so
+//! it is slanted the same way.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
+use rustybuzz::{Direction, Language, UnicodeBuffer};
 use swash::scale::{image::Image, Render, ScaleContext, Source};
 use swash::shape::ShapeContext;
-use swash::zeno::Format;
+use swash::zeno::{Angle, Format, Transform};
 use swash::FontRef;
 
 use crate::canvas::Canvas;
@@ -18,6 +28,17 @@ static SERIF_ITALIC: &[u8] = include_bytes!("../../../assets/fonts/NotoSerif-Ita
 static SERIF_BOLD: &[u8] = include_bytes!("../../../assets/fonts/NotoSerif-Bold.ttf");
 static SANS: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf");
 static SANS_BOLD: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Bold.ttf");
+static ANDIKA: &[u8] = include_bytes!("../../../assets/fonts/Andika_400Regular.ttf");
+static ANDIKA_BOLD: &[u8] = include_bytes!("../../../assets/fonts/Andika_700Bold.ttf");
+static DEVA_SERIF: &[u8] =
+    include_bytes!("../../../assets/fonts/NotoSerifDevanagari_400Regular.ttf");
+static DEVA_SERIF_BOLD: &[u8] =
+    include_bytes!("../../../assets/fonts/NotoSerifDevanagari_700Bold.ttf");
+static DEVA_SANS: &[u8] = include_bytes!("../../../assets/fonts/NotoSansDevanagari_400Regular.ttf");
+static DEVA_SANS_BOLD: &[u8] =
+    include_bytes!("../../../assets/fonts/NotoSansDevanagari_700Bold.ttf");
+static BALOO: &[u8] = include_bytes!("../../../assets/fonts/Baloo2_400Regular.ttf");
+static BALOO_BOLD: &[u8] = include_bytes!("../../../assets/fonts/Baloo2_700Bold.ttf");
 
 /// Screen density of the Kindle 8th gen (DESIGN §7.9, "size is in points").
 pub const PPI: f32 = 167.0;
@@ -27,39 +48,207 @@ pub fn pt_to_px(pt: f32) -> f32 {
     pt * PPI / 72.0
 }
 
+/// Slant of the synthetic italic, in degrees (top leans right).
+pub const SLANT_DEG: f32 = 12.0;
+
+/// Reader typeface family (DESIGN v6 "Book", "Clear", "Kids").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Family {
+    /// Noto Serif.
+    #[default]
+    Book,
+    /// Noto Sans.
+    Clear,
+    /// Andika.
+    Kids,
+}
+
+/// A text face. The first group is the body faces of each family, which
+/// [`Face::for_style`] picks from. The others are UI chrome (Noto Sans).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Face {
     Serif,
     SerifItalic,
     SerifBold,
     Sans,
+    /// Noto Sans with a synthetic slant (Clear italic).
+    SansItalic,
     /// UI chrome: titles, row names, button labels, page label.
     SansBold,
+    Andika,
+    /// Andika with a synthetic slant (Kids italic).
+    AndikaItalic,
+    AndikaBold,
 }
 
 impl Face {
-    /// Body face for a run style. Bold wins over italic.
-    pub fn for_style(bold: bool, italic: bool) -> Face {
-        match (bold, italic) {
-            (true, _) => Face::SerifBold,
-            (false, true) => Face::SerifItalic,
-            _ => Face::Serif,
+    /// Body face for a run style in `family`. Bold wins over italic.
+    pub fn for_style(family: Family, bold: bool, italic: bool) -> Face {
+        match (family, bold, italic) {
+            (Family::Book, true, _) => Face::SerifBold,
+            (Family::Book, false, true) => Face::SerifItalic,
+            (Family::Book, false, false) => Face::Serif,
+            (Family::Clear, true, _) => Face::SansBold,
+            (Family::Clear, false, true) => Face::SansItalic,
+            (Family::Clear, false, false) => Face::Sans,
+            (Family::Kids, true, _) => Face::AndikaBold,
+            (Family::Kids, false, true) => Face::AndikaItalic,
+            (Family::Kids, false, false) => Face::Andika,
         }
     }
 
+    /// The Latin font, and whether the glyphs are slanted in software.
+    fn latin(self) -> (Font, bool) {
+        match self {
+            Face::Serif => (Font::SerifRegular, false),
+            Face::SerifItalic => (Font::SerifItalic, false),
+            Face::SerifBold => (Font::SerifBold, false),
+            Face::Sans => (Font::SansRegular, false),
+            Face::SansItalic => (Font::SansRegular, true),
+            Face::SansBold => (Font::SansBold, false),
+            Face::Andika => (Font::AndikaRegular, false),
+            Face::AndikaItalic => (Font::AndikaRegular, true),
+            Face::AndikaBold => (Font::AndikaBold, false),
+        }
+    }
+
+    /// The Devanagari font for this face, and whether it is slanted.
+    fn deva(self) -> (Font, bool) {
+        match self {
+            Face::Serif => (Font::DevaSerif, false),
+            Face::SerifItalic => (Font::DevaSerif, true),
+            Face::SerifBold => (Font::DevaSerifBold, false),
+            Face::Sans => (Font::DevaSans, false),
+            Face::SansItalic => (Font::DevaSans, true),
+            Face::SansBold => (Font::DevaSansBold, false),
+            Face::Andika => (Font::DevaBaloo, false),
+            Face::AndikaItalic => (Font::DevaBaloo, true),
+            Face::AndikaBold => (Font::DevaBalooBold, false),
+        }
+    }
+}
+
+/// One embedded font file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Font {
+    SerifRegular,
+    SerifItalic,
+    SerifBold,
+    SansRegular,
+    SansBold,
+    AndikaRegular,
+    AndikaBold,
+    DevaSerif,
+    DevaSerifBold,
+    DevaSans,
+    DevaSansBold,
+    DevaBaloo,
+    DevaBalooBold,
+}
+
+impl Font {
     fn data(self) -> &'static [u8] {
         match self {
-            Face::Serif => SERIF,
-            Face::SerifItalic => SERIF_ITALIC,
-            Face::SerifBold => SERIF_BOLD,
-            Face::Sans => SANS,
-            Face::SansBold => SANS_BOLD,
+            Font::SerifRegular => SERIF,
+            Font::SerifItalic => SERIF_ITALIC,
+            Font::SerifBold => SERIF_BOLD,
+            Font::SansRegular => SANS,
+            Font::SansBold => SANS_BOLD,
+            Font::AndikaRegular => ANDIKA,
+            Font::AndikaBold => ANDIKA_BOLD,
+            Font::DevaSerif => DEVA_SERIF,
+            Font::DevaSerifBold => DEVA_SERIF_BOLD,
+            Font::DevaSans => DEVA_SANS,
+            Font::DevaSansBold => DEVA_SANS_BOLD,
+            Font::DevaBaloo => BALOO,
+            Font::DevaBalooBold => BALOO_BOLD,
         }
     }
 
-    fn font(self) -> FontRef<'static> {
+    fn font_ref(self) -> FontRef<'static> {
         FontRef::from_index(self.data(), 0).expect("embedded font is valid")
     }
+}
+
+/// Which shaper a run goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Latin,
+    Devanagari,
+}
+
+/// Whether `c` is written in Devanagari: the Devanagari block, its
+/// extensions, and the joiners that shape conjuncts.
+fn is_devanagari(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0900..=0x097F | 0xA8E0..=0xA8FF | 0x1CD0..=0x1CFF | 0x200C | 0x200D
+    )
+}
+
+/// Whether `text` contains any Devanagari char.
+pub fn has_devanagari(text: &str) -> bool {
+    text.chars().any(is_devanagari)
+}
+
+/// Spaces and punctuation: they follow the script around them.
+fn is_neutral(c: char) -> bool {
+    !is_devanagari(c)
+        && (c.is_whitespace() || c.is_ascii_punctuation() || matches!(c as u32, 0x2000..=0x206F))
+}
+
+/// Split `text` into maximal runs of one script. A neutral char (space,
+/// punctuation) joins Devanagari only when Devanagari is on both sides of
+/// it, so "Page 3 पृष्ठ" gives a Latin run and a Devanagari run.
+fn split_runs(text: &str) -> Vec<(Range<usize>, Kind)> {
+    if text.is_ascii() {
+        return vec![(0..text.len(), Kind::Latin)];
+    }
+    // 0 Latin, 1 Devanagari, 2 neutral (resolved below).
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut kinds: Vec<u8> = chars
+        .iter()
+        .map(|&(_, c)| {
+            if is_devanagari(c) {
+                1
+            } else if is_neutral(c) {
+                2
+            } else {
+                0
+            }
+        })
+        .collect();
+    let mut i = 0;
+    while i < kinds.len() {
+        if kinds[i] != 2 {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < kinds.len() && kinds[i] == 2 {
+            i += 1;
+        }
+        let before = start.checked_sub(1).map(|k| kinds[k]);
+        let after = kinds.get(i).copied();
+        let deva = before == Some(1) && after == Some(1);
+        for k in &mut kinds[start..i] {
+            *k = if deva { 1 } else { 0 };
+        }
+    }
+    let mut runs: Vec<(Range<usize>, Kind)> = Vec::new();
+    for (k, &(at, c)) in chars.iter().enumerate() {
+        let kind = if kinds[k] == 1 {
+            Kind::Devanagari
+        } else {
+            Kind::Latin
+        };
+        let end = at + c.len_utf8();
+        match runs.last_mut() {
+            Some((r, last)) if *last == kind => r.end = end,
+            _ => runs.push((at..end, kind)),
+        }
+    }
+    runs
 }
 
 /// Vertical metrics in pixels. `descent` is positive (below the baseline).
@@ -77,6 +266,21 @@ impl LineMetrics {
     }
 }
 
+/// A shaped glyph, positioned relative to the pen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Placed {
+    font: Font,
+    /// Software slant on rasterization.
+    skew: bool,
+    id: u16,
+    /// Offsets from the pen, in pixels (y up).
+    x: f32,
+    y: f32,
+    advance: f32,
+    /// Byte offset in the text of the cluster this glyph belongs to.
+    byte: usize,
+}
+
 struct Glyph {
     left: i32,
     top: i32,
@@ -89,7 +293,9 @@ struct Glyph {
 pub struct Fonts {
     shape: ShapeContext,
     scale: ScaleContext,
-    cache: HashMap<(Face, u32, u16), Option<Glyph>>,
+    /// rustybuzz faces, parsed once per font (each borrows static data).
+    hb: HashMap<Font, rustybuzz::Face<'static>>,
+    cache: HashMap<(Font, bool, u32, u16), Option<Glyph>>,
 }
 
 impl Default for Fonts {
@@ -106,12 +312,13 @@ impl Fonts {
         Fonts {
             shape: ShapeContext::new(),
             scale: ScaleContext::new(),
+            hb: HashMap::new(),
             cache: HashMap::new(),
         }
     }
 
     pub fn line_metrics(&self, face: Face, size_px: f32) -> LineMetrics {
-        let m = face.font().metrics(&[]).scale(size_px);
+        let m = face.latin().0.font_ref().metrics(&[]).scale(size_px);
         LineMetrics {
             ascent: m.ascent,
             descent: m.descent,
@@ -119,17 +326,80 @@ impl Fonts {
         }
     }
 
-    /// Shape `text` and return (glyph id, x offset, y offset, advance) per glyph.
-    fn shaped(&mut self, face: Face, size_px: f32, text: &str) -> Vec<(u16, f32, f32, f32)> {
+    /// Shape `text` into positioned glyphs, one run at a time.
+    fn shaped(&mut self, face: Face, size_px: f32, text: &str) -> Vec<Placed> {
         let mut out = Vec::new();
-        let mut shaper = self.shape.builder(face.font()).size(size_px).build();
+        for (range, kind) in split_runs(text) {
+            let part = &text[range.clone()];
+            match kind {
+                Kind::Latin => self.shape_latin(face, size_px, part, range.start, &mut out),
+                Kind::Devanagari => self.shape_deva(face, size_px, part, range.start, &mut out),
+            }
+        }
+        out
+    }
+
+    /// Shape a Latin run with swash. `base` is the run's byte offset.
+    fn shape_latin(
+        &mut self,
+        face: Face,
+        size_px: f32,
+        text: &str,
+        base: usize,
+        out: &mut Vec<Placed>,
+    ) {
+        let (font, skew) = face.latin();
+        let mut shaper = self.shape.builder(font.font_ref()).size(size_px).build();
         shaper.add_str(text);
         shaper.shape_with(|c| {
             for g in c.glyphs {
-                out.push((g.id, g.x, g.y, g.advance));
+                out.push(Placed {
+                    font,
+                    skew,
+                    id: g.id,
+                    x: g.x,
+                    y: g.y,
+                    advance: g.advance,
+                    byte: base + c.source.start as usize,
+                });
             }
         });
-        out
+    }
+
+    /// Shape a Devanagari run with rustybuzz, as Hindi (LTR, Devanagari script).
+    fn shape_deva(
+        &mut self,
+        face: Face,
+        size_px: f32,
+        text: &str,
+        base: usize,
+        out: &mut Vec<Placed>,
+    ) {
+        let (font, skew) = face.deva();
+        let hb = self.hb.entry(font).or_insert_with(|| {
+            rustybuzz::Face::from_slice(font.data(), 0).expect("embedded font is valid")
+        });
+        let mut buf = UnicodeBuffer::new();
+        buf.push_str(text);
+        buf.set_direction(Direction::LeftToRight);
+        buf.set_script(rustybuzz::script::DEVANAGARI);
+        if let Ok(lang) = "hi".parse::<Language>() {
+            buf.set_language(lang);
+        }
+        let glyphs = rustybuzz::shape(hb, &[], buf);
+        let scale = size_px / hb.units_per_em().max(1) as f32;
+        let pos = glyphs.glyph_positions();
+        for (info, p) in glyphs.glyph_infos().iter().zip(pos) {
+            out.push(Placed {
+                font,
+                skew,
+                id: info.glyph_id as u16,
+                x: p.x_offset as f32 * scale,
+                y: p.y_offset as f32 * scale,
+                advance: p.x_advance as f32 * scale,
+                byte: base + info.cluster as usize,
+            });
+        }
     }
 
     /// Advance per byte of `text`: each cluster's advance is stored at its
@@ -137,20 +407,20 @@ impl Fonts {
     /// are prefix sums (kerning across a cut is ignored).
     pub fn byte_advances(&mut self, face: Face, size_px: f32, text: &str) -> Vec<f32> {
         let mut out = vec![0.0; text.len()];
-        let mut shaper = self.shape.builder(face.font()).size(size_px).build();
-        shaper.add_str(text);
-        shaper.shape_with(|c| {
-            let adv: f32 = c.glyphs.iter().map(|g| g.advance).sum();
-            if let Some(slot) = out.get_mut(c.source.start as usize) {
-                *slot += adv;
+        for g in self.shaped(face, size_px, text) {
+            if let Some(slot) = out.get_mut(g.byte) {
+                *slot += g.advance;
             }
-        });
+        }
         out
     }
 
     /// Advance width of `text` in pixels.
     pub fn measure_text(&mut self, face: Face, size_px: f32, text: &str) -> f32 {
-        self.shaped(face, size_px, text).iter().map(|g| g.3).sum()
+        self.shaped(face, size_px, text)
+            .iter()
+            .map(|g| g.advance)
+            .sum()
     }
 
     /// Draw `text` with its baseline at `baseline_y`. Returns the advance.
@@ -163,17 +433,7 @@ impl Fonts {
         baseline_y: f32,
         text: &str,
     ) -> f32 {
-        let glyphs = self.shaped(face, size_px, text);
-        let mut pen = x;
-        for (id, gx, gy, adv) in glyphs {
-            if let Some(g) = self.glyph(face, size_px, id) {
-                let px = (pen + gx).round() as i32 + g.left;
-                let py = (baseline_y - gy).round() as i32 - g.top;
-                canvas.blend_mask(px, py, g.width, g.height, &g.mask);
-            }
-            pen += adv;
-        }
-        pen - x
+        self.paint(canvas, face, size_px, x, baseline_y, text, None)
     }
 
     /// Like [`Fonts::draw_text`], but the ink is `ink` (0 black, 136 grey,
@@ -189,33 +449,55 @@ impl Fonts {
         text: &str,
         ink: u8,
     ) -> f32 {
+        self.paint(canvas, face, size_px, x, baseline_y, text, Some(ink))
+    }
+
+    /// Shared body of the draw functions. `ink` None blends the glyph masks
+    /// as black; `Some` blends them in that ink.
+    #[allow(clippy::too_many_arguments)]
+    fn paint(
+        &mut self,
+        canvas: &mut Canvas,
+        face: Face,
+        size_px: f32,
+        x: f32,
+        baseline_y: f32,
+        text: &str,
+        ink: Option<u8>,
+    ) -> f32 {
         let glyphs = self.shaped(face, size_px, text);
         let mut pen = x;
-        for (id, gx, gy, adv) in glyphs {
-            if let Some(g) = self.glyph(face, size_px, id) {
-                let px = (pen + gx).round() as i32 + g.left;
-                let py = (baseline_y - gy).round() as i32 - g.top;
-                canvas.blend_ink(px, py, g.width, g.height, &g.mask, ink);
+        for g in glyphs {
+            if let Some(m) = self.glyph(g.font, g.skew, size_px, g.id) {
+                let px = (pen + g.x).round() as i32 + m.left;
+                let py = (baseline_y - g.y).round() as i32 - m.top;
+                match ink {
+                    None => canvas.blend_mask(px, py, m.width, m.height, &m.mask),
+                    Some(v) => canvas.blend_ink(px, py, m.width, m.height, &m.mask, v),
+                }
             }
-            pen += adv;
+            pen += g.advance;
         }
         pen - x
     }
 
-    fn glyph(&mut self, face: Face, size_px: f32, id: u16) -> Option<&Glyph> {
-        let key = (face, (size_px * 4.0).round() as u32, id);
+    fn glyph(&mut self, font: Font, skew: bool, size_px: f32, id: u16) -> Option<&Glyph> {
+        let key = (font, skew, (size_px * 4.0).round() as u32, id);
         if !self.cache.contains_key(&key) {
             if self.cache.len() >= CACHE_MAX {
                 self.cache.clear();
             }
             let mut scaler = self
                 .scale
-                .builder(face.font())
+                .builder(font.font_ref())
                 .size(size_px)
                 .hint(true)
                 .build();
+            let slant = skew
+                .then(|| Transform::skew(Angle::from_degrees(SLANT_DEG), Angle::from_degrees(0.0)));
             let img: Option<Image> = Render::new(&[Source::Outline])
                 .format(Format::Alpha)
+                .transform(slant)
                 .render(&mut scaler, id);
             let g = img
                 .filter(|i| i.placement.width > 0 && i.placement.height > 0)
@@ -236,6 +518,10 @@ impl Fonts {
 mod tests {
     use super::*;
 
+    fn ids(f: &mut Fonts, face: Face, text: &str) -> Vec<u16> {
+        f.shaped(face, 40.0, text).iter().map(|g| g.id).collect()
+    }
+
     #[test]
     fn measures_and_draws() {
         let mut f = Fonts::new();
@@ -249,5 +535,150 @@ mod tests {
         assert!(c.pixels.iter().any(|&p| p < 64), "some ink drawn");
         let m = f.line_metrics(Face::Serif, px);
         assert!(m.ascent > 0.0 && m.descent > 0.0);
+    }
+
+    #[test]
+    fn family_picks_body_faces() {
+        assert_eq!(Face::for_style(Family::Book, false, false), Face::Serif);
+        assert_eq!(
+            Face::for_style(Family::Book, false, true),
+            Face::SerifItalic
+        );
+        assert_eq!(Face::for_style(Family::Book, true, true), Face::SerifBold);
+        assert_eq!(Face::for_style(Family::Clear, false, false), Face::Sans);
+        assert_eq!(
+            Face::for_style(Family::Clear, false, true),
+            Face::SansItalic
+        );
+        assert_eq!(Face::for_style(Family::Kids, false, false), Face::Andika);
+        assert_eq!(Face::for_style(Family::Kids, true, false), Face::AndikaBold);
+        assert_eq!(Family::default(), Family::Book);
+    }
+
+    #[test]
+    fn runs_split_by_script() {
+        let text = "Page 3 पृष्ठ";
+        let runs = split_runs(text);
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert_eq!(&text[runs[0].0.clone()], "Page 3 ");
+        assert_eq!(runs[0].1, Kind::Latin);
+        assert_eq!(&text[runs[1].0.clone()], "पृष्ठ");
+        assert_eq!(runs[1].1, Kind::Devanagari);
+        // Space and danda between two Devanagari words stay Devanagari.
+        let one = "प्यासा कौआ।";
+        assert_eq!(split_runs(one).len(), 1);
+        assert_eq!(split_runs("").len(), 1);
+    }
+
+    #[test]
+    fn devanagari_has_no_notdef_in_any_font() {
+        let words = [
+            "क्षत्रिय",
+            "प्यासा",
+            "र्क",
+            "कि",
+            "श्रृंखला",
+            "त्र",
+            "पृष्ठ ३",
+            "Page 3 पृष्ठ",
+        ];
+        let mut f = Fonts::new();
+        for face in [
+            Face::Serif,
+            Face::SerifBold,
+            Face::Sans,
+            Face::SansBold,
+            Face::Andika,
+            Face::AndikaBold,
+        ] {
+            for w in words {
+                let g = ids(&mut f, face, w);
+                assert!(!g.is_empty(), "{w}");
+                assert!(!g.contains(&0), "{face:?} {w}: .notdef in {g:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn conjuncts_make_fewer_glyphs_than_chars() {
+        let mut f = Fonts::new();
+        for face in [Face::Serif, Face::Sans, Face::Andika] {
+            for w in ["क्षत्रिय", "श्रृंखला", "त्र"] {
+                let chars = w.chars().count();
+                let n = ids(&mut f, face, w).len();
+                assert!(n < chars, "{face:?} {w}: {n} glyphs for {chars} chars");
+            }
+        }
+    }
+
+    #[test]
+    fn i_matra_glyph_precedes_its_consonant() {
+        // "कि" is ka + vowel sign i. The sign is written before the consonant,
+        // so the glyph order is [sign, ka] and the last glyph is ka alone.
+        let mut f = Fonts::new();
+        for face in [Face::Serif, Face::Sans, Face::Andika] {
+            let ka = ids(&mut f, face, "क");
+            let ki = ids(&mut f, face, "कि");
+            assert_eq!(ki.len(), 2, "{face:?}: {ki:?}");
+            assert_eq!(ki[1], ka[0], "{face:?}: consonant comes last");
+            assert_ne!(ki[0], ka[0], "{face:?}: sign is its own glyph");
+        }
+    }
+
+    #[test]
+    fn byte_advances_sum_to_measure() {
+        let mut f = Fonts::new();
+        let text = "Page 3 पृष्ठ";
+        let adv: f32 = f.byte_advances(Face::Serif, 30.0, text).iter().sum();
+        let m = f.measure_text(Face::Serif, 30.0, text);
+        assert!((adv - m).abs() < 0.01, "{adv} vs {m}");
+    }
+
+    #[test]
+    fn cluster_advance_sits_on_a_char_start() {
+        let mut f = Fonts::new();
+        let text = "कि";
+        let adv = f.byte_advances(Face::Serif, 30.0, text);
+        for (i, a) in adv.iter().enumerate() {
+            if *a != 0.0 {
+                assert!(text.is_char_boundary(i), "advance at byte {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn italic_slants_to_the_right_at_the_top() {
+        // The top of a slanted "l" sits further right than its foot.
+        let mut f = Fonts::new();
+        let mut upright = Canvas::new(80, 80);
+        let mut slanted = Canvas::new(80, 80);
+        f.draw_text(&mut upright, Face::Sans, 48.0, 10.0, 60.0, "l");
+        f.draw_text(&mut slanted, Face::SansItalic, 48.0, 10.0, 60.0, "l");
+        let centre = |c: &Canvas, y0: u32, y1: u32| {
+            let (mut sum, mut n) = (0u64, 0u64);
+            for y in y0..y1 {
+                for x in 0..c.width {
+                    let ink = 255 - c.pixels[(y * c.width + x) as usize] as u64;
+                    sum += ink * x as u64;
+                    n += ink;
+                }
+            }
+            sum as f64 / n.max(1) as f64
+        };
+        let top = centre(&slanted, 10, 35);
+        let foot = centre(&slanted, 40, 60);
+        assert!(top > foot + 1.0, "top {top} foot {foot}");
+        let up_top = centre(&upright, 10, 35);
+        let up_foot = centre(&upright, 40, 60);
+        assert!((up_top - up_foot).abs() < 0.5, "{up_top} {up_foot}");
+    }
+
+    #[test]
+    fn latin_and_devanagari_use_different_fonts() {
+        // Glyph ids are per font, so the two scripts must not share a font.
+        let mut f = Fonts::new();
+        let a = f.shaped(Face::Serif, 30.0, "a");
+        let d = f.shaped(Face::Serif, 30.0, "प");
+        assert_ne!(a[0].font, d[0].font);
     }
 }

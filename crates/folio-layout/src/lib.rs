@@ -4,11 +4,11 @@ pub mod canvas;
 pub mod fonts;
 
 pub use canvas::{quantize16, Canvas};
-pub use fonts::{pt_to_px, Face, Fonts, LineMetrics};
+pub use fonts::{pt_to_px, Face, Family, Fonts, LineMetrics};
 pub mod layout;
 pub mod linebreak;
 
 pub use layout::{
-    draw_footer, page_index_for, page_starts, paginate_from, render, GrayImage, ImageSource,
-    NoImages, Page, Pos, Settings, FOOTER_PX,
+    draw_footer, fit, page_index_for, page_starts, paginate_from, render, render_clipped,
+    wrap_lines, GrayImage, ImageSource, NoImages, Page, Pos, Settings, FOOTER_PX,
 };

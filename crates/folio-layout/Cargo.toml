@@ -8,4 +8,5 @@ publish.workspace = true
 
 [dependencies]
 folio-doc = { workspace = true }
+rustybuzz = { version = "0.20", default-features = false }
 swash = "0.2"

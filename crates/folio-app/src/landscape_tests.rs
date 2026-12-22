@@ -204,9 +204,9 @@ fn landscape_reader_text_stays_inside_the_margins() {
         let f = logical(&app);
         assert_eq!(f.len(), 800 * 600);
         let mut ink = 0;
-        // Above the footer band (26 px); 12 px side margins, a few px of
-        // glyph overhang allowed.
-        for y in 0..574 {
+        // Above the footer band (FOOTER_PX, 30 px); 12 px side margins, a
+        // few px of glyph overhang allowed.
+        for y in 0..570 {
             for x in 0..800 {
                 if px(&f, 800, x, y) < 128 {
                     ink += 1;
@@ -221,7 +221,7 @@ fn landscape_reader_text_stays_inside_the_margins() {
     // on screen at the top of its band.
     assert_eq!((app.settings.width, app.settings.height), (800, 600));
     let f = logical(&app);
-    assert!(px(&f, 800, 2, 574) < 200, "progress bar at y 574");
+    assert!(px(&f, 800, 2, 570) < 200, "progress bar at y 570");
 }
 
 /// The text offset of the page on screen.

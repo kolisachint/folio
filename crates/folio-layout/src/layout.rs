@@ -7,15 +7,33 @@
 //! Positions are `(block, char)`: a top-level block index and a count of
 //! chars into it, consistent with [`Block::text_len`]. List markers and
 //! table separators count 0; images and rules count 1.
+//!
+//! Look (DESIGN v6, from the prototype's `.rt` CSS): line height 1.42 em
+//! (1.7 when roomy), paragraphs indented 1.3 em on the first line, no gap
+//! between paragraphs unless roomy, headings 1.15 em bold (levels 1 and 2,
+//! centred) or 1.05 em bold (levels 3 to 6, left). Text is justified only
+//! for body sizes up to 30 px, not in Kids, not for Devanagari, and when
+//! the setting allows it. Lines from a block with Devanagari get 0.2 em
+//! more height so the matras do not touch the line above.
 
 use folio_doc::{Block, Chapter, Run, Style};
 
 use crate::canvas::{quantize16, Canvas};
-use crate::fonts::{Face, Fonts};
-use crate::linebreak::break_lines;
+use crate::fonts::{has_devanagari, Face, Family, Fonts, LineMetrics};
+use crate::linebreak::{break_lines_with, Limits};
 
 /// `(top-level block index, char offset in that block)`.
 pub type Pos = (u32, u32);
+
+/// Largest body size (px) that is justified. Bigger text stays ragged.
+const JUSTIFY_MAX_PX: f32 = 30.0;
+
+/// First-line indent of a paragraph, in ems of the body size.
+const INDENT_EM: f32 = 1.3;
+
+/// Most extra width a justified space may take, as a fraction of a normal
+/// space (so a space may grow to 2.5x normal).
+const JUSTIFY_MAX_EXTRA: f32 = 1.5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -23,35 +41,41 @@ pub struct Settings {
     pub size_px: f32,
     /// Left and right margin in pixels.
     pub margin_px: u32,
-    /// Top margin in pixels (14: the screen is small, so the text uses most of it).
+    /// Top margin in pixels.
     pub top_px: u32,
     /// Band at the bottom for the footer, in pixels (`FOOTER_PX`).
     pub bottom_px: u32,
     pub width: u32,
     pub height: u32,
+    /// Typeface family of the body text.
+    pub family: Family,
+    /// Roomy spacing: taller lines, no indent, a gap after paragraphs.
+    pub roomy: bool,
+    /// Justify body text when the size and family allow it.
+    pub justify: bool,
 }
 
 /// Height of the footer band at the bottom of a reader page: a 2 px
 /// progress bar, a small gap and one line of 17 px labels.
-pub const FOOTER_PX: u32 = 26;
+pub const FOOTER_PX: u32 = 30;
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             size_px: 26.0,
             margin_px: 12,
-            top_px: 14,
+            top_px: 6,
             bottom_px: FOOTER_PX,
             width: 600,
             height: 800,
+            family: Family::Book,
+            roomy: false,
+            justify: true,
         }
     }
 }
 
 impl Settings {
-    fn body_px(&self) -> f32 {
-        self.size_px
-    }
     fn content_w(&self) -> f32 {
         self.width.saturating_sub(2 * self.margin_px) as f32
     }
@@ -108,9 +132,15 @@ enum Op {
 #[derive(Debug, Clone)]
 struct Line {
     pos: u32,
+    /// Height of the line box.
     height: f32,
+    /// Baseline offset from the top of the line box.
     ascent: f32,
-    space_before: f32,
+    /// Top margin of the block; set on its first line only. Collapses
+    /// with the bottom margin of the block before (the larger wins).
+    gap_before: f32,
+    /// Bottom margin of the block; set on its last line only.
+    gap_after: f32,
     /// Cannot start a page: it has no counted chars of its own.
     glued: bool,
     ops: Vec<Op>,
@@ -130,8 +160,69 @@ pub struct Page {
 struct Ctx<'a> {
     fonts: &'a mut Fonts,
     images: &'a mut dyn ImageSource,
+    /// Body size in px.
     px: f32,
     content_h: f32,
+    margin: f32,
+    content_w: f32,
+    family: Family,
+    roomy: bool,
+    /// Setting on, size at most [`JUSTIFY_MAX_PX`], and not Kids.
+    justify: bool,
+}
+
+impl<'a> Ctx<'a> {
+    fn new(fonts: &'a mut Fonts, images: &'a mut dyn ImageSource, s: &Settings) -> Self {
+        Ctx {
+            fonts,
+            images,
+            px: s.size_px,
+            content_h: s.content_h(),
+            margin: s.margin_px as f32,
+            content_w: s.content_w(),
+            family: s.family,
+            roomy: s.roomy,
+            justify: s.justify && s.size_px <= JUSTIFY_MAX_PX && s.family != Family::Kids,
+        }
+    }
+
+    /// Body line height as a multiple of the body size.
+    fn line_factor(&self) -> f32 {
+        if self.roomy {
+            1.7
+        } else {
+            1.42
+        }
+    }
+
+    /// Regular body face of the family.
+    fn body_face(&self) -> Face {
+        Face::for_style(self.family, false, false)
+    }
+}
+
+/// How a line is placed across the width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Align {
+    Left,
+    Centre,
+    /// Stretch the spaces of every line but the last.
+    Justify,
+}
+
+/// How text is set: size, line height, alignment and first-line indent.
+#[derive(Debug, Clone, Copy)]
+struct Flow {
+    /// Font size in px.
+    size: f32,
+    /// Line height as a multiple of `size`.
+    lh_factor: f32,
+    /// Add 0.2 em to the line height when the text has Devanagari.
+    deva_bonus: bool,
+    align: Align,
+    force_bold: bool,
+    /// First-line indent in px.
+    indent: f32,
 }
 
 /// One inline segment: text, its style, and whether its chars count
@@ -142,30 +233,61 @@ struct Seg {
     counted: bool,
 }
 
-fn face_of(style: Style, force_bold: bool) -> Face {
-    Face::for_style(style.bold || force_bold, style.italic)
+fn face_of(family: Family, style: Style, force_bold: bool) -> Face {
+    Face::for_style(family, style.bold || force_bold, style.italic)
+}
+
+/// Baseline offset from the top of a line box `lh` tall, centring the
+/// font's ascent and descent in it.
+fn baseline_in(fonts: &Fonts, face: Face, size: f32, lh: f32) -> f32 {
+    let m: LineMetrics = fonts.line_metrics(face, size);
+    (lh - (m.ascent + m.descent)) / 2.0 + m.ascent
+}
+
+/// Prefix sums of advances: `prefix[i]` is the width of `text[..i]`.
+fn prefix_of(fonts: &mut Fonts, face: Face, size: f32, text: &str) -> Vec<f32> {
+    let mut prefix = Vec::with_capacity(text.len() + 1);
+    prefix.push(0.0f32);
+    for a in fonts.byte_advances(face, size, text) {
+        prefix.push(prefix.last().unwrap() + a);
+    }
+    prefix
+}
+
+/// A cut after byte `e` is allowed when a cluster starts there, that is
+/// when the byte has a non-zero advance. The end of the text is always
+/// allowed.
+fn cut_ok_for(prefix: &[f32]) -> impl Fn(usize) -> bool + '_ {
+    move |e| e + 1 >= prefix.len() || prefix[e + 1] != prefix[e]
 }
 
 /// Lay out inline segments into wrapped lines.
-fn inline(
-    ctx: &mut Ctx,
-    segs: &[Seg],
-    size: f32,
-    force_bold: bool,
-    x0: f32,
-    w: f32,
-    char_base: u32,
-) -> Vec<Line> {
+fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: u32) -> Vec<Line> {
     let mut text = String::new();
     let mut spans = Vec::with_capacity(segs.len());
     for s in segs {
         let a = text.len();
         text.push_str(&s.text);
-        spans.push((a, text.len(), face_of(s.style, force_bold), s.counted));
+        spans.push((
+            a,
+            text.len(),
+            face_of(ctx.family, s.style, flow.force_bold),
+            s.counted,
+        ));
     }
 
+    let size = flow.size;
+    let deva = has_devanagari(&text);
+    let lh = size * flow.lh_factor
+        + if flow.deva_bonus && deva {
+            0.2 * size
+        } else {
+            0.0
+        };
+    let body = Face::for_style(ctx.family, flow.force_bold, false);
     let fonts = &mut *ctx.fonts;
-    // prefix[i] = advance of text[..i]. Each span is shaped once.
+    let asc = baseline_in(fonts, body, size, lh);
+    // Each span is shaped once; prefix sums give the width of any cut.
     let mut prefix = Vec::with_capacity(text.len() + 1);
     prefix.push(0.0f32);
     for &(sa, sb, face, _) in &spans {
@@ -173,47 +295,102 @@ fn inline(
             prefix.push(prefix.last().unwrap() + a);
         }
     }
-    let base = text.as_ptr() as usize;
+    let justify_ok = flow.align == Align::Justify && !deva;
+    let indent = flow.indent;
+    let width_at = |i: usize| if i == 0 { (w - indent).max(0.0) } else { w };
     let ranges = {
+        let base = text.as_ptr() as usize;
         let mut width_of = |s: &str| {
             let a = s.as_ptr() as usize - base;
             prefix[a + s.len()] - prefix[a]
         };
-        break_lines(&text, w, &mut width_of)
+        let cut_ok = cut_ok_for(&prefix);
+        let lim = Limits {
+            width_at: &width_at,
+            cut_ok: &cut_ok,
+        };
+        break_lines_with(&text, &lim, &mut width_of)
     };
 
-    let m = fonts.line_metrics(face_of(Style::PLAIN, force_bold), size);
+    let space_w = fonts.measure_text(body, size, " ");
+    let last = ranges.len().saturating_sub(1);
     let mut out = Vec::with_capacity(ranges.len());
-    for r in ranges {
-        let mut pos = char_base;
-        for &(sa, sb, _, counted) in &spans {
-            if counted && sa < r.start {
-                pos += text[sa..sb.min(r.start)].chars().count() as u32;
+    for (i, r) in ranges.iter().enumerate() {
+        let tend = r.start + text[r.start..r.end].trim_end_matches(' ').len();
+        let nat = prefix[tend] - prefix[r.start];
+        let avail = width_at(i);
+        let mut x = x0 + if i == 0 { indent } else { 0.0 };
+        // Justified: every space grows by `extra`, unless that would take
+        // a space past 2.5x normal, or the line has no spaces.
+        let mut extra: Option<f32> = None;
+        if justify_ok && i != last && tend > r.start {
+            let n = text[r.start..tend].matches(' ').count();
+            let e = (avail - nat) / n.max(1) as f32;
+            if n > 0 && e >= 0.0 && e <= JUSTIFY_MAX_EXTRA * space_w {
+                extra = Some(e);
             }
         }
+        if flow.align == Align::Centre {
+            x += ((avail - nat) / 2.0).max(0.0);
+        }
+        let line_end = if extra.is_some() { tend } else { r.end };
         let mut ops = Vec::new();
-        let mut x = x0;
+        let mut pen = x;
         for &(sa, sb, face, _) in &spans {
-            let (lo, hi) = (sa.max(r.start), sb.min(r.end));
-            if lo < hi {
-                let t = &text[lo..hi];
-                let adv = prefix[hi] - prefix[lo];
-                if !t.trim().is_empty() {
-                    ops.push(Op::Text {
-                        face,
-                        size,
-                        x,
-                        text: t.to_string(),
-                    });
+            let (lo, hi) = (sa.max(r.start), sb.min(line_end));
+            if lo >= hi {
+                continue;
+            }
+            match extra {
+                None => {
+                    let t = &text[lo..hi];
+                    if !t.trim().is_empty() {
+                        ops.push(Op::Text {
+                            face,
+                            size,
+                            x: pen,
+                            text: t.to_string(),
+                        });
+                    }
+                    pen += prefix[hi] - prefix[lo];
                 }
-                x += adv;
+                Some(e) => {
+                    // One op per word, so each space can be widened.
+                    let mut a = lo;
+                    while a < hi {
+                        let b = text[a..hi].find(' ').map_or(hi, |k| a + k);
+                        if b > a {
+                            if !text[a..b].trim().is_empty() {
+                                ops.push(Op::Text {
+                                    face,
+                                    size,
+                                    x: pen,
+                                    text: text[a..b].to_string(),
+                                });
+                            }
+                            pen += prefix[b] - prefix[a];
+                            a = b;
+                        }
+                        if a < hi {
+                            pen += prefix[a + 1] - prefix[a] + e;
+                            a += 1;
+                        }
+                    }
+                }
             }
         }
+        let pos = char_base
+            + spans
+                .iter()
+                .filter(|s| s.3 && s.0 < r.start)
+                .map(|&(sa, sb, _, _)| text[sa..sb.min(r.start)].chars().count() as u32)
+                .sum::<u32>();
         out.push(Line {
             pos,
-            height: m.height(),
-            ascent: m.ascent,
-            space_before: 0.0,
+            height: lh,
+            ascent: asc,
+            gap_before: 0.0,
+            gap_after: 0.0,
             glued: false,
             ops,
         });
@@ -268,6 +445,22 @@ fn runs_to_segs(runs: &[Run]) -> Vec<Seg> {
         .collect()
 }
 
+/// Flow of body text: the family's size, line height and justification.
+fn body_flow(ctx: &Ctx, indent: f32) -> Flow {
+    Flow {
+        size: ctx.px,
+        lh_factor: ctx.line_factor(),
+        deva_bonus: true,
+        align: if ctx.justify {
+            Align::Justify
+        } else {
+            Align::Left
+        },
+        force_bold: false,
+        indent,
+    }
+}
+
 fn scale_image(img: &GrayImage, max_w: f32, max_h: f32) -> GrayImage {
     let s = (max_w / img.w.max(1) as f32)
         .min(max_h / img.h.max(1) as f32)
@@ -291,45 +484,47 @@ fn scale_image(img: &GrayImage, max_w: f32, max_h: f32) -> GrayImage {
     GrayImage { w, h, pixels }
 }
 
-/// Append the lines of `block` (nested blocks too) to `out`.
-fn flatten(ctx: &mut Ctx, block: &Block, x0: f32, w: f32, char_base: u32, out: &mut Vec<Line>) {
+/// Append the lines of `block` (nested blocks too) to `out`. `indent` is
+/// the first-line indent of a top-level paragraph; nested blocks pass 0.
+fn flatten(
+    ctx: &mut Ctx,
+    block: &Block,
+    x0: f32,
+    w: f32,
+    char_base: u32,
+    indent: f32,
+    out: &mut Vec<Line>,
+) {
     let px = ctx.px;
     match block {
         Block::Heading { level, text } => {
-            let f = match level {
-                1 => 1.6,
-                2 => 1.35,
-                3 => 1.15,
-                _ => 1.0,
+            let (f, lh_factor, align) = if *level <= 2 {
+                (1.15, 1.3, Align::Centre)
+            } else {
+                (1.05, 1.4, Align::Left)
             };
-            out.extend(inline(
-                ctx,
-                &runs_to_segs(text),
-                px * f,
-                true,
-                x0,
-                w,
-                char_base,
-            ));
+            let flow = Flow {
+                size: px * f,
+                lh_factor,
+                deva_bonus: false,
+                align,
+                force_bold: true,
+                indent: 0.0,
+            };
+            out.extend(inline(ctx, &runs_to_segs(text), &flow, x0, w, char_base));
         }
         Block::Paragraph(runs) => {
-            out.extend(inline(
-                ctx,
-                &runs_to_segs(runs),
-                px,
-                false,
-                x0,
-                w,
-                char_base,
-            ));
+            let flow = body_flow(ctx, indent);
+            out.extend(inline(ctx, &runs_to_segs(runs), &flow, x0, w, char_base));
         }
         Block::List {
             ordered,
             start,
             items,
         } => {
-            let indent = 1.5 * px;
+            let hang = 1.5 * px;
             let mut base = char_base;
+            let face = ctx.body_face();
             for (i, item) in items.iter().enumerate() {
                 let marker = if *ordered {
                     format!("{}. ", start + i as u64)
@@ -338,36 +533,37 @@ fn flatten(ctx: &mut Ctx, block: &Block, x0: f32, w: f32, char_base: u32, out: &
                 };
                 let first = out.len();
                 for b in item {
-                    flatten(ctx, b, x0 + indent, w - indent, base, out);
+                    flatten(ctx, b, x0 + hang, w - hang, base, 0.0, out);
                     base += b.text_len() as u32;
                 }
                 if out.len() == first {
                     // Empty item: still draw its marker on a line of its own.
-                    let m = ctx.fonts.line_metrics(Face::Serif, px);
+                    let lh = px * ctx.line_factor();
                     out.push(Line {
                         pos: base,
-                        height: m.height(),
-                        ascent: m.ascent,
-                        space_before: 0.0,
+                        height: lh,
+                        ascent: baseline_in(ctx.fonts, face, px, lh),
+                        gap_before: 0.0,
+                        gap_after: 0.0,
                         glued: false,
                         ops: vec![],
                     });
                 }
-                let mw = ctx.fonts.measure_text(Face::Serif, px, &marker);
+                let mw = ctx.fonts.measure_text(face, px, &marker);
                 out[first].ops.push(Op::Text {
-                    face: Face::Serif,
+                    face,
                     size: px,
-                    x: x0 + indent - mw,
+                    x: x0 + hang - mw,
                     text: marker,
                 });
             }
         }
         Block::Quote(blocks) => {
-            let indent = px;
+            let indent_q = px;
             let first = out.len();
             let mut base = char_base;
             for b in blocks {
-                flatten(ctx, b, x0 + indent, w - indent, base, out);
+                flatten(ctx, b, x0 + indent_q, w - indent_q, base, 0.0, out);
                 base += b.text_len() as u32;
             }
             for l in &mut out[first..] {
@@ -390,15 +586,18 @@ fn flatten(ctx: &mut Ctx, block: &Block, x0: f32, w: f32, char_base: u32, out: &
                 style: Style::PLAIN,
                 counted: true,
             }];
-            let mut lines = inline(
-                ctx,
-                &seg,
-                px * 0.85,
-                false,
-                x0 + 0.3 * px,
-                w - 0.6 * px,
-                char_base,
-            );
+            // Code keeps the font's natural line height, as before.
+            let size = px * 0.85;
+            let natural = ctx.fonts.line_metrics(ctx.body_face(), size).height();
+            let flow = Flow {
+                size,
+                lh_factor: natural / size,
+                deva_bonus: false,
+                align: Align::Left,
+                force_bold: false,
+                indent: 0.0,
+            };
+            let mut lines = inline(ctx, &seg, &flow, x0 + 0.3 * px, w - 0.6 * px, char_base);
             for l in &mut lines {
                 let h = l.height;
                 l.ops.insert(
@@ -416,6 +615,10 @@ fn flatten(ctx: &mut Ctx, block: &Block, x0: f32, w: f32, char_base: u32, out: &
         }
         Block::Table { rows } => {
             let mut base = char_base;
+            let flow = Flow {
+                align: Align::Left,
+                ..body_flow(ctx, 0.0)
+            };
             for row in rows {
                 let mut segs = Vec::new();
                 let mut n = 0u32;
@@ -436,18 +639,20 @@ fn flatten(ctx: &mut Ctx, block: &Block, x0: f32, w: f32, char_base: u32, out: &
                         });
                     }
                 }
-                out.extend(inline(ctx, &segs, px, false, x0, w, base));
+                out.extend(inline(ctx, &segs, &flow, x0, w, base));
                 base += n;
             }
         }
         Block::Rule => {
-            let m = ctx.fonts.line_metrics(Face::Serif, px);
+            let face = ctx.body_face();
+            let m = ctx.fonts.line_metrics(face, px);
             let h = m.height();
             out.push(Line {
                 pos: char_base,
                 height: h,
                 ascent: m.ascent,
-                space_before: 0.0,
+                gap_before: 0.0,
+                gap_after: 0.0,
                 glued: false,
                 ops: vec![Op::Rect {
                     x: x0 + w / 4.0,
@@ -466,7 +671,8 @@ fn flatten(ctx: &mut Ctx, block: &Block, x0: f32, w: f32, char_base: u32, out: &
                     pos: char_base,
                     height: img.h as f32,
                     ascent: 0.0,
-                    space_before: 0.0,
+                    gap_before: 0.0,
+                    gap_after: 0.0,
                     glued: false,
                     ops: vec![Op::Image { x, img }],
                 });
@@ -484,28 +690,58 @@ fn flatten(ctx: &mut Ctx, block: &Block, x0: f32, w: f32, char_base: u32, out: &
                     style: Style::ITALIC,
                     counted: false,
                 }];
-                let lines = inline(ctx, &seg, px, false, x0, w, char_base);
-                out.extend(cap_alt_lines(&mut *ctx.fonts, lines, x0, w));
+                let flow = Flow {
+                    align: Align::Left,
+                    ..body_flow(ctx, 0.0)
+                };
+                let lines = inline(ctx, &seg, &flow, x0, w, char_base);
+                out.extend(cap_alt_lines(ctx.fonts, lines, x0, w));
             }
         },
     }
 }
 
-/// All lines of one top-level block, with block spacing and glue set.
-fn block_lines(ctx: &mut Ctx, block: &Block, s: &Settings) -> Vec<Line> {
+/// All lines of one top-level block, with glue and the block's margins.
+///
+/// `indent_first` says the block follows a paragraph or list and so gets
+/// the first-line indent. The first paragraph of a chapter, one after a
+/// heading, image or rule, and every paragraph in roomy mode get none.
+fn block_lines(ctx: &mut Ctx, block: &Block, indent_first: bool) -> Vec<Line> {
+    let px = ctx.px;
+    let indent = if indent_first && !ctx.roomy && matches!(block, Block::Paragraph(_)) {
+        INDENT_EM * px
+    } else {
+        0.0
+    };
+    let (before, after) = match block {
+        Block::Heading { level, .. } => {
+            if *level <= 2 {
+                let hs = px * 1.15;
+                (0.25 * hs, 0.7 * hs)
+            } else {
+                let hs = px * 1.05;
+                (0.8 * hs, 0.4 * hs)
+            }
+        }
+        Block::Paragraph(_) => (0.0, if ctx.roomy { 0.6 * px } else { 0.0 }),
+        _ => {
+            let half = 0.5 * px * ctx.line_factor();
+            (half, half)
+        }
+    };
     let mut lines = Vec::new();
-    flatten(ctx, block, s.margin_px as f32, s.content_w(), 0, &mut lines);
+    let (x0, w) = (ctx.margin, ctx.content_w);
+    flatten(ctx, block, x0, w, 0, indent, &mut lines);
     for i in 1..lines.len() {
         if lines[i].pos <= lines[i - 1].pos {
             lines[i].glued = true;
         }
     }
-    let lh = ctx.fonts.line_metrics(Face::Serif, ctx.px).height();
     if let Some(first) = lines.first_mut() {
-        first.space_before = match block {
-            Block::Heading { .. } => 0.8 * lh,
-            _ => 0.5 * lh,
-        };
+        first.gap_before = before;
+    }
+    if let Some(last) = lines.last_mut() {
+        last.gap_after = after;
     }
     lines
 }
@@ -518,19 +754,21 @@ pub fn paginate_from(
     start: Pos,
     images: &mut dyn ImageSource,
 ) -> Page {
-    let mut ctx = Ctx {
-        fonts,
-        images,
-        px: s.body_px(),
-        content_h: s.content_h(),
-    };
+    let mut ctx = Ctx::new(fonts, images, s);
     let content_h = ctx.content_h;
     let mut placed: Vec<(f32, Line)> = Vec::new();
     let mut y = 0.0f32;
+    // Bottom margin of the last placed line; collapses with the next top margin.
+    let mut prev_after = 0.0f32;
     let origin = (0.0, s.top_px as f32);
     let mut b = start.0 as usize;
     while b < ch.blocks.len() {
-        let lines = block_lines(&mut ctx, &ch.blocks[b], s);
+        let indent_first = b > 0
+            && !matches!(
+                ch.blocks[b - 1],
+                Block::Heading { .. } | Block::Image { .. } | Block::Rule
+            );
+        let lines = block_lines(&mut ctx, &ch.blocks[b], indent_first);
         let skip = if b == start.0 as usize {
             lines
                 .iter()
@@ -540,10 +778,14 @@ pub fn paginate_from(
             0
         };
         for (i, line) in lines.into_iter().enumerate().skip(skip) {
-            let sb = if placed.is_empty() || i != 0 {
+            // A page starts with no top margin.
+            let sb = if placed.is_empty() {
                 0.0
+            } else if i == 0 {
+                // Margins collapse: the gap is the larger of the two.
+                line.gap_before.max(prev_after)
             } else {
-                line.space_before
+                0.0
             };
             if !placed.is_empty() && !line.glued && y + sb + line.height > content_h {
                 let end = (b as u32, line.pos);
@@ -557,6 +799,7 @@ pub fn paginate_from(
             }
             y += sb;
             let h = line.height;
+            prev_after = line.gap_after;
             placed.push((y, line));
             y += h;
         }
@@ -573,8 +816,20 @@ pub fn paginate_from(
 
 /// Draw a page onto `canvas`. The canvas is not cleared first.
 pub fn render(fonts: &mut Fonts, page: &Page, canvas: &mut Canvas) {
+    render_clipped(fonts, page, canvas, 0, canvas.height as i32);
+}
+
+/// Draw a page moved down by `dy` pixels (negative moves it up). A line
+/// whose bottom, once moved, is below `max_y` is left out whole, so a
+/// panel that covers the page from `max_y` down never cuts a line in half.
+/// Images are lines too, so a cut image is left out as well.
+pub fn render_clipped(fonts: &mut Fonts, page: &Page, canvas: &mut Canvas, dy: i32, max_y: i32) {
+    let max_y = max_y as f32;
     for (y, line) in &page.lines {
-        let top = page.origin.1 + y;
+        let top = page.origin.1 + y + dy as f32;
+        if top + line.height > max_y {
+            continue;
+        }
         for op in &line.ops {
             match op {
                 Op::Text {
@@ -692,12 +947,19 @@ pub fn draw_footer(
 /// label. Width grows with the kept prefix, so binary-search the
 /// largest kept prefix (in chars) whose trimmed form plus `…` fits;
 /// this returns the same string as the linear scan for normal text.
+/// The cut never falls inside a Devanagari cluster.
 pub fn fit(fonts: &mut Fonts, face: Face, px: f32, text: &str, max_w: f32) -> String {
     if fonts.measure_text(face, px, text) <= max_w {
         return text.to_string();
     }
-    // Byte end of the prefix holding k chars, for each k.
-    let ends: Vec<usize> = text.char_indices().map(|(i, c)| i + c.len_utf8()).collect();
+    let adv = fonts.byte_advances(face, px, text);
+    // Byte end of the prefix holding k chars, for each k. A prefix may end
+    // only where a cluster starts (the next byte has an advance).
+    let ends: Vec<usize> = text
+        .char_indices()
+        .map(|(i, c)| i + c.len_utf8())
+        .filter(|&e| e == text.len() || adv[e] != 0.0)
+        .collect();
     let mut lo = 0usize; // kept count known/believed to fit (0 = just "…")
     let mut hi = ends.len();
     while lo < hi {
@@ -713,6 +975,48 @@ pub fn fit(fonts: &mut Fonts, face: Face, px: f32, text: &str, max_w: f32) -> St
         return "…".to_string();
     }
     format!("{}…", text[..ends[lo - 1]].trim_end())
+}
+
+/// Word-wrap `text` into at most `max_lines` lines of at most `max_w`
+/// pixels. A word too long for a line is cut at a cluster boundary. If
+/// text is left over, the last kept line ends with "…" (see [`fit`]).
+pub fn wrap_lines(
+    fonts: &mut Fonts,
+    face: Face,
+    px: f32,
+    text: &str,
+    max_w: f32,
+    max_lines: usize,
+) -> Vec<String> {
+    if max_lines == 0 {
+        return Vec::new();
+    }
+    let prefix = prefix_of(fonts, face, px, text);
+    let ranges = {
+        let base = text.as_ptr() as usize;
+        let mut width_of = |s: &str| {
+            let a = s.as_ptr() as usize - base;
+            prefix[a + s.len()] - prefix[a]
+        };
+        let cut_ok = cut_ok_for(&prefix);
+        let lim = Limits {
+            width_at: &|_| max_w,
+            cut_ok: &cut_ok,
+        };
+        break_lines_with(text, &lim, &mut width_of)
+    };
+    let mut lines: Vec<String> = ranges
+        .iter()
+        .map(|r| text[r.clone()].trim_end().to_string())
+        .collect();
+    if lines.len() > max_lines {
+        lines.truncate(max_lines);
+        if let Some(last) = lines.last_mut() {
+            let cut = format!("{last}…");
+            *last = fit(fonts, face, px, &cut, max_w);
+        }
+    }
+    lines
 }
 
 #[cfg(test)]
@@ -779,6 +1083,41 @@ mod tests {
         blocks.push(Block::Rule);
         blocks.push(Block::Code("fn main() {\n    x\n}\n\n\nend".into()));
         check_chain(&chapter(blocks));
+    }
+
+    #[test]
+    fn roomy_and_families_chain() {
+        for (family, roomy) in [
+            (Family::Book, true),
+            (Family::Clear, false),
+            (Family::Kids, true),
+        ] {
+            let mut blocks = vec![Block::Heading {
+                level: 2,
+                text: vec![Run::plain("Part")],
+            }];
+            for i in 0..30 {
+                blocks.push(para(&words(40 + i)));
+            }
+            blocks.push(Block::Heading {
+                level: 4,
+                text: vec![Run::plain("Sub")],
+            });
+            blocks.push(para("प्यासा कौआ पानी की खोज में दूर-दूर तक उड़ा।"));
+            let ch = chapter(blocks);
+            let mut f = Fonts::new();
+            let s = Settings {
+                family,
+                roomy,
+                ..Settings::default()
+            };
+            let starts = page_starts(&mut f, &s, &ch, &mut NoImages);
+            assert!(starts.len() > 2, "{family:?} {roomy}: {starts:?}");
+            for i in 0..starts.len() {
+                let p = paginate_from(&mut f, &s, &ch, starts[i], &mut NoImages);
+                assert_eq!(p.end, starts.get(i + 1).copied().unwrap_or(p.end));
+            }
+        }
     }
 
     #[test]
@@ -889,13 +1228,9 @@ mod tests {
         let len = list.text_len() as u32;
         let mut f = Fonts::new();
         let s = Settings::default();
-        let mut ctx = Ctx {
-            fonts: &mut f,
-            images: &mut NoImages,
-            px: s.body_px(),
-            content_h: s.content_h(),
-        };
-        let lines = block_lines(&mut ctx, &list, &s);
+        let mut none = NoImages;
+        let mut ctx = Ctx::new(&mut f, &mut none, &s);
+        let lines = block_lines(&mut ctx, &list, false);
         assert!(lines.len() > 4);
         for w in lines.windows(2) {
             assert!(w[0].pos < w[1].pos);
@@ -912,13 +1247,9 @@ mod tests {
         };
         let mut f = Fonts::new();
         let s = Settings::default();
-        let mut ctx = Ctx {
-            fonts: &mut f,
-            images: &mut NoImages,
-            px: s.body_px(),
-            content_h: s.content_h(),
-        };
-        let lines = block_lines(&mut ctx, &t, &s);
+        let mut none = NoImages;
+        let mut ctx = Ctx::new(&mut f, &mut none, &s);
+        let lines = block_lines(&mut ctx, &t, false);
         assert_eq!(lines.iter().map(|l| l.pos).collect::<Vec<_>>(), vec![0, 4]);
     }
 
@@ -950,6 +1281,175 @@ mod tests {
         assert!(fitted.ends_with('…'), "{fitted:.40}");
         assert!(fitted.chars().count() < 100, "{}", fitted.chars().count());
         assert!(f.measure_text(Face::Sans, 20.0, &fitted) <= 400.0);
+    }
+
+    #[test]
+    fn fit_never_cuts_inside_a_cluster() {
+        let mut f = Fonts::new();
+        let text = "क्षत्रिय क्षत्रिय क्षत्रिय";
+        for max in [40.0, 80.0, 120.0] {
+            let out = fit(&mut f, Face::Serif, 30.0, text, max);
+            assert!(out.ends_with('…'), "{out}");
+            let body = out.trim_end_matches('…');
+            // A cut prefix must be a whole number of clusters: re-shaping
+            // it must give the same glyphs as the prefix of the full text.
+            if !body.is_empty() {
+                let full = f.byte_advances(Face::Serif, 30.0, text);
+                let end = body.len();
+                assert!(
+                    full[end] != 0.0 || end == text.len(),
+                    "cut at {end} in {out}"
+                );
+            }
+            assert!(f.measure_text(Face::Serif, 30.0, &out) <= max + 0.01);
+        }
+    }
+
+    #[test]
+    fn wrap_lines_caps_and_ellipsizes() {
+        let mut f = Fonts::new();
+        let text = words(60);
+        let lines = wrap_lines(&mut f, Face::SansBold, 20.0, &text, 200.0, 2);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].ends_with('…'), "{lines:?}");
+        for l in &lines {
+            assert!(
+                f.measure_text(Face::SansBold, 20.0, l) <= 200.0 + 0.01,
+                "{l}"
+            );
+        }
+        // Text that fits is not ellipsized.
+        let short = wrap_lines(&mut f, Face::SansBold, 20.0, "one two", 300.0, 2);
+        assert_eq!(short, vec!["one two".to_string()]);
+        assert!(wrap_lines(&mut f, Face::Sans, 20.0, "x", 100.0, 0).is_empty());
+    }
+
+    #[test]
+    fn wrap_lines_breaks_long_devanagari_words_at_clusters() {
+        let mut f = Fonts::new();
+        let word = "क्षत्रिय".repeat(12);
+        let lines = wrap_lines(&mut f, Face::Serif, 30.0, &word, 120.0, 4);
+        assert!(lines.len() > 1, "{lines:?}");
+        let joined: String = lines
+            .iter()
+            .map(|l| l.trim_end_matches('…'))
+            .collect::<Vec<_>>()
+            .concat();
+        assert!(word.starts_with(&joined), "lines are a prefix of the word");
+    }
+
+    #[test]
+    fn justified_lines_fill_the_width_and_skip_the_last() {
+        let mut f = Fonts::new();
+        let s = Settings::default();
+        let ch = chapter(vec![para(&words(200))]);
+        let page = paginate_from(&mut f, &s, &ch, (0, 0), &mut NoImages);
+        let (_, first) = &page.lines[1];
+        let right = first
+            .ops
+            .iter()
+            .filter_map(|o| match o {
+                Op::Text {
+                    face,
+                    size,
+                    x,
+                    text,
+                } => Some(x + f.measure_text(*face, *size, text.trim_end())),
+                _ => None,
+            })
+            .fold(0.0f32, f32::max);
+        // Justified: the first full line reaches the right margin.
+        assert!(right > s.content_w() + 12.0 - 2.0, "{right}");
+    }
+
+    #[test]
+    fn ragged_when_justify_is_off_or_kids_or_big() {
+        let s0 = Settings {
+            justify: false,
+            ..Settings::default()
+        };
+        let s1 = Settings {
+            family: Family::Kids,
+            ..Settings::default()
+        };
+        let s2 = Settings {
+            size_px: 34.0,
+            ..Settings::default()
+        };
+        let ch = chapter(vec![para(&words(200))]);
+        for s in [s0, s1, s2] {
+            let mut f = Fonts::new();
+            let page = paginate_from(&mut f, &s, &ch, (0, 0), &mut NoImages);
+            let (_, first) = &page.lines[1];
+            // Ragged lines keep one op per span: a single paragraph op.
+            assert_eq!(first.ops.len(), 1, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn deva_paragraph_is_not_justified_and_gets_taller_lines() {
+        let mut f = Fonts::new();
+        let s = Settings::default();
+        let deva = "प्यासा कौआ पानी की खोज में दूर-दूर तक उड़ा, पर उसे कहीं पानी नहीं मिला। ".repeat(8);
+        let ch = chapter(vec![para(&deva)]);
+        let page = paginate_from(&mut f, &s, &ch, (0, 0), &mut NoImages);
+        let h = page.lines[0].1.height;
+        assert!(
+            (h - (s.size_px * 1.42 + 0.2 * s.size_px)).abs() < 0.01,
+            "{h}"
+        );
+        let (_, l1) = &page.lines[1];
+        assert_eq!(l1.ops.len(), 1, "no justified word split");
+    }
+
+    #[test]
+    fn first_line_indent_only_after_a_paragraph() {
+        let mut f = Fonts::new();
+        let s = Settings::default();
+        let x_of_first = |ch: &Chapter, b: usize, after_para: bool, f: &mut Fonts| {
+            let mut none = NoImages;
+            let mut ctx = Ctx::new(f, &mut none, &s);
+            let lines = block_lines(&mut ctx, &ch.blocks[b], after_para);
+            match &lines[0].ops[0] {
+                Op::Text { x, .. } => *x,
+                _ => panic!("text first"),
+            }
+        };
+        let ch = chapter(vec![
+            para(&words(20)),
+            para(&words(20)),
+            Block::Rule,
+            para(&words(20)),
+        ]);
+        let margin = s.margin_px as f32;
+        let indent = INDENT_EM * s.size_px;
+        // Block 0 is the first of the chapter: no indent.
+        assert!((x_of_first(&ch, 0, false, &mut f) - margin).abs() < 0.01);
+        // Block 1 follows a paragraph: indented.
+        assert!((x_of_first(&ch, 1, true, &mut f) - (margin + indent)).abs() < 0.01);
+        // Block 3 follows a rule: no indent.
+        assert!(
+            (x_of_first(&ch, 3, false, &mut f) - margin).abs() < 0.01,
+            "after a rule"
+        );
+    }
+
+    #[test]
+    fn render_clipped_leaves_out_lines_below_the_bar() {
+        let mut f = Fonts::new();
+        let s = Settings::default();
+        let ch = chapter(vec![para(&words(400))]);
+        let page = paginate_from(&mut f, &s, &ch, (0, 0), &mut NoImages);
+        let mut full = Canvas::new(s.width, s.height);
+        render(&mut f, &page, &mut full);
+        // Clip at 300: nothing below 300 may be drawn.
+        let mut cut = Canvas::new(s.width, s.height);
+        render_clipped(&mut f, &page, &mut cut, 0, 300);
+        for y in 300..s.height {
+            let row = (y * s.width) as usize..((y + 1) * s.width) as usize;
+            assert!(cut.pixels[row].iter().all(|&p| p == 255), "ink at row {y}");
+        }
+        assert!(cut.pixels.iter().any(|&p| p < 128), "some text kept");
     }
 
     #[test]

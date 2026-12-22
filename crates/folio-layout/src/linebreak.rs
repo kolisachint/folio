@@ -2,6 +2,15 @@
 
 use std::ops::Range;
 
+/// Where a line may be cut and how wide it may be.
+pub struct Limits<'a> {
+    /// Width for line `i` (0 is the first line of the text).
+    pub width_at: &'a dyn Fn(usize) -> f32,
+    /// Whether a line may end at this byte. Used when a word is too long
+    /// and must be cut, so a Devanagari cluster is never split.
+    pub cut_ok: &'a dyn Fn(usize) -> bool,
+}
+
 /// Splits `text` into lines no wider than `max_w`, returned as byte ranges.
 ///
 /// Break opportunities are after spaces and after `-`, `\u{2010}`, `–` and
@@ -14,11 +23,29 @@ pub fn break_lines(
     max_w: f32,
     width_of: &mut dyn FnMut(&str) -> f32,
 ) -> Vec<Range<usize>> {
+    let lim = Limits {
+        width_at: &|_| max_w,
+        cut_ok: &|_| true,
+    };
+    break_lines_with(text, &lim, width_of)
+}
+
+/// [`break_lines`] with a width per line and a rule for where a cut is
+/// allowed.
+///
+/// A word that is too long is cut at the longest prefix that fits and is
+/// cut only where `cut_ok` allows. If no such cut fits, the shortest allowed
+/// cut is taken, so a line may overflow but a cluster is never split.
+pub fn break_lines_with(
+    text: &str,
+    lim: &Limits,
+    width_of: &mut dyn FnMut(&str) -> f32,
+) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut ls = 0;
     loop {
         let le = text[ls..].find('\n').map_or(text.len(), |k| ls + k);
-        wrap_hard_line(text, ls, le, max_w, width_of, &mut out);
+        wrap_hard_line(text, ls, le, lim, width_of, &mut out);
         if le >= text.len() {
             break;
         }
@@ -31,7 +58,7 @@ fn wrap_hard_line(
     text: &str,
     ls: usize,
     le: usize,
-    max_w: f32,
+    lim: &Limits,
     width_of: &mut dyn FnMut(&str) -> f32,
     out: &mut Vec<Range<usize>>,
 ) {
@@ -42,7 +69,7 @@ fn wrap_hard_line(
     let mut cur = ls;
     for (a, b) in tokenize(text, ls, le) {
         let mut a = a;
-        while !fits(text, cur, b, max_w, width_of) {
+        while !fits(text, cur, b, (lim.width_at)(out.len()), width_of) {
             if cur < a {
                 // Break before this token.
                 out.push(cur..a);
@@ -50,7 +77,7 @@ fn wrap_hard_line(
                 continue;
             }
             // The token does not fit even on a line of its own: split it.
-            let j = fit_prefix(text, a, b, max_w, width_of);
+            let j = fit_prefix(text, a, b, (lim.width_at)(out.len()), width_of, lim.cut_ok);
             out.push(a..j);
             cur = j;
             a = j;
@@ -92,24 +119,32 @@ fn fits(
     width_of(text[start..end].trim_end_matches(' ')) <= max_w
 }
 
-/// End of the longest char-boundary prefix of `text[a..b]` that fits.
-/// Always takes at least one char so that progress is made.
+/// End of the longest prefix of `text[a..b]` that fits and ends where
+/// `cut_ok` allows. If no allowed end fits, the first allowed end is taken,
+/// so there is always progress. Ends at `b` are always allowed.
 fn fit_prefix(
     text: &str,
     a: usize,
     b: usize,
     max_w: f32,
     width_of: &mut dyn FnMut(&str) -> f32,
+    cut_ok: &dyn Fn(usize) -> bool,
 ) -> usize {
-    let mut best = a;
+    let mut best: Option<usize> = None;
+    let mut first: Option<usize> = None;
     for (i, c) in text[a..b].char_indices() {
         let end = a + i + c.len_utf8();
-        if best > a && !fits(text, a, end, max_w, width_of) {
+        if end != b && !cut_ok(end) {
+            continue;
+        }
+        first.get_or_insert(end);
+        if fits(text, a, end, max_w, width_of) {
+            best = Some(end);
+        } else if best.is_some() {
             break;
         }
-        best = end;
     }
-    best
+    best.or(first).unwrap_or(b)
 }
 
 #[cfg(test)]
