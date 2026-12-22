@@ -50,6 +50,17 @@ impl Rotation {
         }
     }
 
+    /// Maps a movement in panel pixels to the same movement in logical pixels,
+    /// for swipe deltas. Same rule as [`Rotation::touch_to_logical`], without
+    /// the offset: `touch_to_logical(p + d) - touch_to_logical(p) ==
+    /// delta_to_logical(d)`.
+    pub fn delta_to_logical(self, dx: i32, dy: i32) -> (i32, i32) {
+        match self {
+            Rotation::None => (dx, dy),
+            Rotation::Clockwise => (-dy, dx),
+        }
+    }
+
     /// Turns a logical frame (`logical_size` bytes, row-major) into the
     /// panel's `panel_w * panel_h` layout. Returns `None` when the frame has
     /// the wrong size.
@@ -163,6 +174,36 @@ mod tests {
     fn wrong_frame_size_is_refused() {
         assert!(Rotation::Clockwise.to_panel(&[0; 10], 600, 800).is_none());
         assert!(Rotation::Clockwise.from_panel(&[0; 10], 600, 800).is_none());
+    }
+
+    #[test]
+    fn delta_to_logical_matches_touch_to_logical() {
+        let r = Rotation::Clockwise;
+        let (pw, ph) = (600u32, 800u32);
+        let start = [(0, 0), (300, 400), (599, 799), (10, 590)];
+        let steps = [(1, 0), (0, 1), (-5, 7), (40, -12), (-30, -30)];
+        for &(x, y) in &start {
+            for &(dx, dy) in &steps {
+                let a = r.touch_to_logical(x, y, pw, ph);
+                let b = r.touch_to_logical(x + dx, y + dy, pw, ph);
+                assert_eq!(
+                    r.delta_to_logical(dx, dy),
+                    (b.0 - a.0, b.1 - a.1),
+                    "panel delta ({dx},{dy}) at ({x},{y})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn delta_in_landscape_is_a_swipe_along_the_picture() {
+        // The device turned clockwise: a finger moving right along the panel's
+        // top edge (+x on the panel) moves up the picture (-y in logical
+        // coordinates); moving down the panel (+y) moves right in the picture.
+        let r = Rotation::Clockwise;
+        assert_eq!(r.delta_to_logical(40, 0), (0, 40));
+        assert_eq!(r.delta_to_logical(0, 40), (-40, 0));
+        assert_eq!(Rotation::None.delta_to_logical(40, -3), (40, -3));
     }
 
     #[test]

@@ -118,6 +118,9 @@ pub struct MockPower {
     pub battery: Option<u8>,
     /// How many times `battery_percent` was called.
     pub battery_reads: u32,
+    /// What `charging` returns. `None` is like an unverified device fact: the
+    /// read fails with `Unverified`.
+    pub charging: Option<bool>,
 }
 
 impl MockPower {
@@ -167,6 +170,14 @@ impl Power for MockPower {
             return Self::unverified("POWERD_WAKE_PROP");
         }
         Ok(())
+    }
+
+    fn charging(&mut self) -> Result<bool, HalError> {
+        if self.fail {
+            return Err(HalError::Unverified("POWERD_IS_CHARGING_PROP"));
+        }
+        self.charging
+            .ok_or(HalError::Unverified("POWERD_IS_CHARGING_PROP"))
     }
 }
 
@@ -263,6 +274,21 @@ mod tests {
         assert_eq!(p.battery_reads, 2);
         p.fail = true;
         assert!(matches!(p.battery_percent(), Err(HalError::Unverified(_))));
+    }
+
+    #[test]
+    fn power_mock_reports_charging_when_it_is_set() {
+        let mut p = MockPower::default();
+        assert!(matches!(
+            p.charging(),
+            Err(HalError::Unverified("POWERD_IS_CHARGING_PROP"))
+        ));
+        p.charging = Some(true);
+        assert!(p.charging().unwrap());
+        p.charging = Some(false);
+        assert!(!p.charging().unwrap());
+        p.fail = true;
+        assert!(matches!(p.charging(), Err(HalError::Unverified(_))));
     }
 
     #[test]

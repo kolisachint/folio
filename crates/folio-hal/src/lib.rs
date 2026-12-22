@@ -96,10 +96,15 @@ impl Rect {
     }
 }
 
-/// Refresh modes. v1 uses only full GC16.
+/// Refresh modes. Both use the GC16 waveform over the whole screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefreshMode {
+    /// A full update: the panel is driven to the new frame from black and
+    /// white, so the screen flashes.
     Gc16Full,
+    /// A partial update: the kernel drives only the pixels that changed, with
+    /// no black flash. The waveform and region are the same as `Gc16Full`.
+    Gc16Partial,
 }
 
 /// The e-ink panel.
@@ -148,6 +153,11 @@ pub trait Power {
 
     /// Ask powerd to wake the device. Unverified on the Kindle (see `POWERD_WAKE_PROP`).
     fn wake_up(&mut self) -> Result<(), HalError>;
+
+    /// True while the charger is connected (powerd `isCharging`). `Err` when
+    /// the property cannot be read or is not `"1"` or `"0"`. The app then
+    /// shows no charging state.
+    fn charging(&mut self) -> Result<bool, HalError>;
 }
 
 /// USB drive state: whether the Mac has `/mnt/us` exported (DESIGN §7.9).

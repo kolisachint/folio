@@ -14,9 +14,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::device_facts::{
-    POWERD_BATT_LEVEL_PROP, POWERD_EVENTS_TO_LOG, POWERD_PREVENT_SCREENSAVER_PROP,
-    POWERD_PREVENT_SCREENSAVER_VALUES, POWERD_PUBLISHER, POWERD_SUSPEND_EVENT, POWERD_WAKE_PROP,
-    WIFI_ENABLE_PROP, WIFI_ENABLE_VALUES, WIFI_PUBLISHER,
+    POWERD_BATT_LEVEL_PROP, POWERD_EVENTS_TO_LOG, POWERD_IS_CHARGING_PROP,
+    POWERD_PREVENT_SCREENSAVER_PROP, POWERD_PREVENT_SCREENSAVER_VALUES, POWERD_PUBLISHER,
+    POWERD_SUSPEND_EVENT, POWERD_WAKE_PROP, WIFI_ENABLE_PROP, WIFI_ENABLE_VALUES, WIFI_PUBLISHER,
 };
 use crate::{require, HalError, Power, Wifi};
 
@@ -79,53 +79,70 @@ pub const LIPC_TIMEOUT: Duration = Duration::from_secs(5);
 /// Poll interval while waiting for a lipc tool to exit.
 const LIPC_POLL_EVERY: Duration = Duration::from_millis(10);
 
+/// How long a finished tool's output may stay open before the run gives up.
+/// The pipes close when the tool exits, so this only matters when a child the
+/// tool started still holds them.
+const PIPE_GRACE: Duration = Duration::from_millis(200);
+
 /// Run a tool and return its stdout with surrounding whitespace trimmed.
 /// A non-zero exit is an error that includes stderr.
 fn run_tool(tool: &str, args: &[String]) -> Result<String, HalError> {
     run_tool_within(tool, args, LIPC_TIMEOUT)
 }
 
+/// Read a pipe to its end on a thread. The result comes back on the channel,
+/// so the caller can stop waiting for it.
+fn read_in_thread<R: Read + Send + 'static>(mut pipe: R) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    rx
+}
+
+/// Kill every process in the group `pgid`: the tool and anything it started.
+///
+/// The tool runs as the leader of its own group, so its pid is the group id.
+/// Only call this while the group still has a member (the tool itself, or a
+/// child that holds a pipe), so the id cannot have been reused.
+fn kill_group(pgid: libc::pid_t) {
+    // SAFETY: kill(2) with a negative pid signals a process group. It reads no
+    // memory of ours.
+    unsafe {
+        libc::kill(-pgid, libc::SIGKILL);
+    }
+}
+
 fn run_tool_within(tool: &str, args: &[String], timeout: Duration) -> Result<String, HalError> {
+    use std::os::unix::process::CommandExt;
     let mut child = Command::new(tool)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // Its own process group. A timeout then kills the tool and anything it
+        // started. A child that is left running would keep the pipes open, and
+        // the run would wait for it.
+        .process_group(0)
         .spawn()?;
-    // Reader threads drain both pipes, so a chatty tool cannot deadlock on a
-    // full pipe buffer while the main loop polls `try_wait` (outputs are small).
-    let mut stdout = child.stdout.take().expect("stdout was piped");
-    let stdout_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
-        buf
-    });
-    let mut stderr = child.stderr.take().expect("stderr was piped");
-    let stderr_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stderr.read_to_end(&mut buf);
-        buf
-    });
+    let pgid = child.id() as libc::pid_t;
+    let out_rx = read_in_thread(child.stdout.take().expect("stdout was piped"));
+    let err_rx = read_in_thread(child.stderr.take().expect("stderr was piped"));
     let deadline = Instant::now() + timeout;
     let status = loop {
-        // On a `try_wait` error, kill and reap the child and join the
-        // reader threads before returning, like the timeout path: never
-        // leave a zombie or detached readers behind.
         match child.try_wait() {
             Err(e) => {
-                let _ = child.kill();
+                kill_group(pgid);
                 let _ = child.wait();
-                let _ = stdout_thread.join();
-                let _ = stderr_thread.join();
                 return Err(HalError::from(e));
             }
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(LIPC_POLL_EVERY),
             Ok(None) => {
-                let _ = child.kill();
+                kill_group(pgid);
                 let _ = child.wait();
-                let _ = stdout_thread.join();
-                let _ = stderr_thread.join();
                 return Err(HalError::Io(std::io::Error::other(format!(
                     "{tool} timed out after {}s",
                     timeout.as_secs()
@@ -133,8 +150,19 @@ fn run_tool_within(tool: &str, args: &[String], timeout: Duration) -> Result<Str
             }
         }
     };
-    let out = stdout_thread.join().unwrap_or_default();
-    let err = stderr_thread.join().unwrap_or_default();
+    // The tool has exited, but a child it started may still hold the pipes.
+    // Wait only a short grace period for them to close. If they stay open,
+    // kill the group (it still has that child, so the id is in use) and fail,
+    // rather than block the main loop.
+    let grace_end = Instant::now() + PIPE_GRACE;
+    let out = out_rx.recv_timeout(grace_end.saturating_duration_since(Instant::now()));
+    let err = err_rx.recv_timeout(grace_end.saturating_duration_since(Instant::now()));
+    let (Ok(out), Ok(err)) = (out, err) else {
+        kill_group(pgid);
+        return Err(HalError::Io(std::io::Error::other(format!(
+            "{tool} left its output open after it exited"
+        ))));
+    };
     if !status.success() {
         let stderr = String::from_utf8_lossy(&err);
         return Err(HalError::Io(std::io::Error::other(format!(
@@ -282,6 +310,24 @@ impl Power for KindlePower {
         let prop = require(POWERD_WAKE_PROP, "POWERD_WAKE_PROP")?;
         set_prop(publisher, prop, "1")
     }
+
+    fn charging(&mut self) -> Result<bool, HalError> {
+        let publisher = require(POWERD_PUBLISHER, "POWERD_PUBLISHER")?;
+        let prop = require(POWERD_IS_CHARGING_PROP, "POWERD_IS_CHARGING_PROP")?;
+        parse_charging(&get_prop(publisher, prop)?)
+    }
+}
+
+/// Parse powerd's charging flag: `1` is charging, `0` is not. Anything else is
+/// an error, so the app does not guess.
+fn parse_charging(text: &str) -> Result<bool, HalError> {
+    match text.trim() {
+        "1" => Ok(true),
+        "0" => Ok(false),
+        other => Err(HalError::Format(format!(
+            "charging flag is not 0 or 1: {other:?}"
+        ))),
+    }
 }
 
 /// Parse a battery percent: an integer in 0..=100, nothing else.
@@ -395,6 +441,34 @@ mod tests {
     }
 
     #[test]
+    fn run_tool_does_not_wait_for_a_child_that_keeps_the_output_open() {
+        // The tool exits 0 at once, but its background child holds stdout.
+        // The run gives up after the grace period instead of waiting for it.
+        let started = Instant::now();
+        let args = vec!["-c".to_string(), "sleep 30 & echo done".to_string()];
+        let err = run_tool_within("/bin/sh", &args, Duration::from_secs(5)).unwrap_err();
+        match err {
+            HalError::Io(e) => assert!(e.to_string().contains("left its output open"), "{e}"),
+            other => panic!("expected Io error, got {other}"),
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the run waited for the stray child"
+        );
+    }
+
+    #[test]
+    fn run_tool_timeout_also_kills_what_the_tool_started() {
+        // The shell is killed at the timeout, and so is the sleep it started.
+        // Otherwise the sleep would hold the pipes open for 30 s.
+        let started = Instant::now();
+        let args = vec!["-c".to_string(), "sleep 30; echo never".to_string()];
+        let err = run_tool_within("/bin/sh", &args, Duration::from_millis(150)).unwrap_err();
+        assert!(matches!(err, HalError::Io(_)));
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
     fn run_tool_missing_binary_is_io_error() {
         let err = run_tool("/nonexistent/folio-tool", &[]).unwrap_err();
         assert!(matches!(err, HalError::Io(_)));
@@ -463,6 +537,25 @@ mod tests {
                 "{bad:?} must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn charging_flag_is_one_or_zero_and_nothing_else() {
+        assert!(parse_charging("1\n").unwrap());
+        assert!(!parse_charging(" 0 ").unwrap());
+        for bad in ["2", "", "yes", "true", "-1"] {
+            assert!(
+                matches!(parse_charging(bad), Err(HalError::Format(_))),
+                "{bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn kindle_power_charging_runs_lipc_get_prop() {
+        // lipc-get-prop is missing on the host: the read is an Io error.
+        let mut p = KindlePower;
+        assert!(matches!(p.charging(), Err(HalError::Io(_))));
     }
 
     #[test]

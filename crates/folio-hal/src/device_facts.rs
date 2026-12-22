@@ -60,6 +60,11 @@ pub const MXCFB_WAVEFORM_GC16: Option<u32> = Some(0x2);
 /// Update mode value for a full (non-partial) update.
 pub const MXCFB_UPDATE_MODE_FULL: Option<u32> = Some(0x1);
 
+/// `UPDATE_MODE_PARTIAL` = 0x0: the kernel drives only the changed pixels of
+/// the update region. Read from the same mxcfb.h as the values above. Its look
+/// on the panel (no black flash, ghosting) is (verify).
+pub const MXCFB_UPDATE_MODE_PARTIAL: Option<u32> = Some(0x0);
+
 /// `TEMP_USE_AMBIENT` = 0x1000.
 /// Temperature value meaning "use ambient temperature".
 pub const MXCFB_TEMP_USE_AMBIENT: Option<i32> = Some(0x1000);
@@ -137,6 +142,12 @@ pub const POWERD_EVENTS_TO_LOG: &[&str] = &[
 /// What value it expects, and whether it wakes anything, is still (verify).
 /// Folio only sends it after `goingToScreenSaver`.
 pub const POWERD_WAKE_PROP: Option<&str> = Some("wakeUp");
+
+/// (verify) lipc Int property on com.lab126.powerd that is `"1"` while the
+/// charger is connected and `"0"` while it is not. The name is the one common
+/// Kindle tooling reads; it is not yet seen in a probe of this device. Any
+/// other value is an error, and the app shows no charging state.
+pub const POWERD_IS_CHARGING_PROP: Option<&str> = Some("isCharging");
 
 /// (verify) lipc property that reports the battery level as a percent.
 /// `battLevel` on com.lab126.powerd (0..=100) is what common Kindle tooling

@@ -147,7 +147,7 @@ mod device {
     use crate::device_facts::{
         FB_4BPP_HIGH_NIBBLE_FIRST, FB_BITS_PER_PIXEL, FB_INVERTED, MXCFB_IOCTL_SEND_UPDATE,
         MXCFB_IOCTL_WAIT_UPDATE_COMPLETE, MXCFB_LAYOUT_VERIFIED, MXCFB_TEMP_USE_AMBIENT,
-        MXCFB_UPDATE_MODE_FULL, MXCFB_WAVEFORM_GC16,
+        MXCFB_UPDATE_MODE_FULL, MXCFB_UPDATE_MODE_PARTIAL, MXCFB_WAVEFORM_GC16,
     };
     use crate::{require, Display, HalError, RefreshMode};
     use std::fs::{File, OpenOptions};
@@ -422,13 +422,101 @@ mod device {
         }
     }
 
+    /// The mxcfb request numbers and constants that one update needs. Read
+    /// once per `present`, after every fact has been checked.
+    #[derive(Clone, Copy)]
+    struct UpdateRequests {
+        send: u32,
+        wait: u32,
+        waveform: u32,
+        temp: i32,
+    }
+
+    /// The mxcfb update mode for a refresh mode. Fails closed while the fact
+    /// for that mode is unverified.
+    fn update_mode_value(mode: RefreshMode) -> Result<u32, HalError> {
+        match mode {
+            RefreshMode::Gc16Full => require(MXCFB_UPDATE_MODE_FULL, "MXCFB_UPDATE_MODE_FULL"),
+            RefreshMode::Gc16Partial => {
+                require(MXCFB_UPDATE_MODE_PARTIAL, "MXCFB_UPDATE_MODE_PARTIAL")
+            }
+        }
+    }
+
+    /// Builds the update request for a full-screen region. Pure, so the fields
+    /// can be checked on the host.
+    fn build_update(
+        width: u32,
+        height: u32,
+        req: UpdateRequests,
+        update_mode: u32,
+        marker: u32,
+    ) -> MxcfbUpdateData {
+        MxcfbUpdateData {
+            update_region: MxcfbRect {
+                top: 0,
+                left: 0,
+                width,
+                height,
+            },
+            waveform_mode: req.waveform,
+            update_mode,
+            update_marker: marker,
+            // 0 = WAVEFORM_MODE_INIT: the kernel replaces it with its own
+            // default (mxc_epdc_fb.c, "Lab126: Check validity of
+            // prefered waveforms").
+            hist_bw_waveform_mode: 0,
+            hist_gray_waveform_mode: 0,
+            temp: req.temp,
+            flags: 0,
+            alt_buffer_data: MxcfbAltBufferData {
+                phys_addr: 0,
+                width: 0,
+                height: 0,
+                alt_update_region: MxcfbRect {
+                    top: 0,
+                    left: 0,
+                    width: 0,
+                    height: 0,
+                },
+            },
+        }
+    }
+
+    impl KindleFb {
+        /// Sends one update for the frame already packed in the framebuffer,
+        /// then waits until the panel has finished it.
+        fn send_and_wait(&mut self, req: UpdateRequests, update_mode: u32) -> Result<(), HalError> {
+            let marker = self.marker.next_marker();
+            assert!(marker != 0, "update marker must be non-zero");
+            let mut update = build_update(self.width, self.height, req, update_mode, marker);
+            let fd = self.file.as_raw_fd();
+            // SAFETY: `update` matches the kernel's struct mxcfb_update_data
+            // (72 bytes, checked at compile time).
+            let r = unsafe { libc::ioctl(fd, req.send as _, &mut update as *mut MxcfbUpdateData) };
+            if r < 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+
+            let mut wait = MxcfbMarkerData {
+                update_marker: marker,
+                collision_test: 0,
+            };
+            // SAFETY: as above, for the marker struct.
+            let r = unsafe { libc::ioctl(fd, req.wait as _, &mut wait as *mut MxcfbMarkerData) };
+            if r < 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            Ok(())
+        }
+    }
+
     impl Display for KindleFb {
         fn size(&self) -> (u32, u32) {
             (self.width, self.height)
         }
 
         fn present(&mut self, gray: &[u8], mode: RefreshMode) -> Result<(), HalError> {
-            let RefreshMode::Gc16Full = mode;
             let (w, h) = (self.width, self.height);
             if gray.len() != w as usize * h as usize {
                 return Err(HalError::Format(format!(
@@ -447,14 +535,16 @@ mod device {
             } else {
                 false
             };
-            let send_req = require(MXCFB_IOCTL_SEND_UPDATE, "MXCFB_IOCTL_SEND_UPDATE")?;
-            let wait_req = require(
-                MXCFB_IOCTL_WAIT_UPDATE_COMPLETE,
-                "MXCFB_IOCTL_WAIT_UPDATE_COMPLETE",
-            )?;
-            let waveform = require(MXCFB_WAVEFORM_GC16, "MXCFB_WAVEFORM_GC16")?;
-            let update_mode = require(MXCFB_UPDATE_MODE_FULL, "MXCFB_UPDATE_MODE_FULL")?;
-            let temp = require(MXCFB_TEMP_USE_AMBIENT, "MXCFB_TEMP_USE_AMBIENT")?;
+            let req = UpdateRequests {
+                send: require(MXCFB_IOCTL_SEND_UPDATE, "MXCFB_IOCTL_SEND_UPDATE")?,
+                wait: require(
+                    MXCFB_IOCTL_WAIT_UPDATE_COMPLETE,
+                    "MXCFB_IOCTL_WAIT_UPDATE_COMPLETE",
+                )?,
+                waveform: require(MXCFB_WAVEFORM_GC16, "MXCFB_WAVEFORM_GC16")?,
+                temp: require(MXCFB_TEMP_USE_AMBIENT, "MXCFB_TEMP_USE_AMBIENT")?,
+            };
+            let update_mode = update_mode_value(mode)?;
             if !MXCFB_LAYOUT_VERIFIED {
                 return Err(HalError::Unverified("MXCFB_LAYOUT_VERIFIED"));
             }
@@ -500,55 +590,59 @@ mod device {
                 },
             )?;
 
-            let marker = self.marker.next_marker();
-            assert!(marker != 0, "update marker must be non-zero");
-            let mut update = MxcfbUpdateData {
-                update_region: MxcfbRect {
-                    top: 0,
-                    left: 0,
-                    width: w,
-                    height: h,
-                },
-                waveform_mode: waveform,
-                update_mode,
-                update_marker: marker,
-                // 0 = WAVEFORM_MODE_INIT: the kernel replaces it with its own
-                // default (mxc_epdc_fb.c, "Lab126: Check validity of
-                // prefered waveforms").
-                hist_bw_waveform_mode: 0,
-                hist_gray_waveform_mode: 0,
-                temp,
-                flags: 0,
-                alt_buffer_data: MxcfbAltBufferData {
-                    phys_addr: 0,
-                    width: 0,
-                    height: 0,
-                    alt_update_region: MxcfbRect {
-                        top: 0,
-                        left: 0,
-                        width: 0,
-                        height: 0,
-                    },
-                },
-            };
-            let fd = self.file.as_raw_fd();
-            // SAFETY: `update` matches the kernel's struct mxcfb_update_data
-            // (72 bytes, checked at compile time).
-            let r = unsafe { libc::ioctl(fd, send_req as _, &mut update as *mut MxcfbUpdateData) };
-            if r < 0 {
-                return Err(std::io::Error::last_os_error().into());
+            match self.send_and_wait(req, update_mode) {
+                // A partial update that fails is sent once more as a full
+                // update of the same frame, which the frame is still packed for.
+                Err(_) if mode == RefreshMode::Gc16Partial => {
+                    self.send_and_wait(req, update_mode_value(RefreshMode::Gc16Full)?)
+                }
+                result => result,
             }
+        }
+    }
 
-            let mut wait = MxcfbMarkerData {
-                update_marker: marker,
-                collision_test: 0,
-            };
-            // SAFETY: as above, for the marker struct.
-            let r = unsafe { libc::ioctl(fd, wait_req as _, &mut wait as *mut MxcfbMarkerData) };
-            if r < 0 {
-                return Err(std::io::Error::last_os_error().into());
+    #[cfg(test)]
+    mod update_tests {
+        use super::*;
+
+        fn req() -> UpdateRequests {
+            UpdateRequests {
+                send: 1,
+                wait: 2,
+                waveform: 0x2,
+                temp: 0x1000,
             }
-            Ok(())
+        }
+
+        #[test]
+        fn full_and_partial_modes_map_to_their_kernel_values() {
+            assert_eq!(update_mode_value(RefreshMode::Gc16Full).unwrap(), 0x1);
+            assert_eq!(update_mode_value(RefreshMode::Gc16Partial).unwrap(), 0x0);
+        }
+
+        #[test]
+        fn partial_update_covers_the_whole_screen_with_gc16_and_the_partial_mode() {
+            let u = build_update(600, 800, req(), 0x0, 7);
+            assert_eq!(
+                (u.update_region.left, u.update_region.top),
+                (0, 0),
+                "region starts at the top-left"
+            );
+            assert_eq!((u.update_region.width, u.update_region.height), (600, 800));
+            assert_eq!(u.waveform_mode, 0x2);
+            assert_eq!(u.update_mode, 0x0);
+            assert_eq!(u.update_marker, 7);
+            assert_eq!(u.temp, 0x1000);
+        }
+
+        #[test]
+        fn full_update_differs_from_partial_only_in_the_mode() {
+            let full = build_update(600, 800, req(), 0x1, 3);
+            let part = build_update(600, 800, req(), 0x0, 3);
+            assert_eq!(full.update_mode, 0x1);
+            assert_eq!(part.update_mode, 0x0);
+            assert_eq!(full.update_region.width, part.update_region.width);
+            assert_eq!(full.waveform_mode, part.waveform_mode);
         }
     }
 }
