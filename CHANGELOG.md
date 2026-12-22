@@ -70,10 +70,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 ### Changed
 - **Deferred display update wait.** `KindleFb::present` waits for the
   previous `MXCFB_WAIT_FOR_UPDATE_COMPLETE` marker just before the next
-  framebuffer write instead of blocking after every update. A failed or
-  timed-out wait keeps the frame pending (no write while an update is in
-  flight), logs a note once and returns the error so repeated failures still
-  reach the app's present-failure guard. A failed partial send is still
+  framebuffer write instead of blocking after every update. The kernel wait
+  is 5 s; a timed-out wait is retried once. If the retry also times out the
+  marker is dropped, noted, and the next frame is sent as a full refresh
+  (one lost marker no longer blocks every later frame), while the present
+  still returns the wait error so a genuinely dead display reaches the app's
+  `MAX_PRESENT_FAILURES` guard. A partial update counts as successful only
+  when its completion wait succeeds, and a failed partial send is still
   retried as a full one. `Display::wait_idle` was added (default no-op;
   `MockDisplay` records calls) for the app to settle the panel before soft
   sleep or exit, and `Drop` waits for a pending marker before unmapping.

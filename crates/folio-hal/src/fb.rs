@@ -207,14 +207,29 @@ struct PendingUpdate {
     mode: RefreshMode,
 }
 
+/// What waiting for the previous update ended with.
+#[cfg(any(target_os = "linux", test))]
+enum WaitOutcome {
+    /// Nothing was pending, or the update completed (possibly on the retry).
+    Ready,
+    /// Both waits timed out: the marker was dropped and `force_full` is set,
+    /// so the caller may write and send the next frame as a full update. The
+    /// error is still reported so repeated failures reach the app's failure
+    /// guard.
+    Dropped(HalError),
+}
+
 /// Sequencing for a display that waits for the previous update before writing
 /// the next frame. Pure, so the order and the failure paths are host-tested.
 ///
 /// Invariants:
 /// - `pending` is set from a successful send until its wait succeeds.
 /// - `pack` and `send` are never called while `pending` is set.
-/// - a failed wait keeps `pending`: the update may still be in flight, so the
-///   framebuffer must not be written; the next present retries the wait.
+/// - a wait that times out is retried once (the kernel's wait is 5 s). If it
+///   still times out, the driver has almost certainly lost the marker (for
+///   example a PxP error path frees the descriptor without signalling it), so
+///   the marker is dropped, `force_full` is set and the caller continues with
+///   a full update instead of blocking every later frame forever.
 /// - a failed partial send is retried once as a full update on the same frame.
 #[cfg(any(target_os = "linux", test))]
 struct UpdateSequencer {
@@ -222,7 +237,9 @@ struct UpdateSequencer {
     pending: Option<PendingUpdate>,
     partial: PartialPolicy,
     note: Option<String>,
-    wait_noted: bool,
+    /// The next frame must be sent as Gc16Full after a lost marker (and any
+    /// earlier effective mode is ignored) until a full send succeeds.
+    force_full: bool,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -233,7 +250,7 @@ impl UpdateSequencer {
             pending: None,
             partial: PartialPolicy::default(),
             note: None,
-            wait_noted: false,
+            force_full: false,
         }
     }
 
@@ -244,59 +261,85 @@ impl UpdateSequencer {
     /// The mode that will actually be sent: once partial refresh has failed
     /// too often, a partial request becomes a full one.
     fn effective_mode(&self, requested: RefreshMode) -> RefreshMode {
-        if requested == RefreshMode::Gc16Partial && !self.partial.enabled() {
+        if self.force_full || (requested == RefreshMode::Gc16Partial && !self.partial.enabled()) {
             RefreshMode::Gc16Full
         } else {
             requested
         }
     }
 
-    /// Waits for the pending update, if there is one. A failed wait keeps the
-    /// marker pending (the update may still be in flight) and returns the
-    /// error, so repeated failures reach the caller's failure guard. The wait
-    /// failure is noted once through `take_note`.
-    fn wait_pending<W>(&mut self, mut wait: W) -> Result<(), HalError>
+    /// Waits for the pending update, if there is one. A wait error is retried
+    /// once, because the kernel wait has its own 5 s timeout. If the retry
+    /// also fails, the marker is dropped, `force_full` is set and the outcome
+    /// is `Dropped` (never leaving a lost marker to block every later frame).
+    /// Nothing is written or sent while the marker is pending.
+    fn wait_pending<W>(&mut self, mut wait: W) -> WaitOutcome
     where
         W: FnMut(u32) -> Result<(), HalError>,
     {
         let Some(pending) = self.pending else {
-            return Ok(());
+            return WaitOutcome::Ready;
         };
+        let first_err = match wait(pending.marker) {
+            Ok(()) => {
+                self.pending = None;
+                if pending.mode == RefreshMode::Gc16Partial {
+                    self.partial.succeeded();
+                }
+                return WaitOutcome::Ready;
+            }
+            Err(e) => e,
+        };
+
+        // One retry on the same marker. Keep the frame pending meanwhile: the
+        // update may still be in flight.
         match wait(pending.marker) {
             Ok(()) => {
                 self.pending = None;
-                self.wait_noted = false;
-                Ok(())
+                if pending.mode == RefreshMode::Gc16Partial {
+                    self.partial.succeeded();
+                }
+                self.note = Some(format!(
+                    "display update wait timed out ({first_err}); the retry completed"
+                ));
+                WaitOutcome::Ready
             }
-            Err(e) => {
+            Err(second_err) => {
+                // Two 5 s timeouts: the driver lost the marker (or the panel is
+                // dead). Drop it so one lost marker cannot wedge every later
+                // frame; the next frame goes as full.
+                self.pending = None;
+                self.force_full = true;
                 let partial_note = if pending.mode == RefreshMode::Gc16Partial {
-                    self.partial.failed(&e.to_string())
+                    self.partial.failed(&second_err.to_string())
                 } else {
                     None
                 };
-                if !self.wait_noted {
-                    self.wait_noted = true;
-                    let wait_note =
-                        format!("display update wait failed ({e}); the frame stays pending");
-                    self.note = Some(match partial_note {
-                        Some(partial_note) => format!("{wait_note}; {partial_note}"),
-                        None => wait_note,
-                    });
-                } else if let Some(partial_note) = partial_note {
-                    self.note = Some(partial_note);
-                }
-                Err(e)
+                let lost = format!(
+                    "display update marker {} lost after two wait failures ({second_err}); \
+                     dropped, next frame is a full refresh",
+                    pending.marker
+                );
+                self.note = Some(match partial_note {
+                    Some(partial_note) => format!("{lost}; {partial_note}"),
+                    None => lost,
+                });
+                WaitOutcome::Dropped(second_err)
             }
         }
     }
 
-    /// Explicitly waits for the last presented frame. An error leaves the
-    /// update pending, exactly like a failed wait inside `present`.
+    /// Explicitly waits for the last presented frame. If the marker is lost
+    /// after the retry it is dropped and the error is returned; the next
+    /// frame will be a full refresh.
     fn wait_idle<W>(&mut self, wait: W) -> Result<(), HalError>
     where
         W: FnMut(u32) -> Result<(), HalError>,
     {
-        self.wait_pending(wait)
+        match self.wait_pending(wait) {
+            WaitOutcome::Ready => Ok(()),
+            WaitOutcome::Dropped(e) => Err(e),
+        }
     }
 
     /// Presents one frame: wait for the previous update before `pack` writes
@@ -314,14 +357,19 @@ impl UpdateSequencer {
         P: FnMut() -> Result<(), HalError>,
         S: FnMut(u32, RefreshMode) -> Result<(), HalError>,
     {
-        self.wait_pending(&mut wait)?;
+        let wait_error = match self.wait_pending(&mut wait) {
+            WaitOutcome::Ready => None,
+            WaitOutcome::Dropped(e) => Some(e),
+        };
         let mode = self.effective_mode(requested);
         pack()?;
         let marker = self.marker.next_marker();
-        match send(marker, mode) {
+        let send_result = match send(marker, mode) {
             Ok(()) => {
-                if mode == RefreshMode::Gc16Partial {
-                    self.partial.succeeded();
+                // A partial update is not a success until its completion wait
+                // succeeds (see wait_pending); a send alone only queues it.
+                if mode == RefreshMode::Gc16Full {
+                    self.force_full = false;
                 }
                 self.pending = Some(PendingUpdate { marker, mode });
                 Ok(())
@@ -333,9 +381,20 @@ impl UpdateSequencer {
                 let full = RefreshMode::Gc16Full;
                 let marker = self.marker.next_marker();
                 send(marker, full)?;
+                self.force_full = false;
                 self.pending = Some(PendingUpdate { marker, mode: full });
                 Ok(())
             }
+            Err(e) => Err(e),
+        };
+        match send_result {
+            // The frame went out as a full refresh after a lost marker, but the
+            // lost wait is still reported so a dead display reaches the app's
+            // present-failure guard.
+            Ok(()) => match wait_error {
+                Some(e) => Err(e),
+                None => Ok(()),
+            },
             Err(e) => Err(e),
         }
     }
@@ -1198,51 +1257,25 @@ mod sequencer_tests {
     }
 
     #[test]
-    fn failed_wait_keeps_pending_blocks_writes_and_notes_once() {
+    fn transient_wait_timeout_retries_the_same_marker_then_proceeds() {
         let mut seq = UpdateSequencer::new();
-        // Prime a pending full update (marker 1).
         seq.present(RefreshMode::Gc16Full, |_| Ok(()), || Ok(()), |_, _| Ok(()))
             .unwrap();
         assert_eq!(seq.pending_marker(), Some(1));
+
         let events = RefCell::new(Vec::new());
-
-        for attempt in 1..=2 {
-            events.borrow_mut().clear();
-            let result = seq.present(
-                RefreshMode::Gc16Full,
-                |m| {
-                    events.borrow_mut().push(Event::Wait(m));
-                    Err(timeout_err())
-                },
-                || {
-                    events.borrow_mut().push(Event::Pack);
-                    Ok(())
-                },
-                |m, mode| {
-                    events.borrow_mut().push(Event::Send(m, mode));
-                    Ok(())
-                },
-            );
-            assert!(result.is_err());
-            // Only the wait happened: no write while the update may be in flight.
-            assert_eq!(*events.borrow(), vec![Event::Wait(1)]);
-            assert_eq!(seq.pending_marker(), Some(1));
-            let note = seq.take_note();
-            if attempt == 1 {
-                let note = note.expect("the first failed wait is noted");
-                assert!(note.contains("wait failed"), "{note}");
-            } else {
-                assert!(note.is_none(), "a repeated failed wait is not noted again");
-            }
-        }
-
-        // When the panel finally completes, the next present proceeds.
-        events.borrow_mut().clear();
+        let attempts = RefCell::new(0u32);
         let result = seq.present(
             RefreshMode::Gc16Full,
             |m| {
                 events.borrow_mut().push(Event::Wait(m));
-                Ok(())
+                let mut n = attempts.borrow_mut();
+                *n += 1;
+                if *n == 1 {
+                    Err(timeout_err())
+                } else {
+                    Ok(())
+                }
             },
             || {
                 events.borrow_mut().push(Event::Pack);
@@ -1259,14 +1292,18 @@ mod sequencer_tests {
             *events.borrow(),
             vec![
                 Event::Wait(1),
+                Event::Wait(1),
                 Event::Pack,
                 Event::Send(2, RefreshMode::Gc16Full)
             ]
         );
+        let note = seq.take_note().expect("the transient timeout is noted");
+        assert!(note.contains("timed out"), "{note}");
+        assert!(note.contains("retry completed"), "{note}");
     }
 
     #[test]
-    fn failed_waits_on_partial_updates_still_reach_partial_policy() {
+    fn lost_marker_after_retry_is_dropped_noted_and_next_frame_is_full() {
         let mut seq = UpdateSequencer::new();
         seq.present(
             RefreshMode::Gc16Partial,
@@ -1277,31 +1314,220 @@ mod sequencer_tests {
         .unwrap();
         assert_eq!(seq.pending_marker(), Some(1));
 
-        for attempt in 1..=3 {
+        // Both waits time out: the marker is dropped, nothing is packed or sent
+        // until both waits are done, and the next frame is a full update.
+        let events = RefCell::new(Vec::new());
+        let result = seq.present(
+            RefreshMode::Gc16Partial,
+            |m| {
+                events.borrow_mut().push(Event::Wait(m));
+                Err(timeout_err())
+            },
+            || {
+                events.borrow_mut().push(Event::Pack);
+                Ok(())
+            },
+            |m, mode| {
+                events.borrow_mut().push(Event::Send(m, mode));
+                Ok(())
+            },
+        );
+        assert!(result.is_err(), "the lost wait is still reported");
+        assert_eq!(
+            *events.borrow(),
+            vec![
+                Event::Wait(1),
+                Event::Wait(1),
+                Event::Pack,
+                Event::Send(2, RefreshMode::Gc16Full)
+            ]
+        );
+        assert_eq!(seq.pending_marker(), Some(2));
+        let note = seq.take_note().expect("the lost marker is noted");
+        assert!(note.contains("lost after two wait failures"), "{note}");
+        assert!(note.contains("full refresh"), "{note}");
+        assert!(note.contains("partial refresh failed"), "{note}");
+
+        // The panel still works: the next present waits for marker 2 and sends
+        // a partial update as requested again (one failure does not disable it).
+        events.borrow_mut().clear();
+        let result = seq.present(
+            RefreshMode::Gc16Partial,
+            |m| {
+                events.borrow_mut().push(Event::Wait(m));
+                Ok(())
+            },
+            || {
+                events.borrow_mut().push(Event::Pack);
+                Ok(())
+            },
+            |m, mode| {
+                events.borrow_mut().push(Event::Send(m, mode));
+                Ok(())
+            },
+        );
+        assert!(result.is_ok());
+        assert_eq!(
+            *events.borrow(),
+            vec![
+                Event::Wait(2),
+                Event::Pack,
+                Event::Send(3, RefreshMode::Gc16Partial)
+            ]
+        );
+    }
+
+    #[test]
+    fn dead_display_reaches_three_consecutive_present_failures() {
+        let mut seq = UpdateSequencer::new();
+        seq.present(RefreshMode::Gc16Full, |_| Ok(()), || Ok(()), |_, _| Ok(()))
+            .unwrap();
+
+        // Every pending marker fails both waits: each present still returns an
+        // error, so the app's MAX_PRESENT_FAILURES = 3 guard is reached.
+        let mut errors = 0;
+        for expected_marker in [1u32, 2, 3] {
+            let events = RefCell::new(Vec::new());
             let result = seq.present(
-                RefreshMode::Gc16Partial,
-                |_| Err(timeout_err()),
-                || panic!("must not pack while pending"),
-                |_, _| panic!("must not send while pending"),
+                RefreshMode::Gc16Full,
+                |m| {
+                    events.borrow_mut().push(Event::Wait(m));
+                    Err(timeout_err())
+                },
+                || {
+                    events.borrow_mut().push(Event::Pack);
+                    Ok(())
+                },
+                |m, mode| {
+                    events.borrow_mut().push(Event::Send(m, mode));
+                    Ok(())
+                },
             );
-            assert!(result.is_err());
-            assert_eq!(seq.pending_marker(), Some(1));
-            let note = seq.take_note();
-            if attempt == 1 {
-                let note = note.expect("first wait failure is noted");
-                assert!(note.contains("wait failed"), "{note}");
-                assert!(note.contains("partial refresh failed"), "{note}");
-            } else if attempt == 3 {
-                let note = note.expect("partial-disabled note is delivered");
-                assert!(note.contains("off for this session"), "{note}");
-            } else {
-                assert!(note.is_none(), "no duplicate note on attempt {attempt}");
+            if result.is_err() {
+                errors += 1;
             }
+            assert_eq!(
+                *events.borrow(),
+                vec![
+                    Event::Wait(expected_marker),
+                    Event::Wait(expected_marker),
+                    Event::Pack,
+                    Event::Send(expected_marker + 1, RefreshMode::Gc16Full)
+                ]
+            );
+            seq.take_note();
         }
+        assert_eq!(errors, 3, "three presents in a row failed");
+        assert_eq!(seq.pending_marker(), Some(4));
+    }
+
+    #[test]
+    fn wait_idle_drops_a_lost_marker_after_retry_and_next_frame_is_full() {
+        let mut seq = UpdateSequencer::new();
+        seq.present(
+            RefreshMode::Gc16Partial,
+            |_| Ok(()),
+            || Ok(()),
+            |_, _| Ok(()),
+        )
+        .unwrap();
+        let waits = RefCell::new(Vec::new());
+        let err = seq
+            .wait_idle(|m| {
+                waits.borrow_mut().push(m);
+                Err(timeout_err())
+            })
+            .expect_err("both waits timed out");
+        assert!(format!("{err}").contains("ETIMEDOUT"));
+        assert_eq!(*waits.borrow(), vec![1, 1]);
+        assert_eq!(seq.pending_marker(), None);
+        let note = seq.take_note().expect("the lost marker is noted");
+        assert!(note.contains("lost after two wait failures"), "{note}");
         assert_eq!(
             seq.effective_mode(RefreshMode::Gc16Partial),
             RefreshMode::Gc16Full
         );
+
+        // The next present has nothing pending to wait for and sends full.
+        let events = RefCell::new(Vec::new());
+        let result = seq.present(
+            RefreshMode::Gc16Partial,
+            |m| {
+                events.borrow_mut().push(Event::Wait(m));
+                Ok(())
+            },
+            || {
+                events.borrow_mut().push(Event::Pack);
+                Ok(())
+            },
+            |m, mode| {
+                events.borrow_mut().push(Event::Send(m, mode));
+                Ok(())
+            },
+        );
+        assert!(result.is_ok());
+        assert_eq!(
+            *events.borrow(),
+            vec![Event::Pack, Event::Send(2, RefreshMode::Gc16Full)]
+        );
+    }
+
+    #[test]
+    fn lost_partial_markers_still_turn_partial_off() {
+        let mut seq = UpdateSequencer::new();
+        let notes = RefCell::new(Vec::new());
+        for _ in 0..3 {
+            // Send a partial update successfully, then lose its marker.
+            seq.present(
+                RefreshMode::Gc16Partial,
+                |_| Ok(()),
+                || Ok(()),
+                |_, _| Ok(()),
+            )
+            .unwrap();
+            let result = seq.present(
+                RefreshMode::Gc16Partial,
+                |_| Err(timeout_err()),
+                || Ok(()),
+                |_, _| Ok(()),
+            );
+            assert!(result.is_err());
+            if let Some(note) = seq.take_note() {
+                notes.borrow_mut().push(note);
+            }
+        }
+        assert!(notes
+            .borrow()
+            .iter()
+            .any(|n| n.contains("off for this session")));
+        assert_eq!(
+            seq.effective_mode(RefreshMode::Gc16Partial),
+            RefreshMode::Gc16Full
+        );
+
+        // With partial off, a partial request sends full directly.
+        let events = RefCell::new(Vec::new());
+        let result = seq.present(
+            RefreshMode::Gc16Partial,
+            |m| {
+                events.borrow_mut().push(Event::Wait(m));
+                Ok(())
+            },
+            || {
+                events.borrow_mut().push(Event::Pack);
+                Ok(())
+            },
+            |m, mode| {
+                events.borrow_mut().push(Event::Send(m, mode));
+                Ok(())
+            },
+        );
+        assert!(result.is_ok());
+        let events = events.borrow();
+        assert!(events.contains(&Event::Pack));
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, Event::Send(_, RefreshMode::Gc16Partial))));
     }
 
     #[test]
