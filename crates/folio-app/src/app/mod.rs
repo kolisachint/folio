@@ -302,12 +302,18 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// flushed on a tick once it is [`POSITION_FLUSH_AFTER`] old.
     pos_dirty_at: Option<Instant>,
     /// Stage timings (ms) of the present an action just did: canvas draw,
-    /// panel push, raster fetch/render, library save. Set by
-    /// `present_kind` and the reader draws, read by `perf_done`.
+    /// `Display::present` (waiting for the previous frame, then pack and
+    /// send), raster fetch/render, library save, and the time from gesture
+    /// handled to the frame sent. Set by `present_kind`, `push` and the
+    /// reader draws, read by `perf_done`.
     perf_draw_ms: u64,
-    perf_panel_ms: u64,
+    perf_wait_prev_ms: u64,
     perf_render_ms: u64,
     perf_save_ms: u64,
+    perf_gesture_ms: u64,
+    /// When `on_gesture` started handling the current gesture, so `push`
+    /// can record the time to the frame being sent. None outside a gesture.
+    gesture_at: Option<Instant>,
     /// Slow-action samples kept in memory, summarised to the log on book
     /// close, soft sleep and exit. Never written per page turn.
     perf: PerfStats,
@@ -331,8 +337,12 @@ struct PerfSample {
     total: u64,
     render: u64,
     draw: u64,
-    panel: u64,
+    /// Time in `Display::present` for this frame: wait for the PREVIOUS
+    /// update, then pack and send. Not this frame's panel refresh time.
+    wait_prev: u64,
     save: u64,
+    /// Time from the gesture being handled to this frame being sent.
+    gesture: u64,
 }
 
 /// Samples per action kind, bounded. Summarised (count, median, worst, per
@@ -369,7 +379,24 @@ impl PerfStats {
         self.by_kind.clear();
     }
 
-    /// One summary line per kind, alphabetical.
+    /// One summary line per kind, alphabetical. Each number is the median
+    /// of that stage over the samples; `worst` is the slowest sample's total.
+    ///
+    /// Stages, in the order the frame is made:
+    /// - `render`: PDF raster fetch/render (0 for text and plain draws).
+    /// - `draw`: canvas draw of the screen.
+    /// - `wait_prev`: time in `Display::present` for this frame. The driver
+    ///   waits for the PREVIOUS update before it packs and sends this one,
+    ///   so this includes that wait plus pack and send. It is NOT this
+    ///   frame's refresh time: the panel refreshes this frame after the
+    ///   log line, while the next action is handled.
+    /// - `save`: `library.json` write (0 on a page turn: the save is deferred).
+    /// - `gesture`: time from the gesture being handled to this frame being
+    ///   sent (0 when no gesture drove the frame).
+    ///
+    /// `total` runs from `perf_begin` to `perf_done`, ending when the frame
+    /// is sent, not when the panel finishes it. The summary is written only
+    /// on book close, soft sleep, USB connect and exit, never per turn.
     fn summary_lines(&self) -> Vec<String> {
         self.by_kind
             .iter()
@@ -379,13 +406,14 @@ impl PerfStats {
                 };
                 let worst = samples.iter().map(|s| s.total).max().unwrap_or(0);
                 format!(
-                    "perf: {kind} n={} median={}ms worst={worst}ms render={}ms draw={}ms panel={}ms save={}ms",
+                    "perf: {kind} n={} median={}ms worst={worst}ms render={}ms draw={}ms wait_prev={}ms save={}ms gesture={}ms",
                     samples.len(),
                     pick(|s| s.total),
                     pick(|s| s.render),
                     pick(|s| s.draw),
-                    pick(|s| s.panel),
+                    pick(|s| s.wait_prev),
                     pick(|s| s.save),
+                    pick(|s| s.gesture),
                 )
             })
             .collect()
@@ -510,9 +538,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             pos_dirty: false,
             pos_dirty_at: None,
             perf_draw_ms: 0,
-            perf_panel_ms: 0,
+            perf_wait_prev_ms: 0,
             perf_render_ms: 0,
             perf_save_ms: 0,
+            perf_gesture_ms: 0,
+            gesture_at: None,
             perf: PerfStats::default(),
             last_wait_idle: false,
             touch_down: false,
@@ -631,7 +661,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 return Outcome::Continue;
             }
         }
-        self.last_input = Instant::now();
+        let now = Instant::now();
+        self.last_input = now;
+        self.gesture_at = Some(now);
         // Any touch but a release ends a toast (it shows until the next touch).
         let touch = !matches!(
             g,
@@ -688,6 +720,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if (toast_visible || bubble_cleared) && self.presents == presents_before {
             self.present();
         }
+        self.gesture_at = None;
         outcome
     }
 
@@ -963,6 +996,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let frame = rotated.as_deref().unwrap_or(&canvas.pixels);
         let mode = self.refresh.next(kind);
         let result = self.display.present(frame, mode);
+        if let Some(at) = self.gesture_at {
+            self.perf_gesture_ms = at.elapsed().as_millis() as u64;
+        }
         // What the driver wants logged about this present (a partial refresh
         // sent as full, or switched off for the session). Each note comes once.
         if let Some(note) = self.display.take_note() {
@@ -1039,7 +1075,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.last_minute = clock::minute();
         let at = Instant::now();
         self.push(&canvas, kind);
-        self.perf_panel_ms = at.elapsed().as_millis() as u64;
+        // Time in `present`: waiting for the previous update, then packing
+        // and sending this frame (not this frame's refresh time).
+        self.perf_wait_prev_ms = at.elapsed().as_millis() as u64;
     }
 
     /// Starts a measured action: clears the stage counters a previous
@@ -1047,6 +1085,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     pub(super) fn perf_begin(&mut self) -> Instant {
         self.perf_render_ms = 0;
         self.perf_save_ms = 0;
+        self.perf_gesture_ms = 0;
         Instant::now()
     }
 
@@ -1059,8 +1098,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 total: at.elapsed().as_millis() as u64,
                 render: self.perf_render_ms,
                 draw: self.perf_draw_ms,
-                panel: self.perf_panel_ms,
+                wait_prev: self.perf_wait_prev_ms,
                 save: self.perf_save_ms,
+                gesture: self.perf_gesture_ms,
             },
         );
     }

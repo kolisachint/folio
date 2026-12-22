@@ -200,7 +200,26 @@ fn perf_summary_is_kept_in_memory_until_the_book_closes() {
         log.contains("perf: zoom pdf n=1"),
         "log after close:\n{log}"
     );
+    assert!(log.contains("wait_prev="), "summary names the wait: {log}");
+    assert!(log.contains("gesture="), "summary has gesture time: {log}");
     assert!(app.perf.is_empty(), "samples cleared after the summary");
+}
+
+#[test]
+fn gesture_time_runs_to_the_frame_being_sent() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    app.gesture_at = Some(Instant::now() - Duration::from_millis(120));
+    app.present();
+    assert!(
+        app.perf_gesture_ms >= 100,
+        "gesture time recorded: {}",
+        app.perf_gesture_ms
+    );
+    app.gesture_at = None;
+    app.perf_gesture_ms = 0;
+    app.present();
+    assert_eq!(app.perf_gesture_ms, 0, "no gesture driver: no gesture time");
 }
 
 #[test]
@@ -213,8 +232,9 @@ fn perf_stats_summarise_median_worst_and_stages() {
                 total,
                 render: total / 2,
                 draw: 3,
-                panel: 400,
+                wait_prev: 400,
                 save: 0,
+                gesture: 12,
             },
         );
     }
@@ -224,8 +244,10 @@ fn perf_stats_summarise_median_worst_and_stages() {
     assert!(lines[0].contains("n=4"), "{}", lines[0]);
     assert!(lines[0].contains("median=30ms"), "{}", lines[0]);
     assert!(lines[0].contains("worst=500ms"), "{}", lines[0]);
-    assert!(lines[0].contains("panel=400ms"), "{}", lines[0]);
+    assert!(lines[0].contains("wait_prev=400ms"), "{}", lines[0]);
+    assert!(!lines[0].contains("panel="), "{}", lines[0]);
     assert!(lines[0].contains("save=0ms"), "{}", lines[0]);
+    assert!(lines[0].contains("gesture=12ms"), "{}", lines[0]);
 }
 
 #[test]
