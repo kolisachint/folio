@@ -363,12 +363,16 @@ sleep_test_violations() { # <file>: print every violation
     function allowed_target(x) {
         return log_target(x) ||
                x == "$STATE_PATH" || x == "${STATE_PATH}" ||
-               x == "$RTC_WAKEALARM" || x == "${RTC_WAKEALARM}"
+               x == "$RTC_WAKEALARM" || x == "${RTC_WAKEALARM}" ||
+               x == "$PMIC_RTC_WAKEALARM" || x == "${PMIC_RTC_WAKEALARM}"
     }
     function emit(msg) {
         printf "%s:%d: %s\n", FILENAME, FNR, msg
     }
-    BEGIN { gq = ""; rb_line = 0; refuse_after_rb = 0; state_writes = 0 }
+    BEGIN {
+        gq = ""; rb_line = 0; refuse_after_rb = 0
+        pmic_rb_line = 0; pmic_refuse_after_rb = 0; state_writes = 0
+    }
     {
         raw = $0
         if (gq != "") {
@@ -419,8 +423,11 @@ sleep_test_violations() { # <file>: print every violation
             if (v != "$SYS_ROOT/power/state") emit("STATE_PATH must be $SYS_ROOT/power/state")
         }
         if (scan ~ /read_trim[[:space:]]+"?\$\{?RTC_WAKEALARM/) rb_line = FNR
+        if (scan ~ /read_trim[[:space:]]+"?\$\{?PMIC_RTC_WAKEALARM/) pmic_rb_line = FNR
         if (rb_line > 0 && FNR > rb_line && scan ~ /(^|[;&|([:space:]])(refuse|exit)([[:space:]]|$)/ && refuse_after_rb == 0)
             refuse_after_rb = FNR
+        if (pmic_rb_line > 0 && FNR > pmic_rb_line && scan ~ /(^|[;&|([:space:]])(refuse|exit)([[:space:]]|$)/ && pmic_refuse_after_rb == 0)
+            pmic_refuse_after_rb = FNR
         # Output redirections.
         n = length(scan); q = ""; i = 1
         while (i <= n) {
@@ -463,10 +470,17 @@ sleep_test_violations() { # <file>: print every violation
                         emit("power state write must use $SLEEP_STATE")
                 } else if (tg ~ /(RTC_WAKEALARM|wakealarm)/) {
                     wakealarm_writes++
-                    if (wakealarm_first == 0) wakealarm_first = FNR
-                    if (!(tg == "$RTC_WAKEALARM" || tg == "${RTC_WAKEALARM}" ||
-                          tg == "$RTC_DIR/wakealarm" || tg == "${RTC_DIR}/wakealarm"))
-                        emit("wakealarm write target must be $RTC_WAKEALARM")
+                    if (tg ~ /PMIC_RTC_WAKEALARM|PMIC_RTC_DIR\/wakealarm/) {
+                        if (pmic_wakealarm_first == 0) pmic_wakealarm_first = FNR
+                        if (!(tg == "$PMIC_RTC_WAKEALARM" || tg == "${PMIC_RTC_WAKEALARM}" ||
+                              tg == "$PMIC_RTC_DIR/wakealarm" || tg == "${PMIC_RTC_DIR}/wakealarm"))
+                            emit("bd7181x-rtc wakealarm write target must be $PMIC_RTC_WAKEALARM")
+                    } else {
+                        if (wakealarm_first == 0) wakealarm_first = FNR
+                        if (!(tg == "$RTC_WAKEALARM" || tg == "${RTC_WAKEALARM}" ||
+                              tg == "$RTC_DIR/wakealarm" || tg == "${RTC_DIR}/wakealarm"))
+                            emit("snvs wakealarm write target must be $RTC_WAKEALARM")
+                    }
                 } else if (!log_target(tg)) {
                     emit("redirection to a non-log target (" tgt ")")
                 }
@@ -486,13 +500,20 @@ sleep_test_violations() { # <file>: print every violation
         if (state_path_assign != 1) printf "%s: STATE_PATH must be assigned once\n", FILENAME
         if (state_writes != 1)
             printf "%s: must have exactly one suspend write (found %d)\n", FILENAME, state_writes
-        if (rb_line == 0) printf "%s: missing RTC alarm readback\n", FILENAME
+        if (rb_line == 0) printf "%s: missing snvs RTC alarm readback\n", FILENAME
         else if (last_state_line > 0 && !(rb_line < last_state_line))
-            printf "%s: suspend write must come after the alarm readback (%d >= %d)\n", FILENAME, last_state_line, rb_line
+            printf "%s: suspend write must come after the snvs alarm readback (%d >= %d)\n", FILENAME, last_state_line, rb_line
         if (rb_line > 0 && last_state_line > 0 && !(refuse_after_rb > rb_line && refuse_after_rb < last_state_line))
-            printf "%s: no alarm readback refusal check before suspend\n", FILENAME
+            printf "%s: no snvs alarm readback refusal check before suspend\n", FILENAME
+        if (pmic_rb_line == 0) printf "%s: missing bd7181x-rtc alarm readback\n", FILENAME
+        else if (last_state_line > 0 && !(pmic_rb_line < last_state_line))
+            printf "%s: suspend write must come after the bd7181x-rtc alarm readback (%d >= %d)\n", FILENAME, last_state_line, pmic_rb_line
+        if (pmic_rb_line > 0 && last_state_line > 0 && !(pmic_refuse_after_rb > pmic_rb_line && pmic_refuse_after_rb < last_state_line))
+            printf "%s: no bd7181x-rtc alarm readback refusal check before suspend\n", FILENAME
         if (wakealarm_first == 0 || (rb_line > 0 && !(wakealarm_first < rb_line)))
-            printf "%s: wakealarm must be written before the readback check\n", FILENAME
+            printf "%s: snvs wakealarm must be written before its readback check\n", FILENAME
+        if (pmic_wakealarm_first == 0 || (pmic_rb_line > 0 && !(pmic_wakealarm_first < pmic_rb_line)))
+            printf "%s: bd7181x-rtc wakealarm must be written before its readback check\n", FILENAME
     }
     ' "$1"
 }
@@ -543,11 +564,18 @@ EOF
 SLEEP_STATE=mem
 STATE_PATH=$SYS_ROOT/power/state
 RTC_WAKEALARM=$RTC_DIR/wakealarm
+PMIC_RTC_WAKEALARM=$PMIC_RTC_DIR/wakealarm
 printf '0\n' > "$RTC_WAKEALARM" 2>/dev/null || :
 printf '%s\n' "$target" > "$RTC_WAKEALARM" 2>/dev/null || :
 alarm_rb=$(read_trim "$RTC_WAKEALARM")
 if [ "$alarm_rb" != "$target" ]; then
-    refuse "bad readback"
+    refuse "snvs bad readback"
+fi
+printf '0\n' > "$PMIC_RTC_WAKEALARM" 2>/dev/null || :
+printf '%s\n' "$pmic_target" > "$PMIC_RTC_WAKEALARM" 2>/dev/null || :
+pmic_alarm_rb=$(read_trim "$PMIC_RTC_WAKEALARM")
+if [ "$pmic_alarm_rb" != "$pmic_target" ]; then
+    refuse "bd7181x-rtc bad readback"
 fi
 printf '%s\n' "$SLEEP_STATE" > "$STATE_PATH" 2>/dev/null
 SLEEPEOF
@@ -573,17 +601,27 @@ SLEEPEOF
 SLEEP_STATE=mem
 STATE_PATH=$SYS_ROOT/power/state
 RTC_WAKEALARM=$RTC_DIR/wakealarm
+PMIC_RTC_WAKEALARM=$PMIC_RTC_DIR/wakealarm
 printf '%s\n' "$target" > "$RTC_WAKEALARM" 2>/dev/null || :
-printf '%s\n' "$SLEEP_STATE" > "$STATE_PATH" 2>/dev/null
+printf '%s\n' "$pmic_target" > "$PMIC_RTC_WAKEALARM" 2>/dev/null || :
 alarm_rb=$(read_trim "$RTC_WAKEALARM")
 if [ "$alarm_rb" != "$target" ]; then
-    refuse "bad readback"
+    refuse "snvs bad readback"
+fi
+printf '%s\n' "$SLEEP_STATE" > "$STATE_PATH" 2>/dev/null
+pmic_alarm_rb=$(read_trim "$PMIC_RTC_WAKEALARM")
+if [ "$pmic_alarm_rb" != "$pmic_target" ]; then
+    refuse "bd7181x-rtc bad readback"
 fi
 SLEEPEOF
         }
         sv_no_readback() {
             sleep_base "$1"
-            sed -i.bak '/read_trim.*RTC_WAKEALARM/d' "$1"
+            sed -i.bak '/read_trim.*\$RTC_WAKEALARM/d' "$1"
+        }
+        sv_no_pmic_readback() {
+            sleep_base "$1"
+            sed -i.bak '/read_trim.*\$PMIC_RTC_WAKEALARM/d' "$1"
         }
         sv_wrong_state() {
             sleep_base "$1"
@@ -602,7 +640,8 @@ SLEEPEOF
         sv_cp_state() { sleep_base "$1"; echo 'cp x "$STATE_PATH"' >> "$1"; }
         sleep_guard_catches "second suspend write" sv_extra_suspend
         sleep_guard_catches "suspend before alarm readback" sv_early_suspend
-        sleep_guard_catches "missing alarm readback" sv_no_readback
+        sleep_guard_catches "missing snvs alarm readback" sv_no_readback
+        sleep_guard_catches "missing bd7181x-rtc alarm readback" sv_no_pmic_readback
         sleep_guard_catches "SLEEP_STATE not mem" sv_wrong_state
         sleep_guard_catches "literal state value" sv_literal_state
         sleep_guard_catches "other sysfs write" sv_other_sysfs

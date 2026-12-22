@@ -2,16 +2,18 @@
 # Name: Folio sleep test
 # Author: Folio
 # One-off real suspend test for a Kindle 8th gen (KT3, kernel 3.10.53):
-# arms the snvs RTC alarm, writes mem to /sys/power/state exactly once, and
-# reports whether a wall charger or the RTC timer woke the device.
+# arms BOTH RTC alarms (snvs at since_epoch + 300, bd7181x-rtc at its own
+# since_epoch + 330), writes mem to /sys/power/state exactly once, and
+# reports whether a wall charger or an RTC timer woke the device.
 #
 # The power button is broken (AGENTS.md). If nothing wakes the device it is
 # stranded until the battery drains. So the script refuses unless every wake
 # source it relies on is present: keep-awake reads 1, no external power,
-# battery >= 20, the power state lists mem, PMIC wakeup is enabled, and the
-# snvs RTC has wakeup enabled and a since_epoch that advances. The RTC alarm
-# is armed and read back before the single suspend write; a bad readback
-# clears the alarm and does not suspend.
+# battery >= 20, the power state lists mem, PMIC wakeup is enabled, both RTCs
+# exist with a since_epoch that advances, and the snvs RTC has wakeup enabled
+# (the bd7181x-rtc wakeup is logged, not required: its interrupt arrives
+# through the PMIC interrupt). Both alarms are armed and read back before the
+# single suspend write; a bad readback clears both and does not suspend.
 #
 # No loop, no retry of the suspend write. No stop/start of lab126_gui, no
 # change to any power/wakeup file, and no powerd property other than
@@ -181,12 +183,18 @@ save_log() {
     return 0
 }
 
+ARMED=0
 on_exit() {
     oe_rc=$?
     trap '' HUP INT TERM
     trap - EXIT
     # Keep-awake stays at 1 on every exit path (AGENTS.md).
     brun 5 lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 || :
+    # Clear both alarms if stopped between arming and the suspend write.
+    if [ "$ARMED" = 1 ]; then
+        clear_alarms
+        ARMED=0
+    fi
     save_log
     if [ -n "${SELF_COPY:-}" ]; then
         rm -f "$SELF_COPY" 2>/dev/null || :
@@ -202,6 +210,7 @@ trap on_exit EXIT
 # The PMIC IRQ action name is bd7181x (the whole last field, not bd7181x-rtc).
 IRQ_PMIC_ACTION='bd7181x'
 IRQ_RTC_ACTION='rtc alarm'
+IRQ_PMIC_RTC_ACTION='bd7181x-rtc'
 
 # irq_action_total ACTION: sum of the numeric CPU columns of lines whose
 # action name (the trailing text after the chip column) is exactly ACTION.
@@ -289,23 +298,35 @@ for pmic_d in "$SYS_ROOT"/bus/i2c/devices/*-004b; do
     break
 done
 
-# Find the snvs RTC by its name, never by rtc number.
+# Find both RTCs by name, never by rtc number.
 RTC_DIR=
 RTC_NAME=
+PMIC_RTC_DIR=
+PMIC_RTC_NAME=
 for rtc_d in "$SYS_ROOT"/class/rtc/rtc*; do
     [ -d "$rtc_d" ] || continue
     rtc_n=$(read_trim "$rtc_d/name")
     case "$rtc_n" in
         *snvs*)
-            RTC_DIR=$rtc_d
-            RTC_NAME=$rtc_n
-            break
+            if [ -z "$RTC_DIR" ]; then
+                RTC_DIR=$rtc_d
+                RTC_NAME=$rtc_n
+            fi
+            ;;
+        *bd7181x-rtc*)
+            if [ -z "$PMIC_RTC_DIR" ]; then
+                PMIC_RTC_DIR=$rtc_d
+                PMIC_RTC_NAME=$rtc_n
+            fi
             ;;
     esac
 done
 RTC_WAKEALARM=$RTC_DIR/wakealarm
 RTC_SINCE=$RTC_DIR/since_epoch
 RTC_WAKEUP=$RTC_DIR/device/power/wakeup
+PMIC_RTC_WAKEALARM=$PMIC_RTC_DIR/wakealarm
+PMIC_RTC_SINCE=$PMIC_RTC_DIR/since_epoch
+PMIC_RTC_WAKEUP=$PMIC_RTC_DIR/device/power/wakeup
 
 # is_uint VALUE: true when VALUE is a non-empty string of digits.
 is_uint() {
@@ -315,10 +336,15 @@ is_uint() {
     esac
 }
 
-# clear_alarm: best effort write of 0 to the snvs RTC wakealarm.
-clear_alarm() {
-    [ -n "$RTC_DIR" ] || return 0
-    printf '0\n' > "$RTC_WAKEALARM" 2>/dev/null || :
+# clear_alarms: best effort write of 0 to both RTC wakealarms.
+clear_alarms() {
+    if [ -n "$RTC_DIR" ]; then
+        printf '0\n' > "$RTC_WAKEALARM" 2>/dev/null || :
+    fi
+    if [ -n "$PMIC_RTC_DIR" ]; then
+        printf '0\n' > "$PMIC_RTC_WAKEALARM" 2>/dev/null || :
+    fi
+    return 0
 }
 
 # --- 0. Start: remove any old pass note -------------------------------------
@@ -387,20 +413,34 @@ log_ts "PMIC wakeup enabled: $PMIC_DEV"
 if [ -z "$RTC_DIR" ]; then
     refuse "no snvs RTC found"
 fi
+if [ -z "$PMIC_RTC_DIR" ]; then
+    refuse "no bd7181x-rtc RTC found"
+fi
 rtc_wakeup=$(read_trim "$RTC_WAKEUP")
 if [ "$rtc_wakeup" != "enabled" ]; then
     refuse "snvs RTC wakeup is not enabled (read: ${rtc_wakeup:-none})"
 fi
+pmic_rtc_wakeup=$(read_trim "$PMIC_RTC_WAKEUP")
+log_ts "bd7181x-rtc wakeup (not required, interrupt arrives via PMIC): ${pmic_rtc_wakeup:-none}"
 rtc_s0=$(read_trim "$RTC_SINCE")
+pmic_rtc_s0=$(read_trim "$PMIC_RTC_SINCE")
 if ! is_uint "$rtc_s0"; then
     refuse "snvs RTC since_epoch unreadable (read: ${rtc_s0:-none})"
 fi
+if ! is_uint "$pmic_rtc_s0"; then
+    refuse "bd7181x-rtc since_epoch unreadable (read: ${pmic_rtc_s0:-none})"
+fi
 sleep 2
 rtc_s1=$(read_trim "$RTC_SINCE")
+pmic_rtc_s1=$(read_trim "$PMIC_RTC_SINCE")
 if ! is_uint "$rtc_s1" || [ "$rtc_s1" -le "$rtc_s0" ]; then
     refuse "snvs RTC since_epoch did not advance (${rtc_s0:-none} -> ${rtc_s1:-none})"
 fi
+if ! is_uint "$pmic_rtc_s1" || [ "$pmic_rtc_s1" -le "$pmic_rtc_s0" ]; then
+    refuse "bd7181x-rtc since_epoch did not advance (${pmic_rtc_s0:-none} -> ${pmic_rtc_s1:-none})"
+fi
 log_ts "snvs RTC ok: $RTC_DIR name=$RTC_NAME since_epoch $rtc_s0 -> $rtc_s1"
+log_ts "bd7181x-rtc ok: $PMIC_RTC_DIR name=$PMIC_RTC_NAME since_epoch $pmic_rtc_s0 -> $pmic_rtc_s1"
 
 # --- 2. Show the message and count down -------------------------------------
 say "The Kindle will sleep. Wait 1 minute, then plug in a WALL CHARGER. If nothing happens it should wake by itself after 5 minutes."
@@ -419,20 +459,23 @@ if [ "$(external_power_present)" = "1" ]; then
     refuse "external power appeared during countdown - not sleeping"
 fi
 
-# --- 3. Arm the RTC alarm and check the readback ----------------------------
-sec "arming RTC alarm (target since_epoch + 300)"
+# --- 3. Arm BOTH RTC alarms and check the readbacks --------------------------
+sec "arming RTC alarms (snvs = since_epoch + 300, bd7181x-rtc = since_epoch + 330)"
 save_log
+ARMED=1
 
+# snvs RTC alarm.
 rtc_now=$(read_trim "$RTC_SINCE")
 if ! is_uint "$rtc_now"; then
-    refuse "snvs RTC since_epoch unreadable before arming (read: ${rtc_now:-none})"
+    clear_alarms
+    ARMED=0
+    refuse "snvs RTC since_epoch unreadable before arming (read: ${rtc_now:-none}) - both alarms cleared, not sleeping"
 fi
 alarm_target=$((rtc_now + 300))
-log_ts "alarm: since_epoch=$rtc_now target=$alarm_target wakealarm=$RTC_WAKEALARM"
-
+log_ts "snvs alarm: since_epoch=$rtc_now target=$alarm_target wakealarm=$RTC_WAKEALARM"
 printf '0\n' > "$RTC_WAKEALARM" 2>/dev/null || :
 printf '%s\n' "$alarm_target" > "$RTC_WAKEALARM" 2>/dev/null || :
-# The alarm readback check: must be within 2 s of target and >= 240 s ahead.
+# The snvs alarm readback check: within 2 s of target and >= 240 s ahead.
 alarm_rb=$(read_trim "$RTC_WAKEALARM")
 alarm_now=$(read_trim "$RTC_SINCE")
 alarm_ok=0
@@ -440,36 +483,73 @@ if is_uint "$alarm_rb" && is_uint "$alarm_now"; then
     alarm_diff=$((alarm_rb - alarm_target))
     [ "$alarm_diff" -lt 0 ] && alarm_diff=$((0 - alarm_diff))
     alarm_ahead=$((alarm_rb - alarm_now))
-    log_ts "alarm readback: read=$alarm_rb target=$alarm_target diff=$alarm_diff ahead=$alarm_ahead"
+    log_ts "snvs alarm readback: read=$alarm_rb target=$alarm_target diff=$alarm_diff ahead=$alarm_ahead"
     if [ "$alarm_diff" -le 2 ] && [ "$alarm_ahead" -ge 240 ]; then
         alarm_ok=1
     fi
 else
-    log_ts "alarm readback unreadable (read: ${alarm_rb:-none} now: ${alarm_now:-none})"
+    log_ts "snvs alarm readback unreadable (read: ${alarm_rb:-none} now: ${alarm_now:-none})"
 fi
 if [ "$alarm_ok" != "1" ]; then
-    clear_alarm
-    refuse "RTC alarm readback failed (read: ${alarm_rb:-none}, target: $alarm_target) - alarm cleared, not sleeping"
+    clear_alarms
+    ARMED=0
+    refuse "snvs RTC alarm readback failed (read: ${alarm_rb:-none}, target: $alarm_target) - both alarms cleared, not sleeping"
 fi
-log_ts "RTC alarm armed and verified: $alarm_rb"
+log_ts "snvs RTC alarm armed and verified: $alarm_rb"
+
+# bd7181x-rtc (PMIC RTC) alarm, its own clock + 330 s.
+pmic_rtc_now=$(read_trim "$PMIC_RTC_SINCE")
+if ! is_uint "$pmic_rtc_now"; then
+    clear_alarms
+    ARMED=0
+    refuse "bd7181x-rtc since_epoch unreadable before arming (read: ${pmic_rtc_now:-none}) - both alarms cleared, not sleeping"
+fi
+pmic_alarm_target=$((pmic_rtc_now + 330))
+log_ts "bd7181x-rtc alarm: since_epoch=$pmic_rtc_now target=$pmic_alarm_target wakealarm=$PMIC_RTC_WAKEALARM"
+printf '0\n' > "$PMIC_RTC_WAKEALARM" 2>/dev/null || :
+printf '%s\n' "$pmic_alarm_target" > "$PMIC_RTC_WAKEALARM" 2>/dev/null || :
+# The bd7181x-rtc alarm readback check: within 2 s of target and >= 240 s ahead.
+pmic_alarm_rb=$(read_trim "$PMIC_RTC_WAKEALARM")
+pmic_alarm_now=$(read_trim "$PMIC_RTC_SINCE")
+pmic_alarm_ok=0
+if is_uint "$pmic_alarm_rb" && is_uint "$pmic_alarm_now"; then
+    pmic_alarm_diff=$((pmic_alarm_rb - pmic_alarm_target))
+    [ "$pmic_alarm_diff" -lt 0 ] && pmic_alarm_diff=$((0 - pmic_alarm_diff))
+    pmic_alarm_ahead=$((pmic_alarm_rb - pmic_alarm_now))
+    log_ts "bd7181x-rtc alarm readback: read=$pmic_alarm_rb target=$pmic_alarm_target diff=$pmic_alarm_diff ahead=$pmic_alarm_ahead"
+    if [ "$pmic_alarm_diff" -le 2 ] && [ "$pmic_alarm_ahead" -ge 240 ]; then
+        pmic_alarm_ok=1
+    fi
+else
+    log_ts "bd7181x-rtc alarm readback unreadable (read: ${pmic_alarm_rb:-none} now: ${pmic_alarm_now:-none})"
+fi
+if [ "$pmic_alarm_ok" != "1" ]; then
+    clear_alarms
+    ARMED=0
+    refuse "bd7181x-rtc alarm readback failed (read: ${pmic_alarm_rb:-none}, target: $pmic_alarm_target) - both alarms cleared, not sleeping"
+fi
+log_ts "bd7181x-rtc alarm armed and verified: $pmic_alarm_rb"
 
 # --- 4. Capture the before state, then make ONE suspend write ---------------
 sec "before suspend"
 rtc_before=$(read_trim "$RTC_SINCE")
+pmic_rtc_before=$(read_trim "$PMIC_RTC_SINCE")
 uptime_before=$(now_secs)
 pmic_irq_before=$(irq_action_total "$IRQ_PMIC_ACTION")
 rtc_irq_before=$(irq_action_total "$IRQ_RTC_ACTION")
+pmic_rtc_irq_before=$(irq_action_total "$IRQ_PMIC_RTC_ACTION")
 batt_before_lipc=$(brun 5 lipc-get-prop "$POWERD" battLevel 2>/dev/null | tr -d '[:space:]')
 batt_before_cap=$(battery_capacity)
 ext_before=$(external_power_present)
-log_ts "before: rtc_since=${rtc_before:-none} uptime=${uptime_before} ext_power=$ext_before"
-log_ts "before: pmic_irq($IRQ_PMIC_ACTION)=$pmic_irq_before rtc_irq($IRQ_RTC_ACTION)=$rtc_irq_before"
+log_ts "before: rtc_since=${rtc_before:-none} bd7181x_rtc_since=${pmic_rtc_before:-none} uptime=${uptime_before} ext_power=$ext_before"
+log_ts "before: pmic_irq($IRQ_PMIC_ACTION)=$pmic_irq_before rtc_irq($IRQ_RTC_ACTION)=$rtc_irq_before pmic_rtc_irq($IRQ_PMIC_RTC_ACTION)=$pmic_rtc_irq_before"
 log_ts "before: charging=$(charging_key)"
 log_ts "before: battery lipc=${batt_before_lipc:-none} capacity=${batt_before_cap:-none}"
 
 if [ "$(external_power_present)" = "1" ]; then
-    clear_alarm
-    refuse "external power appeared before suspend - alarm cleared, not sleeping"
+    clear_alarms
+    ARMED=0
+    refuse "external power appeared before suspend - both alarms cleared, not sleeping"
 fi
 
 log_ts "SUSPENDING: one write of $SLEEP_STATE to $STATE_PATH"
@@ -481,7 +561,8 @@ sleep_rc=$?
 if [ "$sleep_rc" -ne 0 ]; then
     sleep_elapsed=0
     woke_by="did not sleep"
-    clear_alarm
+    clear_alarms
+    ARMED=0
     log_ts "suspend write failed (rc=$sleep_rc): did not sleep"
     say "SLEEP TEST: did not sleep (suspend write failed)"
     ka_resume=$ka0
@@ -506,9 +587,11 @@ else
 
     ext_after=$(external_power_present)
     rtc_after=$(read_trim "$RTC_SINCE")
+    pmic_rtc_after=$(read_trim "$PMIC_RTC_SINCE")
     uptime_after=$(now_secs)
     pmic_irq_after=$(irq_action_total "$IRQ_PMIC_ACTION")
     rtc_irq_after=$(irq_action_total "$IRQ_RTC_ACTION")
+    pmic_rtc_irq_after=$(irq_action_total "$IRQ_PMIC_RTC_ACTION")
     batt_after_lipc=$(brun 5 lipc-get-prop "$POWERD" battLevel 2>/dev/null | tr -d '[:space:]')
     batt_after_cap=$(battery_capacity)
 
@@ -525,13 +608,29 @@ else
         [ "$pmic_irq_after" -gt "$pmic_irq_before" ]; then
         pmic_rose=1
     fi
+    snvs_irq_rose=0
+    if is_uint "$rtc_irq_before" && is_uint "$rtc_irq_after" &&
+        [ "$rtc_irq_after" -gt "$rtc_irq_before" ]; then
+        snvs_irq_rose=1
+    fi
+    pmic_rtc_irq_rose=0
+    if is_uint "$pmic_rtc_irq_before" && is_uint "$pmic_rtc_irq_after" &&
+        [ "$pmic_rtc_irq_after" -gt "$pmic_rtc_irq_before" ]; then
+        pmic_rtc_irq_rose=1
+    fi
 
-    log_ts "RTC elapsed: ${sleep_elapsed}s (rtc $rtc_before -> $rtc_after)"
+    log_ts "RTC elapsed: ${sleep_elapsed}s (snvs $rtc_before -> $rtc_after, bd7181x-rtc $pmic_rtc_before -> $pmic_rtc_after)"
     log_ts "wall clock: $(date '+%Y-%m-%d %H:%M:%S')"
     log_ts "uptime: $uptime_before -> $uptime_after s"
     log_ts "charger state: external_power=$ext_after charging=$(charging_key)"
     log_ts "PMIC interrupt count ($IRQ_PMIC_ACTION): $pmic_irq_before -> $pmic_irq_after rose=$pmic_rose"
-    log_ts "RTC interrupt count ($IRQ_RTC_ACTION): $rtc_irq_before -> $rtc_irq_after"
+    log_ts "RTC interrupt count ($IRQ_RTC_ACTION): $rtc_irq_before -> $rtc_irq_after rose=$snvs_irq_rose"
+    log_ts "RTC interrupt count ($IRQ_PMIC_RTC_ACTION): $pmic_rtc_irq_before -> $pmic_rtc_irq_after rose=$pmic_rtc_irq_rose"
+    snvs_fired=no
+    [ "$snvs_irq_rose" = 1 ] && snvs_fired=yes
+    pmic_rtc_fired=no
+    [ "$pmic_rtc_irq_rose" = 1 ] && pmic_rtc_fired=yes
+    log_ts "alarm fired: snvs=$snvs_fired bd7181x-rtc=$pmic_rtc_fired"
     log_ts "battery after: lipc=${batt_after_lipc:-none} capacity=${batt_after_cap:-none} (before lipc=${batt_before_lipc:-none} capacity=${batt_before_cap:-none})"
     log_ts "keep-awake after resume: ${ka_resume:-none}"
 
@@ -566,8 +665,9 @@ else
         log_ts "cause: UNKNOWN (elapsed ${sleep_elapsed}s, ext_power=$ext_after, pmic_rose=$pmic_rose)"
     fi
 
-    clear_alarm
-    log_ts "RTC alarm cleared"
+    clear_alarms
+    ARMED=0
+    log_ts "RTC alarms cleared (snvs and bd7181x-rtc)"
 
     # --- 7. Pass note: USB with keep-awake 1 only ---------------------------
     if [ "$woke_by" = "USB" ] && [ "$ka_resume" = "1" ]; then
