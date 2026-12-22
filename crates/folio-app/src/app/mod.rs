@@ -1715,9 +1715,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// Writes the whole library and saves it. Skipped while the drive is out.
     /// A successful write also persists any deferred reading position.
-    pub(super) fn save_library(&mut self) {
+    /// True when the library reached disk (or was already not written
+    /// because the drive is the Mac's, reported as false so a caller
+    /// that needs the save definitely happened, like the real-sleep
+    /// attempt, does not proceed on a maybe).
+    pub(super) fn save_library(&mut self) -> bool {
         if !self.writes_allowed() {
-            return;
+            return false;
         }
         let at = Instant::now();
         match self.lib.save(&self.paths.library) {
@@ -1725,8 +1729,12 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 self.perf_save_ms = at.elapsed().as_millis() as u64;
                 self.pos_dirty = false;
                 self.pos_dirty_at = None;
+                true
             }
-            Err(e) => self.log(&format!("save library: {e}")),
+            Err(e) => {
+                self.log(&format!("save library: {e}"));
+                false
+            }
         }
     }
 

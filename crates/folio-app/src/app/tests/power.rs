@@ -2431,3 +2431,34 @@ fn critical_battery_skips_the_exit_while_charging_only() {
     app.keep_awake_tick_at(base + Duration::from_secs(120));
     assert!(app.exit_requested(), "unreadable power still exits");
 }
+
+#[test]
+fn a_failed_library_save_never_suspends_and_retries_later() {
+    let (_dir, mut app, shared) = real_sleep_app(MockSuspend::guards_pass());
+    // Make the save fail: a directory where library.json belongs.
+    let _ = fs::remove_file(&app.paths.library);
+    fs::create_dir_all(&app.paths.library).unwrap();
+    assert!(!app.save_library(), "the save reports its failure");
+    let t0 = Instant::now();
+    app.real_sleep_tick_at(t0);
+    assert_eq!(suspend_count(&shared), 0, "unsaved: no suspend write");
+    assert!(app.sleeping, "stays in soft sleep");
+    assert!(!app.sleep_frame_real, "the soft frame is restored");
+    assert!(
+        log_text(&app).contains("saving the library failed"),
+        "log was {}",
+        log_text(&app)
+    );
+    // The slow re-check has not come due: guards unread on the retry.
+    let events_before = shared.borrow().events.len();
+    app.real_sleep_tick_at(t0 + Duration::from_secs(30));
+    assert_eq!(
+        shared.borrow().events.len(),
+        events_before,
+        "re-check later"
+    );
+    // Healing the path lets the next due attempt suspend.
+    fs::remove_dir(&app.paths.library).unwrap();
+    app.real_sleep_tick_at(t0 + Duration::from_secs(61));
+    assert_eq!(suspend_count(&shared), 1, "saves again, then suspends");
+}

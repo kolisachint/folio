@@ -622,7 +622,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
         self.flush_position();
         self.flush_perf();
-        self.save_library();
+        // Never suspend on an unsaved library: the place and library
+        // must be on disk before the device freezes.
+        if !self.save_library() {
+            self.log("real sleep: saving the library failed; staying in soft sleep");
+            self.real_sleep_next_check = Some(now + REAL_SLEEP_RECHECK_EVERY);
+            self.restore_soft_sleep_frame();
+            return;
+        }
         if !self.show_real_sleep_frame() {
             self.log("real sleep: the sleep frame failed; staying in soft sleep");
             self.real_sleep_next_check = Some(now + REAL_SLEEP_RECHECK_EVERY);
