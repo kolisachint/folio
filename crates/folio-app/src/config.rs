@@ -519,20 +519,23 @@ left = "prev"
     }
 
     #[test]
-    fn real_sleep_defaults_off_and_parses_on() {
+    fn real_sleep_defaults_on_but_malformed_means_off() {
         let (c, err) = Config::parse("");
         assert!(err.is_none());
-        assert!(
-            !c.power.real_sleep,
-            "off until the one-off device test passes"
-        );
+        assert!(c.power.real_sleep, "on by default; the pass note locks it");
+        let (c, err) = Config::parse("[power]\nreal_sleep = false\n");
+        assert!(err.is_none(), "{err:?}");
+        assert!(!c.power.real_sleep, "false in the config turns it off");
         let (c, err) = Config::parse("[power]\nreal_sleep = true\n");
         assert!(err.is_none(), "{err:?}");
         assert!(c.power.real_sleep);
-        // A non-boolean falls back to the default (off) with a warning.
-        let (c, warning) = Config::parse("[power]\nreal_sleep = \"yes\"\n");
-        assert!(!c.power.real_sleep);
-        assert!(warning.unwrap_or_default().contains("real_sleep"));
+        // A malformed (non-boolean) value means false, not the default,
+        // with a warning naming the key.
+        for bad in ["\"yes\"", "3"] {
+            let (c, warning) = Config::parse(&format!("[power]\nreal_sleep = {bad}\n"));
+            assert!(!c.power.real_sleep, "{bad} must mean off");
+            assert!(warning.unwrap_or_default().contains("real_sleep"), "{bad}");
+        }
     }
 
     #[test]
