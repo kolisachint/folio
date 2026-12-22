@@ -6,27 +6,25 @@ It reads EPUB, PDF, Markdown and plain text. It receives files from an iPhone ov
 
 Its power button is broken, so Folio never suspends the device. Instead:
 
-- **Soft sleep.** Folio shows a sleep picture, turns Wi-Fi off, stops the upload server and waits for input. The Sleep button (Menu sheet or the reading menu) and idle time (`[power] sleep_after_minutes`, default 10) start it. Any tap wakes it, and so does a USB plug-in. The power button does nothing.
+- **Soft sleep.** Folio shows a sleep picture, turns Wi-Fi off, stops the upload server and waits for input. The Sleep button (Menu sheet or the reading menu) and idle time (`[power] sleep_after_minutes`, default 10) start it. A tap, a long press or a swipe wakes it. The power button does nothing. A USB plug-in is seen only after the USB probe fills `USB_STATE_PATH` on the device (FACTS.md).
 - **Keep-awake.** Folio sets powerd's `preventScreenSaver` to 1 at start and never resets it. The launchers set it to 1 again before they start the stock UI, so the stock UI does not auto-suspend either (`[power] keep_awake`, default true).
 
-- **USB drive mode.** Plug the Mac in and Folio wakes from soft sleep and shows "USB connected. Eject on the Mac to continue." While the Mac has the drive, Folio writes nothing to `/mnt/us`, and uploads in flight stop writing. The upload server stays off after eject until Upload is reopened. Eject, and Folio rescans `books/` and re-reads `config.toml`. The feature is inert until the USB state node is set on the Kindle (`USB_STATE_PATH`, verify; docs/device/FACTS.md).
+- **USB drive mode.** Once the USB state node is set on the Kindle, plugging the Mac in wakes Folio from soft sleep and shows "USB connected" and "Eject on the Mac to continue." While the Mac has the drive, Folio writes nothing to `/mnt/us`, and uploads in flight stop writing. The upload server stays off after eject until Get books is reopened. Eject, and Folio rescans `books/` and re-reads `config.toml`. Until `USB_STATE_PATH` is set (verify; docs/device/FACTS.md) the feature is inert and USB is never seen as connected.
 
 The rules are in AGENTS.md. Do not weaken them.
 
 ## Status
 
 The v6 UI (DESIGN v11, prototype `docs/design/prototype/folio-v6.html`) is
-built and host-tested as separate pieces: the library and sheets, the reader
-overlays, Get books, the end and sleep screens, the drawing kit, the cover
-cache, the clock, and the `full_every`, `font`, `spacing` and `tip_seen`
-config keys. The app state machine still runs the v2 screens, so v6 is not
-yet what the app shows. The app wiring and the device checks come next
-(RUNBOOK §7.4, tests 16 to 27, all still to be done on the Kindle).
+wired into the app: the app state machine draws the v6 views. It is host-tested
+(unit tests, golden renders and the PNG screens from `folio render`). Nothing
+here has been run on the Kindle yet. The device acceptance tests are in
+RUNBOOK §7.4.
 
 What v6 brings:
 
 - **Library.** A cover grid of six tiles a page with a keep-reading card, folders, Move or delete mode, a Menu sheet, Kids lock, and a landscape side bar. Covers are read in the background, so a damaged book does not stop the library.
-- **Reader.** Tap zones (the top band for the reading menu, the left third back), swipe, pinch for text size or PDF zoom, a progress slider, chapters, a Letters sheet (Book, Clear and Kids faces; close or wide lines), a landscape rail, and a first-run tip.
+- **Reader.** Tap zones (a tap in the top band, above y 110, opens the reading menu; the left 30% goes back a page; the rest goes forward), swipe, pinch for text size or PDF zoom, a progress slider, chapters, a Letters sheet (Book, Clear and Kids faces; close or wide lines), a landscape rail, and a first-run tip.
 - **Text.** Justified body text. Hindi and Marathi with Devanagari fonts (rustybuzz for Devanagari runs).
 - **Refresh.** Partial GC16 refresh for page turns and small changes, with a full refresh every `[display] full_every` turns (default 6). `full_every = 1` is the fallback if ghosting shows.
 - **Sleep.** Soft sleep from the Sleep button or idle time, as above.

@@ -10,65 +10,52 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
-- **v6 UI** (DESIGN v11, prototype `folio-v6.html`). Library with a cover
-  grid (six tiles a page), a keep-reading card, a Menu sheet, Move or
-  delete mode and a landscape side bar. Get books has a QR code and the
-  four formats. The reader has touch zones, swipe, pinch for text size or
-  PDF zoom, a progress slider, a Chapters sheet, a Letters sheet, a
-  first-run tip, and an end screen with Read again.
+- **v6 UI** (DESIGN v11, prototype `folio-v6.html`). The Library has a cover
+  grid of six tiles a page, a keep-reading card, a Menu sheet, Move or
+  delete mode and, in landscape, a side bar. Get books shows a QR code and
+  the upload address. The reader has touch zones, swipe, pinch for text size
+  or PDF zoom, a progress slider, a Chapters sheet, a Letters sheet, a
+  first-run tip, and an end screen with Read again and More books.
 - **Covers.** Book covers are read on a background thread and cached in
   `state/covers/`. A book with no cover gets one of four drawn covers. A
   damaged book does not stop the library.
-- **Kids lock.** Hides Wi-Fi, Menu and the long-press sheets. Hold the lock
-  to unlock. It is not saved, so a restart unlocks.
+- **Kids lock.** Hides Wi-Fi, the Menu button, the long-press sheets, Move,
+  Delete and Exit to Kindle. Holding the lock button for 3 s unlocks. It is
+  not saved, so a restart unlocks.
 - **Hindi and Marathi.** Devanagari text with Noto Serif Devanagari, Noto
   Sans Devanagari and Baloo 2 (Kids). Devanagari runs are shaped with
   rustybuzz. Fonts are OFL-1.1.
 - **Kids and clear faces.** Andika (Kids) and Noto Sans (Clear) for reading,
   chosen in the Letters sheet, with close or wide lines.
 - **Partial refresh.** Page turns and most small changes use GC16 partial
-  refresh. A full refresh happens every `[display] full_every` turns
-  (default 6, 1 to 50), and on opening a book, sleep, wake and rotation.
-- **Finished books.** `library.json` keeps a `finished` flag. Reaching the
-  end marks the book; opening it again starts from page 1.
-- **Clock and battery.** Local time in the status line, a battery with a
-  charging mark, and a low-battery mark in the reader footer.
+  refresh. A full refresh happens every `[display] full_every` page turns
+  (default 6, range 1 to 50), and on opening a book, sleep, wake, rotation
+  and screen changes (DESIGN §7.4).
+- **Finished books.** `library.json` keeps a `finished` flag, set when the
+  reader reaches the end of the book.
+- **Clock and battery.** Local time (12-hour, no AM or PM) in the status line
+  of the Library and the reading menu, and a battery with a charging mark.
+  The reader footer shows a battery at 10% or less, unless charging.
 - **Config keys.** `[reader] font` and `spacing`, `[display] full_every`,
-  `[ui] tip_seen`, and `[power]` in the sample file. Unknown values take
-  their default with a warning.
+  `[ui] tip_seen`, and `[power]` in the sample file. A value outside its
+  choices takes its default, with a warning in the log.
 - **Justified text.** Body text is justified up to 30 px (not Kids or
   Devanagari).
-
-- **Landscape mode.** A rotate button on the Library's top bar, left of
-  Wi-Fi Upload, turns the whole UI to landscape (device turned clockwise,
-  USB port on the left, 800 x 600) and back. Frames are turned in software
-  and touches mapped back; the framebuffer rotation is not changed. EPUB,
-  TXT and Markdown re-lay out and keep their place; PDF fits the width and
-  scrolls a screen per tap before turning the page. Saved as
-  `[display] orientation` in `config.toml`. `folio render --landscape DIR`
-  writes the landscape screens. Host-tested; on-device check is RUNBOOK
+- **Landscape mode.** The Turn button on the Library's top bar turns the
+  whole UI to landscape (the device turned clockwise, 800 x 600) and back.
+  The screen is drawn turned in software and touches are mapped back.
+  Saved as `[display] orientation` in `config.toml`. `folio render --landscape DIR`
+  writes the landscape screens. Host-tested; the on-device check is RUNBOOK
   §7.4 test 15 (verify).
-- **More page, less margin.** Reader side margin 12 px (was 40), top 14
-  (was 48), a 26 px footer with 17 px labels; PDF view 600 x 770 (was
-  688) and 800 x 570 in landscape. An old `margins = 40` in config.toml
-  without `margins_v2 = true` is read as 12 and written back with the
-  marker. The landscape Library shows 5 rows.
-
-- **v2 UI behaviours.** Library folders with Move and New folder, delete
-  with confirmation, and the bold v2 screens; reader menu with title strip
-  and whole-book EPUB page counts; PDF zoom with pan pad and Fit-to-page;
-  font steps for Markdown and plain text; Wi-Fi upload into a folder picked
-  on the upload page. Host-tested and screenshot-checked; on-device
-  acceptance is still outstanding for most of it (RUNBOOK §7.4).
 - **Keep-awake read-back and guardian.** Folio sets powerd's
-  `preventScreenSaver` to 1 at start, reads it back, and re-asserts it;
-  soft sleep only (sleep frame, Wi-Fi off, upload server stopped, bounded
-  input wait so a USB plug-in is seen) — never a suspend. The power button
+  `preventScreenSaver` to 1 at start, reads it back, and re-asserts it every
+  60 s. Soft sleep only (sleep frame, Wi-Fi off, upload server stopped, bounded
+  input wait so a USB plug-in is seen), never a suspend. The power button
   on this Kindle is physically broken (AGENTS.md).
 - **No-SSH device session.** Installs and logs move over USB instead of
   SSH: `scripts/stage-device-kit.sh` stages a kit (binary, scriptlets,
   fixture books, MANIFEST.txt), `scripts/copy-to-kindle.sh` copies it to the
-  Kindle volume and pulls logs back, and the “Folio install” scriptlet
+  Kindle volume and pulls logs back, and the "Folio install" scriptlet
   copies `folio.new` into place on the device.
 - **Read-only probes.** Scriptlets for device facts, power and sleep
   (including powerd and Hall-sensor events), USB state, Wi-Fi and SSH/USB
@@ -81,35 +68,40 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 ### Changed
 
 - **Sleep.** Soft sleep starts from the Sleep button (Menu sheet or the
-  reading menu) and from idle time. The top-left corner tap is gone. The
-  power button does nothing; a press is only logged. The sleep picture
-  reads "Tap to wake".
+  reading menu) and from idle time (`[power] sleep_after_minutes`, default 10).
+  The top-left corner tap is gone. The power button does nothing; a press is
+  only logged. The sleep picture reads "Tap to wake". A tap, a long press or a
+  swipe wakes it.
 - **Library navigation.** Turn, Wi-Fi and Menu are in the top bar. Exit to
-  Kindle is in the Menu sheet. Long-press opens a sheet for a book or
-  folder, and Move or delete mode is in the Menu sheet.
-- **Toasts.** Short ✓ texts (for example "✓ Moved", "✓ Deleted") replace
-  the v2 texts with names. Toasts stay until the next touch.
+  Kindle is in the Menu sheet. Long-press opens a sheet for a book or folder.
+- **Toasts.** Good news has a tick ("✓ Made", "✓ Moved", "✓ Deleted",
+  "✓ Locked", "✓ Unlocked"). Other messages have none (for example
+  "Uploaded <name>"). Toasts stay until the next touch.
 - **Text size.** Eight steps from 20 to 56 px (was 18 to 48). The default is
   still 26.
-- **PDF zoom.** Steps of 100, 125, 150, 200, 250 and 300%, with pinch
-  between them and pan by swipe. The 3 by 3 pan pad is gone.
-- **Reader footer.** Minutes left and the place. The chapter title is gone.
-- **Get books.** Step 3 names all four reading formats: EPUB, PDF, MD and TXT.
-- **Landscape.** A side bar and grid in the Library and a rail for the
-  reading menu. A PDF fits the width in landscape.
+- **PDF zoom.** Steps of 100, 125, 150, 200, 250 and 300% for the buttons.
+  Pinch sets any zoom from 1x to 3x. Pan by swipe when zoomed.
+- **Margins.** Reader side margin 12 px (was 40) and top margin 6 px (was 48).
+  An old `margins = 40` in `config.toml` without `margins_v2 = true` is read
+  as 12 and written back with the marker.
+- **Reader footer.** The minutes left in the chapter (at 150 words a minute)
+  on the left, and the page within the chapter ("1 / 2") on the right. The
+  chapter title is gone. A PDF has no footer.
+- **Get books.** Step 3 names the reading formats EPUB, PDF, MD and TXT.
+- **Upload limits.** EPUB and `.zip` up to 50 MB, PDF up to 32 MB, `.md` and
+  `.txt` up to 10 MB.
 
 ### Removed
 
-- The corner sleep tap, the select box and the action row in the Library,
-  and the centre-tap bar in the reader.
+- The corner sleep tap and the centre-tap bar in the reader.
 - The "Sleeping" text on the sleep picture, and the v2 "Created", "Moved to"
   and "Deleted" toasts.
-- The "Removed <title>" message line (replaced by toasts).
+- The v2 reader title strip, the PDF pan pad and the whole-book page counts
+  in the footer. The page counts are still cached for the Chapters sheet and
+  the EPUB progress bar; the footer shows chapter-level numbers.
 
-Not yet run on the Kindle: RUNBOOK §7.4 tests 16 to 27 (partial refresh,
-gestures, Kids lock, covers, Devanagari, clock, charging mark, binary size).
-The app state machine still runs the v2 screens until it is wired to the v6
-views.
+Nothing in this section has been run on the Kindle. The acceptance tests are
+in RUNBOOK §7.4.
 
 ## [0.1.0] - 2026-12-21
 
