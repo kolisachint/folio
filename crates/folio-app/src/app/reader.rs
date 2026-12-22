@@ -1319,7 +1319,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 g.sync();
                 g.enter_page(false);
                 let (dest, clip) = (g.dest(), g.view());
-                std::hint::black_box(r.book.pdf_view_at(target, dest, clip).map(|(img, _)| img.w));
+                // The guarded form: if the on-screen raster plus this one
+                // would exceed the cache cap, the prefetch is skipped
+                // rather than evicting what is being read. Either way the
+                // stage is done until the page changes.
+                r.book.pdf_prefetch_view(target, dest, clip);
             }
             r.prefetch = Some((page, 4));
         }

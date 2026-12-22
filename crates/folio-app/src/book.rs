@@ -190,6 +190,7 @@ pub type PdfView<'a> = (&'a GrayImage, (f32, f32, f32, f32));
 
 /// Pixel geometry of one page rasterised at a width (see
 /// `Book::pdf_render_params`).
+#[derive(Clone, Copy)]
 struct PdfRenderParams {
     scale: f32,
     x0: f32,
@@ -201,6 +202,14 @@ struct PdfRenderParams {
 /// Bytes held by `rasters` (8-bit gray, so bytes are pixels).
 fn raster_bytes(rasters: &[RasterEntry]) -> u64 {
     rasters.iter().map(|e| e.img.pixels.len() as u64).sum()
+}
+
+/// Prefetch guard: would inserting a `cand`-byte raster force out the
+/// newest (front) entry? The front entry is the raster on screen (every
+/// draw touches its hit to the front), and `trim_rasters` pops from the
+/// back, so the front survives iff front + candidate fits the cap.
+fn prefetch_would_evict_front(store: &Store, cand: u64) -> bool {
+    matches!(store, Store::Pdf { rasters, .. } if rasters.first().is_some_and(|e| cand + e.img.pixels.len() as u64 > PDF_RASTER_CACHE_BYTES))
 }
 
 /// Drops least-recently-used entries (the vec is newest first) until the
@@ -711,6 +720,27 @@ impl Book {
         dest: (f32, f32, f32, f32),
         clip: Rect,
     ) -> Option<PdfView<'_>> {
+        self.pdf_view_at_mode(i, dest, clip, false)
+    }
+
+    /// Prefetch form of [`Self::pdf_view_at`] for the idle tick before a
+    /// likely turn: cache hits are used as usual, but a render is skipped
+    /// (returning `false`) when the candidate raster plus the raster on
+    /// screen would exceed [`PDF_RASTER_CACHE_BYTES`] together. The
+    /// on-screen raster is the cache's front entry and eviction pops
+    /// from the back, so with the guard the prefetch can never evict
+    /// what is being read; without enough room it simply does not happen.
+    pub fn pdf_prefetch_view(&mut self, i: usize, dest: (f32, f32, f32, f32), clip: Rect) -> bool {
+        self.pdf_view_at_mode(i, dest, clip, true).is_some()
+    }
+
+    fn pdf_view_at_mode(
+        &mut self,
+        i: usize,
+        dest: (f32, f32, f32, f32),
+        clip: Rect,
+        prefetch: bool,
+    ) -> Option<PdfView<'_>> {
         let (dx, dy, dw, dh) = dest;
         if !(dw.is_finite() && dh.is_finite()) || dw < 1.0 || dh < 1.0 {
             return None;
@@ -734,8 +764,11 @@ impl Book {
         // (which the pixel cap may have shrunk below the dest size):
         // offset and size in raster pixels, plus the dest rect that draws
         // it with the same sampling phase as the whole raster would get.
+        let params = self.pdf_render_params(i, width_px);
+        let full_cand =
+            params.map(|p| (p.bw.round().max(1.0) as u64) * (p.bh.round().max(1.0) as u64));
         let region = if vis_w > 0 && vis_h > 0 && (vis_w < dwr || vis_h < dhr) {
-            let p = self.pdf_render_params(i, width_px)?;
+            let p = params?;
             let page_area = (dwr * dhr).max(1) as f32;
             let vis_area = (vis_w * vis_h).max(1) as f32;
             if page_area <= PDF_REGION_MIN_RATIO * vis_area {
@@ -764,6 +797,11 @@ impl Book {
             None
         };
         let Some((p, ox, oy, size, place)) = region else {
+            if prefetch
+                && full_cand.is_some_and(|cand| prefetch_would_evict_front(&self.store, cand))
+            {
+                return None;
+            }
             return self.pdf_page_at(i, width_px).map(|img| (img, dest));
         };
         // Cached region at this offset? Move it to the front and use it.
@@ -788,6 +826,9 @@ impl Book {
             }
         };
         if !hit {
+            if prefetch && prefetch_would_evict_front(&self.store, size.0 as u64 * size.1 as u64) {
+                return None;
+            }
             let img = self.render_pdf_region(i, &p, ox, oy, size)?;
             let Store::Pdf { rasters, .. } = &mut self.store else {
                 return None;
@@ -849,8 +890,12 @@ impl Book {
     }
 
     /// Whole page `i` at [`PDF_THUMB_W`] pixels wide, for the map. Made by
-    /// shrinking a cached width render of the page when there is one, else by
-    /// rendering it at that width. `None` for other formats or a page past
+    /// shrinking a cached whole-page render of the page when there is one,
+    /// else by rendering it at that width. At high zoom only a region may
+    /// be cached (no whole page to shrink), so the first map draw after
+    /// zooming renders the 160 px thumbnail once; in practice reaching a
+    /// zoom passes through the fitted view, whose whole raster is cached
+    /// and shrinks for free. `None` for other formats or a page past
     /// the end.
     pub fn pdf_thumb(&mut self, i: usize) -> Option<&GrayImage> {
         if !self.has_thumb(i) {
@@ -2583,6 +2628,61 @@ mod width_tests {
     }
 
     #[test]
+    fn prefetch_never_evicts_the_front_on_screen_raster() {
+        use crate::pdf_geom::{Panel, PdfGeom};
+        fn zoomed(b: &mut Book, page: usize) -> ((f32, f32, f32, f32), Rect) {
+            let (w, h) = b.pdf_page_ratio(page).unwrap();
+            let mut g = PdfGeom::new();
+            g.set_page(w, h);
+            g.set_screen(false, Panel::None);
+            g.zoom_to(2.5, 300.0, 400.0);
+            g.sync();
+            (g.dest(), g.view())
+        }
+        // Allowed case: a real on-screen raster (page 0 at 600) plus the
+        // page-1 region fit easily; the prefetch renders and page 0 stays.
+        let (_d, mut b) = three_page();
+        b.pdf_page_at(0, 600).unwrap();
+        let (dest, view) = zoomed(&mut b, 1);
+        let start = renders::get();
+        assert!(b.pdf_prefetch_view(1, dest, view), "prefetch renders");
+        assert_eq!(renders::get() - start, 1);
+        assert!(b.pdf_raster_cached(0), "on-screen raster kept");
+        assert!(b.pdf_raster_cached(1), "prefetched raster kept");
+        // Skip case: the front (on-screen) entry alone is within one
+        // region of the cap, so candidate + front would exceed it and
+        // the prefetch must not render at all.
+        let (_d, mut b) = three_page();
+        let huge = (PDF_RASTER_CACHE_BYTES - 100_000) as usize;
+        if let Store::Pdf { rasters, .. } = &mut b.store {
+            rasters.push(RasterEntry {
+                page: 0,
+                width: 600,
+                ox: 0,
+                oy: 0,
+                img: GrayImage {
+                    w: 1,
+                    h: 1,
+                    pixels: vec![0; huge],
+                },
+            });
+        }
+        let (dest, view) = zoomed(&mut b, 1);
+        let start = renders::get();
+        assert!(
+            !b.pdf_prefetch_view(1, dest, view),
+            "front + candidate exceeds the cap: skip"
+        );
+        assert_eq!(renders::get(), start, "nothing rendered");
+        assert!(!b.pdf_raster_cached(1), "nothing prefetched");
+        let Store::Pdf { rasters, .. } = &b.store else {
+            unreachable!()
+        };
+        assert_eq!(rasters.len(), 1, "front entry untouched");
+        assert_eq!(rasters[0].page, 0);
+    }
+
+    #[test]
     fn fitted_view_uses_the_whole_page_raster() {
         use crate::pdf_geom::{Panel, PdfGeom};
         let (_d, mut b) = three_page();
@@ -2638,6 +2738,37 @@ mod width_tests {
         // Asked again: from the thumbnail cache.
         b.pdf_thumb(0).unwrap();
         assert_eq!(renders::get(), start);
+    }
+
+    #[test]
+    fn thumb_at_high_zoom_with_only_a_region_cached_renders_160_once() {
+        use crate::pdf_geom::{Panel, PdfGeom};
+        let (_d, mut b) = three_page();
+        let (w, h) = b.pdf_page_ratio(0).unwrap();
+        let mut g = PdfGeom::new();
+        g.set_page(w, h);
+        g.set_screen(false, Panel::None);
+        g.zoom_to(2.5, 300.0, 400.0);
+        g.sync();
+        // Zoomed straight in: only a region of page 0 is cached, no whole page.
+        let start = renders::get();
+        b.pdf_view_at(0, g.dest(), g.view()).unwrap();
+        assert_eq!(renders::get() - start, 1, "one region render");
+        let Store::Pdf { rasters, .. } = &b.store else {
+            unreachable!()
+        };
+        assert!(
+            rasters.iter().all(|e| e.ox != 0 || e.oy != 0),
+            "no whole-page raster cached"
+        );
+        // The map thumbnail therefore renders at 160 px, once.
+        let start = renders::get();
+        let t = b.pdf_thumb(0).unwrap();
+        assert_eq!(t.w, PDF_THUMB_W);
+        assert_eq!(renders::get() - start, 1, "one 160 px render");
+        let start = renders::get();
+        b.pdf_thumb(0).unwrap();
+        assert_eq!(renders::get(), start, "then cached");
     }
 
     #[test]
