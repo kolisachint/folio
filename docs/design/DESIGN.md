@@ -280,7 +280,7 @@ The upload server is synchronous and runs in its own thread while Get books is o
 
 | Crate | Job |
 |-------|-----|
-| `folio-hal` | Hardware access. The only crate that touches the device. Display: `/dev/fb0` mapped with mmap, and Folio's own mxcfb module (`MXCFB_SEND_UPDATE` with GC16 partial or full mode; `MXCFB_WAIT_FOR_UPDATE_COMPLETE` with a non-zero marker). A partial update that fails is sent again as a full one. Converts the 8-bit gray page to the real framebuffer format. Input: evdev touch as raw points, and the gesture recogniser (tap, long press at 600 ms, long hold at 3 s from touch-down, swipe, pinch). Zones are decided in `folio-app` (§7.7). Power: powerd via lipc. Network: wifid via lipc. USB: the gadget state from sysfs (§7.9). lipc is reached by running `lipc-get-prop`, `lipc-set-prop`, `lipc-send-event` and `lipc-wait-event` (§2). Uses `libc` only. |
+| `folio-hal` | Hardware access. The only crate that touches the device. Display: `/dev/fb0` mapped with mmap, and Folio's own mxcfb module (`MXCFB_SEND_UPDATE` with GC16 partial or full mode; `MXCFB_WAIT_FOR_UPDATE_COMPLETE` with a non-zero marker). `present` waits for the previous update before it writes the framebuffer, then packs and sends the new one and returns; `wait_idle` settles the panel before soft sleep, exit and the USB screen. A wait is retried once; a lost marker is dropped and the next frame is full. A partial update that fails is sent again as a full one. Converts the 8-bit gray page to the real framebuffer format. Input: evdev touch as raw points, and the gesture recogniser (tap, long press at 600 ms, long hold at 3 s from touch-down, swipe, pinch). Zones are decided in `folio-app` (§7.7). Power: powerd via lipc. Network: wifid via lipc. USB: the gadget state from sysfs (§7.9). lipc is reached by running `lipc-get-prop`, `lipc-set-prop`, `lipc-send-event` and `lipc-wait-event` (§2). Uses `libc` only. |
 | `folio-doc` | Document model (blocks: heading, paragraph, list, quote, code, simple table, image, rule; inline: styled text runs, links). Also the `.txt` parser: UTF-8; blank line = paragraph. Depends on nothing. |
 | `folio-parse` | EPUB: zip, `container.xml`, OPF spine, XHTML with quick-xml, and the contents from the nav or NCX document (at most 4096 entries). Honours bold, italic and `display:none`. Built-in stylesheet for headings, lists, quotes, code and images. DRM'd or encrypted EPUB is rejected with a message. PDF: hayro renders the pages (with its embedded fonts), and the PDF outline gives the contents. Markdown: pulldown-cmark basics; front matter stripped; tables shown as plain rows; images resolved inside an uploaded `.zip` folder. |
 | `folio-layout` | swash shaping and rasterization for Latin text (Noto Serif, Noto Sans, Andika). rustybuzz shapes the Devanagari runs (Noto Serif Devanagari, Noto Sans Devanagari, Baloo 2). Breaks on spaces and hyphens. Body text is justified up to 30 px, except Kids and Devanagari (§2). Lazy per-chapter pagination from the stored anchor (no pagination cache). Images scaled and quantized to 16 grays (no dithering). Golden render tests. |
@@ -350,12 +350,13 @@ Both modes use the GC16 waveform over the whole screen. Partial mode drives only
 | Context | Mode | Notes |
 |---------|------|-------|
 | Page turns; menus, sheets, keys, toasts, bubbles; library paging; font, spacing and zoom changes; the clock's minute | GC16 partial | Default for small changes. |
-| Opening a book; sleep; wake; rotation; any other screen change (the Books button, The End, Get books, USB connect or eject); the first frame after start | GC16 full | Wait for completion using a non-zero update marker. See Section 7.2 for the marker warning. |
+| Opening a book; sleep; wake; rotation; any other screen change (the Books button, The End, Get books, USB connect or eject); the first frame after start | GC16 full | Sleep, exit and the USB screen call `wait_idle` after the frame. See Section 7.2 for the marker warning. |
 | Every `[display] full_every` page turns (default 6, from 1 to 50) | GC16 full | `full_every = 1` makes every page turn full, the fallback if ghosting shows. |
 | After 20 partial updates in a row, of any kind (the 21st is full) | GC16 full | Clears ghosting when there are no page turns. |
 
 - Only page turns count toward `full_every`. Every partial update counts toward the run of 20. A full update resets both counts. A menu, sheet, toast or zoom never counts as a page turn.
 - If the kernel rejects a partial update, the driver sends a full one (`folio-hal` `fb.rs`). The partial update mode value is unverified on the device (`device_facts.rs`; RUNBOOK §7.4 partial refresh tests).
+- Each `present` returns after sending its update. The next `present` waits for the previous marker before it writes the framebuffer, so CPU work for the next frame overlaps the panel update. A wait that times out is retried once; if it also fails, the marker is dropped, the next frame is sent as a full refresh, and the present returns the wait error. A failed wait does not write the framebuffer. Before soft sleep, exit and the USB screen, the app calls `wait_idle` after the frame; it saves the position and library first, because the wait can block for up to 10 s.
 
 ### 7.5 Rendering pipeline
 
@@ -478,7 +479,7 @@ Opened from the Wi-Fi button in the library only. Wi-Fi goes on when it opens, a
 - **Slider**: drag it to move to a place in the book (or a page in a PDF). The place changes when the finger lifts, not as it moves.
 - **Letters sheet**: three typefaces, Book (Noto Serif), Clear (Noto Sans) and Kids (Andika), and two line spacings, "Lines close" and "Lines wide". A change applies at once and is saved to `[reader] font` and `spacing`.
 - **Text size**: eight steps, 20, 23, 26, 30, 34, 40, 48 and 56 px (default 26). Smaller and Bigger step through them, and pinch does too. The chosen step is saved to `[reader] size`.
-- **PDF**: a page is drawn from its raster. Zoom steps are 100, 125, 150, 200, 250 and 300%. Zoom in and out step through them, and pinch goes up to 300%. Above 100% a swipe pans the page. The small map of the whole page shows the part on screen in a frame, and a swipe on the map moves the view there. Full page returns to the whole page. A page turn resets the pan. A portrait page is shown whole; in landscape it fits the width. Zoom and pan work in both.
+- **PDF**: a page is drawn from its raster. Above 100% only the visible region is rendered (when the page is at least 2.5x the visible area and no whole-page raster is cached); a bounded 16 MB raster cache keeps pages and regions, newest first. Zoom steps are 100, 125, 150, 200, 250 and 300%. Zoom in and out step through them, and pinch goes up to 300%. Above 100% a swipe pans the page. The small map of the whole page shows the part on screen in a frame, and a swipe on the map moves the view there. Full page returns to the whole page. A page turn resets the pan. A portrait page is shown whole; in landscape it fits the width. Zoom and pan work in both.
 - **End of book**: "The End", "You finished", the title, and two buttons: Read again (opens the book from its start) and More books (goes to the root library). A tap elsewhere does nothing. Reaching the end marks the book finished.
 
 **Landscape**
@@ -488,7 +489,7 @@ The Turn button switches the whole UI between portrait and landscape. The choice
 **Sleep**
 
 - The Sleep button: in the Menu sheet and in the reading menu (moon). Also idle time: after `[power] sleep_after_minutes` (default 10) with no touch.
-- Soft sleep (§7.9) shows the sleep picture with "Tap to wake" under it. Wi-Fi goes off and the upload server stops. The position is saved. Nothing is redrawn while asleep. The input wait is bounded to 2 s, so a USB plug-in is seen.
+- Soft sleep (§7.9) saves the position and library, stops the upload server and turns Wi-Fi off, then shows the sleep picture with "Tap to wake" under it; after the frame is sent it waits for it to settle (up to 10 s). Nothing is redrawn while asleep. The input wait is bounded to 2 s, so a USB plug-in is seen.
 - Any touch gesture wakes: a tap, a long press, a long hold, a swipe or a pinch. A release and a power press do not. The screen that was up comes back with a full refresh.
 - The power button does nothing. The old top-left sleep corner is gone.
 
@@ -537,7 +538,7 @@ The power button does nothing: it is broken, and AGENTS.md forbids using it for 
 - `byte` is used for the `.md` and `.txt` percentage.
 - `finished` is written only when it is true. Reaching the end of a book sets it, and the library shows the book as finished (a full progress bar). Opening a finished book starts it again from page 1 and clears the flag. Its position is kept until then.
 - The keep-reading card shows the most recently opened book that is not finished.
-- Saved on every page turn, before sleep and on exit. Always written to a temp file, then renamed.
+- A page turn (and a jump, the slider or a text size change) shows the page first, applies the place in memory and writes it after a short delay on a tick (3 s from the first unsaved turn, at most one retry per interval on errors). It is written at once on book close, before soft sleep, before USB export and on exit. Always written to a temp file, then renamed.
 - Unknown or broken file: start fresh and log it. Books keep working; only positions are lost.
 
 **Title and author:**
@@ -574,7 +575,8 @@ Root cause that set this design (RUNBOOK, 2026-10-20): the power button is broke
 1. Save position and library.
 2. Stop the upload server and turn Wi-Fi off.
 3. Draw the sleep picture with "Tap to wake" under it, with a full refresh.
-4. Wait for input with no redraws. The input wait is bounded to 2 s, so a USB plug-in is seen, and a tap ends it at once. Between waits, powerd events and the resume check run.
+4. Wait for the sleep frame to settle (`wait_idle`; can block up to 10 s).
+5. Wait for input with no redraws. The input wait is bounded to 2 s, so a USB plug-in is seen, and a tap ends it at once. Between waits, powerd events and the resume check run.
 
 Folio never calls powerd suspend or writes `/sys/power/state`. `KindlePower::suspend` stays in the HAL unused, with its event name `None`. Wiring it up is forbidden while the button is broken (AGENTS.md).
 
@@ -598,7 +600,7 @@ Idle: with `[power] sleep_after_minutes` (default 10, 0 = never), Folio soft-sle
 
 **USB drive mode (implemented 2026-10-21, host-tested; device behaviour (verify)):** `folio-hal::usb` reads the gadget state from the sysfs node in `device_facts::USB_STATE_PATH` (candidate `/sys/devices/virtual/android_usb/android0/state`). `CONFIGURED` means the Mac has the drive. `CONNECTED` and `DISCONNECTED` mean it does not. Any other text, or an unreadable node, is unknown: Folio keeps the state it had and logs the first unknown read once. `USB_STATE_PATH` stays `None` until the node is read on the Kindle (`folio-usb-probe.sh` reads it; docs/device/FACTS.md). Until then every read fails with `Unverified`, so the feature is inert and USB is never seen as connected. The app polls the state on every tick. While awake that is every 500 ms. While asleep the input wait is bounded to 2 s, so a plug-in is seen within about 2 s, and a tap still ends the wait at once. The state never triggers a redraw by itself.
 
-- **Connect (`CONFIGURED`):** a soft sleep wakes. Folio drops the open book, stops the upload server and turns Wi-Fi off. It shows "USB connected" and "Eject on the Mac to continue.". A tap on the USB screen redraws it: the way back if its first draw failed. Plugging in drops any sheet, menu, pick mode, name bubble and tip. A power press does not sleep the device, and idle time does not start a soft sleep while the Mac has the drive.
+- **Connect (`CONFIGURED`):** a soft sleep wakes. Folio flushes the position, drops the open book, stops the upload server and turns Wi-Fi off. It shows "USB connected" and "Eject on the Mac to continue.", then waits for that frame to settle. A tap on the USB screen redraws it: the way back if its first draw failed. Plugging in drops any sheet, menu, pick mode, name bubble and tip. A power press does not sleep the device, and idle time does not start a soft sleep while the Mac has the drive.
 - **Uploads stop on connect.** A request in flight checks the stop flag before each write, create and rename. That covers the body stream, the temp file and zip extraction into `tmp/`, which checks per entry, per directory and per write. A stopped request writes and deletes nothing more, and nothing reaches `books/`. Any temp files it left are cleared on eject.
 - Nothing else is written to `/mnt/us` (`library.json`, positions, config, `log.txt`, `tmp/`): every write checks `writes_allowed`. Log lines are held in memory (the last 200) and written on eject. A panic while exported goes to stderr only.
 - **Eject:** Folio recreates `tmp/` if needed, writes the held log lines, re-reads `config.toml` (the font size and margins apply, keep-awake is re-asserted), rescans `books/` and saves `library.json`, resets the idle timer and returns to the Library with "USB ejected. Library updated.". The upload server stays off after eject until Get books is reopened, as elsewhere.
@@ -607,7 +609,7 @@ Idle: with `[power] sleep_after_minutes` (default 10, 0 = never), Folio soft-sle
 
 **Exit and crashes:**
 
-- "Exit to Kindle" (Menu sheet): saves, turns Wi-Fi off, draws "Returning to Kindle…", and exits with code 0. The low-battery and keep-awake exits (above) do the same.
+- "Exit to Kindle" (Menu sheet): saves, turns Wi-Fi off, draws "Returning to Kindle…", waits for that frame to settle (`wait_idle`; the saves come first because it can block up to 10 s), and exits with code 0. The low-battery and keep-awake exits (above) do the same.
 - S3: the scriptlet launcher (`launchers/scriptlets/folio-launcher.sh`) runs `start lab126_gui` when Folio exits for any reason.
 - S4: `folio.conf` uses `normal exit 0` so a clean exit is not respawned. Its `post-stop` runs `start lab126_gui` on a clean exit or once the respawn limit is hit (verify upstart stanzas).
 - A panic hook writes the message to `log.txt` and exits non-zero.
