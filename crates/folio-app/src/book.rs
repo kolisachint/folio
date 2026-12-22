@@ -797,6 +797,30 @@ impl Book {
         Some((img, place))
     }
 
+    /// Warms the cached content box of page `p` alone (one low-res
+    /// render), so a later [`Self::pdf_page_ratio`] or turn finds the
+    /// trim boxes without rendering neighbours on the turn path.
+    pub fn pdf_warm_box(&mut self, p: usize) {
+        if let Store::Pdf {
+            doc,
+            pages,
+            boxes,
+            trim,
+            ..
+        } = &mut self.store
+        {
+            if *trim && p < *pages {
+                boxes.entry(p).or_insert_with(|| content_box(doc, p));
+            }
+        }
+    }
+
+    /// Test support: is any raster of page `p` cached?
+    #[cfg(test)]
+    pub(crate) fn pdf_raster_cached(&self, p: usize) -> bool {
+        matches!(&self.store, Store::Pdf { rasters, .. } if rasters.iter().any(|e| e.page == p))
+    }
+
     /// Size of page `i` after trimming, in points (1/72 inch), as
     /// `(width, height)`. Nothing is rendered at full size: the trim box is
     /// found from a small render, once per page, and then kept. The shape is

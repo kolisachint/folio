@@ -165,6 +165,73 @@ fn perf_stats_summarise_median_worst_and_stages() {
 }
 
 #[test]
+fn pdf_next_page_is_prefetched_on_ticks_not_while_asleep() {
+    let (_dir, mut app) = setup();
+    fs::write(
+        app.paths.books.join("Manual.pdf"),
+        crate::book::sample_pdf("Manual", &["First page", "Second page", "Third page"]),
+    )
+    .unwrap();
+    app.start().unwrap();
+    tap_tile(&mut app, "Manual.pdf");
+    let cached =
+        |app: &TestApp, page: usize| app.reader.as_ref().unwrap().book.pdf_raster_cached(page);
+    assert!(!cached(&app, 1), "nothing prefetched yet");
+    // Asleep, ticks do no background work.
+    app.do_sleep();
+    for _ in 0..10 {
+        app.on_tick();
+    }
+    assert!(!cached(&app, 1), "no prefetch while soft-asleep");
+    // Awake: ticks warm the trim boxes, then rasterise page 1 (one page
+    // ahead only: page 2 gets a trim box but no raster).
+    app.on_gesture(next()); // wakes; the gesture itself does nothing else
+    for _ in 0..12 {
+        app.on_tick();
+    }
+    assert!(cached(&app, 1), "page 1 prefetched");
+    assert!(!cached(&app, 2), "at most one page of prefetch");
+    // Turning to page 1 prefetches page 2 in turn.
+    app.on_gesture(next());
+    assert_eq!(app.reader.as_ref().unwrap().chapter_idx, 1);
+    for _ in 0..12 {
+        app.on_tick();
+    }
+    assert!(cached(&app, 2), "page 2 prefetched after the turn");
+}
+
+#[test]
+fn a_big_chapter_counts_across_ticks_and_matches_a_fresh_count() {
+    let (_dir, mut app) = setup();
+    // The last chapter of a 12-chapter EPUB is long enough that counting
+    // it takes more than one tick slice on most machines; either way the
+    // resumed count must land on the fresh-layout numbers.
+    write_epub(&app.paths.books.join("big.epub"), 12);
+    app.start().unwrap();
+    app.open_book("big.epub");
+    let mut ticks = 0;
+    while !app
+        .reader
+        .as_ref()
+        .unwrap()
+        .counts
+        .as_ref()
+        .unwrap()
+        .is_complete()
+    {
+        app.on_tick();
+        ticks += 1;
+        assert!(ticks < 1000, "counting never finishes");
+    }
+    let fresh = fresh_chapter_counts(&mut app);
+    let counts = app.reader.as_ref().unwrap().counts.as_ref().unwrap();
+    let got: Vec<u32> = (0..fresh.len())
+        .map(|i| counts.chapter_len(i).unwrap())
+        .collect();
+    assert_eq!(got, fresh);
+}
+
+#[test]
 fn epub_page_counts_fill_in_then_are_cached() {
     let (_dir, mut app) = setup();
     write_epub(&app.paths.books.join("novel.epub"), 3);

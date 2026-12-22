@@ -1191,7 +1191,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if self.sleeping {
             return;
         }
-        // Page counting only runs while awake: a sleeping device does no work.
+        // Idle work, in bounded slices, a tap away: prefetch the next PDF
+        // page, then count pages. Page counting only runs while awake: a
+        // sleeping device does no work.
+        self.prefetch_pdf_next();
         self.count_next_chapter();
         if matches!(self.screen, Screen::Upload)
             && self.upload.is_none()
