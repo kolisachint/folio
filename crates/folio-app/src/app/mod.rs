@@ -438,6 +438,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             }
             Gesture::Tap { x, y } => (x, y, false),
             Gesture::LongPress { x, y } => (x, y, true),
+            Gesture::Swipe { .. }
+            | Gesture::LongHold { .. }
+            | Gesture::Release
+            | Gesture::PinchMove { .. }
+            | Gesture::PinchEnd { .. } => return Outcome::Continue,
         };
         // The one place touches are turned to match the picture (landscape).
         let (x, y) = self.touch_to_logical(x, y);

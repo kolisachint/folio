@@ -10,21 +10,30 @@
 //!
 //! Event type and code numbers come from the Linux input UAPI header
 //! (`linux/input-event-codes.h`). They are fixed by the kernel ABI.
+//!
+//! Touch: Type B multitouch slots 0 and 1 (`ABS_MT_SLOT`, `TRACKING_ID`,
+//! `POSITION_X/Y`) become two fingers. Other slots are ignored. Without any
+//! tracking ID the single-touch `BTN_TOUCH` and `ABS_X/Y` pair is used for
+//! finger 0. Two-finger support on this IR panel is (verify).
+//!
+//! `SYN_DROPPED` means the kernel lost events. The decoder forgets every finger
+//! (no Up is sent), discards input until the next `SYN_REPORT`, and the reader
+//! resets the gesture recognizer with no gesture.
 
 #[cfg(target_os = "linux")]
 use crate::device_facts::{INPUT_EVENT_SIZE, TOUCH_DEVICE_PATH};
 #[cfg(target_os = "linux")]
 use crate::gesture::{Calibration, GestureConfig, GestureRecognizer};
-use crate::gesture::{Gesture, TouchKind, TouchSample};
+use crate::gesture::{Gesture, TouchKind, TouchSample, MAX_FINGERS};
 #[cfg(target_os = "linux")]
 use crate::{HalError, Input};
-#[cfg(target_os = "linux")]
 use std::collections::VecDeque;
 
 pub const EV_SYN: u16 = 0x00;
 pub const EV_KEY: u16 = 0x01;
 pub const EV_ABS: u16 = 0x03;
 pub const SYN_REPORT: u16 = 0x00;
+pub const SYN_DROPPED: u16 = 0x03;
 pub const ABS_X: u16 = 0x00;
 pub const ABS_Y: u16 = 0x01;
 pub const ABS_MT_SLOT: u16 = 0x2f;
@@ -131,25 +140,50 @@ pub fn decode_power_event(ev: &RawEvent) -> Option<Gesture> {
     }
 }
 
-/// Turns raw events into touch samples.
+/// Adds `g` to the end of `queue`. A `PinchMove` that directly follows another
+/// `PinchMove` replaces it, so only the newest move of a run is kept. No other
+/// gesture is ever dropped.
+pub(crate) fn push_coalesced(queue: &mut VecDeque<Gesture>, g: Gesture) {
+    let is_pinch_move = matches!(g, Gesture::PinchMove { .. });
+    if let Some(back) = queue.back_mut() {
+        if is_pinch_move && matches!(back, Gesture::PinchMove { .. }) {
+            *back = g;
+            return;
+        }
+    }
+    queue.push_back(g);
+}
+
+/// Per-finger state while decoding.
+#[derive(Debug, Default, Clone, Copy)]
+struct SlotState {
+    /// The slot has a tracking ID (a finger is on it).
+    active: bool,
+    x: Option<i32>,
+    y: Option<i32>,
+    /// The decoder has reported a Down and not yet an Up.
+    down: bool,
+    last_sent: Option<(i32, i32)>,
+}
+
+/// Turns raw events into touch samples, one finger per slot.
 ///
 /// Handles both protocols: Type B multitouch (`ABS_MT_*`, with tracking IDs,
 /// where -1 means finger up) and single-touch (`ABS_X`/`ABS_Y` with
-/// `BTN_TOUCH`). Once a tracking ID is seen, the device is treated as
-/// Type B. Only slot 0 is used. Other slots are ignored.
+/// `BTN_TOUCH`, finger 0 only). Once a tracking ID is seen, the device is
+/// treated as Type B. Slots other than 0 and 1 are ignored.
 ///
-/// Samples are emitted on `SYN_REPORT`. A Move is emitted only when the
-/// position changed.
+/// Samples are emitted on `SYN_REPORT`, one per finger that changed. A Move is
+/// emitted only when the position changed.
 #[derive(Debug, Default)]
 pub struct TouchDecoder {
+    /// The slot that the following position and tracking events apply to.
     slot: i32,
     seen_tracking: bool,
-    tracking_active: bool,
     btn_touch: bool,
-    x: Option<i32>,
-    y: Option<i32>,
-    down: bool,
-    last_sent: Option<(i32, i32)>,
+    slots: [SlotState; MAX_FINGERS],
+    /// True from `SYN_DROPPED` to the next `SYN_REPORT`: events are discarded.
+    dropping: bool,
 }
 
 impl TouchDecoder {
@@ -157,80 +191,104 @@ impl TouchDecoder {
         Self::default()
     }
 
-    /// Feed one event. `t_ms` is the monotonic time used for the sample.
-    pub fn feed(&mut self, ev: &RawEvent, t_ms: u64) -> Option<TouchSample> {
+    /// Feed one event. `t_ms` is the monotonic time used for the samples.
+    /// Samples that come out are appended to `out`.
+    pub fn feed(&mut self, ev: &RawEvent, t_ms: u64, out: &mut Vec<TouchSample>) {
+        if ev.ty == EV_SYN && ev.code == SYN_DROPPED {
+            // Forget every finger without sending Up: the caller resets its
+            // gestures instead.
+            self.slots = Default::default();
+            self.btn_touch = false;
+            self.dropping = true;
+            out.push(TouchSample {
+                t_ms,
+                finger: 0,
+                kind: TouchKind::Reset,
+            });
+            return;
+        }
+        if self.dropping {
+            if ev.ty == EV_SYN && ev.code == SYN_REPORT {
+                self.dropping = false;
+            }
+            return;
+        }
         match (ev.ty, ev.code) {
-            (EV_ABS, ABS_MT_SLOT) => {
-                self.slot = ev.value;
-                None
+            (EV_ABS, ABS_MT_SLOT) => self.slot = ev.value,
+            (EV_ABS, ABS_MT_TRACKING_ID) => {
+                if let Some(i) = self.current_index() {
+                    self.slots[i].active = ev.value >= 0;
+                    self.seen_tracking = true;
+                }
             }
-            (EV_ABS, ABS_MT_TRACKING_ID) if self.slot == 0 => {
-                self.seen_tracking = true;
-                self.tracking_active = ev.value >= 0;
-                None
+            (EV_ABS, ABS_MT_POSITION_X) => {
+                if let Some(i) = self.current_index() {
+                    self.slots[i].x = Some(ev.value);
+                }
             }
-            (EV_ABS, ABS_MT_POSITION_X) | (EV_ABS, ABS_X) if self.slot == 0 => {
-                self.x = Some(ev.value);
-                None
+            (EV_ABS, ABS_MT_POSITION_Y) => {
+                if let Some(i) = self.current_index() {
+                    self.slots[i].y = Some(ev.value);
+                }
             }
-            (EV_ABS, ABS_MT_POSITION_Y) | (EV_ABS, ABS_Y) if self.slot == 0 => {
-                self.y = Some(ev.value);
-                None
-            }
-            (EV_KEY, BTN_TOUCH) => {
-                self.btn_touch = ev.value != 0;
-                None
-            }
-            (EV_SYN, SYN_REPORT) => self.report(t_ms),
-            _ => None,
+            // Single-touch axes belong to finger 0.
+            (EV_ABS, ABS_X) if self.slot == 0 => self.slots[0].x = Some(ev.value),
+            (EV_ABS, ABS_Y) if self.slot == 0 => self.slots[0].y = Some(ev.value),
+            (EV_KEY, BTN_TOUCH) => self.btn_touch = ev.value != 0,
+            (EV_SYN, SYN_REPORT) => self.report(t_ms, out),
+            _ => {}
         }
     }
 
-    fn report(&mut self, t_ms: u64) -> Option<TouchSample> {
-        let active = if self.seen_tracking {
-            self.tracking_active
-        } else {
-            self.btn_touch
-        };
-        let pos = match (self.x, self.y) {
-            (Some(x), Some(y)) => Some((x, y)),
-            _ => None,
-        };
-        match (active, self.down) {
-            (true, false) => {
+    /// The index of the current slot, if it is one this decoder tracks.
+    fn current_index(&self) -> Option<usize> {
+        usize::try_from(self.slot).ok().filter(|&i| i < MAX_FINGERS)
+    }
+
+    fn report(&mut self, t_ms: u64, out: &mut Vec<TouchSample>) {
+        for (i, s) in self.slots.iter_mut().enumerate() {
+            let active = if self.seen_tracking {
+                s.active
+            } else {
+                i == 0 && self.btn_touch
+            };
+            let pos = s.x.zip(s.y);
+            let kind = match (active, s.down) {
                 // Wait until a position is known before reporting Down.
-                let (x, y) = pos?;
-                self.down = true;
-                self.last_sent = Some((x, y));
-                Some(TouchSample {
-                    t_ms,
-                    kind: TouchKind::Down { x, y },
-                })
-            }
-            (true, true) => {
-                let (x, y) = pos?;
-                if self.last_sent == Some((x, y)) {
-                    None
-                } else {
-                    self.last_sent = Some((x, y));
-                    Some(TouchSample {
-                        t_ms,
-                        kind: TouchKind::Move { x, y },
-                    })
+                (true, false) => pos.map(|(x, y)| {
+                    s.down = true;
+                    s.last_sent = Some((x, y));
+                    TouchKind::Down { x, y }
+                }),
+                (true, true) => match pos {
+                    Some((x, y)) if s.last_sent != Some((x, y)) => {
+                        s.last_sent = Some((x, y));
+                        Some(TouchKind::Move { x, y })
+                    }
+                    _ => None,
+                },
+                (false, true) => {
+                    s.down = false;
+                    s.last_sent = None;
+                    Some(TouchKind::Up)
                 }
-            }
-            (false, true) => {
-                self.down = false;
-                self.last_sent = None;
-                Some(TouchSample {
+                (false, false) => None,
+            };
+            if let Some(kind) = kind {
+                out.push(TouchSample {
                     t_ms,
-                    kind: TouchKind::Up,
-                })
+                    finger: i as u8,
+                    kind,
+                });
             }
-            (false, false) => None,
         }
     }
 }
+
+/// How many more reads `next_event` makes without blocking, once a pinch move
+/// is waiting. Bounded, so a flood of input cannot hold the caller forever.
+#[cfg(target_os = "linux")]
+const READY_READS_MAX: usize = 16;
 
 /// Evdev touch reader. Linux only. Needs both device facts set.
 #[cfg(target_os = "linux")]
@@ -243,6 +301,8 @@ pub struct EvdevInput {
     origin: std::time::Instant,
     pending: VecDeque<Gesture>,
     buf: Vec<u8>,
+    /// Samples from the current read. Kept between reads to reuse the buffer.
+    samples: Vec<TouchSample>,
 }
 
 #[cfg(target_os = "linux")]
@@ -255,7 +315,18 @@ impl EvdevInput {
         let layout = EventLayout::from_size(size)
             .ok_or_else(|| HalError::Format(format!("unsupported input_event size {size}")))?;
         let file = std::fs::OpenOptions::new().read(true).open(path)?;
-        Ok(EvdevInput {
+        Ok(Self::from_file(file, layout, calib, cfg))
+    }
+
+    /// Wrap an already open event stream. `open` uses it for the device node,
+    /// and the tests use it for a pipe.
+    fn from_file(
+        file: std::fs::File,
+        layout: EventLayout,
+        calib: Calibration,
+        cfg: GestureConfig,
+    ) -> Self {
+        EvdevInput {
             file,
             layout,
             decoder: TouchDecoder::new(),
@@ -264,7 +335,8 @@ impl EvdevInput {
             origin: std::time::Instant::now(),
             pending: VecDeque::new(),
             buf: vec![0u8; 64 * layout.size()],
-        })
+            samples: Vec::new(),
+        }
     }
 
     fn now_ms(&self) -> u64 {
@@ -309,6 +381,7 @@ impl EvdevInput {
         };
         let size = self.layout.size();
         let whole = n - n % size;
+        self.samples.clear();
         for chunk in self.buf[..whole].chunks_exact(size) {
             let Some(ev) = parse_event(chunk, self.layout) else {
                 continue;
@@ -317,11 +390,30 @@ impl EvdevInput {
                 self.pending.push_front(Gesture::Power);
                 continue;
             }
-            if let Some(sample) = self.decoder.feed(&ev, now) {
-                let sample = self.calib.apply_sample(sample);
-                if let Some(g) = self.gestures.feed(sample) {
-                    self.pending.push_back(g);
-                }
+            self.decoder.feed(&ev, now, &mut self.samples);
+        }
+        // A long-press or long-hold that fell due before this batch comes first.
+        while let Some(g) = self.gestures.poll(now) {
+            push_coalesced(&mut self.pending, g);
+        }
+        let samples = std::mem::take(&mut self.samples);
+        for s in &samples {
+            let s = self.calib.apply_sample(*s);
+            if let Some(g) = self.gestures.feed(s) {
+                push_coalesced(&mut self.pending, g);
+            }
+        }
+        self.samples = samples;
+        Ok(())
+    }
+
+    /// Reads whatever input is already waiting, without blocking. Called before
+    /// a pinch move is returned, so the caller gets the newest one.
+    fn read_ready(&mut self) -> Result<(), HalError> {
+        for _ in 0..READY_READS_MAX {
+            match self.wait_readable(0)? {
+                Some(true) => self.read_and_feed()?,
+                _ => break,
             }
         }
         Ok(())
@@ -334,6 +426,9 @@ impl Input for EvdevInput {
         let user_deadline = timeout_ms
             .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms as u64));
         loop {
+            if matches!(self.pending.front(), Some(Gesture::PinchMove { .. })) {
+                self.read_ready()?;
+            }
             if let Some(g) = self.pending.pop_front() {
                 return Ok(Some(g));
             }
@@ -502,25 +597,34 @@ mod tests {
         assert_eq!(a.len(), 4);
     }
 
-    /// Feed a list of (ty, code, value) events as one report each time SYN
-    /// occurs. Returns the samples produced.
+    /// Feed a list of (ty, code, value) events at time `t`. Returns the
+    /// samples produced.
     fn run(dec: &mut TouchDecoder, evs: &[(u16, u16, i32)], t: u64) -> Vec<TouchSample> {
-        evs.iter()
-            .filter_map(|&(ty, code, value)| {
-                dec.feed(
-                    &RawEvent {
-                        time_us: 0,
-                        ty,
-                        code,
-                        value,
-                    },
-                    t,
-                )
-            })
-            .collect()
+        let mut out = Vec::new();
+        for &(ty, code, value) in evs {
+            dec.feed(
+                &RawEvent {
+                    time_us: 0,
+                    ty,
+                    code,
+                    value,
+                },
+                t,
+                &mut out,
+            );
+        }
+        out
     }
 
     const SYN: (u16, u16, i32) = (EV_SYN, SYN_REPORT, 0);
+
+    fn sample(t: u64, finger: u8, kind: TouchKind) -> TouchSample {
+        TouchSample {
+            t_ms: t,
+            finger,
+            kind,
+        }
+    }
 
     #[test]
     fn type_b_down_move_up() {
@@ -536,86 +640,72 @@ mod tests {
             ],
             5,
         );
-        assert_eq!(
-            out,
-            vec![TouchSample {
-                t_ms: 5,
-                kind: TouchKind::Down { x: 100, y: 200 }
-            }]
-        );
+        assert_eq!(out, vec![sample(5, 0, TouchKind::Down { x: 100, y: 200 })]);
         // Same position: no sample.
         assert!(run(&mut d, &[SYN], 6).is_empty());
         let out = run(&mut d, &[(EV_ABS, ABS_MT_POSITION_X, 110), SYN], 7);
-        assert_eq!(
-            out,
-            vec![TouchSample {
-                t_ms: 7,
-                kind: TouchKind::Move { x: 110, y: 200 }
-            }]
-        );
+        assert_eq!(out, vec![sample(7, 0, TouchKind::Move { x: 110, y: 200 })]);
         let out = run(&mut d, &[(EV_ABS, ABS_MT_TRACKING_ID, -1), SYN], 9);
-        assert_eq!(
-            out,
-            vec![TouchSample {
-                t_ms: 9,
-                kind: TouchKind::Up
-            }]
-        );
+        assert_eq!(out, vec![sample(9, 0, TouchKind::Up)]);
     }
 
     #[test]
-    fn single_touch_with_btn_touch() {
+    fn two_fingers_come_from_slots_0_and_1() {
         let mut d = TouchDecoder::new();
         let out = run(
             &mut d,
             &[
-                (EV_KEY, BTN_TOUCH, 1),
-                (EV_ABS, ABS_X, 30),
-                (EV_ABS, ABS_Y, 40),
+                (EV_ABS, ABS_MT_SLOT, 0),
+                (EV_ABS, ABS_MT_TRACKING_ID, 1),
+                (EV_ABS, ABS_MT_POSITION_X, 100),
+                (EV_ABS, ABS_MT_POSITION_Y, 100),
+                (EV_ABS, ABS_MT_SLOT, 1),
+                (EV_ABS, ABS_MT_TRACKING_ID, 2),
+                (EV_ABS, ABS_MT_POSITION_X, 300),
+                (EV_ABS, ABS_MT_POSITION_Y, 120),
                 SYN,
             ],
             1,
         );
         assert_eq!(
             out,
-            vec![TouchSample {
-                t_ms: 1,
-                kind: TouchKind::Down { x: 30, y: 40 }
-            }]
+            vec![
+                sample(1, 0, TouchKind::Down { x: 100, y: 100 }),
+                sample(1, 1, TouchKind::Down { x: 300, y: 120 }),
+            ]
         );
-        let out = run(&mut d, &[(EV_KEY, BTN_TOUCH, 0), SYN], 2);
-        assert_eq!(
-            out,
-            vec![TouchSample {
-                t_ms: 2,
-                kind: TouchKind::Up
-            }]
+        // Only slot 1 moves.
+        let out = run(
+            &mut d,
+            &[
+                (EV_ABS, ABS_MT_SLOT, 1),
+                (EV_ABS, ABS_MT_POSITION_X, 310),
+                SYN,
+            ],
+            2,
         );
-    }
-
-    #[test]
-    fn down_waits_for_a_position() {
-        let mut d = TouchDecoder::new();
-        // Touch starts before any position is known: nothing yet.
-        assert!(run(&mut d, &[(EV_KEY, BTN_TOUCH, 1), SYN], 1).is_empty());
-        let out = run(&mut d, &[(EV_ABS, ABS_X, 5), (EV_ABS, ABS_Y, 6), SYN], 2);
-        assert_eq!(
-            out,
-            vec![TouchSample {
-                t_ms: 2,
-                kind: TouchKind::Down { x: 5, y: 6 }
-            }]
+        assert_eq!(out, vec![sample(2, 1, TouchKind::Move { x: 310, y: 120 })]);
+        // Slot 1 lifts; slot 0 stays down.
+        let out = run(
+            &mut d,
+            &[
+                (EV_ABS, ABS_MT_SLOT, 1),
+                (EV_ABS, ABS_MT_TRACKING_ID, -1),
+                SYN,
+            ],
+            3,
         );
+        assert_eq!(out, vec![sample(3, 1, TouchKind::Up)]);
     }
 
     #[test]
     fn other_slots_are_ignored() {
         let mut d = TouchDecoder::new();
-        // Slot 1 moves. It must not start or move the touch in slot 0.
+        // Slot 2 touches. Nothing comes out, and slot 0 is not started.
         let out = run(
             &mut d,
             &[
-                (EV_ABS, ABS_MT_SLOT, 1),
+                (EV_ABS, ABS_MT_SLOT, 2),
                 (EV_ABS, ABS_MT_TRACKING_ID, 9),
                 (EV_ABS, ABS_MT_POSITION_X, 500),
                 (EV_ABS, ABS_MT_POSITION_Y, 500),
@@ -636,13 +726,52 @@ mod tests {
             ],
             2,
         );
-        assert_eq!(
-            out,
-            vec![TouchSample {
-                t_ms: 2,
-                kind: TouchKind::Down { x: 1, y: 2 }
-            }]
+        assert_eq!(out, vec![sample(2, 0, TouchKind::Down { x: 1, y: 2 })]);
+    }
+
+    #[test]
+    fn single_touch_with_btn_touch_is_finger_0() {
+        let mut d = TouchDecoder::new();
+        let out = run(
+            &mut d,
+            &[
+                (EV_KEY, BTN_TOUCH, 1),
+                (EV_ABS, ABS_X, 30),
+                (EV_ABS, ABS_Y, 40),
+                SYN,
+            ],
+            1,
         );
+        assert_eq!(out, vec![sample(1, 0, TouchKind::Down { x: 30, y: 40 })]);
+        let out = run(&mut d, &[(EV_KEY, BTN_TOUCH, 0), SYN], 2);
+        assert_eq!(out, vec![sample(2, 0, TouchKind::Up)]);
+    }
+
+    #[test]
+    fn btn_touch_never_drives_the_second_finger() {
+        let mut d = TouchDecoder::new();
+        let out = run(
+            &mut d,
+            &[
+                (EV_ABS, ABS_MT_SLOT, 1),
+                (EV_KEY, BTN_TOUCH, 1),
+                (EV_ABS, ABS_X, 30),
+                (EV_ABS, ABS_Y, 40),
+                SYN,
+            ],
+            1,
+        );
+        // ABS_X/Y only count for slot 0, and BTN_TOUCH only for finger 0.
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn down_waits_for_a_position() {
+        let mut d = TouchDecoder::new();
+        // Touch starts before any position is known: nothing yet.
+        assert!(run(&mut d, &[(EV_KEY, BTN_TOUCH, 1), SYN], 1).is_empty());
+        let out = run(&mut d, &[(EV_ABS, ABS_X, 5), (EV_ABS, ABS_Y, 6), SYN], 2);
+        assert_eq!(out, vec![sample(2, 0, TouchKind::Down { x: 5, y: 6 })]);
     }
 
     #[test]
@@ -661,15 +790,130 @@ mod tests {
         buf.extend(bytes16(1, 0, EV_ABS, ABS_Y, 9));
         buf.extend(bytes16(1, 0, EV_SYN, SYN_REPORT, 0));
         let mut d = TouchDecoder::new();
-        let samples: Vec<TouchSample> = parse_events(&buf, EventLayout::Layout16)
-            .filter_map(|ev| d.feed(&ev, 33))
-            .collect();
+        let mut samples = Vec::new();
+        for ev in parse_events(&buf, EventLayout::Layout16) {
+            d.feed(&ev, 33, &mut samples);
+        }
+        assert_eq!(samples, vec![sample(33, 0, TouchKind::Down { x: 8, y: 9 })]);
+    }
+
+    #[test]
+    fn dropped_sync_resets_fingers_and_discards_until_syn_report() {
+        let mut d = TouchDecoder::new();
+        let out = run(
+            &mut d,
+            &[
+                (EV_ABS, ABS_MT_SLOT, 0),
+                (EV_ABS, ABS_MT_TRACKING_ID, 1),
+                (EV_ABS, ABS_MT_POSITION_X, 100),
+                (EV_ABS, ABS_MT_POSITION_Y, 100),
+                SYN,
+            ],
+            1,
+        );
+        assert_eq!(out, vec![sample(1, 0, TouchKind::Down { x: 100, y: 100 })]);
+
+        // SYN_DROPPED: one Reset, and no Up for the finger that was down.
+        // Everything up to the next SYN_REPORT is discarded, including a
+        // finger on slot 1.
+        let out = run(
+            &mut d,
+            &[
+                (EV_SYN, SYN_DROPPED, 0),
+                (EV_ABS, ABS_MT_SLOT, 1),
+                (EV_ABS, ABS_MT_TRACKING_ID, 2),
+                (EV_ABS, ABS_MT_POSITION_X, 300),
+                (EV_ABS, ABS_MT_POSITION_Y, 300),
+                (EV_ABS, ABS_MT_SLOT, 0),
+                (EV_ABS, ABS_MT_TRACKING_ID, -1),
+            ],
+            2,
+        );
+        assert_eq!(out, vec![sample(2, 0, TouchKind::Reset)]);
+        assert!(run(&mut d, &[SYN], 3).is_empty());
+
+        // After the sync, events are read again. Slot 1 was not started
+        // by the discarded events, so a move on it gives nothing.
+        assert!(run(
+            &mut d,
+            &[
+                (EV_ABS, ABS_MT_SLOT, 1),
+                (EV_ABS, ABS_MT_POSITION_X, 310),
+                SYN
+            ],
+            4
+        )
+        .is_empty());
+        // And slot 0 works again from a fresh Down.
+        let out = run(
+            &mut d,
+            &[
+                (EV_ABS, ABS_MT_SLOT, 0),
+                (EV_ABS, ABS_MT_TRACKING_ID, 3),
+                (EV_ABS, ABS_MT_POSITION_X, 50),
+                (EV_ABS, ABS_MT_POSITION_Y, 60),
+                SYN,
+            ],
+            5,
+        );
+        assert_eq!(out, vec![sample(5, 0, TouchKind::Down { x: 50, y: 60 })]);
+    }
+
+    #[test]
+    fn push_coalesced_keeps_only_the_newest_pinch_move_in_a_row() {
+        let mut q = VecDeque::new();
+        push_coalesced(
+            &mut q,
+            Gesture::PinchMove {
+                ratio: 1100,
+                cx: 1,
+                cy: 2,
+            },
+        );
+        push_coalesced(
+            &mut q,
+            Gesture::PinchMove {
+                ratio: 1200,
+                cx: 1,
+                cy: 2,
+            },
+        );
+        push_coalesced(
+            &mut q,
+            Gesture::PinchMove {
+                ratio: 1300,
+                cx: 1,
+                cy: 2,
+            },
+        );
         assert_eq!(
-            samples,
-            vec![TouchSample {
-                t_ms: 33,
-                kind: TouchKind::Down { x: 8, y: 9 }
+            q.into_iter().collect::<Vec<_>>(),
+            vec![Gesture::PinchMove {
+                ratio: 1300,
+                cx: 1,
+                cy: 2
             }]
+        );
+    }
+
+    #[test]
+    fn push_coalesced_never_drops_other_gestures() {
+        let mut q = VecDeque::new();
+        let tap = Gesture::Tap { x: 1, y: 1 };
+        let pm = |ratio| Gesture::PinchMove {
+            ratio,
+            cx: 0,
+            cy: 0,
+        };
+        push_coalesced(&mut q, tap);
+        push_coalesced(&mut q, pm(1100));
+        push_coalesced(&mut q, tap);
+        push_coalesced(&mut q, pm(1200));
+        push_coalesced(&mut q, pm(1300));
+        push_coalesced(&mut q, Gesture::Release);
+        assert_eq!(
+            q.into_iter().collect::<Vec<_>>(),
+            vec![tap, pm(1100), tap, pm(1300), Gesture::Release]
         );
     }
 
@@ -694,5 +938,270 @@ mod tests {
             ..press
         };
         assert_eq!(decode_power_event(&other_key), None);
+    }
+
+    /// The reader on a pipe, so the blocking path, timers and coalescing run
+    /// as they do on the device. Linux only, like the reader.
+    #[cfg(target_os = "linux")]
+    mod pipe {
+        use super::*;
+        use std::io::Write;
+        use std::os::unix::io::FromRawFd;
+        use std::time::{Duration, Instant};
+
+        /// A reader on the read end of a pipe, and the write end for the test.
+        fn input(cfg: GestureConfig) -> (EvdevInput, std::fs::File) {
+            let mut fds = [0 as libc::c_int; 2];
+            // SAFETY: pipe(2) writes two new descriptors into the 2-element array.
+            let r = unsafe { libc::pipe(fds.as_mut_ptr()) };
+            assert_eq!(r, 0, "pipe(2) failed");
+            // SAFETY: both descriptors are new and owned by nothing else. Each
+            // is wrapped exactly once.
+            let (rd, wr) = unsafe {
+                (
+                    std::fs::File::from_raw_fd(fds[0]),
+                    std::fs::File::from_raw_fd(fds[1]),
+                )
+            };
+            let reader =
+                EvdevInput::from_file(rd, EventLayout::Layout16, Calibration::default(), cfg);
+            (reader, wr)
+        }
+
+        fn send(w: &mut std::fs::File, evs: &[(u16, u16, i32)]) {
+            let mut buf = Vec::new();
+            for &(ty, code, value) in evs {
+                buf.extend(bytes16(0, 0, ty, code, value));
+            }
+            w.write_all(&buf).unwrap();
+        }
+
+        /// Events that put a finger down on `slot` at (x, y), with a report.
+        fn touch_down(slot: i32, id: i32, x: i32, y: i32) -> Vec<(u16, u16, i32)> {
+            vec![
+                (EV_ABS, ABS_MT_SLOT, slot),
+                (EV_ABS, ABS_MT_TRACKING_ID, id),
+                (EV_ABS, ABS_MT_POSITION_X, x),
+                (EV_ABS, ABS_MT_POSITION_Y, y),
+                SYN,
+            ]
+        }
+
+        fn touch_up(slot: i32) -> Vec<(u16, u16, i32)> {
+            vec![
+                (EV_ABS, ABS_MT_SLOT, slot),
+                (EV_ABS, ABS_MT_TRACKING_ID, -1),
+                SYN,
+            ]
+        }
+
+        fn cat(parts: &[Vec<(u16, u16, i32)>]) -> Vec<(u16, u16, i32)> {
+            parts.concat()
+        }
+
+        #[test]
+        fn timer_delivers_long_press_then_long_hold_while_still() {
+            let (mut r, mut w) = input(GestureConfig::default());
+            send(&mut w, &touch_down(0, 1, 100, 200));
+            let t0 = Instant::now();
+            assert_eq!(
+                r.next_event(Some(2000)).unwrap(),
+                Some(Gesture::LongPress { x: 100, y: 200 })
+            );
+            let first = t0.elapsed();
+            assert!(
+                first >= Duration::from_millis(450),
+                "long-press came at {first:?}"
+            );
+            assert!(
+                first < Duration::from_millis(1500),
+                "long-press came at {first:?}"
+            );
+            assert_eq!(
+                r.next_event(Some(4000)).unwrap(),
+                Some(Gesture::LongHold { x: 100, y: 200 })
+            );
+            assert!(t0.elapsed() >= Duration::from_millis(2900));
+            // Still down: nothing more until the finger lifts.
+            assert_eq!(r.next_event(Some(50)).unwrap(), None);
+            send(&mut w, &touch_up(0));
+            assert_eq!(r.next_event(Some(500)).unwrap(), Some(Gesture::Release));
+        }
+
+        #[test]
+        fn timeout_returns_none_when_nothing_happens() {
+            let (mut r, _w) = input(GestureConfig::default());
+            let t0 = Instant::now();
+            assert_eq!(r.next_event(Some(50)).unwrap(), None);
+            assert!(t0.elapsed() >= Duration::from_millis(45));
+            assert!(t0.elapsed() < Duration::from_secs(2));
+        }
+
+        #[test]
+        fn single_touch_tap_still_works() {
+            let (mut r, mut w) = input(GestureConfig::default());
+            send(
+                &mut w,
+                &[
+                    (EV_KEY, BTN_TOUCH, 1),
+                    (EV_ABS, ABS_X, 30),
+                    (EV_ABS, ABS_Y, 40),
+                    SYN,
+                    (EV_KEY, BTN_TOUCH, 0),
+                    SYN,
+                ],
+            );
+            assert_eq!(
+                r.next_event(Some(500)).unwrap(),
+                Some(Gesture::Tap { x: 30, y: 40 })
+            );
+        }
+
+        #[test]
+        fn one_finger_swipe_is_reported_at_lift() {
+            let (mut r, mut w) = input(GestureConfig::default());
+            send(
+                &mut w,
+                &cat(&[
+                    touch_down(0, 1, 100, 300),
+                    vec![
+                        (EV_ABS, ABS_MT_POSITION_X, 150),
+                        (EV_ABS, ABS_MT_POSITION_Y, 340),
+                        SYN,
+                    ],
+                    touch_up(0),
+                ]),
+            );
+            assert_eq!(
+                r.next_event(Some(500)).unwrap(),
+                Some(Gesture::Swipe {
+                    x: 100,
+                    y: 300,
+                    dx: 50,
+                    dy: 40
+                })
+            );
+        }
+
+        #[test]
+        fn pinch_moves_are_coalesced_to_the_newest() {
+            let (mut r, mut w) = input(GestureConfig::default());
+            send(
+                &mut w,
+                &cat(&[
+                    touch_down(0, 1, 100, 400),
+                    touch_down(1, 2, 200, 400),
+                    vec![
+                        (EV_ABS, ABS_MT_SLOT, 1),
+                        (EV_ABS, ABS_MT_POSITION_X, 250),
+                        SYN,
+                    ],
+                    vec![(EV_ABS, ABS_MT_POSITION_X, 300), SYN],
+                    vec![(EV_ABS, ABS_MT_POSITION_X, 400), SYN],
+                ]),
+            );
+            // Start distance 100, now 300: ratio 3000, midpoint (150, 400).
+            assert_eq!(
+                r.next_event(Some(500)).unwrap(),
+                Some(Gesture::PinchMove {
+                    ratio: 3000,
+                    cx: 150,
+                    cy: 400
+                })
+            );
+            assert_eq!(r.next_event(Some(50)).unwrap(), None);
+        }
+
+        #[test]
+        fn coalescing_reads_past_one_buffer_to_the_newest_move() {
+            // More events than one read holds (64 per read), all waiting at once.
+            let (mut r, mut w) = input(GestureConfig::default());
+            let mut evs = cat(&[touch_down(0, 1, 100, 400), touch_down(1, 2, 200, 400)]);
+            for x in 201..=500 {
+                evs.push((EV_ABS, ABS_MT_POSITION_X, x));
+                evs.push(SYN);
+            }
+            send(&mut w, &evs);
+            assert_eq!(
+                r.next_event(Some(2000)).unwrap(),
+                Some(Gesture::PinchMove {
+                    ratio: 4000,
+                    cx: 150,
+                    cy: 400
+                })
+            );
+        }
+
+        #[test]
+        fn a_tap_is_not_lost_when_pinch_moves_follow_it() {
+            let (mut r, mut w) = input(GestureConfig::default());
+            send(
+                &mut w,
+                &cat(&[
+                    touch_down(0, 1, 100, 100),
+                    touch_up(0),
+                    touch_down(0, 2, 100, 100),
+                    touch_down(1, 3, 300, 100),
+                    vec![
+                        (EV_ABS, ABS_MT_SLOT, 1),
+                        (EV_ABS, ABS_MT_POSITION_X, 400),
+                        SYN,
+                    ],
+                    vec![(EV_ABS, ABS_MT_POSITION_X, 500), SYN],
+                ]),
+            );
+            assert_eq!(
+                r.next_event(Some(500)).unwrap(),
+                Some(Gesture::Tap { x: 100, y: 100 })
+            );
+            assert_eq!(
+                r.next_event(Some(500)).unwrap(),
+                Some(Gesture::PinchMove {
+                    ratio: 2000,
+                    cx: 200,
+                    cy: 100
+                })
+            );
+            assert_eq!(r.next_event(Some(50)).unwrap(), None);
+        }
+
+        #[test]
+        fn dropped_sync_cancels_the_pending_long_press_without_a_gesture() {
+            let (mut r, mut w) = input(GestureConfig::default());
+            send(&mut w, &touch_down(0, 1, 100, 100));
+            send(
+                &mut w,
+                &[
+                    (EV_SYN, SYN_DROPPED, 0),
+                    (EV_ABS, ABS_MT_TRACKING_ID, -1),
+                    (EV_ABS, ABS_MT_POSITION_X, 120),
+                    SYN,
+                ],
+            );
+            // The long-press would have fired at 600 ms. The reset removed it.
+            assert_eq!(r.next_event(Some(900)).unwrap(), None);
+            send(&mut w, &cat(&[touch_down(0, 5, 50, 50), touch_up(0)]));
+            assert_eq!(
+                r.next_event(Some(200)).unwrap(),
+                Some(Gesture::Tap { x: 50, y: 50 })
+            );
+        }
+
+        #[test]
+        fn second_finger_cancels_the_pending_long_press() {
+            let (mut r, mut w) = input(GestureConfig::default());
+            send(
+                &mut w,
+                &cat(&[touch_down(0, 1, 100, 100), touch_down(1, 2, 200, 100)]),
+            );
+            assert_eq!(r.next_event(Some(900)).unwrap(), None);
+        }
+
+        #[test]
+        fn power_button_still_reaches_the_app() {
+            let (mut r, mut w) = input(GestureConfig::default());
+            send(&mut w, &[(EV_KEY, KEY_POWER, 1), SYN]);
+            assert_eq!(r.next_event(Some(500)).unwrap(), Some(Gesture::Power));
+        }
     }
 }
