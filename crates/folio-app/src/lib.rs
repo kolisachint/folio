@@ -15,6 +15,7 @@ pub mod book;
 pub mod config;
 pub mod icons;
 pub mod keyboard;
+pub mod kit;
 pub mod library;
 pub mod limits;
 pub mod naming;

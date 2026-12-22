@@ -191,6 +191,7 @@ dependencies = [
  "tempfile",
  "tiny_http",
  "toml",
+ "zeno",
  "zip",
 ]
 
