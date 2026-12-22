@@ -531,6 +531,13 @@ fn bench_cmd(_args: &[String]) -> i32 {
         out
     }
 
+    // Drops every cached raster (toggling trim clears them), so a timed
+    // render really renders instead of hitting a previous bench op's cache.
+    fn cold(b: &mut Book) {
+        b.set_pdf_trim(false);
+        b.set_pdf_trim(true);
+    }
+
     let dir = std::env::temp_dir().join(format!("folio-bench-{}", process::id()));
     let _ = fs::create_dir_all(&dir);
     let cleanup = || {
@@ -616,6 +623,7 @@ page turn is a full refresh on the panel.";
         report(
             &format!("pdf_page_at_w{width}_cycling"),
             timed(7, || {
+                cold(&mut book);
                 std::hint::black_box(book.pdf_page_at(page, width).map(|i| i.pixels.len()));
                 page = (page + 1) % n;
             }),
@@ -677,10 +685,12 @@ page turn is a full refresh on the panel.";
         let mut page = 0usize;
         let n = book.spine_len();
         report(
-            "pdf_zoom25_turn_render_and_draw",
+            "pdf_zoom25_region_render_and_draw",
             timed(7, || {
-                let img = book.pdf_page_at(page, w).unwrap().clone();
-                pdf_geom::draw(&img, dest, view, &mut canvas);
+                cold(&mut book);
+                let (img, place) = book.pdf_view_at(page, dest, view).unwrap();
+                let img = img.clone();
+                pdf_geom::draw(&img, place, view, &mut canvas);
                 std::hint::black_box(canvas.pixels[300]);
                 page = (page + 1) % n;
             }),
@@ -698,6 +708,73 @@ page turn is a full refresh on the panel.";
                 pans += 1;
             }),
         );
+        // Six tap-steps across a zoomed page, each on a fresh page: whole
+        // raster once plus six draws, versus one region render per step.
+        let base = geom.clone();
+        let mut seq_page = 0usize;
+        report(
+            "pdf_pan_seq6_zoom25_full_then_draws",
+            timed(5, || {
+                cold(&mut book);
+                let img = book.pdf_page_at(seq_page % n, w).unwrap().clone();
+                let mut g = base.clone();
+                g.px = 0.0;
+                g.py = 0.0;
+                for _ in 0..6 {
+                    pdf_geom::draw(&img, g.dest(), view, &mut canvas);
+                    g.pan_by(-528.0, 0.0);
+                }
+                std::hint::black_box(canvas.pixels[300]);
+                seq_page += 1;
+            }),
+        );
+        let mut seq_page = 0usize;
+        report(
+            "pdf_pan_seq6_zoom25_region_each_step",
+            timed(5, || {
+                cold(&mut book);
+                let mut g = base.clone();
+                g.px = 0.0;
+                g.py = 0.0;
+                for _ in 0..6 {
+                    let (img, place) = book.pdf_view_at(seq_page % n, g.dest(), view).unwrap();
+                    let img = img.clone();
+                    pdf_geom::draw(&img, place, view, &mut canvas);
+                    g.pan_by(-528.0, 0.0);
+                }
+                std::hint::black_box(canvas.pixels[300]);
+                seq_page += 1;
+            }),
+        );
+        // Landscape at zoom 3 through the reader's view path.
+        {
+            let mut land = PdfGeom::new();
+            land.set_page(pw, ph);
+            land.set_screen(true, Panel::None);
+            land.zoom_to(3.0, 400.0, 300.0);
+            land.sync();
+            let (ldest, lview) = (land.dest(), land.view());
+            let mut canvas = Canvas::new(800, 600);
+            let mut page = 0usize;
+            {
+                let (img, place) = book.pdf_view_at(0, ldest, lview).unwrap();
+                println!(
+                    "bench pdf_zoom3_landscape dest {ldest:?} view {lview:?} -> img {}x{} place {place:?}",
+                    img.w, img.h
+                );
+            }
+            report(
+                "pdf_zoom3_landscape_region_render_and_draw",
+                timed(7, || {
+                    cold(&mut book);
+                    let (img, place) = book.pdf_view_at(page, ldest, lview).unwrap();
+                    let img = img.clone();
+                    pdf_geom::draw(&img, place, lview, &mut canvas);
+                    std::hint::black_box(canvas.pixels[300]);
+                    page = (page + 1) % n;
+                }),
+            );
+        }
     }
     drop(book);
 

@@ -38,10 +38,6 @@ use crate::scene::{
 };
 use crate::views::sheets::rows_per_page;
 
-/// Widest raster the PDF page is drawn from, in pixels. Zoom 3 in landscape
-/// is about 2 400 px wide; this bounds the bitmap no matter the zoom.
-const PDF_RASTER_MAX_W: u32 = 2400;
-
 /// The portrait menu moves the text down this far, from the top margin to
 /// just under the top bar (`.pan` at y 66).
 const MENU_TEXT_DY: i32 = 60;
@@ -510,19 +506,20 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         w.saturating_sub(side)
     }
 
-    /// The PDF page at the current zoom and pan, in the view.
+    /// The PDF page at the current zoom and pan, in the view. Zoomed in,
+    /// only the visible region is rasterised (`Book::pdf_view_at`): at
+    /// zoom 3 that is a screenful instead of a 2400 px-wide page.
     fn draw_pdf_page(&mut self, c: &mut Canvas) {
         let Some(r) = self.reader.as_mut() else {
             return;
         };
         let dest = r.geom.dest();
         let clip = r.geom.view();
-        let w = (dest.2.round().max(1.0) as u32).min(PDF_RASTER_MAX_W);
         let idx = r.chapter_idx;
-        let Some(img) = r.book.pdf_page_at(idx, w) else {
+        let Some((img, place)) = r.book.pdf_view_at(idx, dest, clip) else {
             return;
         };
-        pdf_geom::draw(img, dest, clip, c);
+        pdf_geom::draw(img, place, clip, c);
     }
 
     // ----- Contents, places and the Back button -----
