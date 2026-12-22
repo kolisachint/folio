@@ -47,7 +47,7 @@ How this session works:
 
    It builds `folio-app` for `armv7-unknown-linux-musleabihf` through `cargo-locked.sh` (locked), checks the binary is static ARM EABI5 hard-float, and stages `~/kindle-stage/latest` (a symlink to `~/kindle-stage/<UTC date>-<short sha>/`) with `folio/folio.new`, `folio/folio.new.sha256`, `documents/` (the scriptlets from `launchers/scriptlets/`), `folio/books/` (the reading fixtures) and `MANIFEST.txt` (sha256 of every staged file).
 
-   Pass: the script ends by printing `staged: ...`, `latest: ...`, `10 scriptlets` and `15 fixtures`. If-fail: read the first error. The script refuses a dirty tree (commit, or pass `--allow-dirty`) and refuses a binary that is not static hard-float ARM. Do not switch back to `musleabi`; the launchers refuse to run this build unless `/proc/cpuinfo` lists `vfpv3` and `neon` or `vfpd32`. STOP: no staged kit, no device step.
+   Pass: the script ends by printing `staged: ...`, `latest: ...`, `11 scriptlets` and `15 fixtures`. If-fail: read the first error. The script refuses a dirty tree (commit, or pass `--allow-dirty`) and refuses a binary that is not static hard-float ARM. Do not switch back to `musleabi`; the launchers refuse to run this build unless `/proc/cpuinfo` lists `vfpv3` and `neon` or `vfpd32`. STOP: no staged kit, no device step.
 
    A draft GitHub release kit ([RELEASE.md](RELEASE.md)) is an alternative source for the same contents.
 
@@ -93,7 +93,7 @@ How this session works:
    scripts/copy-to-kindle.sh
    ```
 
-   It copies `documents/*.sh` (10 scriptlets) to `KINDLE/documents/`, `folio.new` and `folio.new.sha256` to `KINDLE/folio/`, and the fixtures (15 books) to `KINDLE/folio/books/` (existing books are kept). It checks every copied file against `MANIFEST.txt`. It never writes `KINDLE/folio/folio`: the "Folio install" scriptlet owns that file.
+   It copies `documents/*.sh` (11 scriptlets) to `KINDLE/documents/`, `folio.new` and `folio.new.sha256` to `KINDLE/folio/`, and the fixtures (15 books) to `KINDLE/folio/books/` (existing books are kept). It checks every copied file against `MANIFEST.txt`. It never writes `KINDLE/folio/folio`: the "Folio install" scriptlet owns that file.
 
    Pass: the last lines say `verified ... copied files against MANIFEST.txt` and `Now eject: diskutil eject /Volumes/KINDLE`. If-fail: read the error (space, checksum mismatch) and run the script once more. STOP: it fails again; do not copy files by hand.
 
@@ -1090,3 +1090,27 @@ What the messages mean:
 - `UI RESTORE FAILED - see RUNBOOK 7.5` on screen (shown when `eips` exists): the UI did not come back after the retries. The reason is in `log.txt`. Step 1 applies: wait up to 4 minutes, then step 2 if there is still no stock home screen.
 
 Nothing else is known to wake a suspended device on this hardware.
+
+### 7.6 Folio sleep test (verify)
+
+One-off, owner-approved test of a single real suspend, to see whether a wall
+charger wakes the device. The power button is broken, so the scriptlet refuses
+to suspend unless an RTC alarm is armed and read back first, along with the
+other checks in its log. It writes `/sys/power/state` exactly once and never
+stops or starts `lab126_gui`.
+
+1. Unplug all power, leave the stock UI on screen, check the battery is at
+   least 20%, and make sure Folio is not running. Tap **Folio sleep test** in
+   the library. It counts down 15 s and explains what to do next. Do not leave
+   a charger plugged in.
+2. Wait 1 minute, then plug in a **wall charger** (not a computer). On a USB
+   wake the screen shows `WOKE BY: USB` and `SLEEP TEST DONE`; the script
+   writes `/mnt/us/folio/state/charger-wake-ok` only for a USB wake with
+   keep-awake 1. Otherwise the device should wake by itself after 5 minutes
+   (`WOKE BY: TIMER`). The log is `/mnt/us/folio/sleep-test.txt`.
+3. Recovery (verify): if the screen is still blank, wait 5 minutes for the
+   RTC alarm. If nothing happens, plug in a wall charger and leave it (do not
+   unplug it; the stock UI wakes on USB). Battery drain is the last resort:
+   unplug the charger and wait for the battery to go flat (can take weeks),
+   then plug in the charger and let it boot. Follow §7.5 step 3 and record
+   every step and time in FACTS.md.
