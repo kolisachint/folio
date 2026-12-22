@@ -22,6 +22,9 @@
 #      - sends a suspend-like event with `lipc-send-event` to powerd
 #      - sets any com.lab126.powerd prop other than preventScreenSaver 1
 #        (allowlist)
+#      - folio-wake-check.sh gains any write to sysfs/proc, wakealarm,
+#        power/wakeup, a mount, a start/stop of lab126_gui, a lipc-send-event
+#        or any lipc-set-prop other than preventScreenSaver 1
 #      - attaches a `>> "$LOG"` redirect to a critical command (`start
 #        lab126_gui`, `stop lab126_gui`, `lipc-set-prop`, `"$FOLIO"`): in
 #        sh, a failed redirect skips the command, leaving the UI stopped or
@@ -162,6 +165,175 @@ while IFS= read -r f; do
 done <<EOF
 $(find launchers -name '*.sh' -type f | LC_ALL=C sort)
 EOF
+
+# --- 3b. Wake-check read-only guard (folio-wake-check.sh) -------------------
+# The wake check must never write sysfs/proc, wakealarm, power/wakeup or any
+# other system file, never mount, never stop/start the stock UI, and never
+# call lipc-set-prop for anything except the existing keep-awake assert
+# (com.lab126.powerd preventScreenSaver 1). Its only log redirections are to
+# $TMP_LOG or $OUT.
+wake_check_violations() { # <file>: print every forbidden write / call
+    awk '
+    function norm_target(t,   x) {
+        x = t
+        gsub(/"/, "", x); gsub(/\047/, "", x)
+        return x
+    }
+    function allowed_target(x) {
+        return x == "/dev/null" || x == "&1" || x == "&2" || x == "&3" ||
+               x == "$TMP_LOG" || x == "${TMP_LOG}" ||
+               x == "$OUT" || x == "${OUT}"
+    }
+    BEGIN { gq = "" }
+    {
+        raw = $0
+        # A quoted string that started on an earlier line is not shell code.
+        if (gq != "") {
+            n = length(raw); i = 1
+            while (i <= n && gq != "") {
+                c = substr(raw, i, 1)
+                if (c == "\\" && i < n) { i += 2; continue }
+                if (c == gq) gq = ""
+                i++
+            }
+            next
+        }
+        scan = ""; plain = ""; n = length(raw); i = 1
+        while (i <= n) {
+            c = substr(raw, i, 1)
+            if (gq != "") {
+                scan = scan c
+                if (c == "\\" && i < n) { i++; scan = scan substr(raw, i, 1); i++; continue }
+                if (c == gq) gq = ""
+                i++; continue
+            }
+            if (c == "\"" || c == "\047") { gq = c; scan = scan c; i++; continue }
+            if (c == "#") break
+            scan = scan c; plain = plain c; i++
+        }
+        if (scan ~ /lipc-set-prop[[:space:]]+/) {
+            if (scan !~ /lipc-set-prop[[:space:]]+("?com\.lab126\.powerd"?|"?\$\{?POWERD\}?"?)[[:space:]]+preventScreenSaver[[:space:]]+1([[:space:]]|[0-9]*>|2>|\|\||;|&&|$)/) {
+                printf "%s:%d: lipc-set-prop other than com.lab126.powerd preventScreenSaver 1\n", FILENAME, NR
+            }
+        }
+        if (scan ~ /lipc-send-event/) {
+            printf "%s:%d: lipc-send-event is forbidden in the wake check\n", FILENAME, NR
+        }
+        if (scan ~ /(^|[;&|([:space:]])(mount|umount)([[:space:]]|$)/) {
+            printf "%s:%d: mount/umount is forbidden in the wake check\n", FILENAME, NR
+        }
+        if (scan ~ /(^|[;&|([:space:]])(start|stop)[[:space:]]+lab126_gui([^A-Za-z0-9_]|$)/) {
+            printf "%s:%d: start/stop lab126_gui is forbidden in the wake check\n", FILENAME, NR
+        }
+        # Every output redirection in code (outside quotes) must target an
+        # allowed log/device path.
+        n = length(scan); q = ""; i = 1
+        while (i <= n) {
+            c = substr(scan, i, 1)
+            if (q != "") {
+                if (c == "\\" && i < n) { i += 2; continue }
+                if (c == q) q = ""
+                i++; continue
+            }
+            if (c == "\"" || c == "\047") { q = c; i++; continue }
+            if (c == ">") {
+                j = i + 1
+                if (j <= n && substr(scan, j, 1) == ">") j++
+                while (j <= n && substr(scan, j, 1) ~ /[ \t]/) j++
+                tgt = ""
+                if (j <= n && substr(scan, j, 1) == "&") {
+                    tgt = "&"; j++
+                    while (j <= n && substr(scan, j, 1) ~ /[0-9]/) {
+                        tgt = tgt substr(scan, j, 1); j++
+                    }
+                } else if (j <= n && (substr(scan, j, 1) == "\"" || substr(scan, j, 1) == "\047")) {
+                    qc = substr(scan, j, 1); tgt = qc; j++
+                    while (j <= n) {
+                        c2 = substr(scan, j, 1); tgt = tgt c2; j++
+                        if (c2 == "\\" && j <= n) { tgt = tgt substr(scan, j, 1); j++; continue }
+                        if (c2 == qc) break
+                    }
+                } else {
+                    while (j <= n && substr(scan, j, 1) !~ /[ \t;&|();]/) {
+                        tgt = tgt substr(scan, j, 1); j++
+                    }
+                }
+                if (!allowed_target(norm_target(tgt))) {
+                    printf "%s:%d: redirection to a non-log target (%s)\n", FILENAME, NR, tgt
+                }
+                i = j; continue
+            }
+            i++
+        }
+        if (scan ~ /(^|[;&|([:space:]])(tee|cp|mv|ln|install|dd|truncate|touch|chmod|chown|mkdir|rmdir|sed)[[:space:]]/ &&
+            scan ~ /(\/sys\/|SYS_ROOT|sysfs|wakealarm|power\/wakeup|power\/state|hall_detect|wakeup_count|wakeup_active_count|wakeup_last_time_ms|PROC_ROOT)/) {
+            printf "%s:%d: command may write a system path\n", FILENAME, NR
+        }
+        # Direct redirection to a system path, even inside a quoted sh -c.
+        if (scan ~ />[[:space:]]*["\047]?(\/sys\/|\/proc\/|\$\{?SYS_ROOT\}?|\$\{?PROC_ROOT\}?|wakealarm|power\/wakeup|power\/state|hall_detect|wakeup_count|wakeup_active_count|wakeup_last_time_ms)/) {
+            printf "%s:%d: redirection to a system path\n", FILENAME, NR
+        }
+    }
+    ' "$1"
+}
+
+echo "== wake-check read-only guard"
+wake_file=launchers/scriptlets/folio-wake-check.sh
+if [ -f "$wake_file" ]; then
+    violations=$(wake_check_violations "$wake_file")
+    if [ -n "$violations" ]; then
+        say_fail "$wake_file:"
+        printf '%s\n' "$violations" | sed 's/^/    /' >&2
+    fi
+    # Self-test the guard: these forbidden lines must all be caught.
+    wake_sample_dir=$(mktemp -d "${TMPDIR:-/tmp}/check-scriptlets-wake.XXXXXX") || {
+        say_fail "could not create a temp dir for the wake guard self-test"
+        wake_sample_dir=
+    }
+    if [ -n "$wake_sample_dir" ]; then
+        wake_guard_catches() { # <label> <body line>
+            wgc_label=$1
+            wgc_body=$2
+            {
+                echo '#!/bin/sh'
+                printf '%s\n' "$wgc_body"
+            } > "$wake_sample_dir/sample.sh"
+            if [ -z "$(wake_check_violations "$wake_sample_dir/sample.sh")" ]; then
+                say_fail "wake guard self-test did not catch: $wgc_label ($wgc_body)"
+            fi
+        }
+        wake_guard_catches "sysfs state write" 'echo mem > "$SYS_ROOT/power/state"'
+        wake_guard_catches "sysfs power state literal" 'echo mem > /sys/power/state'
+        wake_guard_catches "wakealarm write" 'echo 0 > /sys/class/rtc/rtc0/wakealarm'
+        wake_guard_catches "power/wakeup write" 'echo disabled > /sys/devices/platform/x/power/wakeup'
+        wake_guard_catches "indirect sysfs variable write" 'echo 1 > "$somevar"'
+        wake_guard_catches "proc write" 'echo 1 > /proc/sys/foo'
+        wake_guard_catches "curl-ish tee sysfs" 'printf 1 | tee /sys/power/state'
+        wake_guard_catches "cp sysfs" 'cp x "$SYS_ROOT/power/state"'
+        wake_guard_catches "lipc rtcWakeup" 'lipc-set-prop com.lab126.powerd rtcWakeup 1'
+        wake_guard_catches "lipc suspend" 'lipc-set-prop com.lab126.cmd foo 1'
+        wake_guard_catches "lipc send-event" 'lipc-send-event com.lab126.powerd suspend'
+        wake_guard_catches "mount debugfs" 'mount -t debugfs none /sys/kernel/debug'
+        wake_guard_catches "stop UI" 'stop lab126_gui'
+        wake_guard_catches "quoted sh -c sysfs write" "sh -c 'echo 1 > /sys/power/state'"
+        wake_guard_catches "quoted sh -c wakealarm write" "sh -c 'echo 0 > /sys/class/rtc/rtc0/wakealarm'"
+        # Positive sample: an allowed read + keep-awake assert + log write.
+        {
+            echo '#!/bin/sh'
+            echo 'POWERD=com.lab126.powerd'
+            echo 'v=$(cat "$SYS_ROOT/power/state" 2>/dev/null)'
+            echo 'brun 5 lipc-set-prop "$POWERD" preventScreenSaver 1 >/dev/null 2>&1 || :'
+            echo 'printf "%s\n" "$v" >> "$TMP_LOG" 2>/dev/null || :'
+        } > "$wake_sample_dir/positive.sh"
+        if [ -n "$(wake_check_violations "$wake_sample_dir/positive.sh")" ]; then
+            say_fail "wake guard self-test flagged an allowed read/keep-awake/log write"
+            wake_check_violations "$wake_sample_dir/positive.sh" | sed 's/^/    /' >&2
+        fi
+        rm -rf "$wake_sample_dir"
+    fi
+else
+    say_fail "$wake_file: wake check scriptlet missing"
+fi
 
 # In sh a redirection that fails to open means the command is not run, so a
 # critical command must never carry `>> "$LOG"` (run it and call log after).

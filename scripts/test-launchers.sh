@@ -80,6 +80,12 @@ echo "lipc-set-prop $*" >> "$CALL_LOG"
 if [ -f "$EVENTS_DIR/wedge_lipc" ]; then
     exec /bin/sleep 30
 fi
+# Optional: let a keep-awake re-assert make the fake read-back 1 (wake test).
+if [ -f "$EVENTS_DIR/lipc_set_updates_readback" ] &&
+   [ "$1" = "com.lab126.powerd" ] && [ "$2" = "preventScreenSaver" ] &&
+   [ "$3" = "1" ]; then
+    printf '1' > "$READBACK"
+fi
 exit 0
 EOF
 
@@ -445,6 +451,81 @@ write_cpuinfo() {
     fi
 }
 
+# Fake sysfs/proc for folio-wake-check.sh (FOLIO_SYSFS=$SYS_ROOT).
+write_wake_device() { # <device dir> <wakeup value>
+    mkdir -p "$1/power"
+    printf '%s\n' "$2" > "$1/power/wakeup"
+    printf '0\n' > "$1/power/wakeup_count"
+    printf '0\n' > "$1/power/wakeup_active_count"
+    printf '0\n' > "$1/power/wakeup_last_time_ms"
+}
+
+write_wake_sysfs() {
+    ws_s=$SYS_ROOT
+    rm -rf "$ws_s"
+    mkdir -p "$ws_s/power" "$ws_s/class/power_supply/ac" \
+        "$ws_s/class/power_supply/bat" "$ws_s/class/rtc/rtc0" \
+        "$ws_s/devices/platform" "$ws_s/devices/virtual/android_usb/android0" \
+        "$ws_s/bus/i2c/devices" "$ws_s/class/udc" "$ws_s/kernel/debug"
+    printf 'mem freeze\n' > "$ws_s/power/state"
+    printf '0\n' > "$ws_s/power/wakeup_count"
+
+    write_wake_device "$ws_s/devices/platform/heisenberg_hall.0" disabled
+    printf '0\n' > "$ws_s/devices/platform/heisenberg_hall.0/hall_detect"
+    printf '1\n' > "$ws_s/devices/platform/heisenberg_hall.0/hall_enable"
+    printf '0\n' > "$ws_s/devices/platform/heisenberg_hall.0/hall_trig_wkup"
+
+    write_wake_device "$ws_s/devices/platform/i2c-0/0-004b" enabled
+    ln -s "$ws_s/devices/platform/i2c-0/0-004b" "$ws_s/bus/i2c/devices/0-004b"
+
+    write_wake_device "$ws_s/devices/platform/bd7181x-rtc.0" disabled
+    printf 'bd7181x-rtc\n' > "$ws_s/class/rtc/rtc0/name"
+    printf '1970-01-01\n' > "$ws_s/class/rtc/rtc0/since"
+    : > "$ws_s/class/rtc/rtc0/wakealarm"
+    ln -s "$ws_s/devices/platform/bd7181x-rtc.0" "$ws_s/class/rtc/rtc0/device"
+
+    write_wake_device "$ws_s/devices/platform/usb-otg" enabled
+    printf 'DISCONNECTED\n' > "$ws_s/devices/virtual/android_usb/android0/state"
+
+    printf 'Mains\n' > "$ws_s/class/power_supply/ac/type"
+    printf '0\n' > "$ws_s/class/power_supply/ac/online"
+    printf 'Battery\n' > "$ws_s/class/power_supply/bat/type"
+    printf '0\n' > "$ws_s/class/power_supply/bat/online"
+    printf 'Discharging\n' > "$ws_s/class/power_supply/bat/status"
+    printf '80\n' > "$ws_s/class/power_supply/bat/capacity"
+
+    mkdir -p "$PROC_ROOT"
+    printf 'rootfs / rootfs rw 0 0\n' > "$PROC_ROOT/mounts"
+    cat > "$PROC_ROOT/interrupts" <<'EIF'
+            CPU0
+ 45:        10          0          0          0   heisenberg_hall
+ 60:        20          0          0          0   bd7181x
+ 70:         5          0          0          0   usb-otg
+ 80:         2          0          0          0   bd7181x-rtc
+EIF
+}
+
+sysfs_manifest() {
+    (cd "$SYS_ROOT" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do
+        printf '%s ' "$f"
+        cksum < "$f"
+    done)
+}
+
+# True when the fake sysfs still matches the saved manifest.
+sysfs_equals() { sysfs_manifest | cmp -s - "$1"; }
+
+# Bounded wait for fixed text in a file (background test helpers).
+wait_for_log_text() {
+    wflt_i=0
+    while ! grep -q -F "$1" "$2" 2>/dev/null; do
+        wflt_i=$((wflt_i + 1))
+        [ "$wflt_i" -lt "${3:-400}" ] || return 1
+        /bin/sleep 0.02
+    done
+    return 0
+}
+
 # A runnable old binary, so folio-install.sh's --version check treats the
 # current folio as working and keeps it as folio.prev. Saved as $WORK/old.bin.
 old_folio() {
@@ -514,14 +595,19 @@ new_scenario() { # new_scenario <name>: isolated root, lock, tmp, events, log
     READBACK=$SCEN/readback
     ROOT=$SCEN/us
     FOLIO_ROOT=$ROOT
+    SYS_ROOT=$SCEN/sys
+    FOLIO_SYSFS=$SYS_ROOT
+    FOLIO_WAKE_CHECK_SECS=2
     CALL_LOG=$CALL_DIR/$1.log
     FOLIO_REBOOT_CMD=$FAKE_BIN/reboot
     export FOLIO_TMP FOLIO_LOCK EVENTS_DIR READBACK ROOT FOLIO_ROOT CALL_LOG FOLIO_REBOOT_CMD
+    export SYS_ROOT FOLIO_SYSFS FOLIO_WAKE_CHECK_SECS
     : > "$CALL_LOG"
     echo 1 > "$READBACK"
     rm -rf "$PROC_ROOT"
     mkdir -p "$PROC_ROOT"
     write_cpuinfo
+    write_wake_sysfs
     write_folio
     FOLIO_TEST_MODE=exit0
     export FOLIO_TEST_MODE
@@ -2027,6 +2113,198 @@ check "m1: unreadable header with no-VFP cpuinfo exits 7" [ "$CODE" -eq 7 ]
 check "m1: unreadable header with no-VFP cpuinfo gated as hard-float" \
     out_has 'Folio M1 NOT started: CPU or kernel lacks vfpv3 and neon or vfpd32'
 check "m1: unreadable header with no-VFP cpuinfo never stops the UI" log_lacks '^stop'
+
+# ===== folio-wake-check.sh =====
+new_scenario wake-magnet-reacts
+sysfs_manifest > "$WORK/sys.before"
+(
+    wait_for_log_text 'magnet baseline:' "$FOLIO_TMP/folio-wake-check.txt" 400 || exit 1
+    /bin/sleep 0.05
+    printf '1\n' > "$SYS_ROOT/devices/platform/heisenberg_hall.0/hall_detect.new"
+    mv "$SYS_ROOT/devices/platform/heisenberg_hall.0/hall_detect.new" \
+        "$SYS_ROOT/devices/platform/heisenberg_hall.0/hall_detect"
+    cat > "$PROC_ROOT/interrupts.new" <<'EIF'
+            CPU0
+ 45:        12          0          0          0   heisenberg_hall
+ 60:        20          0          0          0   bd7181x
+ 70:         5          0          0          0   usb-otg
+ 80:         2          0          0          0   bd7181x-rtc
+EIF
+    mv "$PROC_ROOT/interrupts.new" "$PROC_ROOT/interrupts"
+    sysfs_manifest > "$WORK/sys.expected"
+) &
+wake_helper=$!
+run_script folio-wake-check.sh
+wait "$wake_helper" 2>/dev/null || :
+check "wake magnet reacts: exits 0" [ "$CODE" -eq 0 ]
+check "wake magnet reacts: reports MAGNET: found" out_has 'MAGNET: found'
+check "wake magnet reacts: logs hall_detect change" \
+    file_has "$ROOT/folio/wake-check.txt" 'magnet change: hall_detect 0 -> 1'
+check "wake magnet reacts: logs hall interrupt change" \
+    file_has "$ROOT/folio/wake-check.txt" 'magnet change: hall interrupt count 10 -> 12'
+check "wake magnet reacts: final screen" out_has 'WAKE CHECK DONE'
+check "wake magnet reacts: final USB line" out_has 'USB: no event'
+check "wake magnet reacts: final TIMER line" out_has 'TIMER: present'
+check "wake magnet reacts: final KEEP-AWAKE line" out_has 'KEEP-AWAKE: 1'
+check "wake magnet reacts: never stops the UI" log_lacks '^stop'
+check "wake magnet reacts: never starts the UI" log_lacks '^start'
+check "wake magnet reacts: only keep-awake set-prop" \
+    sh -c '! grep "^lipc-set-prop " "$1" | grep -v "preventScreenSaver 1$" | grep -q .' _ "$CALL_LOG"
+check "wake magnet reacts: script modified no fake sysfs (only test edits)" \
+    sysfs_equals "$WORK/sys.expected"
+
+new_scenario wake-magnet-no-reaction
+sysfs_manifest > "$WORK/sys.before"
+run_script folio-wake-check.sh
+check "wake magnet no reaction: exits 0" [ "$CODE" -eq 0 ]
+check "wake magnet no reaction: reports no reaction" out_has 'MAGNET: no reaction'
+check "wake magnet no reaction: log has no reaction" \
+    file_has "$ROOT/folio/wake-check.txt" 'magnet result: no reaction'
+check "wake magnet no reaction: final screen" out_has 'WAKE CHECK DONE'
+check "wake magnet no reaction: script modified no fake sysfs" \
+    sysfs_equals "$WORK/sys.before"
+
+new_scenario wake-no-hall
+rm -rf "$SYS_ROOT/devices/platform/heisenberg_hall.0"
+sysfs_manifest > "$WORK/sys.before"
+run_script folio-wake-check.sh
+check "wake no hall: exits 0" [ "$CODE" -eq 0 ]
+check "wake no hall: reports no sensor" out_has 'MAGNET: no sensor'
+check "wake no hall: says skipping" out_has 'skipping magnet stage'
+check "wake no hall: log notes absent hall_detect" \
+    file_has "$ROOT/folio/wake-check.txt" 'no heisenberg_hall*/hall_detect node'
+check "wake no hall: script modified no fake sysfs" \
+    sysfs_equals "$WORK/sys.before"
+
+new_scenario wake-usb-event
+sysfs_manifest > "$WORK/sys.before"
+(
+    wait_for_log_text 'usb baseline:' "$FOLIO_TMP/folio-wake-check.txt" 400 || exit 1
+    /bin/sleep 0.05
+    printf '1\n' > "$SYS_ROOT/class/power_supply/ac/online.new"
+    mv "$SYS_ROOT/class/power_supply/ac/online.new" \
+        "$SYS_ROOT/class/power_supply/ac/online"
+    printf 'Charging\n' > "$SYS_ROOT/class/power_supply/bat/status.new"
+    mv "$SYS_ROOT/class/power_supply/bat/status.new" \
+        "$SYS_ROOT/class/power_supply/bat/status"
+    printf '1\n' > "$SYS_ROOT/devices/platform/i2c-0/0-004b/power/wakeup_count.new"
+    mv "$SYS_ROOT/devices/platform/i2c-0/0-004b/power/wakeup_count.new" \
+        "$SYS_ROOT/devices/platform/i2c-0/0-004b/power/wakeup_count"
+    printf '1\n' > "$SYS_ROOT/devices/platform/usb-otg/power/wakeup_count.new"
+    mv "$SYS_ROOT/devices/platform/usb-otg/power/wakeup_count.new" \
+        "$SYS_ROOT/devices/platform/usb-otg/power/wakeup_count"
+    cat > "$PROC_ROOT/interrupts.new" <<'EIF'
+            CPU0
+ 45:        10          0          0          0   heisenberg_hall
+ 60:        21          0          0          0   bd7181x
+ 70:         6          0          0          0   usb-otg
+ 80:         2          0          0          0   bd7181x-rtc
+EIF
+    mv "$PROC_ROOT/interrupts.new" "$PROC_ROOT/interrupts"
+    sysfs_manifest > "$WORK/sys.expected"
+) &
+wake_helper=$!
+run_script folio-wake-check.sh
+wait "$wake_helper" 2>/dev/null || :
+check "wake usb event: exits 0" [ "$CODE" -eq 0 ]
+check "wake usb event: reports event seen" out_has 'USB: event seen'
+check "wake usb event: logs charging change" \
+    file_has "$ROOT/folio/wake-check.txt" 'usb change: charging'
+check "wake usb event: logs PMIC wakeup_count change" \
+    file_has "$ROOT/folio/wake-check.txt" 'PMIC wakeup_count 0 -> 1'
+check "wake usb event: logs USB wakeup_count change" \
+    file_has "$ROOT/folio/wake-check.txt" 'USB wakeup_count'
+check "wake usb event: logs interrupt change" \
+    file_has "$ROOT/folio/wake-check.txt" 'PMIC/USB/RTC interrupt total 27 -> 29'
+check "wake usb event: script modified no fake sysfs (only test edits)" \
+    sysfs_equals "$WORK/sys.expected"
+
+new_scenario wake-usb-no-event
+sysfs_manifest > "$WORK/sys.before"
+run_script folio-wake-check.sh
+check "wake usb no event: exits 0" [ "$CODE" -eq 0 ]
+check "wake usb no event: reports no event" out_has 'USB: no event'
+check "wake usb no event: log has no event" \
+    file_has "$ROOT/folio/wake-check.txt" 'usb result: no event'
+check "wake usb no event: script modified no fake sysfs" \
+    sysfs_equals "$WORK/sys.before"
+
+new_scenario wake-missing-rtc
+rm -rf "$SYS_ROOT/class/rtc/rtc0" "$SYS_ROOT/devices/platform/bd7181x-rtc.0"
+sysfs_manifest > "$WORK/sys.before"
+run_script folio-wake-check.sh
+check "wake missing rtc: exits 0" [ "$CODE" -eq 0 ]
+check "wake missing rtc: reports TIMER: missing" out_has 'TIMER: missing'
+check "wake missing rtc: log notes no wakealarm node" \
+    file_has "$ROOT/folio/wake-check.txt" 'no /class/rtc/rtc*/wakealarm node'
+check "wake missing rtc: script modified no fake sysfs" \
+    sysfs_equals "$WORK/sys.before"
+
+new_scenario wake-keep-awake-fail
+echo 0 > "$READBACK"
+sysfs_manifest > "$WORK/sys.before"
+run_script folio-wake-check.sh
+check "wake keep-awake fail: exits non-zero" [ "$CODE" -ne 0 ]
+check "wake keep-awake fail: stops clearly" \
+    out_has 'WAKE CHECK STOPPED: keep-awake not confirmed (read: 0)'
+check "wake keep-awake fail: never reaches final screen" out_lacks 'WAKE CHECK DONE'
+check "wake keep-awake fail: writes no log" [ ! -e "$ROOT/folio/wake-check.txt" ]
+check "wake keep-awake fail: never stops the UI" log_lacks '^stop'
+check "wake keep-awake fail: never starts the UI" log_lacks '^start'
+check "wake keep-awake fail: script modified no fake sysfs" \
+    sysfs_equals "$WORK/sys.before"
+
+new_scenario wake-keep-awake-lost
+: > "$EVENTS_DIR/lipc_set_updates_readback"
+sysfs_manifest > "$WORK/sys.before"
+(
+    wait_for_log_text 'magnet baseline:' "$FOLIO_TMP/folio-wake-check.txt" 400 || exit 1
+    /bin/sleep 0.05
+    printf '0\n' > "$READBACK.new"
+    mv "$READBACK.new" "$READBACK"
+) &
+wake_helper=$!
+run_script folio-wake-check.sh
+wait "$wake_helper" 2>/dev/null || :
+check "wake keep-awake lost: exits 0" [ "$CODE" -eq 0 ]
+check "wake keep-awake lost: re-asserts and records it" \
+    file_has "$ROOT/folio/wake-check.txt" 'KEEP-AWAKE lost (read: 0); re-asserted, read: 1'
+check "wake keep-awake lost: sets keep-awake again" \
+    [ "$(grep -c '^lipc-set-prop .*preventScreenSaver 1$' "$CALL_LOG")" -ge 2 ]
+check "wake keep-awake lost: final KEEP-AWAKE: 1" out_has 'KEEP-AWAKE: 1'
+check "wake keep-awake lost: script modified no fake sysfs" \
+    sysfs_equals "$WORK/sys.before"
+
+new_scenario wake-folio-running
+: > "$EVENTS_DIR/folio_running"
+sysfs_manifest > "$WORK/sys.before"
+run_script folio-wake-check.sh
+check "wake folio running: refuses non-zero" [ "$CODE" -ne 0 ]
+check "wake folio running: says Folio is running" out_has 'Folio is running'
+check "wake folio running: never reaches final screen" out_lacks 'WAKE CHECK DONE'
+check "wake folio running: makes no lipc call" log_lacks '^lipc-'
+check "wake folio running: never stops the UI" log_lacks '^stop'
+check "wake folio running: script modified no fake sysfs" \
+    sysfs_equals "$WORK/sys.before"
+
+new_scenario wake-usb-gone-midway
+sysfs_manifest > "$WORK/sys.before"
+(
+    wait_for_log_text 'magnet baseline:' "$FOLIO_TMP/folio-wake-check.txt" 400 || exit 1
+    /bin/sleep 0.05
+    rm -rf "$FOLIO_ROOT"
+) &
+wake_helper=$!
+run_script folio-wake-check.sh
+wait "$wake_helper" 2>/dev/null || :
+check "wake /mnt/us gone: exits 0" [ "$CODE" -eq 0 ]
+check "wake /mnt/us gone: reaches final screen" out_has 'WAKE CHECK DONE'
+check "wake /mnt/us gone: keeps log buffered in tmp" \
+    file_has "$FOLIO_TMP/folio-wake-check.txt" 'WAKE CHECK DONE'
+check "wake /mnt/us gone: copies nothing to the missing root" \
+    [ ! -e "$ROOT/folio/wake-check.txt" ]
+check "wake /mnt/us gone: script modified no fake sysfs" \
+    sysfs_equals "$WORK/sys.before"
 
 # ===== global: preventScreenSaver is never set to 0 =====
 no_ps0() {
