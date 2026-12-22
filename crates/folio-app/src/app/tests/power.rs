@@ -1569,6 +1569,9 @@ use std::rc::Rc;
 /// inspect it while the app owns the trait object.
 struct SharedSuspend(Rc<std::cell::RefCell<MockSuspend>>);
 
+type SharedMock = Rc<std::cell::RefCell<MockSuspend>>;
+type SpoilGuard = Box<dyn Fn(&mut TestApp, &SharedMock)>;
+
 impl RealSuspend for SharedSuspend {
     fn mem_available(&mut self) -> Result<bool, HalError> {
         self.0.borrow_mut().mem_available()
@@ -1626,10 +1629,7 @@ fn real_sleep_off_by_default_means_no_suspend_writes() {
 fn every_real_sleep_guard_on_its_own_blocks_the_suspend() {
     // Each case runs on a fresh app: soft-asleep, 31 minutes idle, real
     // sleep on, and exactly one guard failing.
-    let cases: Vec<(
-        &str,
-        Box<dyn Fn(&mut TestApp, &Rc<std::cell::RefCell<MockSuspend>>)>,
-    )> = vec![
+    let cases: Vec<(&str, SpoilGuard)> = vec![
         (
             "external power present",
             Box::new(|_, m: &Rc<std::cell::RefCell<MockSuspend>>| {
