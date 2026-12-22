@@ -508,9 +508,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     );
                 } else {
                     self.set_modal(Some(Modal::NewFolder {
-                        name: DEFAULT_FOLDER_NAME.to_string(),
+                        name: String::new(),
                         numeric: false,
-                        fresh: true,
+                        upper: true,
                         error: None,
                     }));
                 }
@@ -616,7 +616,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             Modal::NewFolder {
                 mut name,
                 mut numeric,
-                mut fresh,
+                mut upper,
                 error: _,
             } => match zones::newfolder_hit(g, x, y, numeric) {
                 Hit::Key(Key::Toggle) => {
@@ -624,7 +624,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     self.set_modal(Some(Modal::NewFolder {
                         name,
                         numeric,
-                        fresh,
+                        upper,
                         error: None,
                     }));
                 }
@@ -638,17 +638,17 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                         Err(e) => self.set_modal(Some(Modal::NewFolder {
                             name,
                             numeric,
-                            fresh,
+                            upper,
                             error: Some(e.to_string()),
                         })),
                     }
                 }
                 Hit::Key(key) => {
-                    let key_error = keyboard::press(&mut name, &mut fresh, key).err();
+                    let key_error = keyboard::press(&mut name, &mut upper, key).err();
                     self.set_modal(Some(Modal::NewFolder {
                         name,
                         numeric,
-                        fresh,
+                        upper,
                         error: key_error.map(|e| e.to_string()),
                     }));
                 }

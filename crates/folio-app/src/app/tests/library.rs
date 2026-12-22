@@ -160,10 +160,7 @@ fn new_folder_typed_on_keyboard_is_created() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
     app.on_gesture(action(1));
-    assert_eq!(folder_modal_name(&app), "New folder");
-    for _ in 0.."New folder".len() {
-        app.on_gesture(key_tap(Key::Back, false));
-    }
+    assert_eq!(folder_modal_name(&app), "", "the field starts empty");
     type_text(&mut app, "fiction");
     assert_eq!(folder_modal_name(&app), "Fiction");
     app.on_gesture(key_tap(Key::Create, false));
@@ -199,21 +196,23 @@ fn new_folder_duplicate_gets_a_number_and_bad_name_is_refused() {
 }
 
 #[test]
-fn new_folder_first_key_replaces_the_prefilled_name() {
+fn new_folder_starts_empty_and_the_first_letter_is_a_capital() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
     app.on_gesture(action(1));
-    assert_eq!(folder_modal_name(&app), "New folder");
+    assert_eq!(folder_modal_name(&app), "");
     type_text(&mut app, "a");
     assert_eq!(folder_modal_name(&app), "A", "first letter is a capital");
     type_text(&mut app, "bc");
     assert_eq!(folder_modal_name(&app), "Abc");
 
-    // Backspace also replaces the prefilled name.
-    app.on_gesture(key_tap(Key::Cancel, false));
-    app.on_gesture(action(1));
-    app.on_gesture(key_tap(Key::Back, false));
+    // Backspace to empty makes the next letter a capital again.
+    for _ in 0..3 {
+        app.on_gesture(key_tap(Key::Back, false));
+    }
     assert_eq!(folder_modal_name(&app), "");
+    type_text(&mut app, "z");
+    assert_eq!(folder_modal_name(&app), "Z");
 }
 
 #[test]
@@ -251,18 +250,18 @@ fn new_folder_toggle_clears_the_error() {
 }
 
 #[test]
-fn new_folder_name_is_limited_to_40_characters() {
+fn new_folder_name_is_limited_to_30_characters() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
     app.on_gesture(action(1));
     type_text(&mut app, &"x".repeat(45));
-    assert_eq!(folder_modal_name(&app).chars().count(), 40);
+    assert_eq!(folder_modal_name(&app).chars().count(), 30);
     assert!(matches!(
         library_modal(&app),
         Some(Modal::NewFolder {
             error: Some(ref e),
             ..
-        }) if e == "Up to 40 characters"
+        }) if e == "That is long enough"
     ));
 }
 
@@ -284,8 +283,8 @@ fn keyboard_only_types_safe_characters() {
             }
         }
     }
-    // The symbol page types its punctuation as-is, replacing the prefill.
-    let typed = "-_.,!()@'&#+=;[]";
+    // The symbol page types its punctuation as-is.
+    let typed = "-_.,!()@'&#+=;";
     for ch in typed.chars() {
         app.on_gesture(key_tap(Key::Char(ch), true));
     }
@@ -294,7 +293,7 @@ fn keyboard_only_types_safe_characters() {
 }
 
 #[test]
-fn new_folder_trims_trailing_dots_and_accepts_40_characters() {
+fn new_folder_trims_trailing_dots_and_accepts_30_characters() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
     app.on_gesture(action(1));
@@ -310,10 +309,10 @@ fn new_folder_trims_trailing_dots_and_accepts_40_characters() {
         Some("Created \u{201c}Notes\u{201d}")
     );
 
-    let long: String = "A".to_string() + &"a".repeat(39);
+    let long: String = "A".to_string() + &"a".repeat(29);
     app.on_gesture(action(1));
     type_text(&mut app, &"a".repeat(41));
-    assert_eq!(folder_modal_name(&app).chars().count(), 40);
+    assert_eq!(folder_modal_name(&app).chars().count(), 30);
     app.on_gesture(key_tap(Key::Create, false));
     assert!(app.paths.books.join(&long).is_dir(), "{long}");
 }

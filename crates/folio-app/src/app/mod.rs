@@ -86,8 +86,8 @@ pub enum Modal {
         name: String,
         /// The 123 page is shown.
         numeric: bool,
-        /// The prefilled name is still there: the first key replaces it.
-        fresh: bool,
+        /// The next letter is a capital (see `keyboard::press`).
+        upper: bool,
         error: Option<String>,
     },
 }
@@ -102,7 +102,6 @@ enum UploadFrom {
 }
 
 /// Default name in the New folder field.
-const DEFAULT_FOLDER_NAME: &str = "New folder";
 /// Font sizes the reader's Aa buttons step through, in pixels (spec).
 pub const FONT_STEPS: [f32; 8] = [18.0, 20.0, 23.0, 26.0, 30.0, 34.0, 40.0, 48.0];
 /// Default font step: 26 px.
@@ -801,7 +800,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         r.starts = starts;
         r.pan = None;
         if r.counts.is_some() {
-            let key = count_key(&self.settings, &r.book);
+            let key = count_key(&self.settings, &r.book, &self.config.reader);
             let cached = self
                 .lib
                 .books

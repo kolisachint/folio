@@ -156,7 +156,11 @@ fn pdf_pan(landscape: bool, pan: Option<(i32, i32)>) -> Option<(i32, i32)> {
 }
 
 /// The page-count cache key for `book` laid out with `settings`.
-pub(super) fn count_key(settings: &Settings, book: &Book) -> pagecount::Key {
+pub(super) fn count_key(
+    settings: &Settings,
+    book: &Book,
+    reader: &crate::config::Reader,
+) -> pagecount::Key {
     pagecount::Key::new(
         settings.size_px,
         settings.margin_px,
@@ -164,6 +168,10 @@ pub(super) fn count_key(settings: &Settings, book: &Book) -> pagecount::Key {
         book.file_size(),
     )
     .with_landscape(settings.width > settings.height)
+    .with_typography(
+        reader.font.index(),
+        reader.spacing == crate::config::Spacing::Wide,
+    )
 }
 
 /// Lay out chapter `idx` into `r`. Returns false if the chapter cannot be read.
@@ -328,7 +336,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
         let page = page_index_for(&starts, (pos.block, pos.char));
         let counts = (book.format == Format::Epub).then(|| {
-            let key = count_key(&self.settings, &book);
+            let key = count_key(&self.settings, &book, &self.config.reader);
             self.lib
                 .books
                 .get(rel)
@@ -584,7 +592,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             r.starts = starts;
             // Page counts are for the old size: count again, lazily, and drop the cache.
             if r.counts.is_some() {
-                let key = count_key(&self.settings, &r.book);
+                let key = count_key(&self.settings, &r.book, &self.config.reader);
                 let mut counts = Counts::new(key);
                 counts.set(r.chapter_idx, r.starts.len() as u32);
                 r.counts = Some(counts);

@@ -8,7 +8,7 @@ use std::path::Path;
 pub const MAX_NAME_BYTES: usize = 120;
 
 /// Longest folder name typed in the New folder keyboard, in characters.
-pub const MAX_FOLDER_CHARS: usize = 40;
+pub const MAX_FOLDER_CHARS: usize = 30;
 
 /// The kinds of upload that Folio accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,9 +52,7 @@ pub fn sanitize(name: &str) -> String {
     let mapped: String = name
         .chars()
         .map(|c| {
-            if c.is_alphabetic()
-                || c.is_ascii_digit()
-                || matches!(c, ' ' | '.' | '-' | '_' | '(' | ')')
+            if is_letter(c) || c.is_ascii_digit() || matches!(c, ' ' | '.' | '-' | '_' | '(' | ')')
             {
                 c
             } else {
@@ -154,7 +152,7 @@ impl std::fmt::Display for NameError {
             NameError::Invalid => write!(f, "Not allowed: / \\ : * ? \" < > |"),
             NameError::LeadingDot => write!(f, "Cannot start with a dot"),
             NameError::Reserved => write!(f, "That name is reserved"),
-            NameError::TooLong => write!(f, "Up to 40 characters"),
+            NameError::TooLong => write!(f, "That is long enough"),
             NameError::TooMany => write!(f, "Too many items with that name"),
         }
     }
@@ -171,11 +169,36 @@ fn is_reserved_device_name(name: &str) -> bool {
             && matches!(upper.as_bytes()[3], b'1'..=b'9'))
 }
 
-/// True for a character a folder name may contain: letters, digits, space and
-/// the FAT-safe punctuation from the v2 keyboard. `/`, `\` and `:` are never
-/// allowed, and uploads keep the narrower [`sanitize`] set.
+/// True for a letter of any alphabet, including the combining marks that
+/// Indic scripts need inside a word (Devanagari vowel signs, virama, anusvara).
+///
+/// `char::is_alphabetic` is false for many of those marks, so a word such as
+/// `हिंदी` would lose its vowel signs. Marks are matched by Unicode block, which
+/// is a simple approximation (see the notes on [`is_indic_block`]).
+pub fn is_letter(c: char) -> bool {
+    c.is_alphabetic() || is_combining_mark(c)
+}
+
+/// Combining marks: the Latin accents written as separate characters, the
+/// zero-width joiners that Indic words use, and the Indic blocks.
+fn is_combining_mark(c: char) -> bool {
+    matches!(c, '\u{0300}'..='\u{036F}' | '\u{200C}' | '\u{200D}') || is_indic_block(c)
+}
+
+/// The Indic blocks from Devanagari (U+0900) to Malayalam (U+0DFF). Their
+/// marks are not `is_alphabetic`, so the whole block is accepted except the
+/// danda, double danda and abbreviation sign, which are punctuation. Some
+/// rare symbols in these blocks are accepted too (verify on device).
+fn is_indic_block(c: char) -> bool {
+    matches!(c, '\u{0900}'..='\u{0DFF}') && !matches!(c, '\u{0964}' | '\u{0965}' | '\u{0970}')
+}
+
+/// True for a character a folder name may contain: letters of any alphabet,
+/// digits, space and the FAT-safe signs of the on-screen symbol page.
+/// `/`, `\` and `:` are never allowed, and uploads keep the narrower
+/// [`sanitize`] set.
 fn is_folder_char(c: char) -> bool {
-    c.is_alphabetic()
+    is_letter(c)
         || c.is_ascii_digit()
         || matches!(
             c,
@@ -193,18 +216,16 @@ fn is_folder_char(c: char) -> bool {
                 | '+'
                 | '='
                 | ';'
-                | '['
-                | ']'
         )
 }
 
 /// Check a name typed for a new folder. Returns the trimmed name.
 ///
-/// Only the folder set is allowed, so `/`, `\` and `:` are refused, not
-/// replaced. Names made only of dots and spaces are refused, and trailing
-/// dots and spaces are trimmed (FAT). Names starting with a dot are refused
-/// too, because the scan skips them and the folder would vanish. The limit
-/// is 40 characters.
+/// Only the folder set is allowed (see [`is_folder_char`]), so `/`, `\` and
+/// `:` are refused, not replaced. Names made only of dots and spaces are
+/// refused, and trailing dots and spaces are trimmed (FAT). Names starting
+/// with a dot are refused too, because the scan skips them and the folder
+/// would vanish. The limit is [`MAX_FOLDER_CHARS`] characters.
 pub fn check_folder_name(name: &str) -> Result<String, NameError> {
     let name = name.trim().trim_end_matches(['.', ' ']);
     if name.is_empty() {
@@ -460,9 +481,45 @@ mod tests {
 
     #[test]
     fn check_folder_name_accepts_the_keyboard_punctuation() {
-        let all = "- _ . , ! ( ) @ ' & # + = ; [ ]";
+        let all = "- _ . , ! ( ) @ ' & # + = ;";
         assert_eq!(check_folder_name(all).unwrap(), all);
-        assert_eq!(check_folder_name("A+B = C; [1]").unwrap(), "A+B = C; [1]");
+        assert_eq!(check_folder_name("A+B = C; 1").unwrap(), "A+B = C; 1");
+    }
+
+    #[test]
+    fn check_folder_name_refuses_signs_outside_the_symbol_page() {
+        // Brackets were in the old set; the v6 symbol page does not offer them.
+        for bad in [
+            "[1]",
+            "a{b}",
+            "x*y",
+            "q?",
+            "\"quoted\"",
+            "a%b",
+            "$5",
+            "a~b",
+            "a^b",
+            "a`b",
+        ] {
+            assert_eq!(check_folder_name(bad), Err(NameError::Invalid), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn check_folder_name_accepts_devanagari_with_its_marks() {
+        for ok in ["हिंदी कहानी", "नई किताब", "कहानी २", "पुस्तकें (२०२६)"]
+        {
+            assert_eq!(check_folder_name(ok).unwrap(), ok, "{ok}");
+        }
+        // The danda is punctuation, not part of a word.
+        assert_eq!(check_folder_name("हिंदी।"), Err(NameError::Invalid));
+    }
+
+    #[test]
+    fn check_folder_name_refuses_path_separators_and_reserved_names_in_any_script() {
+        assert_eq!(check_folder_name("हिंदी/कहानी"), Err(NameError::Invalid));
+        assert_eq!(check_folder_name("..हिंदी"), Err(NameError::LeadingDot));
+        assert_eq!(check_folder_name("CON"), Err(NameError::Reserved));
     }
 
     #[test]
@@ -526,14 +583,31 @@ mod tests {
     }
 
     #[test]
-    fn check_folder_name_caps_length_at_40_characters() {
-        assert_eq!(MAX_FOLDER_CHARS, 40);
-        assert!(check_folder_name(&"x".repeat(40)).is_ok());
-        assert_eq!(check_folder_name(&"x".repeat(41)), Err(NameError::TooLong));
-        assert_eq!(NameError::TooLong.to_string(), "Up to 40 characters");
-        // The limit is characters, not bytes: 40 two-byte letters are accepted.
-        assert!(check_folder_name(&"é".repeat(40)).is_ok());
-        assert_eq!(check_folder_name(&"é".repeat(41)), Err(NameError::TooLong));
+    fn check_folder_name_caps_length_at_30_characters() {
+        assert_eq!(MAX_FOLDER_CHARS, 30);
+        assert!(check_folder_name(&"x".repeat(30)).is_ok());
+        assert_eq!(check_folder_name(&"x".repeat(31)), Err(NameError::TooLong));
+        assert_eq!(NameError::TooLong.to_string(), "That is long enough");
+        // The limit is characters, not bytes: 30 two-byte letters are accepted.
+        assert!(check_folder_name(&"é".repeat(30)).is_ok());
+        assert_eq!(check_folder_name(&"é".repeat(31)), Err(NameError::TooLong));
+    }
+
+    #[test]
+    fn sanitize_keeps_devanagari_vowel_signs_and_virama() {
+        assert_eq!(sanitize("हिंदी कहानी.epub"), "हिंदी कहानी.epub");
+        assert_eq!(sanitize("क्षत्रिय.md"), "क्षत्रिय.md");
+        assert_eq!(sanitize("नई/किताब.txt"), "नई_किताब.txt");
+    }
+
+    #[test]
+    fn is_letter_covers_marks_that_is_alphabetic_misses() {
+        // Vowel sign I, virama and anusvara are not alphabetic in Rust.
+        for mark in ['\u{093F}', '\u{094D}', '\u{0902}', '\u{0301}'] {
+            assert!(is_letter(mark), "{mark:?}");
+        }
+        assert!(!is_letter('!'));
+        assert!(!is_letter('\u{0964}'));
     }
 
     #[test]
@@ -583,12 +657,12 @@ mod tests {
     }
 
     #[test]
-    fn unique_new_folder_name_stays_within_40_characters() {
+    fn unique_new_folder_name_stays_within_30_characters() {
         let dir = tempfile::tempdir().unwrap();
-        let name = "c".repeat(40);
+        let name = "c".repeat(30);
         std::fs::create_dir(dir.path().join(&name)).unwrap();
         let out = unique_new_folder_name(dir.path(), &name).unwrap();
-        assert_eq!(out.chars().count(), 40);
+        assert_eq!(out.chars().count(), 30);
         assert!(out.ends_with(" 2"));
     }
 
@@ -643,13 +717,13 @@ mod tests {
     }
 
     #[test]
-    fn unique_moved_folder_name_is_not_capped_at_40_characters() {
+    fn unique_moved_folder_name_is_not_capped_at_30_characters() {
         let dir = tempfile::tempdir().unwrap();
         let name = "c".repeat(45);
         std::fs::create_dir(dir.path().join(&name)).unwrap();
         let out = unique_moved_name(dir.path(), &name, true).unwrap();
         assert_eq!(out, format!("{name} 2"));
-        assert!(out.chars().count() > 40);
+        assert!(out.chars().count() > 30);
         assert!(out.len() <= MAX_NAME_BYTES);
     }
 

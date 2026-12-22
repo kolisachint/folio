@@ -13,7 +13,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Bump when the layout changes in a way that moves page breaks.
-pub const LAYOUT_VERSION: u32 = 1;
+pub const LAYOUT_VERSION: u32 = 2;
 
 /// What the counts were measured with. Any difference makes a cache entry stale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +31,12 @@ pub struct Key {
     /// which were all portrait.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub landscape: bool,
+    /// Index of the reader's font family (0 = book, 1 = clear, 2 = kids).
+    #[serde(default)]
+    pub font: u8,
+    /// True for the wide line spacing.
+    #[serde(default)]
+    pub wide_spacing: bool,
 }
 
 impl Key {
@@ -42,7 +48,17 @@ impl Key {
             chapters: chapters as u32,
             file_size,
             landscape: false,
+            font: 0,
+            wide_spacing: false,
         }
+    }
+
+    /// The same key with the reader's font family and line spacing. Counts
+    /// measured with one face or spacing do not hold for another.
+    pub fn with_typography(mut self, font: u8, wide_spacing: bool) -> Key {
+        self.font = font;
+        self.wide_spacing = wide_spacing;
+        self
     }
 
     /// The same key for the landscape page when `on` is true.
@@ -267,6 +283,33 @@ mod tests {
             }
         )
         .is_none());
+        assert!(
+            Counts::from_cache(&cached, k26.with_typography(1, false)).is_none(),
+            "font family"
+        );
+        assert!(
+            Counts::from_cache(&cached, k26.with_typography(0, true)).is_none(),
+            "line spacing"
+        );
+    }
+
+    #[test]
+    fn typography_is_part_of_the_key() {
+        let base = key(26.0, 3);
+        assert_eq!(base.font, 0);
+        assert!(!base.wide_spacing);
+        let wide = base.with_typography(2, true);
+        assert_ne!(wide, base);
+        assert_eq!((wide.font, wide.wide_spacing), (2, true));
+    }
+
+    #[test]
+    fn counts_from_before_the_typography_keys_are_not_used() {
+        // An entry written by layout 1 has no font or spacing fields and
+        // its layout number is old, so it never matches.
+        let old = r#"{"key":{"layout":1,"size_tenths":260,"margin":40,"chapters":2,"file_size":1000},"pages":[3,4]}"#;
+        let cached: Cached = serde_json::from_str(old).unwrap();
+        assert!(Counts::from_cache(&cached, key(26.0, 2)).is_none());
     }
 
     #[test]

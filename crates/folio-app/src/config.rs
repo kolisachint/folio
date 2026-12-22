@@ -15,6 +15,7 @@ pub struct Config {
     pub reader: Reader,
     pub power: PowerConfig,
     pub display: DisplayConfig,
+    pub ui: Ui,
     pub debug: Debug,
     /// Touch key mapping. Kept as raw TOML; keys are decided in M2.
     pub touch: toml::Table,
@@ -41,6 +42,71 @@ pub struct Reader {
     /// scheme. A file without it that says `margins = 40` was written by an
     /// older Folio (whose default was 40), so it is read as 12.
     pub margins_v2: bool,
+    /// Typeface of the reader text: `"book"` (default), `"clear"` or `"kids"`.
+    pub font: FontFamily,
+    /// Line spacing: `"close"` (default) or `"wide"`.
+    pub spacing: Spacing,
+}
+
+/// The reader's typeface, as written in `[reader] font`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FontFamily {
+    /// The book face (serif).
+    #[default]
+    Book,
+    /// The plain sans-serif face.
+    Clear,
+    /// The rounded face for children.
+    Kids,
+}
+
+impl FontFamily {
+    /// The value written to `config.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FontFamily::Book => "book",
+            FontFamily::Clear => "clear",
+            FontFamily::Kids => "kids",
+        }
+    }
+
+    /// Position in the prototype's font list (book 0, clear 1, kids 2). Part
+    /// of the page-count cache key.
+    pub fn index(self) -> u8 {
+        match self {
+            FontFamily::Book => 0,
+            FontFamily::Clear => 1,
+            FontFamily::Kids => 2,
+        }
+    }
+}
+
+/// The reader's line spacing, as written in `[reader] spacing`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Spacing {
+    #[default]
+    Close,
+    Wide,
+}
+
+impl Spacing {
+    /// The value written to `config.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Spacing::Close => "close",
+            Spacing::Wide => "wide",
+        }
+    }
+}
+
+/// The `[ui]` table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct Ui {
+    /// True once the first-run tip has been dismissed. Default false.
+    pub tip_seen: bool,
 }
 
 /// The `[power]` table (AGENTS.md: the power button is broken).
@@ -88,12 +154,30 @@ impl Orientation {
 }
 
 /// The `[display]` table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct DisplayConfig {
     /// `"portrait"` (default) or `"landscape"`. Set by the Library's
     /// rotate button and restored at start.
     pub orientation: Orientation,
+    /// A full e-ink refresh every this many page turns, from 1 to 50. The
+    /// default is 6. 1 means a full refresh on every turn, which is the
+    /// cleanest picture and the slowest.
+    pub full_every: u32,
+}
+
+/// Default for `[display] full_every`.
+pub const DEFAULT_FULL_EVERY: u32 = 6;
+/// Range allowed for `[display] full_every`.
+pub const FULL_EVERY_RANGE: std::ops::RangeInclusive<u32> = 1..=50;
+
+impl Default for DisplayConfig {
+    fn default() -> Self {
+        DisplayConfig {
+            orientation: Orientation::default(),
+            full_every: DEFAULT_FULL_EVERY,
+        }
+    }
 }
 
 /// The `[debug]` table. Development only (M3–M4).
@@ -111,6 +195,7 @@ impl Default for Config {
             reader: Reader::default(),
             power: PowerConfig::default(),
             display: DisplayConfig::default(),
+            ui: Ui::default(),
             debug: Debug::default(),
             touch: toml::Table::new(),
         }
@@ -132,6 +217,8 @@ impl Default for Reader {
             size: 26.0,
             margins: DEFAULT_MARGINS,
             margins_v2: false,
+            font: FontFamily::default(),
+            spacing: Spacing::default(),
         }
     }
 }
@@ -145,16 +232,28 @@ impl Config {
     /// Parse config text. On error, returns defaults plus the error message.
     /// An old `margins = 40` without the `margins_v2` marker becomes 12
     /// (see [`Config::margins_migrated`]).
+    ///
+    /// A value outside its choices (an unknown `font`, a `full_every` of 0)
+    /// is not an error: that one key takes its default and the returned
+    /// message says which, so the rest of the file still applies.
     pub fn parse(text: &str) -> (Config, Option<String>) {
-        match toml::from_str::<Config>(text) {
-            Ok(mut config) => {
-                if config.margins_migrated() {
-                    config.reader.margins = DEFAULT_MARGINS;
-                }
-                (config, None)
-            }
-            Err(e) => (Config::default(), Some(e.to_string())),
+        let mut table: toml::Table = match text.parse() {
+            Ok(table) => table,
+            Err(e) => return (Config::default(), Some(e.to_string())),
+        };
+        let warnings = drop_unknown_values(&mut table);
+        let checked = toml::to_string(&table)
+            .map_err(|e| e.to_string())
+            .and_then(|text| toml::from_str::<Config>(&text).map_err(|e| e.to_string()));
+        let mut config = match checked {
+            Ok(config) => config,
+            Err(e) => return (Config::default(), Some(e)),
+        };
+        if config.margins_migrated() {
+            config.reader.margins = DEFAULT_MARGINS;
         }
+        let warning = (!warnings.is_empty()).then(|| warnings.join("; "));
+        (config, warning)
     }
 
     /// True when the file holds the old default margin (40) and no
@@ -206,6 +305,32 @@ impl Config {
         )
     }
 
+    /// Save the typeface and line spacing to `[reader] font` and
+    /// `[reader] spacing`, the same way as [`Config::save_reader_size`].
+    pub fn save_font_and_spacing(
+        path: &Path,
+        font: FontFamily,
+        spacing: Spacing,
+    ) -> Result<(), String> {
+        save_key(
+            path,
+            "reader",
+            "font",
+            toml::Value::String(font.as_str().to_string()),
+        )?;
+        save_key(
+            path,
+            "reader",
+            "spacing",
+            toml::Value::String(spacing.as_str().to_string()),
+        )
+    }
+
+    /// Save `[ui] tip_seen`, the same way as [`Config::save_reader_size`].
+    pub fn save_tip_seen(path: &Path, seen: bool) -> Result<(), String> {
+        save_key(path, "ui", "tip_seen", toml::Value::Boolean(seen))
+    }
+
     /// Load the config file. A missing file gives defaults and no error.
     pub fn load(path: &Path) -> (Config, Option<String>) {
         match std::fs::read_to_string(path) {
@@ -217,6 +342,62 @@ impl Config {
             ),
         }
     }
+}
+
+/// A check on one value: true when it is one of the allowed choices.
+type ValueCheck = fn(&toml::Value) -> bool;
+
+/// The keys whose value is checked on its own: table, key, the test, and the
+/// choices to name in the warning.
+const CHECKED: [(&str, &str, ValueCheck, &str); 4] = [
+    ("reader", "font", is_font_choice, "book, clear or kids"),
+    ("reader", "spacing", is_spacing_choice, "close or wide"),
+    (
+        "display",
+        "full_every",
+        is_full_every,
+        "a whole number from 1 to 50",
+    ),
+    ("ui", "tip_seen", is_bool, "true or false"),
+];
+
+fn is_font_choice(v: &toml::Value) -> bool {
+    v.as_str()
+        .is_some_and(|s| matches!(s, "book" | "clear" | "kids"))
+}
+
+fn is_spacing_choice(v: &toml::Value) -> bool {
+    v.as_str().is_some_and(|s| matches!(s, "close" | "wide"))
+}
+
+fn is_full_every(v: &toml::Value) -> bool {
+    v.as_integer()
+        .is_some_and(|n| FULL_EVERY_RANGE.contains(&u32::try_from(n).unwrap_or(0)))
+}
+
+fn is_bool(v: &toml::Value) -> bool {
+    v.is_bool()
+}
+
+/// Removes each [`CHECKED`] value that is not one of its choices, so the
+/// field takes its default. Returns one message per removed key.
+fn drop_unknown_values(table: &mut toml::Table) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for (section, key, is_ok, choices) in CHECKED {
+        let Some(values) = table.get_mut(section).and_then(|v| v.as_table_mut()) else {
+            continue;
+        };
+        let Some(value) = values.get(key) else {
+            continue;
+        };
+        if !is_ok(value) {
+            values.remove(key);
+            warnings.push(format!(
+                "[{section}] {key} is not {choices}, so the default is used"
+            ));
+        }
+    }
+    warnings
 }
 
 /// Sets `[table] key = value` in the file and keeps the other keys. A file
@@ -426,5 +607,103 @@ left = "prev"
         let (c, _) = Config::load(&path);
         assert_eq!((c.reader.margins, c.reader.size), (12, 30.0));
         assert!(c.reader.margins_v2);
+    }
+
+    #[test]
+    fn typography_defaults_and_values_parse() {
+        let (c, err) = Config::parse("");
+        assert!(err.is_none());
+        assert_eq!(c.reader.font, FontFamily::Book);
+        assert_eq!(c.reader.spacing, Spacing::Close);
+        let (c, err) = Config::parse("[reader]\nfont = \"kids\"\nspacing = \"wide\"\n");
+        assert!(err.is_none(), "{err:?}");
+        assert_eq!(c.reader.font, FontFamily::Kids);
+        assert_eq!(c.reader.spacing, Spacing::Wide);
+        assert_eq!(FontFamily::Clear.index(), 1);
+    }
+
+    #[test]
+    fn unknown_typography_falls_back_with_a_warning_and_keeps_the_rest() {
+        let text = "[reader]\nsize = 30\nfont = \"comic\"\nspacing = \"tight\"\n";
+        let (c, warning) = Config::parse(text);
+        assert_eq!(c.reader.font, FontFamily::Book);
+        assert_eq!(c.reader.spacing, Spacing::Close);
+        assert_eq!(c.reader.size, 30.0, "other keys still apply");
+        let warning = warning.expect("a warning for each bad value");
+        assert!(warning.contains("[reader] font"), "{warning}");
+        assert!(warning.contains("[reader] spacing"), "{warning}");
+    }
+
+    #[test]
+    fn wrong_type_for_typography_falls_back_too() {
+        let (c, warning) = Config::parse("[reader]\nfont = 3\n");
+        assert_eq!(c.reader.font, FontFamily::Book);
+        assert!(warning.is_some());
+    }
+
+    #[test]
+    fn full_every_defaults_to_six_and_accepts_one_to_fifty() {
+        assert_eq!(Config::default().display.full_every, 6);
+        for n in [1, 6, 50] {
+            let (c, err) = Config::parse(&format!("[display]\nfull_every = {n}\n"));
+            assert!(err.is_none(), "{err:?}");
+            assert_eq!(c.display.full_every, n);
+        }
+    }
+
+    #[test]
+    fn full_every_out_of_range_falls_back_with_a_warning() {
+        for bad in ["0", "51", "-2", "\"often\""] {
+            let (c, warning) = Config::parse(&format!("[display]\nfull_every = {bad}\n"));
+            assert_eq!(c.display.full_every, 6, "{bad}");
+            let warning = warning.unwrap_or_else(|| panic!("{bad} gives a warning"));
+            assert!(warning.contains("full_every"), "{warning}");
+        }
+    }
+
+    #[test]
+    fn tip_seen_defaults_to_false_and_parses() {
+        assert!(!Config::default().ui.tip_seen);
+        let (c, err) = Config::parse("[ui]\ntip_seen = true\n");
+        assert!(err.is_none(), "{err:?}");
+        assert!(c.ui.tip_seen);
+        let (c, warning) = Config::parse("[ui]\ntip_seen = \"yes\"\n");
+        assert!(!c.ui.tip_seen);
+        assert!(warning.is_some());
+    }
+
+    #[test]
+    fn size_range_allows_twenty_to_fifty_six() {
+        for px in [20.0, 56.0] {
+            let (c, err) = Config::parse(&format!("[reader]\nsize = {px}\n"));
+            assert!(err.is_none(), "{err:?}");
+            assert_eq!(c.reader.size, px);
+        }
+    }
+
+    #[test]
+    fn save_font_and_spacing_keeps_other_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[reader]\nsize = 30\n[display]\nfull_every = 4\n").unwrap();
+        Config::save_font_and_spacing(&path, FontFamily::Clear, Spacing::Wide).unwrap();
+        let (c, err) = Config::load(&path);
+        assert!(err.is_none(), "{err:?}");
+        assert_eq!(c.reader.font, FontFamily::Clear);
+        assert_eq!(c.reader.spacing, Spacing::Wide);
+        assert_eq!(c.reader.size, 30.0);
+        assert_eq!(c.display.full_every, 4);
+    }
+
+    #[test]
+    fn save_tip_seen_writes_the_ui_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        Config::save_tip_seen(&path, true).unwrap();
+        let (c, err) = Config::load(&path);
+        assert!(err.is_none(), "{err:?}");
+        assert!(c.ui.tip_seen);
+        Config::save_tip_seen(&path, false).unwrap();
+        assert!(!Config::load(&path).0.ui.tip_seen);
     }
 }

@@ -7,6 +7,7 @@
 use crate::naming::{self, Kind};
 use crate::storage;
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
@@ -45,6 +46,10 @@ pub struct Entry {
     /// EPUB whole-book page counts, once every chapter has been counted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pages: Option<crate::pagecount::Cached>,
+    /// The reader marked the book as read to the end. Left out of the file
+    /// when false, so older files and unread books look the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub finished: bool,
 }
 
 /// In-memory `library.json`.
@@ -140,6 +145,31 @@ impl Library {
     /// Store the reading position for `rel`. Creates the entry if it is missing.
     pub fn set_position(&mut self, rel: &str, pos: Position) {
         self.books.entry(rel.to_string()).or_default().pos = pos;
+    }
+
+    /// Mark `rel` as finished. The position is kept, so the book still
+    /// opens where it was left. Creates the entry if it is missing.
+    pub fn mark_finished(&mut self, rel: &str) {
+        self.books.entry(rel.to_string()).or_default().finished = true;
+    }
+
+    /// Start `rel` again from the beginning: clears `finished` and the
+    /// reading position. Creates the entry if it is missing.
+    pub fn restart(&mut self, rel: &str) {
+        let entry = self.books.entry(rel.to_string()).or_default();
+        entry.finished = false;
+        entry.pos = Position::default();
+    }
+
+    /// The most recently opened book that is not finished, for the Library's
+    /// "keep reading" card. `None` if nothing unfinished was ever opened.
+    pub fn last_opened(&self) -> Option<&str> {
+        self.books
+            .iter()
+            .filter(|(_, e)| !e.finished)
+            .filter_map(|(rel, e)| e.opened.map(|seq| (seq, rel.as_str())))
+            .max_by_key(|(seq, _)| *seq)
+            .map(|(_, rel)| rel)
     }
 
     /// Remove the entry for `rel`, returning it if it existed.
@@ -288,16 +318,115 @@ pub fn is_plain_folder(dir: &Path) -> bool {
     matches!(entry_kind(dir), Some(EntryKind::Dir)) && !is_folder_book(dir).unwrap_or(false)
 }
 
-/// Listing order: folders before books, each group A to Z ignoring case,
-/// then by exact name so the order is total.
+/// Listing order: folders before books, each group in [`natural_cmp`] order
+/// ignoring case, then by exact name so the order is total.
 fn sort_items(items: &mut [Item]) {
     items.sort_by(|a, b| {
         a.is_folder()
             .cmp(&b.is_folder())
             .reverse()
-            .then_with(|| a.name().to_lowercase().cmp(&b.name().to_lowercase()))
+            .then_with(|| natural_cmp(a.name(), b.name()))
             .then_with(|| a.name().cmp(b.name()))
     });
+}
+
+/// Compares two names the way a person reads them: letters ignoring case, and
+/// runs of digits as numbers, so "Sample 2" comes before "Sample 10". Works
+/// for any alphabet; digit runs of any length are compared without overflow.
+pub fn natural_cmp(a: &str, b: &str) -> Ordering {
+    let mut a = a.chars().peekable();
+    let mut b = b.chars().peekable();
+    loop {
+        match (a.peek().copied(), b.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let da = take_digits(&mut a);
+                let db = take_digits(&mut b);
+                // Without leading zeros, a longer run is a bigger number.
+                let (na, nb) = (da.trim_start_matches('0'), db.trim_start_matches('0'));
+                match na.len().cmp(&nb.len()).then_with(|| na.cmp(nb)) {
+                    Ordering::Equal => {}
+                    other => return other,
+                }
+            }
+            (Some(x), Some(y)) => match x.to_lowercase().cmp(y.to_lowercase()) {
+                Ordering::Equal => {
+                    a.next();
+                    b.next();
+                }
+                other => return other,
+            },
+        }
+    }
+}
+
+/// Takes the run of ASCII digits at the front of `chars`.
+fn take_digits(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
+    let mut digits = String::new();
+    while let Some(&c) = chars.peek() {
+        if !c.is_ascii_digit() {
+            break;
+        }
+        digits.push(c);
+        chars.next();
+    }
+    digits
+}
+
+/// Reading progress for the Library tiles, in whole percent (0 to 100).
+///
+/// - A finished book is 100.
+/// - An EPUB (`kind` `Epub`, `units` = chapters) is the share of the whole
+///   book before its chapter, by the cached page counts when every chapter
+///   has been counted, else by chapter.
+/// - A PDF (`units` = pages) is `(page + 1) / pages` once a page after the
+///   first is open, else 0. The page is `pos.spine`.
+/// - Markdown and text (`len_bytes` = file size) is the byte offset over the
+///   size.
+/// - A book with no known size gives 0. Result is clamped to 100.
+pub fn progress_pct(entry: &Entry, kind: Kind, units: usize, len_bytes: u64) -> u8 {
+    if entry.finished {
+        return 100;
+    }
+    let pct = match kind {
+        Kind::Epub => epub_pct(entry, units),
+        Kind::Pdf => {
+            let page = entry.pos.spine as u64;
+            if page == 0 || units == 0 {
+                0
+            } else {
+                ((page + 1) * 100 / units as u64).min(100)
+            }
+        }
+        Kind::Md | Kind::Txt => entry
+            .pos
+            .byte
+            .min(len_bytes)
+            .checked_mul(100)
+            .and_then(|n| n.checked_div(len_bytes))
+            .map_or(0, |pct| pct.min(100)),
+        Kind::Zip => 0,
+    };
+    pct as u8
+}
+
+/// The EPUB share of [`progress_pct`]: by cached page counts when they fit
+/// the book, else by chapter.
+fn epub_pct(entry: &Entry, chapters: usize) -> u64 {
+    let spine = entry.pos.spine as usize;
+    if chapters == 0 {
+        return 0;
+    }
+    if let Some(cached) = entry.pages.as_ref().filter(|c| c.pages.len() == chapters) {
+        let total: u64 = cached.pages.iter().map(|&n| u64::from(n)).sum();
+        let before: u64 = cached.pages.iter().take(spine).map(|&n| u64::from(n)).sum();
+        if let Some(share) = (before * 100).checked_div(total) {
+            return share.min(100);
+        }
+    }
+    ((spine.min(chapters) as u64) * 100 / chapters as u64).min(100)
 }
 
 /// The entries of `folder` (relative to `books/`, `""` for Home).
@@ -765,5 +894,216 @@ mod tests {
         lib.record_open("a.epub");
         assert!(lib.scan(&dir.path().join("nope")).is_err());
         assert!(lib.books.contains_key("a.epub"));
+    }
+
+    fn entry_at(spine: u32, byte: u64) -> Entry {
+        Entry {
+            pos: Position {
+                spine,
+                block: 0,
+                char: 0,
+                byte,
+            },
+            ..Entry::default()
+        }
+    }
+
+    #[test]
+    fn finished_flag_is_left_out_when_false_and_old_files_still_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.json");
+        let (mut lib, _) = Library::load(&path);
+        lib.record_open("a.epub");
+        lib.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("finished"), "{text}");
+
+        lib.mark_finished("a.epub");
+        lib.save(&path).unwrap();
+        let (back, err) = Library::load(&path);
+        assert!(err.is_none());
+        assert!(back.books["a.epub"].finished);
+        assert_eq!(back, lib);
+        let (old, err) = Library::load(&path);
+        assert!(err.is_none());
+        assert!(old.books.contains_key("a.epub"));
+    }
+
+    #[test]
+    fn mark_finished_keeps_the_position_and_restart_clears_it() {
+        let mut lib = Library::default();
+        lib.set_position(
+            "a.epub",
+            Position {
+                spine: 4,
+                block: 1,
+                char: 2,
+                byte: 9,
+            },
+        );
+        lib.mark_finished("a.epub");
+        assert!(lib.books["a.epub"].finished);
+        assert_eq!(lib.books["a.epub"].pos.spine, 4);
+        lib.restart("a.epub");
+        assert!(!lib.books["a.epub"].finished);
+        assert_eq!(lib.books["a.epub"].pos, Position::default());
+        lib.restart("never-seen.epub");
+        assert!(lib.books.contains_key("never-seen.epub"));
+    }
+
+    #[test]
+    fn last_opened_is_the_newest_unfinished_book() {
+        let mut lib = Library::default();
+        assert_eq!(lib.last_opened(), None);
+        lib.record_open("a.epub");
+        lib.record_open("b.epub");
+        assert_eq!(lib.last_opened(), Some("b.epub"));
+        lib.mark_finished("b.epub");
+        assert_eq!(
+            lib.last_opened(),
+            Some("a.epub"),
+            "finished books are skipped"
+        );
+        lib.mark_finished("a.epub");
+        assert_eq!(lib.last_opened(), None);
+        lib.restart("a.epub");
+        assert_eq!(lib.last_opened(), Some("a.epub"));
+    }
+
+    #[test]
+    fn natural_order_compares_numbers_as_numbers() {
+        use std::cmp::Ordering::*;
+        assert_eq!(natural_cmp("Sample 2", "Sample 10"), Less);
+        assert_eq!(natural_cmp("Sample 10", "Sample 9"), Greater);
+        assert_eq!(natural_cmp("Chapter 1 b", "Chapter 1 a"), Greater);
+        assert_eq!(natural_cmp("a1", "A1"), Equal, "letters ignore case");
+        assert_eq!(natural_cmp("x", "x2"), Less);
+        assert_eq!(natural_cmp("", "a"), Less);
+        let big = format!("n{}", "9".repeat(40));
+        let bigger = format!("n1{}", "0".repeat(40));
+        assert_eq!(
+            natural_cmp(&big, &bigger),
+            Less,
+            "long digit runs do not overflow"
+        );
+    }
+
+    #[test]
+    fn natural_order_works_for_non_ascii_names() {
+        use std::cmp::Ordering::*;
+        assert_eq!(natural_cmp("कहानी 2", "कहानी 10"), Less);
+        assert_eq!(natural_cmp("Ünïcode", "ünïcode"), Equal);
+        assert_eq!(natural_cmp("हिंदी", "हिंदी"), Equal);
+    }
+
+    #[test]
+    fn listing_is_folders_first_then_natural_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let books = dir.path();
+        for name in ["Sample 10.epub", "Sample 2.epub", "sample 1.md", "Zeta.txt"] {
+            fs::write(books.join(name), "x").unwrap();
+        }
+        fs::create_dir_all(books.join("Folder 2")).unwrap();
+        fs::create_dir_all(books.join("Folder 10")).unwrap();
+        let names: Vec<String> = list_folder(books, "")
+            .unwrap()
+            .iter()
+            .map(|i| i.name().to_string())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "Folder 2",
+                "Folder 10",
+                "sample 1.md",
+                "Sample 2.epub",
+                "Sample 10.epub",
+                "Zeta.txt",
+            ]
+        );
+    }
+
+    #[test]
+    fn count_books_counts_folder_books_once_at_any_depth() {
+        let dir = tempfile::tempdir().unwrap();
+        let books = dir.path();
+        write(books, "top.epub", "x");
+        write(books, "A/one.md", "x");
+        write(books, "A/two.md", "x");
+        write(books, "A/Sub/three.md", "x");
+        write(books, "B/Exploded/readme.md", "x");
+        write(books, "B/Exploded/pic.png", "x");
+        assert_eq!(count_books(books, ""), 5);
+        assert_eq!(
+            count_books(books, "A"),
+            3,
+            "two.md, one.md and the folder-book Sub"
+        );
+        assert_eq!(count_books(books, "B"), 1, "a folder-book is one book");
+        assert_eq!(
+            count_books(books, "A/Sub"),
+            1,
+            "the folder-book itself counts once"
+        );
+        assert_eq!(count_books(books, "missing"), 0);
+    }
+
+    #[test]
+    fn progress_is_100_when_finished_whatever_the_format() {
+        let mut e = entry_at(0, 0);
+        e.finished = true;
+        assert_eq!(progress_pct(&e, Kind::Epub, 10, 0), 100);
+        assert_eq!(progress_pct(&e, Kind::Pdf, 10, 0), 100);
+        assert_eq!(progress_pct(&e, Kind::Txt, 0, 500), 100);
+    }
+
+    #[test]
+    fn epub_progress_uses_chapter_share_without_counts() {
+        assert_eq!(progress_pct(&entry_at(0, 0), Kind::Epub, 4, 0), 0);
+        assert_eq!(progress_pct(&entry_at(1, 0), Kind::Epub, 4, 0), 25);
+        assert_eq!(progress_pct(&entry_at(3, 0), Kind::Epub, 4, 0), 75);
+        assert_eq!(
+            progress_pct(&entry_at(9, 0), Kind::Epub, 4, 0),
+            100,
+            "clamped"
+        );
+        assert_eq!(
+            progress_pct(&entry_at(2, 0), Kind::Epub, 0, 0),
+            0,
+            "no chapters"
+        );
+    }
+
+    #[test]
+    fn epub_progress_uses_cached_page_counts_when_known() {
+        let mut e = entry_at(1, 0);
+        e.pages = Some(crate::pagecount::Cached {
+            key: crate::pagecount::Key::new(26.0, 12, 3, 1000),
+            pages: vec![10, 30, 60],
+        });
+        // Chapter 1 starts after 10 of 100 pages.
+        assert_eq!(progress_pct(&e, Kind::Epub, 3, 0), 10);
+        // Counts for another number of chapters are not used.
+        assert_eq!(progress_pct(&e, Kind::Epub, 4, 0), 25);
+    }
+
+    #[test]
+    fn pdf_progress_is_page_over_pages_after_the_first_page() {
+        assert_eq!(progress_pct(&entry_at(0, 0), Kind::Pdf, 10, 0), 0);
+        assert_eq!(progress_pct(&entry_at(1, 0), Kind::Pdf, 10, 0), 20);
+        assert_eq!(progress_pct(&entry_at(9, 0), Kind::Pdf, 10, 0), 100);
+        assert_eq!(progress_pct(&entry_at(3, 0), Kind::Pdf, 0, 0), 0);
+    }
+
+    #[test]
+    fn text_progress_is_byte_over_size() {
+        assert_eq!(progress_pct(&entry_at(0, 250), Kind::Md, 0, 1000), 25);
+        assert_eq!(progress_pct(&entry_at(0, 1000), Kind::Txt, 0, 1000), 100);
+        assert_eq!(progress_pct(&entry_at(0, 5000), Kind::Txt, 0, 1000), 100);
+        assert_eq!(
+            progress_pct(&entry_at(0, 10), Kind::Txt, 0, 0),
+            0,
+            "empty file"
+        );
     }
 }

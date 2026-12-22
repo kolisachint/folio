@@ -32,6 +32,8 @@ pub struct Paths {
     pub books: PathBuf,
     /// `state/library.json`
     pub library: PathBuf,
+    /// `state/covers/`: cached cover pictures, outside `books/` (created on demand).
+    pub covers: PathBuf,
     /// `tmp/`: uploads in progress.
     pub tmp: PathBuf,
 }
@@ -47,6 +49,7 @@ impl Paths {
             log_old: root.join("log.old.txt"),
             books: root.join("books"),
             library: root.join("state").join("library.json"),
+            covers: root.join("state").join("covers"),
             tmp: root.join("tmp"),
             root,
         }
@@ -315,6 +318,8 @@ mod tests {
         assert_eq!(p.log_old, PathBuf::from("/mnt/us/folio/log.old.txt"));
         assert_eq!(p.books, PathBuf::from("/mnt/us/folio/books"));
         assert_eq!(p.library, PathBuf::from("/mnt/us/folio/state/library.json"));
+        assert_eq!(p.covers, PathBuf::from("/mnt/us/folio/state/covers"));
+        assert!(!p.covers.starts_with(&p.books), "covers are outside books/");
         assert_eq!(p.tmp, PathBuf::from("/mnt/us/folio/tmp"));
     }
 
