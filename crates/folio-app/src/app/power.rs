@@ -346,6 +346,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         // A full wake is the next input the guarded path waits for: any
         // real-sleep block (unexpected wakes, failed writes, keep-awake
         // lost after a resume) ends here.
+        self.in_real_sleep_episode = false;
         self.real_sleep_blocked = false;
         self.real_sleep_write_failures = 0;
         self.real_sleep_next_check = None;
@@ -600,6 +601,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// absent is an unexpected wake.
     pub(super) fn handle_after_resume(&mut self) {
         self.resumed_flag = true;
+        self.in_real_sleep_episode = true;
         self.clock_last = (self.clock_source)();
         self.finger_down = false;
         self.bubble = None;
@@ -624,13 +626,50 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             self.restore_soft_sleep_frame();
             return;
         }
-        match self.suspend_ctl.external_power() {
+        // The PMIC interrupt can precede `online` by about a second, so
+        // poll for up to the settle window before calling this wake
+        // unexpected (and spending one of the three allowed).
+        match self.poll_external_power() {
             Ok(true) => {
                 self.log("real sleep: charger wake; waking fully");
                 self.wake();
             }
             Ok(false) => self.unexpected_wake("no external power"),
             Err(e) => self.unexpected_wake(&format!("external power unreadable ({e:?})")),
+        }
+    }
+
+    /// Reads external power until it is present or the settle window
+    /// runs out. `waited` counts the injected sleeps, not wall time, so
+    /// a test sleeper that does not wait still walks the same reads.
+    /// Returns the last read: `Err` only when the window ends on a
+    /// failed read.
+    fn poll_external_power(&mut self) -> Result<bool, HalError> {
+        let mut waited = Duration::ZERO;
+        loop {
+            match self.suspend_ctl.external_power() {
+                Ok(true) => return Ok(true),
+                Ok(false) => {
+                    if waited >= self.charger_settle_window {
+                        return Ok(false);
+                    }
+                }
+                Err(e) => {
+                    if waited >= self.charger_settle_window {
+                        return Err(e);
+                    }
+                }
+            }
+            let step = self
+                .charger_settle_step
+                .min(self.charger_settle_window - waited);
+            let step = if step.is_zero() {
+                self.charger_settle_window - waited
+            } else {
+                step
+            };
+            (self.poll_sleep)(step);
+            waited += step;
         }
     }
 
@@ -669,6 +708,15 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// `[power] real_sleep` off (the default) this never suspends.
     pub(super) fn real_sleep_tick_at(&mut self, now: Instant) {
         if !self.config.power.real_sleep || !self.sleeping || self.usb_exported {
+            return;
+        }
+        // The charger arriving while a real-sleep episode's sleep screen
+        // is up (after an unexpected wake, or while blocked) wakes
+        // fully and is not counted as unexpected. Soft sleep alone
+        // never sets the episode, so button sleep on the charger stays.
+        if self.in_real_sleep_episode && matches!(self.suspend_ctl.external_power(), Ok(true)) {
+            self.log("real sleep: charger appeared while asleep; waking fully");
+            self.wake();
             return;
         }
         if self.real_sleep_blocked {

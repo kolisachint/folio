@@ -138,6 +138,14 @@ const REAL_SLEEP_WRITE_RETRY_EVERY: Duration = Duration::from_secs(5 * 60);
 /// Failed suspend writes tolerated before staying in soft sleep until
 /// the next input or a charger.
 const REAL_SLEEP_MAX_WRITE_FAILURES: u32 = 3;
+/// How long the resume path polls external power before it calls a
+/// wake unexpected. The PMIC interrupt rises before
+/// `bd7181x_ac/online` flips (measured about a second apart), so a real
+/// charger wake can still read "no power" on the first read.
+const CHARGER_SETTLE_WINDOW: Duration = Duration::from_secs(5);
+/// Pause between external-power polls inside `CHARGER_SETTLE_WINDOW`.
+const CHARGER_SETTLE_STEP: Duration = Duration::from_millis(250);
+
 /// After an unexpected wake (a resume with no charger), a tap within
 /// this window wakes the device fully; after it, Folio suspends again.
 const UNEXPECTED_WAKE_TAP_WINDOW: Duration = Duration::from_secs(60);
@@ -382,6 +390,19 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// A tap wakes fully until this instant (an unexpected wake);
     /// afterwards real sleep is attempted again.
     unexpected_wake_until: Option<Instant>,
+    /// True from a real suspend's resume until the next full wake: the
+    /// sleep screen is up because of real sleep, so a charger appearing
+    /// now wakes fully instead of counting as another unexpected wake.
+    /// Soft sleep by button or idle timer never sets it, so sleeping on
+    /// the charger by button still stays asleep.
+    in_real_sleep_episode: bool,
+    /// How long `handle_after_resume` polls external power
+    /// (`CHARGER_SETTLE_WINDOW`) and the pause between polls. Tests
+    /// shrink the step and replace the sleeper.
+    charger_settle_window: Duration,
+    charger_settle_step: Duration,
+    /// How the settle poll waits between reads. Injectable for tests.
+    poll_sleep: fn(Duration),
     /// Set when a real suspend has resumed and not yet been handed to
     /// the input layer (see `take_resumed`).
     resumed_flag: bool,
@@ -613,6 +634,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             real_sleep_blocked: false,
             unexpected_wakes: Vec::new(),
             unexpected_wake_until: None,
+            in_real_sleep_episode: false,
+            charger_settle_window: CHARGER_SETTLE_WINDOW,
+            charger_settle_step: CHARGER_SETTLE_STEP,
+            poll_sleep: std::thread::sleep,
             resumed_flag: false,
             count_budget: reader::COUNT_BUDGET,
         }

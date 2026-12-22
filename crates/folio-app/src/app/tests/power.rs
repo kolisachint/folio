@@ -1587,12 +1587,18 @@ impl RealSuspend for SharedSuspend {
     }
 }
 
+/// A sleeper that does not wait: the settle poll counts the sleeps it
+/// asks for, so tests walk the whole window instantly.
+fn no_sleep(_: Duration) {}
+
 /// A started app in soft sleep with real sleep on and a scripted suspend
 /// mock. The caller sets `last_input` 31 minutes back before ticking.
 fn real_sleep_app(mock: MockSuspend) -> (TempDir, TestApp, Rc<std::cell::RefCell<MockSuspend>>) {
     let (_dir, mut app) = setup();
     let dir = _dir;
     app.config.power.real_sleep = true;
+    app.poll_sleep = no_sleep;
+    app.charger_settle_step = Duration::from_secs(1);
     let shared = Rc::new(std::cell::RefCell::new(mock));
     app.set_real_suspend(Box::new(SharedSuspend(shared.clone())));
     app.start().unwrap();
@@ -2051,6 +2057,8 @@ fn sysfs_suspend_writes_mem_once_and_an_unexpected_resume_stays_asleep() {
         waits: Rc::new(Cell::new(99)),
     };
     let (_dir, sysfs, mut app, _ac) = fake_sysfs_app(display);
+    app.poll_sleep = no_sleep;
+    app.charger_settle_step = Duration::from_secs(1);
     app.start().unwrap();
     app.do_sleep();
     app.last_input = Instant::now() - Duration::from_secs(31 * 60);
@@ -2087,4 +2095,79 @@ fn keep_awake_lost_after_resume_stays_in_soft_sleep_and_blocks() {
     // A tap still wakes it (deep soft sleep is the safe state).
     app.on_gesture(Gesture::Tap { x: 300, y: 400 });
     assert!(!app.sleeping);
+}
+
+/// The settle-window tests count external reads: the guard reads once,
+/// the pre-write re-check once, then the resume poll reads at waited
+/// 0, 1, 2, ... seconds (the helper's step is 1 s, the window 5 s).
+/// So power arriving 1 s into the poll is external read 4, 4 s is
+/// read 7, after the window (6 s) is read 9.
+#[test]
+fn charger_settling_inside_the_window_wakes_fully_not_unexpectedly() {
+    for (name, from_read) in [("after 1 s", 4), ("after 4 s", 7), ("at 5 s", 8)] {
+        let mut mock = MockSuspend::guards_pass();
+        mock.power_from_read = Some(from_read);
+        let (_dir, mut app, shared) = real_sleep_app(mock);
+        app.open_book("long.txt");
+        let page = app.reader.as_ref().unwrap().page;
+        app.real_sleep_tick_at(Instant::now());
+        assert_eq!(suspend_count(&shared), 1, "{name}: one write");
+        assert!(!app.sleeping, "{name}: settled charger wakes fully");
+        assert_eq!(*app.screen(), Screen::Reader);
+        assert_eq!(
+            app.reader.as_ref().unwrap().page,
+            page,
+            "{name}: place kept"
+        );
+        assert!(app.unexpected_wakes.is_empty(), "{name}: not counted");
+        assert!(!log_text(&app).contains("unexpected wake"), "{name}");
+    }
+}
+
+#[test]
+fn power_after_the_settle_window_or_never_is_one_unexpected_wake() {
+    for (name, from_read) in [("after 5 s", Some(9)), ("never", None)] {
+        let mut mock = MockSuspend::guards_pass();
+        mock.power_from_read = from_read;
+        let (_dir, mut app, shared) = real_sleep_app(mock);
+        app.real_sleep_tick_at(Instant::now());
+        assert_eq!(suspend_count(&shared), 1, "{name}: one write");
+        assert!(app.sleeping, "{name}: still on the sleep screen");
+        assert_eq!(app.unexpected_wakes.len(), 1, "{name}: counted once");
+        assert!(app.unexpected_wake_until.is_some(), "{name}: tap window");
+        app.real_sleep_tick_at(Instant::now());
+        assert_eq!(suspend_count(&shared), 1, "{name}: no second write yet");
+    }
+}
+
+#[test]
+fn a_charger_appearing_while_the_sleep_screen_is_up_wakes_fully() {
+    let (_dir, mut app, shared) = real_sleep_app(MockSuspend::guards_pass());
+    app.real_sleep_tick_at(Instant::now());
+    assert!(app.sleeping);
+    assert_eq!(app.unexpected_wakes.len(), 1, "the wake was unexpected");
+    assert!(app.in_real_sleep_episode);
+    // The charger arrives during the tap window.
+    shared.borrow_mut().external_power_present = true;
+    let presents = app.display.present_count();
+    app.real_sleep_tick_at(Instant::now());
+    assert!(!app.sleeping, "the late charger wakes fully");
+    assert_eq!(app.display.present_count(), presents + 1, "one full redraw");
+    assert_eq!(app.display.last_mode(), Some(RefreshMode::Gc16Full));
+    assert!(app.unexpected_wakes.is_empty(), "not counted as unexpected");
+    assert!(!app.in_real_sleep_episode);
+    assert!(log_text(&app).contains("charger appeared while asleep"));
+}
+
+#[test]
+fn soft_sleep_alone_does_not_wake_on_the_charger() {
+    // Button/idle soft sleep never entered a real-sleep episode, so a
+    // charger plugged in while soft-asleep must not wake it (sleeping
+    // on the charger stays asleep until a tap).
+    let (_dir, mut app, shared) = real_sleep_app(MockSuspend::guards_pass());
+    assert!(!app.in_real_sleep_episode);
+    shared.borrow_mut().external_power_present = true;
+    app.real_sleep_tick_at(Instant::now());
+    assert!(app.sleeping, "still soft-asleep");
+    assert_eq!(suspend_count(&shared), 0, "and certainly no suspend");
 }

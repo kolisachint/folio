@@ -221,6 +221,13 @@ pub struct MockSuspend {
     pub write_fail: bool,
     /// A successful suspend resumes with external power present.
     pub wake_with_power: bool,
+    /// External power reads as present from this 1-based
+    /// `external_power` call on, without `wake_with_power`: the charger
+    /// settling after a wake interrupt (`bd7181x_ac/online` lagging the
+    /// PMIC interrupt by a second in the device log).
+    pub power_from_read: Option<u32>,
+    /// How many times `external_power` was called.
+    pub external_reads: u32,
     /// How many times the `mem` write was attempted.
     pub suspend_count: u32,
     /// Every call, in order: `external_power`, `pmic_wakeup_enabled`,
@@ -239,6 +246,8 @@ impl MockSuspend {
             read_fail: false,
             write_fail: false,
             wake_with_power: false,
+            power_from_read: None,
+            external_reads: 0,
             suspend_count: 0,
             events: Vec::new(),
         }
@@ -265,7 +274,11 @@ impl RealSuspend for MockSuspend {
     }
 
     fn external_power(&mut self) -> Result<bool, HalError> {
-        let v = self.external_power_present;
+        self.external_reads += 1;
+        let settled = self
+            .power_from_read
+            .is_some_and(|n| self.external_reads >= n);
+        let v = self.external_power_present || settled;
         self.read("external_power", v)
     }
 
