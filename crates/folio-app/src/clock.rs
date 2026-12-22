@@ -44,7 +44,9 @@ fn now_secs() -> Option<u64> {
 /// The broken-down local time now, or `None` if the time or the conversion
 /// fails.
 fn local_time() -> Option<libc::tm> {
-    let t: libc::time_t = now_secs()?.try_into().ok()?;
+    // The type is inferred from `localtime_r`'s parameter, which avoids the
+    // deprecated `libc::time_t` alias on musl while keeping the same type.
+    let t = now_secs()?.try_into().ok()?;
     let mut out = MaybeUninit::<libc::tm>::uninit();
     // SAFETY: `t` is a valid time value and `out` is a valid buffer for the
     // result. On success localtime_r has written every field of `out`.
