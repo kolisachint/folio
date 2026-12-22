@@ -4,6 +4,9 @@
 //!
 //! Book metadata (title, page count) is read only for the tiles on the page
 //! and the keep card, and kept in a cache keyed by the file's mtime and size.
+//! A book that could not be read is kept as failed until the next scan or a
+//! change to the file. A folder's book count and first covers are kept until
+//! the next scan. Every scan also syncs the covers (`CoverStore::forget_missing`).
 
 use super::*;
 
@@ -11,12 +14,26 @@ use crate::covers;
 use crate::naming::{self, Kind as BookKind};
 use crate::scene::{Cover, HomeView, Tile};
 
-/// Cached book metadata, keyed by path relative to `books/`.
+/// Cached entry, keyed by path relative to `books/`: a book's metadata, or a
+/// folder's summary. A folder entry carries `folder` and a default `meta`.
 #[derive(Debug, Clone)]
 pub(super) struct CachedMetadata {
     pub(super) meta: book::BookMetadata,
     pub(super) modified: Option<SystemTime>,
     pub(super) size: u64,
+    /// True when the book could not be read: `meta` is the fallback. Kept
+    /// until the next scan, or until the file changes.
+    pub(super) failed: bool,
+    /// For a folder: its book count and the first two books inside it.
+    pub(super) folder: Option<FolderSummary>,
+}
+
+/// What a folder tile shows from its contents.
+#[derive(Debug, Clone)]
+pub(super) struct FolderSummary {
+    pub(super) count: usize,
+    /// Paths of the first two books in the folder, for its mini covers.
+    pub(super) minis: Vec<String>,
 }
 
 /// The deepest a folder may nest (`library::MAX_DEPTH`), in folders.
@@ -78,8 +95,31 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     }
 
     fn folder_tile(&mut self, name: &str, rel: &str) -> Tile {
+        let summary = self.folder_summary(rel);
+        let minis: Vec<Cover> = summary
+            .minis
+            .iter()
+            .map(|book_rel| self.cover_for(book_rel))
+            .collect();
+        Tile {
+            title: name.to_string(),
+            cover: Cover::Folder {
+                count: summary.count,
+                minis,
+            },
+            pct: 0,
+            finished: false,
+        }
+    }
+
+    /// A folder's book count and first two books. Read from disk once, then
+    /// kept until the next scan (see [`refresh_metadata`](Self::refresh_metadata)).
+    fn folder_summary(&mut self, rel: &str) -> FolderSummary {
+        if let Some(summary) = self.metadata_cache.get(rel).and_then(|c| c.folder.clone()) {
+            return summary;
+        }
         let count = crate::library::count_books(&self.paths.books, rel);
-        let minis: Vec<Cover> = crate::library::list_folder(&self.paths.books, rel)
+        let minis: Vec<String> = crate::library::list_folder(&self.paths.books, rel)
             .unwrap_or_default()
             .iter()
             .filter_map(|item| match item {
@@ -87,14 +127,19 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 Item::Folder { .. } => None,
             })
             .take(2)
-            .map(|book_rel| self.cover_for(&book_rel))
             .collect();
-        Tile {
-            title: name.to_string(),
-            cover: Cover::Folder { count, minis },
-            pct: 0,
-            finished: false,
-        }
+        let summary = FolderSummary { count, minis };
+        self.metadata_cache.insert(
+            rel.to_string(),
+            CachedMetadata {
+                meta: book::BookMetadata::default(),
+                modified: None,
+                size: 0,
+                failed: false,
+                folder: Some(summary.clone()),
+            },
+        );
+        summary
     }
 
     fn book_tile(&mut self, name: &str, rel: &str) -> Tile {
@@ -149,42 +194,45 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     // ----- Metadata -----
 
-    /// Drops cached metadata of books that are gone. Nothing is read: each
-    /// book is read when its tile is drawn.
+    /// Run after every scan. Drops cached entries of books that are gone, all
+    /// folder summaries and all failed reads, so the next draw reads them
+    /// again. Then syncs the covers with the library. Nothing is read here:
+    /// each book is read when its tile is drawn.
     pub(super) fn refresh_metadata(&mut self) {
         let books = &self.lib.books;
-        self.metadata_cache.retain(|rel, _| books.contains_key(rel));
+        self.metadata_cache
+            .retain(|rel, c| c.folder.is_none() && !c.failed && books.contains_key(rel));
+        let present: Vec<String> = self.lib.books.keys().cloned().collect();
+        self.covers.forget_missing(&present);
     }
 
     /// Title, author and page counts for `rel`, from the cache when the file
     /// has not changed (same mtime and size), else read again. A failed read
-    /// is not cached, so it is retried the next time the tile is drawn.
+    /// is cached as failed, so a redraw does not open the book again; it is
+    /// tried again after the next scan or once the file changes.
     pub(super) fn book_metadata(&mut self, rel: &str) -> book::BookMetadata {
         let path = self.paths.books.join(rel);
         let (modified, size) = Self::cache_key(&path);
         if let Some(cached) = self.metadata_cache.get(rel) {
-            if cached.modified == modified && cached.size == size {
+            if cached.folder.is_none() && cached.modified == modified && cached.size == size {
                 return cached.meta.clone();
             }
         }
-        match book::metadata_checked(&self.paths.books, rel) {
-            Ok(meta) => {
-                self.metadata_cache.insert(
-                    rel.to_string(),
-                    CachedMetadata {
-                        meta: meta.clone(),
-                        modified,
-                        size,
-                    },
-                );
-                meta
-            }
-            Err(fallback) => {
-                // Not cached: the next draw tries the book again.
-                self.metadata_cache.remove(rel);
-                fallback
-            }
-        }
+        let (meta, failed) = match book::metadata_checked(&self.paths.books, rel) {
+            Ok(meta) => (meta, false),
+            Err(fallback) => (fallback, true),
+        };
+        self.metadata_cache.insert(
+            rel.to_string(),
+            CachedMetadata {
+                meta: meta.clone(),
+                modified,
+                size,
+                failed,
+                folder: None,
+            },
+        );
+        meta
     }
 
     /// Cache key for `path`: its mtime and size, or for a folder book

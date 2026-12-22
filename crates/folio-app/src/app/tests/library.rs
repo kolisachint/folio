@@ -499,23 +499,30 @@ fn folder_book_cache_key_uses_its_direct_files() {
 }
 
 #[test]
-fn failed_book_metadata_is_not_cached_and_is_retried() {
+fn failed_book_metadata_is_kept_until_a_scan_or_a_change() {
     let (_dir, mut app) = setup();
     fs::write(app.paths.books.join("bad.epub"), b"not a zip").unwrap();
     app.start().unwrap();
     assert!(app.lib.books.contains_key("bad.epub"));
     assert!(
-        !app.metadata_cache.contains_key("bad.epub"),
-        "a failed metadata read must not be cached"
+        app.metadata_cache.get("bad.epub").is_some_and(|c| c.failed),
+        "a failed metadata read is cached as failed"
     );
 
-    // Still bad: the next draw retries the open (counted), still uncached.
+    // Nothing changed: redraws do not open the damaged book again.
     book::reset_open_count();
     show_home(&mut app);
-    assert_eq!(book::open_count(), 1, "the failed book is retried");
-    assert!(!app.metadata_cache.contains_key("bad.epub"));
+    show_home(&mut app);
+    assert_eq!(book::open_count(), 0, "the failure is kept between redraws");
 
-    // Fixed: now it caches.
+    // A scan retries it: still bad, so it is failed again, after one open.
+    app.scan_books();
+    book::reset_open_count();
+    show_home(&mut app);
+    assert_eq!(book::open_count(), 1, "a scan retries the failed book");
+    assert!(app.metadata_cache.get("bad.epub").is_some_and(|c| c.failed));
+
+    // Fixed: the change makes the entry stale, and the next draw reads it.
     write_epub(&app.paths.books.join("bad.epub"), 2);
     show_home(&mut app);
     let cached = app
@@ -523,6 +530,32 @@ fn failed_book_metadata_is_not_cached_and_is_retried() {
         .get("bad.epub")
         .expect("cached once valid");
     assert_eq!(cached.meta.title, "Novel");
+    assert!(!cached.failed);
+}
+
+#[test]
+fn folder_summary_is_kept_until_the_next_scan() {
+    let (_dir, mut app) = setup();
+    let shelf = app.paths.books.join("Shelf");
+    fs::create_dir_all(&shelf).unwrap();
+    fs::write(shelf.join("one.txt"), "one").unwrap();
+    app.start().unwrap();
+    let count = |app: &TestApp| {
+        app.metadata_cache
+            .get("Shelf")
+            .and_then(|c| c.folder.as_ref())
+            .map(|f| f.count)
+    };
+    assert_eq!(count(&app), Some(1));
+
+    // A file added without a scan is not counted on a redraw: the summary is kept.
+    fs::write(shelf.join("two.txt"), "two").unwrap();
+    show_home(&mut app);
+    assert_eq!(count(&app), Some(1), "kept between scans");
+
+    app.scan_books();
+    show_home(&mut app);
+    assert_eq!(count(&app), Some(2), "read again after the scan");
 }
 
 #[test]
