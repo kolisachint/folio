@@ -3,7 +3,9 @@
 //! the pages hold is caught, and the same chapter must lay out the same whether
 //! its pages are made one at a time or with a [`PageCache`].
 
-use crate::layout::{page_starts, paginate_cached, paginate_from, PageCache, Settings};
+use crate::layout::{
+    page_starts, page_starts_from, paginate_cached, paginate_from, PageCache, Settings,
+};
 use crate::{Family, Fonts, NoImages};
 use folio_doc::{Block, Chapter, Run, Style};
 
@@ -173,4 +175,21 @@ fn pages_of_random_chapters_are_pinned() {
 #[test]
 fn cached_pages_match_uncached_pages() {
     assert_eq!(corpus_hash(true), corpus_hash(false));
+}
+
+/// From any page start, `page_starts_from` gives the rest of the chapter's
+/// page starts, as `page_starts` does.
+#[test]
+fn page_starts_from_is_the_tail_of_page_starts() {
+    let mut rng = Lcg(99);
+    let mut fonts = Fonts::new();
+    for _ in 0..4 {
+        let ch = chapter(&mut rng);
+        let s = settings(&mut rng);
+        let all = page_starts(&mut fonts, &s, &ch, &mut NoImages);
+        for (i, &start) in all.iter().enumerate() {
+            let tail = page_starts_from(&mut fonts, &s, &ch, start, &mut NoImages);
+            assert_eq!(tail, all[i..], "from {start:?}");
+        }
+    }
 }

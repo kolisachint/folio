@@ -952,11 +952,24 @@ pub fn page_starts(
     ch: &Chapter,
     images: &mut dyn ImageSource,
 ) -> Vec<Pos> {
-    let mut starts = vec![(0, 0)];
-    // Each block is laid out once for the whole chapter, not once per page.
+    page_starts_from(fonts, s, ch, (0, 0), images)
+}
+
+/// The start of every page from `from` on, `from` first, to the chapter's
+/// end. `from` is a page start of the layout at `s`. Each block is laid out
+/// once for the whole run, so a long block costs the same per page as a short one.
+pub fn page_starts_from(
+    fonts: &mut Fonts,
+    s: &Settings,
+    ch: &Chapter,
+    from: Pos,
+    images: &mut dyn ImageSource,
+) -> Vec<Pos> {
+    let mut starts = vec![from];
     let mut memo: BlockMemo = None;
     loop {
-        let p = paginate_with(fonts, s, ch, *starts.last().unwrap(), images, &mut memo);
+        let at = starts.last().copied().unwrap_or(from);
+        let p = paginate_with(fonts, s, ch, at, images, &mut memo);
         if p.at_chapter_end || p.end <= p.start {
             return starts;
         }
