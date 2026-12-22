@@ -171,7 +171,7 @@ fn new_folder_duplicate_gets_a_number_and_bad_name_is_refused() {
         "Make is disabled while the name is empty"
     );
     // A name the rules refuse (only dots) shows the reason and makes nothing.
-    assert!(keyboard::validate("...").is_err());
+    assert!(crate::naming::check_folder_name("...").is_err());
     key_tap(&mut app, Key::Toggle); // the 123 page has the dot
     for _ in 0..3 {
         key_tap(&mut app, Key::Char('.'));
@@ -280,7 +280,10 @@ fn keyboard_only_types_safe_characters() {
         key_tap(&mut app, Key::Char(ch));
     }
     assert_eq!(folder_sheet_name(&app), typed);
-    assert_eq!(keyboard::validate(typed), Ok(typed.to_string()));
+    assert_eq!(
+        crate::naming::check_folder_name(typed),
+        Ok(typed.to_string())
+    );
 }
 
 #[test]
@@ -571,4 +574,372 @@ fn a_failed_listing_keeps_the_pending_toast_at_home() {
         "the toast is not discarded when the folder is gone"
     );
     assert_eq!(app.pending_toast, None);
+}
+
+// ----- Kids lock: the ten taps on the padlock (RUNBOOK §7.4) -----
+
+/// Locks the Kids mode through the Menu sheet, in the current orientation.
+fn lock_here(app: &mut TestApp) {
+    tap_action(app, &Action::Menu);
+    tap_action(app, &Action::KidsOn);
+    tap_action(app, &Action::KidsOk);
+    assert!(app.kids, "locked");
+}
+
+/// One tap on the padlock.
+fn lock_tap(app: &mut TestApp) {
+    tap_action(app, &Action::Lock);
+}
+
+#[test]
+fn ten_taps_on_the_padlock_unlock_in_both_orientations() {
+    for landscape in [false, true] {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        if landscape {
+            tap_action(&mut app, &Action::Turn);
+        }
+        lock_here(&mut app);
+        for n in 1..10 {
+            lock_tap(&mut app);
+            assert!(app.kids, "tap {n} keeps the lock (landscape {landscape})");
+        }
+        lock_tap(&mut app);
+        assert!(!app.kids, "the tenth tap unlocks (landscape {landscape})");
+        assert_eq!(app.toast.as_deref(), Some("✓ Unlocked"));
+        assert!(on_screen(&app, &Action::Menu), "the Menu is back");
+        assert!(on_screen(&app, &Action::Wifi), "Wi-Fi is back");
+    }
+}
+
+#[test]
+fn padlock_toast_says_hold_first_then_counts_the_taps_left() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    lock_here(&mut app);
+    for n in 1..=9u32 {
+        lock_tap(&mut app);
+        let want = if n < 5 {
+            "Hold 3 seconds".to_string()
+        } else if 10 - n == 1 {
+            "1 more tap".to_string()
+        } else {
+            format!("{} more taps", 10 - n)
+        };
+        assert_eq!(app.toast.as_deref(), Some(want.as_str()), "after tap {n}");
+    }
+}
+
+#[test]
+fn padlock_taps_must_come_within_two_seconds_of_each_other() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    lock_here(&mut app);
+    for _ in 0..3 {
+        lock_tap(&mut app);
+    }
+    // The next tap comes 3 s after the last one: the run starts again.
+    app.lock_tap_at = Some(Instant::now() - Duration::from_secs(3));
+    lock_tap(&mut app);
+    assert_eq!(app.lock_taps, 1, "a late tap starts a new run");
+    assert!(app.kids);
+    for _ in 0..8 {
+        lock_tap(&mut app);
+    }
+    assert!(app.kids, "nine taps in the new run are not ten");
+    lock_tap(&mut app);
+    assert!(!app.kids);
+}
+
+#[test]
+fn any_other_touch_ends_the_padlock_run() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    lock_here(&mut app);
+    for _ in 0..9 {
+        lock_tap(&mut app);
+    }
+    touch_blank(&mut app);
+    assert_eq!(app.lock_taps, 0, "a touch elsewhere ends the run");
+    lock_tap(&mut app);
+    assert!(app.kids, "the tenth tap of the old run does not unlock");
+    assert_eq!(app.lock_taps, 1);
+}
+
+#[test]
+fn a_long_press_on_a_padlock_or_elsewhere_ends_the_run() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    lock_here(&mut app);
+    for _ in 0..9 {
+        lock_tap(&mut app);
+    }
+    long_press_action(&mut app, &Action::Lock);
+    app.on_gesture(Gesture::Release);
+    assert_eq!(app.lock_taps, 0);
+    assert!(app.kids);
+}
+
+#[test]
+fn a_long_press_on_a_tile_in_kids_mode_opens_it_like_a_tap() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    lock_here(&mut app);
+    long_press_tile(&mut app, "short.txt");
+    assert_eq!(*app.screen(), Screen::Reader, "the book opens");
+    assert!(
+        library_modal(&app).is_none(),
+        "no item sheet under the lock"
+    );
+    assert!(app.kids);
+}
+
+#[test]
+fn a_long_press_on_a_folder_in_kids_mode_enters_it() {
+    let (_dir, mut app) = setup();
+    fs::create_dir_all(app.paths.books.join("Fiction")).unwrap();
+    app.scan_books();
+    show_home(&mut app);
+    app.start().unwrap();
+    lock_here(&mut app);
+    long_press_tile(&mut app, "Fiction");
+    assert_eq!(library_folder(&app), "Fiction");
+    assert!(library_modal(&app).is_none());
+}
+
+#[test]
+fn a_locked_child_gets_back_home_from_the_reader() {
+    for landscape in [false, true] {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        if landscape {
+            tap_action(&mut app, &Action::Turn);
+        }
+        lock_here(&mut app);
+        tap_tile(&mut app, "long.txt");
+        assert_eq!(*app.screen(), Screen::Reader);
+        return_home(&mut app);
+        assert_eq!(*app.screen(), Screen::Home, "Books leaves the reader");
+        assert!(app.kids, "the lock stays on Home (landscape {landscape})");
+        assert!(forbidden_actions_absent(&app));
+    }
+}
+
+/// True when no action the Kids lock hides is on the frame on screen.
+fn forbidden_actions_absent(app: &TestApp) -> bool {
+    [Action::Menu, Action::Wifi, Action::Exit, Action::PickOn]
+        .iter()
+        .all(|a| !on_screen(app, a))
+}
+
+// ----- Move, Up, and the New folder keyboard -----
+
+/// Makes `count` small books in the root and shows Home on the first page.
+fn many_books(app: &mut TestApp, count: usize) {
+    for i in 0..count {
+        fs::write(app.paths.books.join(format!("b{i:02}.txt")), words(20)).unwrap();
+    }
+    app.scan_books();
+    show_home(app);
+}
+
+/// Moves the book `rel` (on its page) to Fiction: the Item sheet, then Move, then the first destination.
+fn move_book_to_fiction(app: &mut TestApp, rel: &str) {
+    long_press_tile(app, rel);
+    tap_action(app, &Action::ItemMove);
+    tap_action(app, &Action::MoveTo(0));
+}
+
+#[test]
+fn after_a_move_the_library_stays_on_the_same_page() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    fs::create_dir_all(app.paths.books.join("Fiction")).unwrap();
+    // Fiction and eight books: two pages. Page 2 keeps books after the move.
+    many_books(&mut app, 8);
+    assert_eq!(app.page_count(), 2);
+    let rel = app.listing[6].rel().to_string();
+    move_book_to_fiction(&mut app, &rel);
+    assert_eq!(app.lib_page, 1, "the same page after a move");
+    assert_eq!(library_message(&app).as_deref(), Some("✓ Moved"));
+    assert!(app.paths.books.join("Fiction").join(&rel).exists());
+}
+
+#[test]
+fn after_a_move_that_empties_the_last_page_the_library_shows_the_page_before() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    fs::create_dir_all(app.paths.books.join("Fiction")).unwrap();
+    // Fiction, the two books of the fixture and four more: seven items, two
+    // pages, and page 2 holds only the last one.
+    many_books(&mut app, 4);
+    assert_eq!(app.page_count(), 2);
+    let rel = app.listing[6].rel().to_string();
+    move_book_to_fiction(&mut app, &rel);
+    assert_eq!(app.page_count(), 1);
+    assert_eq!(app.lib_page, 0, "clamped to the last page there is");
+}
+
+#[test]
+fn going_up_a_folder_keeps_move_or_delete_mode() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    fs::create_dir_all(app.paths.books.join("Fiction/Classics")).unwrap();
+    app.scan_books();
+    show_home(&mut app);
+    tap_tile(&mut app, "Fiction");
+    assert_eq!(library_folder(&app), "Fiction");
+    tap_action(&mut app, &Action::Menu);
+    tap_action(&mut app, &Action::PickOn);
+    assert!(app.pick);
+    tap_action(&mut app, &Action::Up);
+    assert_eq!(library_folder(&app), "", "up to the root");
+    assert!(app.pick, "Move or delete mode stays on");
+}
+
+#[test]
+fn opening_a_folder_leaves_move_or_delete_mode() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    fs::create_dir_all(app.paths.books.join("Fiction")).unwrap();
+    app.scan_books();
+    show_home(&mut app);
+    app.pick = true;
+    app.enter_folder("Fiction".to_string());
+    assert!(!app.pick);
+}
+
+#[test]
+fn the_123_key_gives_a_capital_at_an_empty_name_as_the_prototype_does() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_action(&mut app, &Action::Menu);
+    tap_action(&mut app, &Action::NewFolder);
+    let upper = |app: &TestApp| match &app.sheet {
+        Some(Sheet::NewFolder { upper, .. }) => *upper,
+        _ => panic!("New folder sheet"),
+    };
+    assert!(upper(&app), "a new name starts with a capital");
+    app.press_key(Key::Shift);
+    assert!(!upper(&app));
+    app.press_key(Key::Toggle);
+    assert!(
+        upper(&app),
+        "the 123 page with an empty name: capital again"
+    );
+    app.press_key(Key::Toggle);
+    assert!(upper(&app), "back on the letters, the name is still empty");
+    app.press_key(Key::Char('a'));
+    app.press_key(Key::Toggle);
+    assert!(!upper(&app), "a name with text keeps its case");
+}
+
+// ----- Covers: one redraw per page, and the page on screen first -----
+
+/// Writes `count` small books `b00.txt`... into the library and rescans it.
+fn write_books(app: &mut TestApp, count: usize) {
+    for i in 0..count {
+        fs::write(app.paths.books.join(format!("b{i:02}.txt")), words(20)).unwrap();
+    }
+    app.scan_books();
+}
+
+/// A cover store on the test's books, with `loader` making the pictures.
+fn cover_store(
+    app: &TestApp,
+    dir: &Path,
+    loader: crate::covers::Loader,
+) -> crate::covers::CoverStore {
+    crate::covers::CoverStore::new(dir.join("covers"), app.paths.books.clone(), loader)
+}
+
+/// A two-pixel picture for the fake loaders.
+fn tiny_cover() -> folio_layout::GrayImage {
+    folio_layout::GrayImage {
+        w: 2,
+        h: 2,
+        pixels: vec![0, 85, 170, 255],
+    }
+}
+
+fn open_loader(_: &Path, _: &str, _: u32, _: u32) -> Option<folio_layout::GrayImage> {
+    Some(tiny_cover())
+}
+
+#[test]
+fn a_page_of_new_covers_gives_one_redraw_when_all_of_them_are_in() {
+    let (dir, mut app) = setup();
+    write_books(&mut app, 4);
+    app.covers = cover_store(&app, dir.path(), open_loader);
+    app.start().unwrap();
+    // The fixture's two books and four new ones: the first page is all of them.
+    let before = app.display.present_count();
+    let mut waited = 0;
+    while app.covers_busy() && waited < 500 {
+        app.on_tick();
+        std::thread::sleep(Duration::from_millis(10));
+        waited += 1;
+    }
+    for _ in 0..20 {
+        app.on_tick();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!app.covers_busy(), "every cover of the page is made");
+    assert_eq!(
+        app.display.present_count(),
+        before + 1,
+        "one redraw for the page, not one per cover"
+    );
+}
+
+static GATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MADE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Records each book the worker starts, and holds the first one until `GATE` opens.
+fn gated_loader(_: &Path, rel: &str, _: u32, _: u32) -> Option<folio_layout::GrayImage> {
+    MADE.lock().unwrap().push(rel.to_string());
+    while !GATE.load(std::sync::atomic::Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Some(tiny_cover())
+}
+
+#[test]
+fn a_page_flip_asks_for_the_new_pages_covers_first() {
+    let (dir, mut app) = setup();
+    // Six new books and the fixture's two: two pages, six and two.
+    write_books(&mut app, 6);
+    app.covers = cover_store(&app, dir.path(), gated_loader);
+    app.start().unwrap();
+    // Page 1 is six books: the worker takes the first and holds it at the gate.
+    for _ in 0..200 {
+        if !MADE.lock().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(app.lib_page, 0);
+    // Turn to page 2 (the last two books) while the other page-1 covers wait.
+    tap_action(&mut app, &Action::LibNext);
+    let page2: Vec<String> = app
+        .listing
+        .iter()
+        .skip(TILES_PER_PAGE)
+        .map(|i| i.rel().to_string())
+        .collect();
+    assert_eq!(page2.len(), 2);
+    GATE.store(true, std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..400 {
+        app.on_tick();
+        if !app.covers_busy() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let made = MADE.lock().unwrap().clone();
+    assert!(made.len() >= 3, "{made:?}");
+    assert!(
+        page2.contains(&made[1]),
+        "after the book in progress, the page on screen goes first: {made:?} page2 {page2:?}"
+    );
 }

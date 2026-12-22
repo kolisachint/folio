@@ -90,6 +90,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             return;
         }
         if matches!(self.screen, Screen::Home) {
+            // Its instruction is in the Menu sheet, which the Kids lock hides:
+            // safety first, the lock goes off so the owner can follow it.
+            if self.kids {
+                self.kids = false;
+                self.lock_taps = 0;
+                self.lock_tap_at = None;
+                self.log("Kids lock off: keep-awake not confirmed (the Menu is needed)");
+            }
             self.toast = Some(KEEP_AWAKE_TOAST.to_string());
             self.pending_keep_awake = false;
         }
@@ -288,6 +296,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.menu = false;
         self.pick = false;
         self.bubble = None;
+        self.finger_down = false;
         self.sleeping = true;
         self.show_sleep_frame();
     }
@@ -305,6 +314,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     pub(super) fn wake(&mut self) {
         self.sleeping = false;
         self.last_input = Instant::now();
+        // The wake gesture does nothing else: no bubble, no press, no lock run.
+        self.bubble = None;
+        self.finger_down = false;
+        self.lock_taps = 0;
         // Resume detection is not needed here: the redraw happens either way.
         self.clock_last = (self.clock_source)();
         // Waking onto Home is building a Home screen, so it
@@ -424,7 +437,15 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.reader = None;
         self.stop_upload();
         self.sleeping = false;
+        // Nothing of the screen before it is kept: no sheet, menu, pick mode,
+        // bubble, press or tip (the USB screen only redraws on a tap).
         self.sheet = None;
+        self.menu = false;
+        self.pick = false;
+        self.bubble = None;
+        self.finger_down = false;
+        self.tip = false;
+        self.lock_taps = 0;
         self.screen = Screen::Usb;
         self.present_full();
     }

@@ -14,7 +14,7 @@ use crate::kit::art::draw_cover;
 use crate::kit::icons::{self, Ic};
 use crate::kit::widgets::{
     baseline_for, button, centred, fill, fit_text, hline, icon_button, progress, status, text,
-    vline, wrap, Align, Btn, BtnStyle, StatusSize, DISABLED_TEXT,
+    text_w, vline, wrap, Align, Btn, BtnStyle, StatusSize, DISABLED_TEXT,
 };
 use crate::scene::{Action, Cover, HomeView, Scene, Tile, TILES_PER_PAGE};
 
@@ -33,6 +33,16 @@ const TITLE_LINE: u32 = 38;
 const STATUS_TOP: i32 = TITLE_TOP + TITLE_LINE as i32;
 /// The back chevron (`.back > svg`): 38 px, 4 px in from the left.
 const CHEVRON_PX: u32 = 38;
+
+/// A toast too long for the title line is set in a band under the bar,
+/// wrapped to whole lines (so a safety message is never cut). Lines are
+/// 30 px in 24 px bold, with 8 px above and below and a 2 px rule.
+const TOAST_PX: f32 = 24.0;
+const TOAST_LINE: i32 = 30;
+const TOAST_PAD: i32 = 8;
+/// Lines of a toast band in portrait (full width) and in the landscape side bar.
+const TOAST_LINES_PORTRAIT: usize = 2;
+const TOAST_LINES_SIDE: usize = 4;
 
 /// The "Tap a book or folder" band (`.pick`).
 const PICK_H: i32 = 56;
@@ -102,6 +112,9 @@ fn portrait(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene, v: &HomeView) {
     let (w, h) = (c.width as i32, c.height as i32);
     let foot = v.pick || v.pages > 1;
     let right_x = w - 4 - BAR_BTN_W * bar_buttons(v);
+    let title_w = if v.root { right_x - 24 } else { right_x - 58 };
+    let band = band_for(fonts, v.toast, title_w, w - 24, TOAST_LINES_PORTRAIT);
+    let band_h = band.as_ref().map_or(0, |lines| band_height(lines.len()));
 
     // The bar: the title, or the folder's big back button, then the buttons.
     if v.root {
@@ -119,6 +132,10 @@ fn portrait(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene, v: &HomeView) {
     hline(c, 0, BAR_INNER_H, w as u32, 2, 0);
 
     let mut y = BAR_H;
+    if let Some(lines) = &band {
+        toast_band(fonts, c, y, w, lines);
+        y += band_h;
+    }
     if v.pick {
         fill(c, rect(0, y, w, PICK_H), 0);
         centred(
@@ -141,6 +158,7 @@ fn portrait(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene, v: &HomeView) {
     // The grid rows share what is left, as the prototype's `free` does.
     let free = h
         - BAR_H
+        - band_h
         - if card { KEEP_H } else { 0 }
         - if v.pick { PICK_H } else { 0 }
         - if foot { PAGER_H } else { 0 };
@@ -164,8 +182,13 @@ fn landscape(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene, v: &HomeView) {
     let grid_w = w - SIDE_W;
 
     // The side bar's title, or its back button.
+    let title_w = if v.root {
+        SIDE_INNER_W - 20
+    } else {
+        SIDE_INNER_W - 62
+    };
     if v.root {
-        bar_title(fonts, c, s, v, 10, SIDE_INNER_W - 20, None);
+        bar_title(fonts, c, s, v, 10, title_w, None);
     } else {
         let back = Rect {
             x: 0,
@@ -173,17 +196,23 @@ fn landscape(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene, v: &HomeView) {
             w: SIDE_INNER_W as u32,
             h: BAR_INNER_H as u32,
         };
-        bar_title(fonts, c, s, v, 52, SIDE_INNER_W - 62, Some((back, 4)));
+        bar_title(fonts, c, s, v, 52, title_w, Some((back, 4)));
     }
     hline(c, 0, BAR_INNER_H, SIDE_INNER_W as u32, 2, 0);
     vline(c, SIDE_INNER_W, 0, h as u32, 2, 0);
+    // A toast too long for the title is wrapped into the top of the side bar.
+    let band = band_for(fonts, v.toast, title_w, SIDE_INNER_W - 20, TOAST_LINES_SIDE);
+    let band_h = band.as_ref().map_or(0, |lines| band_height(lines.len()));
+    if let Some(lines) = &band {
+        toast_band(fonts, c, BAR_H, SIDE_INNER_W, lines);
+    }
 
     // From the bottom up: the button row, the pager, the pick button.
     let tb_y = h - TB_H;
     let pager_y = (v.pages > 1).then_some(tb_y - PAGER_H);
     let pick_y = v.pick.then(|| pager_y.unwrap_or(tb_y) - SIDE_PICK_H);
     let flex_bottom = pick_y.or(pager_y).unwrap_or(tb_y);
-    let flex_top = BAR_H;
+    let flex_top = BAR_H + band_h;
     let flex_h = (flex_bottom - flex_top).max(0);
 
     match v.keep {
@@ -280,7 +309,7 @@ fn bar_title(
     }
     let base = baseline_for(fonts, TITLE_TOP, TITLE_LINE, Face::SansBold, TITLE_PX);
     let max_w = max_w.max(0) as f32;
-    match v.toast {
+    match toast_on_title(fonts, v.toast, max_w as i32) {
         // The app puts the tick in front of a success message. The font has no tick,
         // so it is drawn as the Ok icon, then the rest of the message.
         Some(t) if t.starts_with('✓') => {
@@ -336,6 +365,58 @@ fn bar_title(
         Align::Left,
         StatusSize::Stt,
     );
+}
+
+/// The toast when it fits the title line of `max_w` pixels (a tick takes 30 px
+/// in front), else `None`: the title shows and the toast goes to a band.
+fn toast_on_title<'a>(fonts: &mut Fonts, toast: Option<&'a str>, max_w: i32) -> Option<&'a str> {
+    let t = toast?;
+    let room = if t.starts_with('✓') {
+        max_w - 30
+    } else {
+        max_w
+    };
+    let body = t.trim_start_matches('✓').trim_start();
+    (text_w(fonts, Face::SansBold, TITLE_PX, body) as i32 <= room).then_some(t)
+}
+
+/// The lines of a toast that is too long for the title line, wrapped to `band_w`
+/// pixels and at most `max_lines` lines. `None` when it fits the title.
+fn band_for(
+    fonts: &mut Fonts,
+    toast: Option<&str>,
+    title_w: i32,
+    band_w: i32,
+    max_lines: usize,
+) -> Option<Vec<String>> {
+    let t = toast?;
+    if toast_on_title(fonts, Some(t), title_w).is_some() {
+        return None;
+    }
+    let body = t.trim_start_matches('✓').trim_start();
+    Some(wrap(
+        fonts,
+        Face::SansBold,
+        TOAST_PX,
+        body,
+        band_w as f32,
+        max_lines,
+    ))
+}
+
+/// The height of a toast band of `lines` lines, rule included.
+fn band_height(lines: usize) -> i32 {
+    lines as i32 * TOAST_LINE + 2 * TOAST_PAD + 2
+}
+
+/// Draws a toast band: the lines at `x` 14 from `y`, with a rule under it.
+fn toast_band(fonts: &mut Fonts, c: &mut Canvas, y: i32, w: i32, lines: &[String]) {
+    for (i, line) in lines.iter().enumerate() {
+        let top = y + TOAST_PAD + i as i32 * TOAST_LINE;
+        let base = baseline_for(fonts, top, TOAST_LINE as u32, Face::SansBold, TOAST_PX);
+        text(fonts, c, Face::SansBold, TOAST_PX, 14.0, base, line, 0);
+    }
+    hline(c, 0, y + band_height(lines.len()) - 2, w as u32, 2, 0);
 }
 
 /// The portrait top bar's icon buttons, from `right_x` to the right edge.
@@ -790,5 +871,41 @@ mod tests {
                 h: 7
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod toast_band_tests {
+    use super::*;
+
+    const KEEP_AWAKE: &str = "Keep-awake not confirmed. Menu, then Exit to Kindle.";
+
+    #[test]
+    fn a_short_toast_stays_on_the_title_line() {
+        let mut fonts = Fonts::new();
+        assert!(band_for(&mut fonts, Some("✓ Moved"), 308, 576, 2).is_none());
+        assert!(band_for(&mut fonts, None, 308, 576, 2).is_none());
+    }
+
+    #[test]
+    fn a_long_safety_toast_is_wrapped_into_whole_lines_not_cut() {
+        let mut fonts = Fonts::new();
+        // Portrait: a full-width band of two lines holds the whole message.
+        let lines =
+            band_for(&mut fonts, Some(KEEP_AWAKE), 308, 576, 2).expect("too long for the title");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines.iter().all(|l| !l.ends_with('…')), "{lines:?}");
+        assert_eq!(lines.join(" "), KEEP_AWAKE);
+        // Landscape: the side bar's band holds it too, in at most four lines.
+        let side =
+            band_for(&mut fonts, Some(KEEP_AWAKE), 210, 210, TOAST_LINES_SIDE).expect("too long");
+        assert!(side.len() <= TOAST_LINES_SIDE);
+        assert!(side.iter().all(|l| !l.ends_with('…')), "{side:?}");
+        assert_eq!(side.join(" "), KEEP_AWAKE);
+    }
+
+    #[test]
+    fn the_band_is_as_high_as_its_lines() {
+        assert_eq!(band_height(2), 2 * TOAST_LINE + 2 * TOAST_PAD + 2);
     }
 }

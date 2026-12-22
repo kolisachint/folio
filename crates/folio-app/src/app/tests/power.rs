@@ -355,10 +355,7 @@ fn keep_awake_failure_does_not_stop_start() {
     app.start().unwrap();
     assert!(matches!(app.screen(), Screen::Home));
     assert_eq!(app.keep_awake_ok, Some(false));
-    assert_eq!(
-        library_message(&app).as_deref(),
-        Some("Keep-awake not confirmed. Tap Exit.")
-    );
+    assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
     assert_eq!(app.power.suspend_count, 0);
 }
 
@@ -523,10 +520,7 @@ fn keep_awake_readback_lie_warns_and_toasts() {
     );
     app.start().unwrap();
     assert_eq!(app.keep_awake_ok, Some(false));
-    assert_eq!(
-        library_message(&app).as_deref(),
-        Some("Keep-awake not confirmed. Tap Exit.")
-    );
+    assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
     assert!(
         log_text(&app).contains("WARNING: keep awake NOT confirmed (start): read false"),
         "log was {}",
@@ -1207,4 +1201,346 @@ fn unclear_usb_reads_while_exported_do_not_eject() {
     unplug(&mut app);
     assert!(matches!(app.screen(), Screen::Home));
     assert!(app.paths.library.exists(), "eject writes the library");
+}
+
+// ----- Sleep from the menus, and what wakes it (H1, DESIGN §7.9) -----
+
+#[test]
+fn the_sleep_button_in_the_menu_sheet_really_sleeps() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_action(&mut app, &Action::Menu);
+    tap_action(&mut app, &Action::Sleep);
+    assert!(app.sleeping, "Sleep in the Menu sheet sleeps");
+    assert!(app.sheet.is_none(), "no sheet is left behind");
+    assert_eq!(app.power.suspend_count, 0, "a soft sleep never suspends");
+}
+
+#[test]
+fn the_moon_in_the_reading_menu_really_sleeps_and_wakes_to_the_same_page() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    app.on_gesture(next());
+    let page = app.reader.as_ref().unwrap().page;
+    open_menu(&mut app);
+    tap_action(&mut app, &Action::Sleep);
+    assert!(app.sleeping, "the moon sleeps");
+    assert!(!app.menu, "the reading menu closes");
+    assert_eq!(app.power.suspend_count, 0);
+    wake(&mut app);
+    assert!(!app.sleeping);
+    assert_eq!(*app.screen(), Screen::Reader);
+    assert_eq!(app.reader.as_ref().unwrap().page, page);
+}
+
+#[test]
+fn every_touch_gesture_wakes_a_soft_sleep() {
+    let gestures = [
+        Gesture::Tap { x: 300, y: 400 },
+        Gesture::LongPress { x: 300, y: 400 },
+        Gesture::LongHold { x: 300, y: 400 },
+        Gesture::Swipe {
+            x: 300,
+            y: 400,
+            dx: 90,
+            dy: 0,
+        },
+        Gesture::PinchMove {
+            ratio: 1400,
+            cx: 300,
+            cy: 400,
+        },
+        Gesture::PinchEnd {
+            ratio: 1400,
+            cx: 300,
+            cy: 400,
+        },
+    ];
+    for g in gestures {
+        let (_dir, mut app) = setup();
+        app.start().unwrap();
+        soft_sleep(&mut app);
+        app.on_gesture(g);
+        assert!(!app.sleeping, "{g:?} wakes");
+        assert_eq!(app.power.suspend_count, 0);
+    }
+}
+
+#[test]
+fn release_and_the_power_button_do_not_wake_a_soft_sleep() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    soft_sleep(&mut app);
+    app.on_gesture(Gesture::Release);
+    assert!(app.sleeping, "a release does not wake");
+    app.on_gesture(Gesture::Power);
+    assert!(app.sleeping, "the power button does not wake");
+}
+
+#[test]
+fn the_wake_gesture_does_nothing_else() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    // A long press where the Turn button is: awake, it would show its bubble
+    // and not turn the screen. Asleep, it only wakes.
+    let Some(press) = app.tap_action(&Action::Turn) else {
+        panic!("Turn is on screen")
+    };
+    let Gesture::Tap { x, y } = press else {
+        panic!()
+    };
+    let orientation = app.orientation();
+    soft_sleep(&mut app);
+    app.on_gesture(Gesture::LongPress { x, y });
+    assert!(!app.sleeping);
+    assert_eq!(app.orientation(), orientation, "Turn did not run");
+    assert!(app.sheet.is_none());
+    assert!(app.bubble.is_none(), "no bubble from the wake");
+    assert!(!app.finger_down, "no press is held by the wake");
+}
+
+#[test]
+fn no_clock_redraw_while_asleep() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    soft_sleep(&mut app);
+    let presents = app.display.present_count();
+    app.last_minute = Some(0);
+    app.on_tick();
+    app.on_tick();
+    assert_eq!(app.display.present_count(), presents, "no redraw asleep");
+}
+
+#[test]
+fn battery_exit_still_works_with_the_kids_lock_on() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_action(&mut app, &Action::Menu);
+    tap_action(&mut app, &Action::KidsOn);
+    tap_action(&mut app, &Action::KidsOk);
+    assert!(app.kids);
+    app.power.battery = Some(5);
+    let base = Instant::now() + Duration::from_secs(100);
+    app.keep_awake_tick_at(base);
+    assert!(!app.exit_requested(), "one reading does not exit");
+    app.keep_awake_tick_at(base + Duration::from_secs(61));
+    assert!(
+        app.exit_requested(),
+        "a critical battery exits under the lock"
+    );
+    assert_eq!(app.power.suspend_count, 0);
+}
+
+#[test]
+fn keep_awake_loss_under_the_kids_lock_switches_the_lock_off_with_a_log_line() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_action(&mut app, &Action::Menu);
+    tap_action(&mut app, &Action::KidsOn);
+    tap_action(&mut app, &Action::KidsOk);
+    app.power.readback_lies = true;
+    let base = app.keep_awake_at.unwrap();
+    app.keep_awake_tick_at(base + KEEP_AWAKE_EVERY);
+    assert_eq!(library_message(&app).as_deref(), Some(KEEP_AWAKE_TOAST));
+    assert!(!app.kids, "the Menu it names is needed: the lock goes off");
+    assert!(log_text(&app).contains("Kids lock off: keep-awake not confirmed"));
+    assert!(on_screen(&app, &Action::Menu));
+}
+
+#[test]
+fn the_safety_toasts_are_never_cut_in_either_orientation() {
+    use folio_layout::Face;
+    use folio_layout::Fonts;
+    let mut fonts = Fonts::new();
+    // Portrait: the band is 576 px wide and two lines; landscape: 210 px and four.
+    for msg in [KEEP_AWAKE_TOAST, "Battery low: 15%. Charge soon."] {
+        for (w, lines) in [(576.0, 2), (210.0, 4)] {
+            let got = crate::kit::widgets::wrap(&mut fonts, Face::SansBold, 24.0, msg, w, lines);
+            assert!(
+                got.iter().all(|l| !l.ends_with('…')),
+                "{msg:?} is cut at {w} px: {got:?}"
+            );
+        }
+    }
+}
+
+// ----- The name bubble and the press state (M3) -----
+
+#[test]
+fn a_release_clears_the_name_bubble() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    long_press_action(&mut app, &Action::Turn);
+    assert_eq!(app.bubble.as_deref(), Some("Turn sideways"));
+    let presents = app.display.present_count();
+    app.on_gesture(Gesture::Release);
+    assert!(app.bubble.is_none());
+    assert!(!app.finger_down);
+    assert_eq!(
+        app.display.present_count(),
+        presents + 1,
+        "redrawn without it"
+    );
+}
+
+#[test]
+fn a_pinch_end_on_home_leaves_no_bubble_and_no_press() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    long_press_action(&mut app, &Action::Menu);
+    assert!(app.bubble.is_some());
+    app.on_gesture(Gesture::PinchEnd {
+        ratio: 1000,
+        cx: 300,
+        cy: 400,
+    });
+    assert!(app.bubble.is_none());
+    assert!(!app.finger_down);
+    app.on_gesture(Gesture::PinchEnd {
+        ratio: 1400,
+        cx: 300,
+        cy: 400,
+    });
+    assert!(app.bubble.is_none() && !app.finger_down);
+}
+
+#[test]
+fn a_tap_swipe_or_long_press_clears_a_stuck_bubble_and_press() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    let (bx, by) = blank_point(&app);
+    let gestures = [
+        Gesture::Tap { x: bx, y: by },
+        Gesture::Swipe {
+            x: bx,
+            y: by,
+            dx: 1,
+            dy: 0,
+        },
+        Gesture::LongPress { x: bx, y: by },
+    ];
+    for g in gestures {
+        app.bubble = Some("Stuck".to_string());
+        app.finger_down = true;
+        app.on_gesture(g);
+        if matches!(g, Gesture::LongPress { .. }) {
+            // The new long press starts its own press; the old bubble is gone.
+            assert_ne!(app.bubble.as_deref(), Some("Stuck"), "{g:?}");
+        } else {
+            assert!(app.bubble.is_none(), "{g:?} clears the bubble");
+            assert!(!app.finger_down, "{g:?} ends the press");
+        }
+    }
+}
+
+#[test]
+fn sleep_and_wake_clear_the_bubble_and_the_press() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    long_press_action(&mut app, &Action::Turn);
+    soft_sleep(&mut app);
+    assert!(
+        app.bubble.is_none() && !app.finger_down,
+        "sleep clears them"
+    );
+    app.bubble = Some("Stuck".to_string());
+    app.finger_down = true;
+    wake(&mut app);
+    assert!(app.bubble.is_none() && !app.finger_down, "wake clears them");
+}
+
+#[test]
+fn a_second_finger_cancelling_a_press_leaves_no_bubble_behind() {
+    use folio_hal::gesture::{GestureRecognizer, TouchKind, TouchSample};
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    let Some(Gesture::Tap { x, y }) = app.tap_action(&Action::Turn) else {
+        panic!("Turn is on screen")
+    };
+    let s = |t: u64, finger: u8, kind: TouchKind| TouchSample {
+        t_ms: t,
+        finger,
+        kind,
+    };
+    // Finger 0 holds Turn: its LongPress fires at 600 ms (the bubble). At 700 ms
+    // finger 1 lands, which cancels that press: the recogniser sends a Release.
+    let xs = [
+        s(0, 0, TouchKind::Down { x, y }),
+        s(700, 1, TouchKind::Down { x: 500, y: 700 }),
+        s(900, 1, TouchKind::Up),
+        s(950, 0, TouchKind::Up),
+    ];
+    let mut r = GestureRecognizer::default();
+    let mut got = Vec::new();
+    for x in &xs {
+        while let Some(g) = r.poll(x.t_ms) {
+            got.push(g);
+            app.on_gesture(g);
+        }
+        if let Some(g) = r.feed(*x) {
+            got.push(g);
+            app.on_gesture(g);
+        }
+    }
+    assert!(
+        got.iter().any(|g| matches!(g, Gesture::LongPress { .. })),
+        "the long press fired: {got:?}"
+    );
+    assert!(
+        got.iter().any(|g| matches!(g, Gesture::Release)),
+        "the cancelled press sends a Release: {got:?}"
+    );
+    assert!(app.bubble.is_none(), "the cancelled press leaves no bubble");
+    assert!(!app.finger_down);
+}
+
+// ----- USB connect and the USB screen (L5) -----
+
+#[test]
+fn usb_connect_clears_the_sheet_menu_bubble_pick_mode_and_tip() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    open_menu(&mut app);
+    app.tip = true;
+    app.sheet = Some(Sheet::Letters);
+    app.bubble = Some("Menu".to_string());
+    app.finger_down = true;
+    app.pick = true;
+    plug_in(&mut app);
+    assert_eq!(*app.screen(), Screen::Usb);
+    assert!(app.sheet.is_none());
+    assert!(!app.menu);
+    assert!(app.bubble.is_none());
+    assert!(!app.finger_down);
+    assert!(!app.pick);
+    assert!(!app.tip);
+}
+
+#[test]
+fn usb_connect_with_a_sheet_and_the_menu_open_on_home_clears_them() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_action(&mut app, &Action::Menu);
+    app.bubble = Some("Wi-Fi".to_string());
+    plug_in(&mut app);
+    assert!(app.sheet.is_none());
+    assert!(app.bubble.is_none());
+    assert_eq!(*app.screen(), Screen::Usb);
+}
+
+#[test]
+fn a_tap_on_the_usb_screen_redraws_it() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    plug_in(&mut app);
+    let presents = app.display.present_count();
+    app.on_gesture(Gesture::Tap { x: 300, y: 300 });
+    assert_eq!(
+        app.display.present_count(),
+        presents + 1,
+        "the tap draws the screen"
+    );
+    assert_eq!(*app.screen(), Screen::Usb);
 }

@@ -718,12 +718,14 @@ fn kids_lock_hides_every_way_to_delete_move_menu_exit_and_wifi_in_both_orientati
     lock_kids(&mut app);
     for _ in 0..2 {
         assert!(forbidden(&app).is_empty(), "home: {:?}", forbidden(&app));
-        // Long presses on tiles open no sheet.
+        // A long press on a tile opens the book, as a tap does, and no sheet.
         long_press_tile(&mut app, "short.txt");
         assert!(
             library_modal(&app).is_none(),
             "no item sheet under the lock"
         );
+        assert_eq!(*app.screen(), Screen::Reader);
+        return_home(&mut app);
         touch_blank(&mut app);
         tap_action(&mut app, &Action::Turn);
     }

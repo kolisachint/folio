@@ -174,7 +174,9 @@ fn run_device(root: &Path) -> i32 {
     // written to log.txt) while the Mac has the drive.
     app.set_version_line(version_string());
     install_stop_signals();
-    let code = match app.start() {
+    // A panic in start or in the loop is logged by the panic hook. Catching it
+    // here lets `shutdown` still save and turn Wi-Fi off before the process ends.
+    let code = std::panic::catch_unwind(AssertUnwindSafe(|| match app.start() {
         Err(e) => {
             eprintln!("folio run: start: {e}");
             2
@@ -187,14 +189,10 @@ fn run_device(root: &Path) -> i32 {
             } else {
                 "powerd events: lipc-wait-event not found (diagnostics off)"
             });
-            // A panic is logged by the panic hook. Catch it here so the app
-            // still saves and turns Wi-Fi off before the process ends.
-            std::panic::catch_unwind(AssertUnwindSafe(|| {
-                run_loop(&mut app, &mut input, powerd.as_ref())
-            }))
-            .unwrap_or(1)
+            run_loop(&mut app, &mut input, powerd.as_ref())
         }
-    };
+    }))
+    .unwrap_or(1);
     // Every exit path ends here (AGENTS.md): save, Wi-Fi off, upload stopped.
     app.shutdown();
     code

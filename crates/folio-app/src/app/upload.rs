@@ -91,16 +91,51 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
     }
 
+    /// Takes the upload server's events: each is logged, counted in the state
+    /// and queued as the "Uploaded" toast for the next Home. Returns true when
+    /// any arrived. The caller rescans and redraws.
+    pub(super) fn take_upload_events(&mut self) -> bool {
+        let mut names = Vec::new();
+        if let Some(server) = &self.upload {
+            for event in server.events().try_iter() {
+                match event {
+                    UploadEvent::Received(name) => names.push(name),
+                }
+            }
+        }
+        if names.is_empty() {
+            return false;
+        }
+        // An upload is activity: it keeps the idle soft sleep away.
+        self.last_input = Instant::now();
+        for name in &names {
+            self.log(&format!("uploaded: {name}"));
+            if let UploadState::Ready {
+                received, total, ..
+            } = &mut self.upload_state
+            {
+                *total += 1;
+                received.push(name.clone());
+                let excess = received.len().saturating_sub(5);
+                received.drain(..excess);
+            }
+        }
+        self.pending_toast = Some(if names.len() == 1 {
+            format!("Uploaded {}", names[0])
+        } else {
+            format!("Uploaded {} books", names.len())
+        });
+        true
+    }
+
     /// Done on the Upload screen: Wi-Fi off, server stopped, and back to
     /// Home at the folder and page it was on.
     pub(super) fn leave_upload(&mut self) {
-        // The tick after an upload already rescanned. Only scan again when
-        // an upload arrived since then, including one not drained yet.
-        let pending_events = self
-            .upload
-            .as_ref()
-            .is_some_and(|s| s.events().try_recv().is_ok());
-        let received = pending_events || self.upload_total() != self.scanned_upload_total;
+        // An upload that arrived since the last tick is taken here too: it is
+        // logged and toasted like the others, and the library is rescanned
+        // once if any arrived (or if one was counted but not scanned yet).
+        let received =
+            self.take_upload_events() || self.upload_total() != self.scanned_upload_total;
         self.stop_upload();
         if received {
             self.scan_books();

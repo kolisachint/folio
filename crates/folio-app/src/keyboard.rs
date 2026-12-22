@@ -10,7 +10,7 @@
 //!
 //! So the first letter of a name is a capital, and the field starts empty.
 
-use crate::naming::{self, NameError, MAX_FOLDER_CHARS};
+use crate::naming::{NameError, MAX_FOLDER_CHARS};
 
 /// A key on the on-screen keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,14 +69,10 @@ pub fn press(name: &mut String, upper: &mut bool, key: Key) -> Result<(), NameEr
     Ok(())
 }
 
-/// Check the typed name before it is used. Returns the trimmed name.
-pub fn validate(name: &str) -> Result<String, NameError> {
-    naming::check_folder_name(name)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::naming;
 
     /// Types `text` as the keyboard does: spaces as Space, the rest as
     /// lowercase letter keys, so the case comes from the flag alone.
@@ -209,7 +205,7 @@ mod tests {
             press(&mut name, &mut upper, Key::Char(ch)).unwrap();
         }
         assert_eq!(name, "हिंदी");
-        assert_eq!(validate(&name), Ok("हिंदी".to_string()));
+        assert_eq!(naming::check_folder_name(&name), Ok("हिंदी".to_string()));
     }
 
     #[test]
@@ -224,14 +220,20 @@ mod tests {
 
     #[test]
     fn validation_refuses_empty_and_unsafe_names() {
-        assert_eq!(validate(""), Err(NameError::Empty));
-        assert_eq!(validate("   "), Err(NameError::Empty));
-        assert_eq!(validate("..."), Err(NameError::Empty));
-        assert_eq!(validate(".hidden"), Err(NameError::LeadingDot));
-        assert_eq!(validate("__MACOSX"), Err(NameError::Invalid));
-        assert_eq!(validate("a:b"), Err(NameError::Invalid));
+        assert_eq!(naming::check_folder_name(""), Err(NameError::Empty));
+        assert_eq!(naming::check_folder_name("   "), Err(NameError::Empty));
+        assert_eq!(naming::check_folder_name("..."), Err(NameError::Empty));
         assert_eq!(
-            validate(&"x".repeat(MAX_FOLDER_CHARS + 1)),
+            naming::check_folder_name(".hidden"),
+            Err(NameError::LeadingDot)
+        );
+        assert_eq!(
+            naming::check_folder_name("__MACOSX"),
+            Err(NameError::Invalid)
+        );
+        assert_eq!(naming::check_folder_name("a:b"), Err(NameError::Invalid));
+        assert_eq!(
+            naming::check_folder_name(&"x".repeat(MAX_FOLDER_CHARS + 1)),
             Err(NameError::TooLong)
         );
     }
@@ -239,7 +241,7 @@ mod tests {
     #[test]
     fn validation_trims_and_keeps_mixed_case() {
         assert_eq!(
-            validate("  Science Fiction (2) "),
+            naming::check_folder_name("  Science Fiction (2) "),
             Ok("Science Fiction (2)".to_string())
         );
     }

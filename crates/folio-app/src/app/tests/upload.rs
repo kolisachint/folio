@@ -222,3 +222,25 @@ fn upload_without_address_shows_no_wifi() {
     assert!(matches!(app.upload_state, UploadState::NoWifi));
     assert!(app.upload.is_none());
 }
+
+#[test]
+fn a_file_that_arrives_as_done_is_pressed_is_logged_and_toasted() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    let port = open_upload(&mut app);
+    post_txt(port, "late.txt", "a late book");
+    // The server thread queues its event after the response; give it time.
+    std::thread::sleep(Duration::from_millis(300));
+    tap_action(&mut app, &Action::Done);
+    assert_eq!(*app.screen(), Screen::Home);
+    assert!(
+        log_text(&app).contains("uploaded: late.txt"),
+        "logged like the others: {}",
+        log_text(&app)
+    );
+    assert_eq!(library_message(&app).as_deref(), Some("Uploaded late.txt"));
+    assert!(
+        app.paths.books.join("late.txt").exists(),
+        "the book is in the library"
+    );
+}

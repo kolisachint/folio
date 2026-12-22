@@ -519,11 +519,6 @@ pub fn count_books(books_dir: &Path, rel: &str) -> usize {
         .sum()
 }
 
-/// Books and folders directly inside `rel`. Used for "Folder · 3 items".
-pub fn direct_count(books_dir: &Path, rel: &str) -> usize {
-    list_folder(books_dir, rel).map_or(0, |items| items.len())
-}
-
 fn collect_books(books_dir: &Path, folder: &str, out: &mut Vec<String>) -> io::Result<()> {
     for item in list_folder(books_dir, folder)? {
         match item {

@@ -20,8 +20,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   `state/covers/`. A book with no cover gets one of four drawn covers. A
   damaged book does not stop the library.
 - **Kids lock.** Hides Wi-Fi, the Menu button, the long-press sheets, Move,
-  Delete and Exit to Kindle. Holding the lock button for 3 s unlocks. It is
-  not saved, so a restart unlocks.
+  Delete and Exit to Kindle. Holding the lock button for 3 s unlocks, and so
+  do ten taps on it in a row (each within 2 s of the last). It is not saved.
+  A restart unlocks, but nobody can restart the device while Exit is hidden,
+  so these are the way out. Unverified on the panel: RUNBOOK test 20.
 - **Hindi and Marathi.** Devanagari text with Noto Serif Devanagari, Noto
   Sans Devanagari and Baloo 2 (Kids). Devanagari runs are shaped with
   rustybuzz. Fonts are OFL-1.1.
@@ -66,6 +68,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   releases with a device kit (see `docs/device/RELEASE.md`).
 
 ### Changed
+- **Safety toasts.** The keep-awake toast now reads "Keep-awake not confirmed.
+  Menu, then Exit to Kindle." A toast too long for the title line is wrapped
+  into a band under the bar, so it is never cut. Under the Kids lock the lock
+  goes off first, since the Menu is hidden.
+- **Soft sleep wakes on any touch.** A tap, long press, long hold, swipe or
+  pinch wakes it. A release and the power button do not.
+- **Name bubble.** A release, a tap, a swipe, a pinch end, sleep, wake or a
+  USB plug-in always clears the bubble and the press in progress.
+- **USB screen.** A tap redraws it. A plug-in drops any sheet, menu, pick
+  mode, bubble or tip.
+- **Library.** A long press on a tile in Kids mode opens it as a tap does.
+  Move keeps the library on the same page. Up keeps Move or delete mode on.
+  The 123 key gives a capital at an empty name, as the prototype does.
+- **Uploads.** A file received as Done is pressed is logged and toasted.
 
 - **Sleep.** Soft sleep starts from the Sleep button (Menu sheet or the
   reading menu) and from idle time (`[power] sleep_after_minutes`, default 10).
@@ -97,9 +113,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 - The corner sleep tap and the centre-tap bar in the reader.
 - The "Sleeping" text on the sleep picture, and the v2 "Created", "Moved to"
   and "Deleted" toasts.
-- The v2 reader title strip, the PDF pan pad and the whole-book page counts
-  in the footer. The page counts are still cached for the Chapters sheet and
-  the EPUB progress bar; the footer shows chapter-level numbers.
+- The v2 reader title strip and the PDF pan pad. The footer shows the place
+  in the whole book ("12 / 240") once the pages are counted; until then the
+  chapter form ("Ch 1/3 · 1/2").
 
 Nothing in this section has been run on the Kindle. The acceptance tests are
 in RUNBOOK §7.4.

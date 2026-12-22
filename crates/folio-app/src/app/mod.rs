@@ -114,7 +114,7 @@ const LOG_HELD_LINES: usize = 200;
 const KEEP_AWAKE_EVERY: Duration = Duration::from_secs(60);
 
 /// The Home toast shown at start when the powerd read-back is not `true`.
-const KEEP_AWAKE_TOAST: &str = "Keep-awake not confirmed. Tap Exit.";
+const KEEP_AWAKE_TOAST: &str = "Keep-awake not confirmed. Menu, then Exit to Kindle.";
 
 /// At or below this percent Home warns about the battery.
 const BATTERY_LOW_PCT: u8 = 15;
@@ -123,6 +123,14 @@ const BATTERY_CRITICAL_PCT: u8 = 8;
 
 /// The toast for the Kids lock hold (v6 `kidsB`).
 const TOAST_HOLD: &str = "Hold 3 seconds";
+
+/// Taps on the Kids lock button in a row that unlock it: the second way out,
+/// for a device where the 3 s hold is not proven (RUNBOOK §7.4).
+const LOCK_TAPS: u32 = 10;
+/// From this tap on the toast says how many taps are left.
+const LOCK_TAP_COUNT_FROM: u32 = 5;
+/// The longest wait between two taps of the run.
+const LOCK_TAP_GAP: Duration = Duration::from_secs(2);
 
 /// True while the Mac has `/mnt/us` exported. Read by the panic hook, which
 /// must not write to the drive then (DESIGN §7.9, USB drive mode).
@@ -154,6 +162,11 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     pick: bool,
     /// Kids lock: hides Wi-Fi, Menu and the long-press sheets. Not saved.
     kids: bool,
+    /// Taps on the Kids lock button in the current run (see `LOCK_TAPS`).
+    /// Any other touch ends the run.
+    lock_taps: u32,
+    /// When the last tap of the lock run landed.
+    lock_tap_at: Option<Instant>,
     /// The sheet over Home or the reader, if any.
     sheet: Option<Sheet>,
     /// The reading menu is open over the page.
@@ -333,6 +346,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             lib_page: 0,
             pick: false,
             kids: false,
+            lock_taps: 0,
+            lock_tap_at: None,
             sheet: None,
             menu: false,
             toast: None,
@@ -443,19 +458,23 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.check_display()
     }
 
-    /// Handles one gesture. While asleep, a tap, long press or swipe wakes;
-    /// the power button never does (AGENTS.md).
+    /// Handles one gesture. While asleep, any touch gesture wakes; a Release
+    /// and the power button do not (AGENTS.md: the power button never wakes).
     pub fn on_gesture(&mut self, g: Gesture) -> Outcome {
         // The power button is broken on this device: it is logged and nothing else.
         if let Gesture::Power = g {
             self.log("power button pressed: logged only (AGENTS.md)");
             return Outcome::Continue;
         }
+        // Any touch but a release or a tap ends a run of Kids lock taps. A tap
+        // ends it too, unless it is on the lock (`on_tap`).
+        if !matches!(g, Gesture::Release | Gesture::Tap { .. }) {
+            self.lock_taps = 0;
+        }
         if self.sleeping {
-            if matches!(
-                g,
-                Gesture::Tap { .. } | Gesture::LongPress { .. } | Gesture::Swipe { .. }
-            ) {
+            if let Gesture::Release = g {
+                self.drop_finger();
+            } else {
                 self.wake();
             }
             return Outcome::Continue;
@@ -467,6 +486,16 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             Gesture::Release | Gesture::PinchMove { .. } | Gesture::PinchEnd { .. }
         );
         let toast_visible = touch && self.toast.take().is_some();
+        // A press that starts or ends takes its name bubble with it, so a
+        // bubble cannot outlive its finger (a cancelled press, a second finger).
+        let bubble_cleared = match g {
+            Gesture::Tap { .. }
+            | Gesture::LongPress { .. }
+            | Gesture::Swipe { .. }
+            | Gesture::PinchEnd { .. }
+            | Gesture::Release => self.drop_finger(),
+            _ => false,
+        };
         let presents_before = self.presents;
         let outcome = match g {
             Gesture::Tap { x, y } => {
@@ -483,19 +512,17 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 self.on_long_hold(x, y);
                 Outcome::Continue
             }
-            Gesture::Release => {
-                self.finger_down = false;
-                if self.bubble.take().is_some() {
-                    self.present();
-                }
-                Outcome::Continue
-            }
+            // The bubble and the finger were dropped above.
+            Gesture::Release => Outcome::Continue,
             Gesture::Swipe { x, y, dx, dy } => {
                 let (x, y) = self.touch_to_logical(x, y);
                 let (dx, dy) = self.delta_to_logical(dx, dy);
                 self.on_swipe(x, y, dx, dy);
                 Outcome::Continue
             }
+            // A pinch the hal reset forgets ends at ratio 1000: nothing changed,
+            // so only the bubble (dropped above) goes.
+            Gesture::PinchEnd { ratio: 1000, .. } => Outcome::Continue,
             Gesture::PinchMove { ratio, cx, cy } | Gesture::PinchEnd { ratio, cx, cy } => {
                 let end = matches!(g, Gesture::PinchEnd { .. });
                 let (cx, cy) = self.touch_to_logical(cx, cy);
@@ -506,35 +533,91 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             }
             Gesture::Power => Outcome::Continue,
         };
-        if toast_visible && self.presents == presents_before {
+        if (toast_visible || bubble_cleared) && self.presents == presents_before {
             self.present();
         }
         outcome
     }
 
-    /// A tap: the hot area under it, else the bare page of the reader.
+    /// Ends the press in progress: the finger is up and any name bubble goes.
+    /// True when a bubble was showing, so the caller redraws.
+    fn drop_finger(&mut self) -> bool {
+        self.finger_down = false;
+        self.bubble.take().is_some()
+    }
+
+    /// A tap: the hot area under it, else the bare page of the reader. On the
+    /// USB screen a tap redraws it: the way back if the first draw failed.
     fn on_tap(&mut self, x: i32, y: i32) -> Outcome {
         let Some(hot) = self.scene.at(x, y).cloned() else {
-            if matches!(self.screen, Screen::Reader) {
-                self.on_read_touch(x, y);
+            self.lock_taps = 0;
+            match self.screen {
+                Screen::Reader => self.on_read_touch(x, y),
+                Screen::Usb => self.present_full(),
+                _ => {}
             }
             return Outcome::Continue;
         };
         if !hot.enabled {
+            self.lock_taps = 0;
             return Outcome::Continue;
+        }
+        if hot.action != Action::Lock {
+            self.lock_taps = 0;
         }
         self.on_action(hot.action, hot.rect, x, y)
     }
 
-    /// A long press: a tile opens its sheet (not in Kids mode), a labelled
-    /// icon shows its name in a bubble until the finger lifts.
+    /// One tap on the Kids lock button. The first taps say "Hold 3 seconds";
+    /// from `LOCK_TAP_COUNT_FROM` on the toast counts the taps left. The
+    /// `LOCK_TAPS`th tap in a run unlocks. Each tap must come within
+    /// `LOCK_TAP_GAP` of the one before.
+    fn lock_tap(&mut self, now: Instant) {
+        let in_time = self
+            .lock_tap_at
+            .is_some_and(|at| now.saturating_duration_since(at) <= LOCK_TAP_GAP);
+        self.lock_taps = if in_time { self.lock_taps + 1 } else { 1 };
+        self.lock_tap_at = Some(now);
+        if self.lock_taps >= LOCK_TAPS {
+            self.unlock_kids();
+            return;
+        }
+        let left = LOCK_TAPS - self.lock_taps;
+        self.toast = Some(if self.lock_taps >= LOCK_TAP_COUNT_FROM {
+            if left == 1 {
+                "1 more tap".to_string()
+            } else {
+                format!("{left} more taps")
+            }
+        } else {
+            TOAST_HOLD.to_string()
+        });
+        self.present();
+    }
+
+    /// Leaves the Kids lock: the toast says so and the run of taps ends.
+    fn unlock_kids(&mut self) {
+        self.kids = false;
+        self.lock_taps = 0;
+        self.lock_tap_at = None;
+        self.toast = Some("✓ Unlocked".to_string());
+        self.present();
+    }
+
+    /// A long press: a tile opens its sheet (in Kids mode it opens the item
+    /// as a tap does, since children press slowly), a labelled icon shows its
+    /// name in a bubble until the finger lifts.
     fn on_long_press(&mut self, x: i32, y: i32) {
         self.finger_down = true;
         let Some(hot) = self.scene.at(x, y).cloned() else {
             return;
         };
         if let Action::Tile(i) = hot.action {
-            if self.kids || !matches!(self.screen, Screen::Home) {
+            if !matches!(self.screen, Screen::Home) {
+                return;
+            }
+            if self.kids {
+                self.tile_tap(i);
                 return;
             }
             if let Some(item) = self.listing.get(i) {
@@ -561,9 +644,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             .at(x, y)
             .is_some_and(|h| h.action == Action::Lock && h.enabled);
         if is_lock && self.kids {
-            self.kids = false;
-            self.toast = Some("✓ Unlocked".to_string());
-            self.present();
+            self.unlock_kids();
         }
     }
 
@@ -706,7 +787,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         };
         let frame = rotated.as_deref().unwrap_or(&canvas.pixels);
         let mode = self.refresh.next(kind);
-        match self.display.present(frame, mode) {
+        let result = self.display.present(frame, mode);
+        // What the driver wants logged about this present (a partial refresh
+        // sent as full, or switched off for the session). Each note comes once.
+        if let Some(note) = self.display.take_note() {
+            self.log(&format!("display: {note}"));
+        }
+        match result {
             Ok(()) => {
                 self.present_failures = 0;
                 self.shown = true;
@@ -952,42 +1039,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
     }
 
-    /// Takes the upload server's events: logs, the state, a rescan and a toast.
+    /// Takes the upload server's events (`take_upload_events`), then one
+    /// rescan for the whole batch, so the library stays current while the
+    /// Upload screen is up. One toast covers the batch too.
     fn drain_uploads(&mut self) {
-        let mut names = Vec::new();
-        if let Some(server) = &self.upload {
-            for event in server.events().try_iter() {
-                match event {
-                    UploadEvent::Received(name) => names.push(name),
-                }
-            }
-        }
-        if names.is_empty() {
+        if !self.take_upload_events() {
             return;
         }
-        // An upload is activity: it keeps the idle soft sleep away.
-        self.last_input = Instant::now();
-        for name in &names {
-            self.log(&format!("uploaded: {name}"));
-            if let UploadState::Ready {
-                received, total, ..
-            } = &mut self.upload_state
-            {
-                *total += 1;
-                received.push(name.clone());
-                let excess = received.len().saturating_sub(5);
-                received.drain(..excess);
-            }
-        }
-        // One rescan for the whole drained batch (not one per file), so the
-        // library stays current while the Upload screen is up and returning
-        // to it shows the new books. One toast covers the batch too.
         self.scan_books();
-        self.pending_toast = Some(if names.len() == 1 {
-            format!("Uploaded {}", names[0])
-        } else {
-            format!("Uploaded {} books", names.len())
-        });
         self.present();
     }
 
@@ -1121,10 +1180,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             Action::SheetNext => self.sheet_page_by(1),
             Action::Close => self.close_sheet(),
             Action::Turn => self.toggle_orientation(),
-            Action::Lock => {
-                self.toast = Some(TOAST_HOLD.to_string());
-                self.present();
-            }
+            Action::Lock => self.lock_tap(Instant::now()),
             Action::Wifi => self.enter_upload(),
             // Everywhere (power.rs)
             Action::Sleep => self.do_sleep(),

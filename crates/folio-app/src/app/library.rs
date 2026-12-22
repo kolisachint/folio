@@ -51,6 +51,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// Draws Home: the bar, the keep card, the tiles and the pager.
     pub(super) fn draw_library(&mut self, c: &mut Canvas, s: &mut Scene) {
+        // The covers asked for from here are this page's: they go first, and
+        // the redraw waits for all of them (see `CoverStore::begin_page`).
+        self.covers.begin_page();
         let pages = self.page_count();
         self.lib_page = self.lib_page.min(pages - 1);
         let first = self.lib_page * TILES_PER_PAGE;
@@ -270,10 +273,16 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// Opens a folder on Home: its first page, pick mode and the sheet off.
     pub(super) fn enter_folder(&mut self, rel: String) {
+        self.pick = false;
+        self.go_folder(rel);
+    }
+
+    /// Shows the folder `rel` on its first page. Pick mode is left as it is:
+    /// only a folder opened on purpose ends it (`enter_folder`).
+    fn go_folder(&mut self, rel: String) {
         self.refresh_listing(&rel);
         self.folder = rel;
         self.lib_page = 0;
-        self.pick = false;
         self.sheet = None;
         self.present();
     }
@@ -310,7 +319,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.present_full();
     }
 
-    /// Up: the folder above the current one (page 0).
+    /// Up: the folder above the current one (page 0). Move or delete mode
+    /// stays on, as in the prototype.
     pub(super) fn up_folder(&mut self) {
         if self.folder.is_empty() {
             return;
@@ -319,7 +329,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             .folder
             .rsplit_once('/')
             .map_or(String::new(), |(p, _)| p.to_string());
-        self.enter_folder(parent);
+        self.go_folder(parent);
     }
 
     /// Previous (-1) or next (+1) library page.
@@ -376,6 +386,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// The Kids lock is confirmed: locked, with a toast.
     pub(super) fn kids_on(&mut self) {
         self.kids = true;
+        self.lock_taps = 0;
+        self.lock_tap_at = None;
         // Move or delete mode would still open its sheet on a tap: it ends here.
         self.pick = false;
         self.sheet = None;
@@ -439,7 +451,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         match key {
             Key::Toggle => {
                 *numeric = !*numeric;
-                *error = None;
+                // The case follows the name, as in the prototype: a capital
+                // when the name is empty.
+                *error = keyboard::press(name, upper, Key::Toggle)
+                    .err()
+                    .map(|e| e.to_string());
             }
             other => {
                 *error = keyboard::press(name, upper, other)
@@ -521,8 +537,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             }
             Err(e) => format!("Move failed: {e}"),
         };
+        // The same page again, clamped if the move emptied the last one.
         let folder = self.folder.clone();
-        self.set_home(folder, 0, Some(toast));
+        let page = self.lib_page;
+        self.set_home(folder, page, Some(toast));
         self.present();
     }
 
