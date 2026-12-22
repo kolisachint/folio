@@ -1084,8 +1084,8 @@ This is the one recovery procedure. Phases B, D, E, G and H and §7.4 all point 
 With the Kids lock on, the Menu and Get books are hidden, so use Turn on Home, the top band, the page, the tip, a sheet opened from the reading menu, or the sleep picture. Each of these still works under the lock.
 
 1. **Wait up to 4 minutes for the stock home screen.** This covers a Folio exit or crash. The launcher retries starting the stock UI for about 2½ minutes, then reboots the Kindle (a reboot takes about a minute), and the stock UI comes back after the reboot. A reboot is not a suspend. If the Kindle rebooted (boot screen, then the stock home screen), tap **Folio keep awake** at once and check it prints KEEP-AWAKE OK. If Folio is frozen, skip to step 2.
-2. **If there is no stock home screen, plug the USB cable into the Mac.** Watch `ls /Volumes/` for up to 10 minutes. The stock UI wakes on USB (owner-confirmed). Plugging in is the one exception to "do not plug in while Folio runs" (Phase G): a frozen Folio cannot be exited by tap.
-3. **If there is still nothing after 10 minutes, unplug the cable** and leave the Kindle unplugged until the battery is completely flat. This can take weeks. While the cable is in, the battery stays charged and never drains, so the cable must come out for this step. When the battery is flat, plug in the charger (the Mac USB) and let it boot.
+2. **If there is no stock home screen, plug the USB cable into the Mac.** Watch `ls /Volumes/` for up to 10 minutes. The stock UI wakes on USB (owner-confirmed). Plugging in is the one exception to "do not plug in while Folio runs" (Phase G): a frozen Folio cannot be exited by tap. **When the screen shows real sleep ("Plug in the charger to wake"), use a wall charger first, never the Mac; if a charger is already plugged in, unplug it for 10 s and plug it in again.**
+3. **If there is still nothing after 10 minutes, unplug the cable** and leave the Kindle unplugged until the battery is completely flat. This can take weeks. While the cable is in, the battery stays charged and never drains, so the cable must come out for this step. When the battery is flat, plug in the charger (the Mac USB) and let it boot. **After the restart, keep the charger plugged in, tap Folio keep awake, check the screen shows `KEEP-AWAKE OK`, and only then unplug the charger.**
 
 Before step 3, note the time and photograph the screen. Record every step and time in FACTS.md.
 
@@ -1105,18 +1105,25 @@ minutes, each on its own clock) are armed and read back first, along with the
 other checks in its log. It writes `/sys/power/state` exactly once and never
 stops or starts `lab126_gui`.
 
-1. Unplug all power, leave the stock UI on screen, check the battery is at
+1. Turn **airplane mode on** first (Settings > airplane mode on, verify menu path). Unplug all power, leave the stock UI on screen, check the battery is at
    least 20%, and make sure Folio is not running. Tap **Folio sleep test** in
    the library. It counts down 15 s and explains what to do next. Do not leave
    a charger plugged in.
-2. Wait 1 minute, then plug in a **wall charger** (not a computer). On a USB
+2. Wait 1 full minute, then plug in a **WALL charger, not a computer or the Mac**. On a USB
    wake the screen shows `WOKE BY: USB` and `SLEEP TEST DONE`; the script
    writes `/mnt/us/folio/state/charger-wake-ok` only for a USB wake with
    keep-awake 1. Otherwise the device should wake by itself after about 5
-   minutes (`WOKE BY: TIMER`); the second RTC alarm is a backstop. The log is `/mnt/us/folio/sleep-test.txt`.
-3. Recovery (verify): if the screen is still blank, wait 5 minutes for the
-   RTC alarm. If nothing happens, plug in a wall charger and leave it (do not
-   unplug it; the stock UI wakes on USB). Battery drain is the last resort:
+   minutes (`WOKE BY: TIMER`); the second RTC alarm is a backstop. If nothing
+   happens after 6 minutes, unplug the charger for 10 s and plug it in again.
+   The log is `/mnt/us/folio/sleep-test.txt`.
+3. Recovery (verify): if the screen is still blank, wait 6 minutes for the
+   RTC alarms. If nothing happens, plug in a **wall charger** and leave it
+   (not the Mac); if a charger is already plugged in, unplug it for 10 s and
+   plug it in again. Battery drain is the last resort:
    unplug the charger and wait for the battery to go flat (can take weeks),
    then plug in the charger and let it boot. Follow §7.5 step 3 and record
-   every step and time in FACTS.md.
+   every step and time in FACTS.md; after the restart keep the charger plugged
+   in, tap **Folio keep awake**, check for `KEEP-AWAKE OK`, and only then
+   unplug.
+4. Run this test again after any firmware update: the pass note holds only
+   the kernel release, not the firmware version.

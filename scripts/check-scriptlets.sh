@@ -422,8 +422,14 @@ sleep_test_violations() { # <file>: print every violation
             sub(/[[:space:]].*$/, "", v)
             if (v != "$SYS_ROOT/power/state") emit("STATE_PATH must be $SYS_ROOT/power/state")
         }
-        if (scan ~ /read_trim[[:space:]]+"?\$\{?RTC_WAKEALARM/) rb_line = FNR
-        if (scan ~ /read_trim[[:space:]]+"?\$\{?PMIC_RTC_WAKEALARM/) pmic_rb_line = FNR
+        if (scan ~ /read_trim[[:space:]]+"?\$\{?RTC_WAKEALARM/) {
+            rb_line = FNR
+            refuse_after_rb = 0
+        }
+        if (scan ~ /read_trim[[:space:]]+"?\$\{?PMIC_RTC_WAKEALARM/) {
+            pmic_rb_line = FNR
+            pmic_refuse_after_rb = 0
+        }
         if (rb_line > 0 && FNR > rb_line && scan ~ /(^|[;&|([:space:]])(refuse|exit)([[:space:]]|$)/ && refuse_after_rb == 0)
             refuse_after_rb = FNR
         if (pmic_rb_line > 0 && FNR > pmic_rb_line && scan ~ /(^|[;&|([:space:]])(refuse|exit)([[:space:]]|$)/ && pmic_refuse_after_rb == 0)

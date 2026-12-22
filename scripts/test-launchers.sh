@@ -45,6 +45,7 @@ PROC_ROOT=$WORK/proc
 mkdir -p "$PROC_ROOT"
 # Before the fake bin is prepended: a real sleep for a live lock holder.
 REAL_SLEEP=$(command -v sleep)
+REAL_AWK=$(command -v awk)
 
 trap 'cleanup' EXIT
 cleanup() {
@@ -286,6 +287,12 @@ if [ -f "$EVENTS_DIR/sleep_slow_resume" ] && [ "$1" = 1 ] &&
     /bin/sleep 0.2
     exit 0
 fi
+# Slow countdown sleeps so a helper can plug in mid-countdown.
+if [ -f "$EVENTS_DIR/sleep_slow_countdown" ] && [ "$1" = 1 ] &&
+   [ "$(tr -d ' \r\n' < "$SYS_ROOT/power/state" 2>/dev/null)" != "mem" ]; then
+    /bin/sleep 0.2
+    exit 0
+fi
 # reassert_slow: hold the post-start re-assert loop open so the launcher's
 # exit cannot be waiting on it.
 if [ -f "$EVENTS_DIR/reassert_slow" ]; then
@@ -307,6 +314,70 @@ if [ -x /usr/bin/sha256sum ]; then
     exec /usr/bin/sha256sum "$@"
 fi
 exec /usr/bin/shasum -a 256 "$@"
+EOF
+
+# Sleep-test resume gate: the first awk after the suspend write waits 0.2 s,
+# so the fake resume helper always finishes before the script's first reads.
+cat > "$FAKE_BIN/awk" <<EOF
+#!/bin/sh
+if [ -f "\$EVENTS_DIR/resume_read_gate" ] && [ -r "\$SYS_ROOT/power/state" ]; then
+    IFS= read -r _st < "\$SYS_ROOT/power/state" || _st=
+    case "\$_st" in
+        mem)
+            rm -f "\$EVENTS_DIR/resume_read_gate"
+            /bin/sleep 0.2
+            ;;
+    esac
+fi
+exec $REAL_AWK "\$@"
+EOF
+
+# Fake sync: logs, and on a chosen call runs a scenario hook (used to mutate
+# the fake sysfs between the final save_log and the pre-write checks).
+cat > "$FAKE_BIN/sync" <<'EOF'
+#!/bin/sh
+echo "sync $*" >> "$CALL_LOG"
+if [ -f "$EVENTS_DIR/sync_hook" ]; then
+    n=0
+    [ -f "$EVENTS_DIR/sync_count" ] && n=$(cat "$EVENTS_DIR/sync_count")
+    n=$((n + 1))
+    echo "$n" > "$EVENTS_DIR/sync_count"
+    at=2
+    [ -f "$EVENTS_DIR/sync_hook_at" ] && at=$(cat "$EVENTS_DIR/sync_hook_at")
+    if [ "$n" -eq "$at" ]; then
+        sh "$EVENTS_DIR/sync_hook" >/dev/null 2>&1 || :
+    fi
+fi
+exit 0
+EOF
+
+# Fake wakealarm EBUSY helper: starts from a nonzero alarm and rejects a new
+# nonzero value unless it sees a 0 write first (restores the old value).
+cat > "$FAKE_BIN/ebusy-wakealarm" <<'EOF'
+#!/bin/sh
+# $1 = wakealarm file, $2 = old value, $3 = events dir
+f=$1; old=$2; ev=$3
+cleared=0
+last=$old
+while :; do
+    IFS= read -r v < "$f" 2>/dev/null || v=
+    if [ "$v" != "$last" ]; then
+        if [ "$v" = "0" ]; then
+            cleared=1
+            last=0
+            : > "$ev/ebusy_cleared"
+        elif [ -n "$v" ]; then
+            if [ "$cleared" = 0 ]; then
+                printf '%s\n' "$old" > "$f"
+                last=$old
+                : > "$ev/ebusy_rejected"
+            else
+                last=$v
+            fi
+        fi
+    fi
+    [ -f "$ev/ebusy_stop" ] && exit 0
+done
 EOF
 
 chmod +x "$FAKE_BIN"/*
@@ -599,6 +670,7 @@ write_wake_sysfs() {
  60:        20          0          0          0   bd7181x
  70:         5          0          0          0   usb-otg
  80:         2          0          0          0   bd7181x-rtc
+ 90:         0          0          0   bd7181x  bd7181x-power
 EIF
 }
 
@@ -629,7 +701,7 @@ write_atomic() { # <path> <value>
     mv "$1.new" "$1"
 }
 
-set_interrupts() { # <hall> <pmic> <usb> <rtc> [rtc alarm]
+set_interrupts() { # <hall> <pmic> <usb> <rtc> [rtc alarm] [bd7181x-power]
     cat > "$PROC_ROOT/interrupts.new" <<EIF
             CPU0
  45:        $1          0          0          0   heisenberg_hall
@@ -637,6 +709,7 @@ set_interrupts() { # <hall> <pmic> <usb> <rtc> [rtc alarm]
  60:        $2          0          0          0   bd7181x
  70:        $3          0          0          0   usb-otg
  80:        $4          0          0          0   bd7181x-rtc
+ 90:        ${6:-0}          0          0   bd7181x  bd7181x-power
 EIF
     mv "$PROC_ROOT/interrupts.new" "$PROC_ROOT/interrupts"
 }
@@ -662,7 +735,7 @@ set_charger_absent() {
 # interrupt counts, charger last). The script polls the charger state for up
 # to 5 s before reading these, and the fake sleep marker slows the first poll
 # so the helper always wins.
-sleep_resume_helper() { # <elapsed> <usb|timer|timer-bd|timer-both|timer-charger|unknown|unknown-pmic|short>
+sleep_resume_helper() { # <elapsed> <usb|timer|timer-bd|timer-both|timer-charger|unknown|unknown-pmic|early-noncharger|short>
     srh_elapsed=$1
     srh_mode=$2
     (
@@ -686,27 +759,42 @@ sleep_resume_helper() { # <elapsed> <usb|timer|timer-bd|timer-both|timer-charger
         write_atomic "$SYS_ROOT/class/rtc/rtc0/since_epoch" "$srh_pnew"
         case "$srh_mode" in
             usb)
-                set_interrupts 10 22 6 2 0
+                set_interrupts 10 22 6 2 0 4
+                set_charger_present
+                ;;
+            usb-online-late)
+                # PMIC rose by the first resume read, but online lags and
+                # shows the charger only during the settle poll.
+                set_interrupts 10 22 6 2 0 4
+                /bin/sleep 0.3
                 set_charger_present
                 ;;
             timer)
-                set_interrupts 10 20 5 2 1
+                set_interrupts 10 20 5 2 1 0
                 ;;
             timer-bd)
-                set_interrupts 10 22 5 3 0
+                set_interrupts 10 22 5 3 0 2
                 ;;
             timer-both)
-                set_interrupts 10 22 5 3 1
+                set_interrupts 10 22 5 3 1 2
                 ;;
             timer-charger)
-                set_interrupts 10 22 5 3 0
+                set_interrupts 10 22 5 3 0 2
                 set_charger_present
                 ;;
             unknown|short)
-                set_interrupts 10 20 5 2 0
+                set_interrupts 10 20 5 2 0 0
                 ;;
             unknown-pmic)
-                set_interrupts 10 22 5 2 0
+                set_interrupts 10 22 5 2 0 0
+                ;;
+            early-noncharger)
+                # Non-charger wake (e.g. Wi-Fi) first: first resume reads see
+                # baseline PMIC and no charger; the charger arrives later in
+                # the settle poll and raises PMIC only then.
+                /bin/sleep 0.3
+                set_interrupts 10 22 6 2 0 4
+                set_charger_present
                 ;;
         esac
         rm -f "$EVENTS_DIR/sleep_slow_resume" 2>/dev/null || :
@@ -807,6 +895,7 @@ new_scenario() { # new_scenario <name>: isolated root, lock, tmp, events, log
         sleep-*)
             printf '1000.00 0.00\n' > "$PROC_ROOT/uptime"
             : > "$EVENTS_DIR/advance_rtc"
+            : > "$EVENTS_DIR/resume_read_gate"
             printf '1000000\n' > "$SYS_ROOT/class/rtc/rtc1/since_epoch"
             ;;
     esac
@@ -2858,6 +2947,9 @@ run_script folio-sleep-test.sh
 wait "$SLEEP_HELPER_PID" 2>/dev/null || :
 check "sleep usb: exits 0" [ "$CODE" -eq 0 ]
 check "sleep usb: final screen" out_has 'SLEEP TEST DONE'
+check "sleep usb: pre-sleep text airplane mode" out_has 'Airplane mode on first'
+check "sleep usb: pre-sleep text wall charger not computer" out_has 'WALL charger, not a computer'
+check "sleep usb: pre-sleep text 6 minutes unplug 10 s" out_has 'after 6 minutes, unplug it for 10 s and plug it in again'
 check "sleep usb: SLEPT 30 s" out_has 'SLEPT: 30 s'
 check "sleep usb: WOKE BY USB" out_has 'WOKE BY: USB'
 check "sleep usb: KEEP-AWAKE 1" out_has 'KEEP-AWAKE: 1'
@@ -2879,19 +2971,33 @@ check "sleep usb: bd7181x-rtc alarm armed on its own clock" sh -c '
     "$EVENTS_DIR/armed-pmic" "$EVENTS_DIR/armed-pmic-since"
 check "sleep usb: log last line on device" [ -f "$ROOT/folio/sleep-test.txt" ]
 check "sleep usb: log RTC elapsed" sleep_log_has 'RTC elapsed: 30s'
-check "sleep usb: log PMIC irq before/after" sleep_log_has 'PMIC interrupt count \(bd7181x\): 20 -> 22 rose=1'
+check "sleep usb: log PMIC irq before/after" sleep_log_has 'PMIC interrupt count \(bd7181x\): before=20 at_resume=22 after_settle=22 rose_early=1 rose_after=1'
+check "sleep usb: log PMIC power irq before/after" sleep_log_has 'PMIC power interrupt count \(bd7181x-power\): before=0 at_resume=4 after_settle=4'
+check "sleep usb: log first resume reads" sleep_log_has 'first reads after resume: pmic_irq\(bd7181x\)=22 pmic_power_irq\(bd7181x-power\)=4 ext_power=1'
 check "sleep usb: log snvs rtc irq before/after" sleep_log_has 'RTC interrupt count \(rtc alarm\): 0 -> 0 rose=0'
 check "sleep usb: log bd7181x-rtc irq before/after" sleep_log_has 'RTC interrupt count \(bd7181x-rtc\): 2 -> 2 rose=0'
 check "sleep usb: log no alarm fired" sleep_log_has 'alarm fired: snvs=no bd7181x-rtc=no'
 check "sleep usb: log both alarms armed" sleep_log_has 'snvs RTC alarm armed and verified'
 check "sleep usb: log bd alarm armed" sleep_log_has 'bd7181x-rtc alarm armed and verified'
 check "sleep usb: log bd wakeup disabled (not required)" sleep_log_has 'bd7181x-rtc wakeup \(not required.*\): disabled'
-check "sleep usb: log charger state" sleep_log_has 'charger state: external_power=1'
+check "sleep usb: log charger state" sleep_log_has 'charger state: external_power_resume=1 external_power_after_settle=1'
 check "sleep usb: log wakeup_sources" sleep_log_has 'wakeup_sources:'
 check "sleep usb: log battery before/after" sleep_log_has 'battery after:.*\(before lipc=87 capacity=80\)'
 check "sleep usb: only keep-awake set-prop" \
     sh -c '! grep "^lipc-set-prop " "$1" | grep -v "preventScreenSaver 1$" | grep -q .' _ "$CALL_LOG"
 check "sleep usb: never stops/starts the UI" log_lacks '^(start|stop) lab126_gui'
+
+new_scenario sleep-wake-usb-online-late
+: > "$EVENTS_DIR/sleep_slow_resume"
+sleep_resume_helper 30 usb-online-late
+run_script folio-sleep-test.sh
+wait "$SLEEP_HELPER_PID" 2>/dev/null || :
+check "sleep usb late online: exits 0" [ "$CODE" -eq 0 ]
+check "sleep usb late online: WOKE BY USB" out_has 'WOKE BY: USB'
+check "sleep usb late online: pass note written" note_present
+check "sleep usb late online: first read PMIC rose ext absent" sleep_log_has 'first reads after resume: pmic_irq\(bd7181x\)=22 .*ext_power=0'
+check "sleep usb late online: charger after settle" sleep_log_has 'charger state: external_power_resume=0 external_power_after_settle=1'
+check "sleep usb late online: both alarms cleared" alarm_cleared
 
 new_scenario sleep-wake-timer
 : > "$EVENTS_DIR/sleep_slow_resume"
@@ -2918,10 +3024,10 @@ check "sleep timer+charger: exits 0" [ "$CODE" -eq 0 ]
 check "sleep timer+charger: WOKE BY TIMER" out_has 'WOKE BY: TIMER'
 check "sleep timer+charger: no note" note_absent
 check "sleep timer+charger: log cause TIMER despite charger" sleep_log_has 'cause: TIMER'
-check "sleep timer+charger: log charger present" sleep_log_has 'charger state: external_power=1'
+check "sleep timer+charger: log charger present" sleep_log_has 'charger state: external_power_resume=1'
 check "sleep timer+charger: bd7181x-rtc alarm fired" sleep_log_has 'alarm fired: snvs=no bd7181x-rtc=yes'
 check "sleep timer+charger: log bd rtc irq 2 -> 3" sleep_log_has 'RTC interrupt count \(bd7181x-rtc\): 2 -> 3 rose=1'
-check "sleep timer+charger: log PMIC rose too" sleep_log_has 'PMIC interrupt count \(bd7181x\): 20 -> 22 rose=1'
+check "sleep timer+charger: log PMIC rose too" sleep_log_has 'PMIC interrupt count \(bd7181x\): before=20 at_resume=22 after_settle=22 rose_early=1 rose_after=1'
 check "sleep timer+charger: both alarms cleared" alarm_cleared
 
 new_scenario sleep-wake-timer-bd
@@ -2967,7 +3073,7 @@ run_script folio-sleep-test.sh
 wait "$SLEEP_HELPER_PID" 2>/dev/null || :
 check "sleep unknown pmic: exits 0" [ "$CODE" -eq 0 ]
 check "sleep unknown pmic: WOKE BY UNKNOWN (PMIC alone not USB)" out_has 'WOKE BY: UNKNOWN'
-check "sleep unknown pmic: log PMIC rose" sleep_log_has 'PMIC interrupt count \(bd7181x\): 20 -> 22 rose=1'
+check "sleep unknown pmic: log PMIC rose" sleep_log_has 'PMIC interrupt count \(bd7181x\): before=20 at_resume=22 after_settle=22 rose_early=1 rose_after=1'
 check "sleep unknown pmic: log cause UNKNOWN" sleep_log_has 'cause: UNKNOWN'
 check "sleep unknown pmic: no note" note_absent
 check "sleep unknown pmic: both alarms cleared" alarm_cleared
@@ -3015,6 +3121,140 @@ check "sleep term: both alarms cleared by trap" alarm_cleared
 check "sleep term: no suspend write" power_state_not_mem
 check "sleep term: no note" note_absent
 check "sleep term: never stops/starts the UI" log_lacks '^(start|stop) lab126_gui'
+
+new_scenario sleep-refuse-charger-countdown
+FOLIO_SLEEP_TEST_COUNTDOWN=3
+: > "$EVENTS_DIR/sleep_slow_countdown"
+(
+    wait_for_log_text 'countdown: 3' "$FOLIO_TMP/folio-sleep-test.txt" 400 || exit 1
+    printf '1\n' > "$SYS_ROOT/class/power_supply/ac/online"
+) &
+cdpid=$!
+run_script folio-sleep-test.sh
+wait "$cdpid" 2>/dev/null || :
+check "sleep countdown charger: exits non-zero" [ "$CODE" -ne 0 ]
+check "sleep countdown charger: message" out_has 'external power appeared during countdown'
+check "sleep countdown charger: no suspend write" power_state_not_mem
+check "sleep countdown charger: no alarm" alarm_empty
+check "sleep countdown charger: no note" note_absent
+check "sleep countdown charger: never stops/starts the UI" log_lacks '^(start|stop) lab126_gui'
+
+new_scenario sleep-refuse-charger-after-arm
+cat > "$EVENTS_DIR/sync_hook" <<'EOF'
+#!/bin/sh
+printf '1\n' > "$SYS_ROOT/class/power_supply/ac/online"
+printf '1\n' > "$SYS_ROOT/class/power_supply/bd7181x_ac/online"
+printf '1\n' > "$SYS_ROOT/class/power_supply/imx6_usb_charger/online"
+printf 'Charging\n' > "$SYS_ROOT/class/power_supply/bat/status"
+EOF
+run_script folio-sleep-test.sh
+check "sleep after-arm charger: exits non-zero" [ "$CODE" -ne 0 ]
+check "sleep after-arm charger: message" out_has 'charger seen, unplug and try again'
+check "sleep after-arm charger: no suspend write" power_state_not_mem
+check "sleep after-arm charger: both alarms cleared" alarm_cleared
+check "sleep after-arm charger: no note" note_absent
+
+new_scenario sleep-refuse-pmic-prewrite
+cat > "$EVENTS_DIR/sync_hook" <<'EOF'
+#!/bin/sh
+cat > "$PROC_ROOT/interrupts" <<'EIF'
+            CPU0
+ 45:        10          0          0          0   heisenberg_hall
+ 51:         0          0          0   GIC  rtc alarm
+ 60:        21          0          0          0   bd7181x
+ 70:         5          0          0          0   usb-otg
+ 80:         2          0          0          0   bd7181x-rtc
+ 90:         0          0          0   bd7181x  bd7181x-power
+EIF
+EOF
+run_script folio-sleep-test.sh
+check "sleep pmic prewrite: exits non-zero" [ "$CODE" -ne 0 ]
+check "sleep pmic prewrite: message" out_has 'charger seen, unplug and try again'
+check "sleep pmic prewrite: no suspend write" power_state_not_mem
+check "sleep pmic prewrite: both alarms cleared" alarm_cleared
+check "sleep pmic prewrite: no note" note_absent
+check "sleep pmic prewrite: log shows changed count" sleep_log_has 'pre-write: 21 \(before countdown: 20\)'
+
+new_scenario sleep-refuse-alarm-changed-final
+cat > "$EVENTS_DIR/sync_hook" <<'EOF'
+#!/bin/sh
+aw=$(cat "$SYS_ROOT/class/rtc/rtc1/wakealarm")
+printf '%s\n' "$((aw + 50))" > "$SYS_ROOT/class/rtc/rtc1/wakealarm"
+EOF
+run_script folio-sleep-test.sh
+check "sleep final alarm changed: exits non-zero" [ "$CODE" -ne 0 ]
+check "sleep final alarm changed: names snvs" out_has 'snvs RTC alarm final check failed'
+check "sleep final alarm changed: no suspend write" power_state_not_mem
+check "sleep final alarm changed: both alarms cleared" alarm_cleared
+check "sleep final alarm changed: no note" note_absent
+
+new_scenario sleep-refuse-alarm-close-final
+cat > "$EVENTS_DIR/sync_hook" <<'EOF'
+#!/bin/sh
+aw=$(cat "$SYS_ROOT/class/rtc/rtc1/wakealarm")
+printf '%s\n' "$((aw - 150))" > "$SYS_ROOT/class/rtc/rtc1/since_epoch"
+EOF
+run_script folio-sleep-test.sh
+check "sleep final alarm close: exits non-zero" [ "$CODE" -ne 0 ]
+check "sleep final alarm close: names snvs" out_has 'snvs RTC alarm final check failed'
+check "sleep final alarm close: no suspend write" power_state_not_mem
+check "sleep final alarm close: both alarms cleared" alarm_cleared
+check "sleep final alarm close: no note" note_absent
+
+new_scenario sleep-refuse-readback-240
+(
+    while :; do
+        IFS= read -r v < "$SYS_ROOT/class/rtc/rtc1/wakealarm" 2>/dev/null || v=
+        case "$v" in
+            ''|0) ;;
+            *)
+                printf '%s\n' "$((v - 239))" > "$SYS_ROOT/class/rtc/rtc1/since_epoch"
+                break
+                ;;
+        esac
+    done
+) &
+rb240pid=$!
+run_script folio-sleep-test.sh
+wait "$rb240pid" 2>/dev/null || :
+check "sleep readback 240: exits non-zero" [ "$CODE" -ne 0 ]
+check "sleep readback 240: names snvs readback" out_has 'snvs RTC alarm readback failed'
+check "sleep readback 240: log ahead 239" sleep_log_has 'snvs alarm readback:.*ahead=239'
+check "sleep readback 240: no suspend write" power_state_not_mem
+check "sleep readback 240: both alarms cleared" alarm_cleared
+check "sleep readback 240: no note" note_absent
+
+new_scenario sleep-ebusy-wakealarm
+printf '12345\n' > "$SYS_ROOT/class/rtc/rtc1/wakealarm"
+"$FAKE_BIN/ebusy-wakealarm" "$SYS_ROOT/class/rtc/rtc1/wakealarm" 12345 "$EVENTS_DIR" &
+ebpid=$!
+: > "$EVENTS_DIR/sleep_slow_resume"
+sleep_resume_helper 30 usb
+run_script folio-sleep-test.sh
+wait "$SLEEP_HELPER_PID" 2>/dev/null || :
+: > "$EVENTS_DIR/ebusy_stop"
+wait "$ebpid" 2>/dev/null || :
+check "sleep ebusy: exits 0" [ "$CODE" -eq 0 ]
+check "sleep ebusy: WOKE BY USB" out_has 'WOKE BY: USB'
+check "sleep ebusy: pass note written" note_present
+check "sleep ebusy: clear was seen first" [ -f "$EVENTS_DIR/ebusy_cleared" ]
+check "sleep ebusy: new value was not rejected" [ ! -f "$EVENTS_DIR/ebusy_rejected" ]
+check "sleep ebusy: both alarms cleared" alarm_cleared
+
+new_scenario sleep-wake-early-noncharger
+: > "$EVENTS_DIR/sleep_slow_resume"
+sleep_resume_helper 58 early-noncharger
+run_script folio-sleep-test.sh
+wait "$SLEEP_HELPER_PID" 2>/dev/null || :
+check "sleep early noncharger: exits 0" [ "$CODE" -eq 0 ]
+check "sleep early noncharger: SLEPT 58 s" out_has 'SLEPT: 58 s'
+check "sleep early noncharger: WOKE BY UNKNOWN" out_has 'WOKE BY: UNKNOWN'
+check "sleep early noncharger: no note" note_absent
+check "sleep early noncharger: first read PMIC baseline" sleep_log_has 'first reads after resume: pmic_irq\(bd7181x\)=20 .*ext_power=0'
+check "sleep early noncharger: log PMIC rose only later" sleep_log_has 'PMIC interrupt count \(bd7181x\): before=20 at_resume=20 after_settle=22 rose_early=0 rose_after=1'
+check "sleep early noncharger: log charger late" sleep_log_has 'charger state: external_power_resume=0 external_power_after_settle=1'
+check "sleep early noncharger: cause UNKNOWN" sleep_log_has 'cause: UNKNOWN'
+check "sleep early noncharger: both alarms cleared" alarm_cleared
 
 new_scenario sleep-old-note
 mkdir -p "$ROOT/folio/state"
