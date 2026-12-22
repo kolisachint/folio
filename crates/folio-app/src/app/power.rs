@@ -121,15 +121,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// the stock UI, like keep-awake lost twice. An unreadable level (for
     /// example an unverified fact) is logged once and ignored.
     fn check_battery(&mut self) {
-        // The one charging read the 60 s poll already makes: a definite
-        // present -> absent change restarts the real-sleep idle count
-        // (see `unplugged_at`). An unreadable read keeps the cached
-        // state, so a flaky read cannot fake an unplug. No log line:
-        // this runs while soft-asleep and must not write to flash.
+        // Only the cached charging state for the status line and the
+        // critical-battery rule below. The unplug that restarts the
+        // real-sleep idle count is tracked from `external_power()` in
+        // the real-sleep tick, not from here: `isCharging` is a
+        // separate 60 s timer (a recheck here could run first) and it
+        // can drop to 0 at full charge while still plugged in.
         let charging_read = self.power.charging().ok();
-        if self.charging && charging_read == Some(false) {
-            self.unplugged_at = Some(Instant::now());
-        }
         if let Some(c) = charging_read {
             self.charging = c;
         }
@@ -847,18 +845,42 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if !self.config.power.real_sleep || !self.sleeping || self.usb_exported {
             return;
         }
-        // The charger arriving while a real-sleep episode's sleep screen
-        // is up (after an unexpected wake, or while blocked) wakes
-        // fully and is not counted as unexpected. Soft sleep alone
-        // never sets the episode, so button sleep on the charger stays.
-        if self.in_real_sleep_episode && matches!(self.suspend_ctl.external_power(), Ok(true)) {
-            self.log("real sleep: charger appeared while asleep; waking fully");
-            self.wake();
-            return;
+        // One external-power read per tick, before every other gate, is
+        // the single source for unplug tracking: present sets the flag
+        // (even while this tick is not due or another guard blocks, so
+        // a plug+unplug between due checks cannot be missed, with no
+        // new fast poll), and the next absent read with the flag set
+        // is the unplug: clear the flag, restart the 30 min count, and
+        // do not suspend on this check. An unreadable read changes
+        // nothing. This runs before the battery poll's own timer, so
+        // the two 60 s timers cannot race an unplug past the count.
+        let external = self.suspend_ctl.external_power();
+        match external {
+            Ok(true) => {
+                self.power_present_seen = true;
+                // The charger arriving while a real-sleep episode's
+                // sleep screen is up (after an unexpected wake, or
+                // while blocked) wakes fully and is not counted as
+                // unexpected. Soft sleep alone never sets the episode,
+                // so button sleep on the charger stays.
+                if self.in_real_sleep_episode {
+                    self.log("real sleep: charger appeared while asleep; waking fully");
+                    self.wake();
+                    return;
+                }
+            }
+            Ok(false) => {
+                if self.power_present_seen {
+                    self.power_present_seen = false;
+                    self.unplugged_at = Some(now);
+                    return;
+                }
+            }
+            Err(_) => {}
         }
         if self.real_sleep_blocked {
             // Until the next input (`wake` clears it) or a charger.
-            match self.suspend_ctl.external_power() {
+            match external {
                 Ok(true) => {
                     self.real_sleep_blocked = false;
                     self.log("real sleep: charger present; unblocked (no suspend while charging)");

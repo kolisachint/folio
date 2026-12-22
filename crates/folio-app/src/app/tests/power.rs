@@ -1762,7 +1762,11 @@ fn real_sleep_needs_soft_sleep_upload_off_drive_home_and_30_minutes() {
     app.last_input = Instant::now() - Duration::from_secs(20 * 60);
     app.real_sleep_tick_at(Instant::now());
     assert_eq!(suspend_count(&shared), 0);
-    assert!(shared.borrow().events.is_empty(), "idle < 30 min: not due");
+    assert_eq!(
+        shared.borrow().events,
+        vec!["external_power"],
+        "idle < 30 min: the tracking read only, guards not read"
+    );
 
     // The drive is exported.
     let (_dir, mut app, shared) = real_sleep_app(MockSuspend::guards_pass());
@@ -1807,9 +1811,14 @@ fn a_failed_guard_read_logs_once_and_rechecks_at_the_slow_rate() {
     app.real_sleep_tick_at(t0);
     assert_eq!(suspend_count(&shared), 0);
     let events = shared.borrow().events.len();
-    // Too soon: the slow re-check has not come due, guards unread.
+    // Too soon: the slow re-check has not come due, guards unread;
+    // only the plug/unplug tracking read runs.
     app.real_sleep_tick_at(t0 + Duration::from_secs(30));
-    assert_eq!(shared.borrow().events.len(), events);
+    assert_eq!(
+        shared.borrow().events.len(),
+        events + 1,
+        "tracking read only"
+    );
     // Due again: read again, but the same reason is not logged twice.
     app.real_sleep_tick_at(t0 + Duration::from_secs(61));
     assert!(shared.borrow().events.len() > events);
@@ -1870,6 +1879,7 @@ fn real_sleep_order_is_save_frame_wait_recheck_write_then_charger_wake() {
     assert_eq!(
         shared.borrow().events,
         vec![
+            "external_power", // the tick's plug/unplug tracking read
             "external_power",
             "pmic_wakeup_enabled",
             "mem_available",
@@ -2167,14 +2177,15 @@ fn keep_awake_lost_after_resume_stays_in_soft_sleep_and_blocks() {
     assert!(!app.sleeping);
 }
 
-/// The settle-window tests count external reads: the guard reads once,
-/// the pre-write re-check once, then the resume poll reads at waited
-/// 0, 1, 2, ... seconds (the helper's step is 1 s, the window 5 s).
-/// So power arriving 1 s into the poll is external read 4, 4 s is
-/// read 7, after the window (6 s) is read 9.
+/// The settle-window tests count external reads: the tick's tracking
+/// read, the guard read and the pre-write re-check come first, then
+/// the resume poll reads at waited 0, 1, 2, ... seconds (the helper's
+/// step is 1 s, the window 5 s). So power arriving 1 s into the poll
+/// is external read 5, 4 s is read 8, after the window (6 s) is
+/// read 10.
 #[test]
 fn charger_settling_inside_the_window_wakes_fully_not_unexpectedly() {
-    for (name, from_read) in [("after 1 s", 4), ("after 4 s", 7), ("at 5 s", 8)] {
+    for (name, from_read) in [("after 1 s", 5), ("after 4 s", 8), ("at 5 s", 9)] {
         let mut mock = MockSuspend::guards_pass();
         mock.power_from_read = Some(from_read);
         let (_dir, mut app, shared) = real_sleep_app(mock);
@@ -2196,7 +2207,7 @@ fn charger_settling_inside_the_window_wakes_fully_not_unexpectedly() {
 
 #[test]
 fn power_after_the_settle_window_or_never_is_one_unexpected_wake() {
-    for (name, from_read) in [("after 5 s", Some(9)), ("never", None)] {
+    for (name, from_read) in [("after 5 s", Some(10)), ("never", None)] {
         let mut mock = MockSuspend::guards_pass();
         mock.power_from_read = from_read;
         let (_dir, mut app, shared) = real_sleep_app(mock);
@@ -2386,52 +2397,96 @@ fn a_note_appearing_or_disappearing_while_running_is_respected() {
 }
 
 #[test]
-fn unplugging_restarts_the_real_sleep_idle_count_without_waking_or_logging() {
+fn unplug_seen_by_the_recheck_before_the_battery_poll_restarts_the_count() {
     let (_dir, mut app, shared) = real_sleep_app(MockSuspend::guards_pass());
-    // Hours of charge: the last input is ancient, so without the reset
-    // real sleep would fire at the next tick.
+    // Hours of charge: the last input is ancient, and lipc isCharging
+    // already reads 0 (a full battery drops it while still plugged in).
     app.last_input = Instant::now() - Duration::from_secs(2 * 3600);
-    app.power.battery = Some(50);
-    let base = app.battery_at.unwrap();
-
-    // On the charger (settles the battery bucket log line).
-    app.power.charging = Some(true);
-    app.keep_awake_tick_at(base + Duration::from_secs(60));
-    assert!(app.charging);
-    let settled_log = fs::read(&app.paths.log).unwrap_or_default();
-
-    // An unreadable read in between fakes no unplug.
-    app.power.charging = None;
-    app.keep_awake_tick_at(base + Duration::from_secs(120));
-    assert!(app.charging, "the cached state survives an unreadable read");
-    assert!(app.unplugged_at.is_none());
-
-    // Unplug: detected by the same 60 s poll, while soft-asleep.
     app.power.charging = Some(false);
-    app.keep_awake_tick_at(base + Duration::from_secs(180));
-    assert!(!app.charging);
-    let unplugged = app.unplugged_at.expect("the unplug restarted the count");
+    let t0 = Instant::now();
+
+    // External power present: the flag is set (this tick is due, so the
+    // guard then blocks on the charger). No unplug stamp.
+    shared.borrow_mut().external_power_present = true;
+    app.real_sleep_tick_at(t0);
+    assert!(app.power_present_seen, "present sets the flag");
+    assert!(app.unplugged_at.is_none());
+    assert_eq!(suspend_count(&shared), 0);
+
+    // The battery poll runs now: isCharging 0 must NOT stamp an unplug
+    // (external power is still present) - one source of truth.
+    let base = app.battery_at.unwrap();
+    app.keep_awake_tick_at(base + Duration::from_secs(60));
+    assert!(app.unplugged_at.is_none(), "isCharging 0 is not an unplug");
+
+    // Unplug: the next real-sleep recheck (before any further battery
+    // poll) sees it, stamps the count restart, and does not suspend on
+    // that check - silently (no log line, no redraw, still asleep).
+    let presents = app.display.present_count();
+    let log_before = fs::read(&app.paths.log).unwrap_or_default();
+    shared.borrow_mut().external_power_present = false;
+    let t1 = t0 + Duration::from_secs(30);
+    app.real_sleep_tick_at(t1);
+    assert_eq!(app.unplugged_at, Some(t1), "the recheck saw the unplug");
+    assert!(!app.power_present_seen);
+    assert_eq!(suspend_count(&shared), 0, "no suspend on the unplug check");
+    assert_eq!(app.display.present_count(), presents, "no redraw");
     assert_eq!(
         fs::read(&app.paths.log).unwrap_or_default(),
-        settled_log,
-        "the transition wrote nothing to flash"
+        log_before,
+        "the transition wrote nothing"
     );
-    assert!(app.sleeping, "the screen did not wake");
+    assert!(app.sleeping, "still tap-wakeable soft sleep");
 
-    // Not due any more: no suspend, no redraw, tap-wakeable soft sleep.
-    let presents = app.display.present_count();
-    app.real_sleep_tick_at(Instant::now());
-    assert_eq!(suspend_count(&shared), 0, "the count restarted at unplug");
-    assert_eq!(app.display.present_count(), presents, "no redraw");
-    assert!(app.sleeping);
+    // No renewal while simply unplugged: later ticks keep the stamp.
+    app.real_sleep_tick_at(t1 + Duration::from_secs(60));
+    app.real_sleep_tick_at(t1 + Duration::from_secs(600));
+    assert_eq!(app.unplugged_at, Some(t1), "not renewed while unplugged");
+    assert_eq!(suspend_count(&shared), 0);
 
     // Thirty minutes after the unplug it is due again.
-    app.real_sleep_tick_at(unplugged + Duration::from_secs(31 * 60));
+    app.real_sleep_tick_at(t1 + Duration::from_secs(31 * 60));
     assert_eq!(
         suspend_count(&shared),
         1,
         "due again after the restarted count"
     );
+}
+
+#[test]
+fn two_plug_unplug_cycles_each_restart_the_count_even_while_not_due() {
+    let (_dir, mut app, shared) = real_sleep_app(MockSuspend::guards_pass());
+    let t0 = Instant::now();
+    // Not due at all (a recheck is pending an hour out): the flag must
+    // still track plug and unplug, or the cycle would be missed.
+    app.real_sleep_next_check = Some(t0 + Duration::from_secs(3600));
+    shared.borrow_mut().external_power_present = true;
+    app.real_sleep_tick_at(t0);
+    assert!(app.power_present_seen, "flag set while not due");
+    shared.borrow_mut().external_power_present = false;
+    app.real_sleep_tick_at(t0 + Duration::from_secs(10));
+    assert_eq!(app.unplugged_at, Some(t0 + Duration::from_secs(10)));
+
+    // Second cycle.
+    shared.borrow_mut().external_power_present = true;
+    app.real_sleep_tick_at(t0 + Duration::from_secs(20));
+    assert!(app.power_present_seen);
+    shared.borrow_mut().external_power_present = false;
+    let t2 = t0 + Duration::from_secs(30);
+    app.real_sleep_tick_at(t2);
+    assert_eq!(
+        app.unplugged_at,
+        Some(t2),
+        "the second unplug restarts again"
+    );
+    assert_eq!(suspend_count(&shared), 0);
+
+    // Due 30 min after the second unplug, not the first.
+    app.real_sleep_next_check = None;
+    app.real_sleep_tick_at(t2 + Duration::from_secs(20 * 60));
+    assert_eq!(suspend_count(&shared), 0, "not due 20 min after cycle two");
+    app.real_sleep_tick_at(t2 + Duration::from_secs(31 * 60));
+    assert_eq!(suspend_count(&shared), 1, "due 31 min after cycle two");
 }
 
 #[test]
@@ -2485,8 +2540,8 @@ fn a_failed_library_save_never_suspends_and_retries_later() {
     app.real_sleep_tick_at(t0 + Duration::from_secs(30));
     assert_eq!(
         shared.borrow().events.len(),
-        events_before,
-        "re-check later"
+        events_before + 1,
+        "re-check later (tracking read only)"
     );
     // Healing the path lets the next due attempt suspend.
     fs::remove_dir(&app.paths.library).unwrap();
