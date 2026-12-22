@@ -509,6 +509,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// Deletes the item of the Delete sheet and its reading positions.
     pub(super) fn delete_confirmed(&mut self) {
+        // Landing the place on disk before the library entry is touched:
+        // reached from Home (book already closed, so usually a no-op),
+        // but the flush keeps it true on any path.
+        self.flush_position();
         let Some(Sheet::Delete { rel }) = self.sheet.clone() else {
             return;
         };
@@ -525,6 +529,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// Moves the item of the Move sheet to destination `i` of the whole list.
     pub(super) fn move_to(&mut self, i: usize) {
+        self.flush_position();
         let Some(Sheet::Move { rel, .. }) = self.sheet.clone() else {
             return;
         };

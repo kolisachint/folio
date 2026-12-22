@@ -975,6 +975,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             }
             Err(e) => {
                 log_line(&self.paths.log, &format!("save library: {e}"));
+                // Stay dirty, but retry at a bounded rate: the next
+                // tick flush is a full flush interval away, not next tick.
+                if self.pos_dirty {
+                    self.pos_dirty_at = Some(Instant::now());
+                }
                 false
             }
         }
@@ -996,8 +1001,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// never more than a few seconds from disk.
     pub(super) fn defer_position(&mut self) {
         if self.apply_position() {
+            // The flush deadline counts from the FIRST unsaved turn, so
+            // continuous fast turning still saves within the interval:
+            // later turns update the place in memory, not the deadline.
+            if !self.pos_dirty {
+                self.pos_dirty_at = Some(Instant::now());
+            }
             self.pos_dirty = true;
-            self.pos_dirty_at = Some(Instant::now());
         }
     }
 
@@ -1014,9 +1024,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// Called from `on_tick` while awake, so the write lands between page
     /// turns instead of delaying one.
     pub(super) fn flush_position_if_due(&mut self) {
-        let due = self
-            .pos_dirty_at
-            .is_some_and(|at| at.elapsed() >= POSITION_FLUSH_AFTER);
+        let due = self.pos_dirty
+            && self
+                .pos_dirty_at
+                .is_some_and(|at| at.elapsed() >= POSITION_FLUSH_AFTER);
         if due {
             self.flush_position();
         }

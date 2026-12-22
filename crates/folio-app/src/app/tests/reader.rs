@@ -109,6 +109,70 @@ fn deferred_position_flushes_on_shutdown_sleep_close_and_usb() {
 }
 
 #[test]
+fn flush_deadline_counts_from_the_first_unsaved_turn() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    app.on_gesture(next());
+    let first = app.pos_dirty_at.expect("dirty timestamp");
+    app.on_gesture(next());
+    app.on_gesture(next());
+    assert_eq!(
+        app.pos_dirty_at,
+        Some(first),
+        "later turns do not push the flush deadline out"
+    );
+    // >3 s since the FIRST turn, with a turn just now: the tick flushes
+    // the latest place. Continuous fast turning cannot defer forever.
+    app.pos_dirty_at = Some(Instant::now() - Duration::from_secs(10));
+    app.on_tick();
+    assert!(!app.pos_dirty, "flushed on the first-turn deadline");
+    let pos = disk_pos(&app, "long.txt");
+    assert!(
+        pos.block > 0 || pos.char > 0,
+        "latest place on disk: {pos:?}"
+    );
+}
+
+#[test]
+fn a_failed_save_stays_dirty_and_retries_at_a_bounded_rate() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    app.on_gesture(next());
+    assert!(app.pos_dirty);
+    // Make the save fail: library.json replaced by a directory, so the
+    // rename over it cannot succeed.
+    fs::remove_file(&app.paths.library).unwrap();
+    fs::create_dir(&app.paths.library).unwrap();
+    let failures = |app: &TestApp| {
+        String::from_utf8_lossy(&file_bytes(&app.paths.log).unwrap_or_default())
+            .matches("save library:")
+            .count()
+    };
+    app.pos_dirty_at = Some(Instant::now() - Duration::from_secs(10));
+    app.on_tick();
+    assert!(app.pos_dirty, "failed save stays dirty");
+    let after_first = failures(&app);
+    assert!(after_first >= 1, "the failure was logged");
+    // No retry on the next tick: the deadline was pushed out a full
+    // flush interval by the failure.
+    app.on_tick();
+    assert_eq!(failures(&app), after_first, "no retry next tick");
+    assert!(app.pos_dirty);
+    // Repaired, and due again: the retry lands the place.
+    fs::remove_dir(&app.paths.library).unwrap();
+    app.pos_dirty_at = Some(Instant::now() - Duration::from_secs(10));
+    app.on_tick();
+    assert!(!app.pos_dirty);
+    let pos = disk_pos(&app, "long.txt");
+    assert!(
+        pos.block > 0 || pos.char > 0,
+        "place landed on retry: {pos:?}"
+    );
+}
+
+#[test]
 fn perf_summary_is_kept_in_memory_until_the_book_closes() {
     let (_dir, mut app) = setup();
     fs::write(
