@@ -1282,6 +1282,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if target >= r.book.spine_len() {
             return;
         }
+        // Done for this target: idle ticks do no more work (battery).
+        if matches!(r.prefetch, Some((p, 4)) if p == target) {
+            return;
+        }
         let (page, stage) = match r.prefetch {
             Some((p, s)) if p == target => (p, s),
             _ => (target, 0),

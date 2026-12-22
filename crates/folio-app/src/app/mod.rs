@@ -311,6 +311,10 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// Slow-action samples kept in memory, summarised to the log on book
     /// close, soft sleep and exit. Never written per page turn.
     perf: PerfStats,
+    /// True when the run loop's last input wait timed out with no gesture.
+    /// Set by `folio run` before each `on_tick`; the PDF prefetch only
+    /// starts on such an idle tick, never right after a gesture.
+    last_wait_idle: bool,
 }
 
 /// One measured action: total wall time and its stages, in milliseconds.
@@ -502,6 +506,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             perf_render_ms: 0,
             perf_save_ms: 0,
             perf: PerfStats::default(),
+            last_wait_idle: false,
         }
     }
 
@@ -817,6 +822,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// True when a bare reader page takes touches: no sheet, no tip.
     fn reader_free(&self) -> bool {
         matches!(self.screen, Screen::Reader) && self.sheet.is_none() && !self.tip
+    }
+
+    /// Tells `on_tick` whether the input wait before it timed out with
+    /// no gesture (`true`) or a gesture arrived (`false`). The run loop
+    /// sets this on every iteration; tests set it to simulate idle ticks.
+    pub fn set_wait_idle(&mut self, idle: bool) {
+        self.last_wait_idle = idle;
     }
 
     pub fn screen(&self) -> &Screen {
@@ -1193,8 +1205,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
         // Idle work, in bounded slices, a tap away: prefetch the next PDF
         // page, then count pages. Page counting only runs while awake: a
-        // sleeping device does no work.
-        self.prefetch_pdf_next();
+        // sleeping device does no work. The prefetch starts only on a
+        // tick whose input wait timed out with no gesture: on the tick
+        // right after a gesture the reader may be about to turn again,
+        // and a raster render must not sit between two quick turns.
+        if self.last_wait_idle {
+            self.prefetch_pdf_next();
+        }
         self.count_next_chapter();
         if matches!(self.screen, Screen::Upload)
             && self.upload.is_none()

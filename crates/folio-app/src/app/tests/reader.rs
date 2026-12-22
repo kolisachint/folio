@@ -240,28 +240,86 @@ fn pdf_next_page_is_prefetched_on_ticks_not_while_asleep() {
     tap_tile(&mut app, "Manual.pdf");
     let cached =
         |app: &TestApp, page: usize| app.reader.as_ref().unwrap().book.pdf_raster_cached(page);
+    let prefetch = |app: &TestApp| app.reader.as_ref().unwrap().prefetch;
+    let idle_tick = |app: &mut TestApp| {
+        app.set_wait_idle(true);
+        app.on_tick();
+    };
     assert!(!cached(&app, 1), "nothing prefetched yet");
-    // Asleep, ticks do no background work.
+    // Asleep, even idle-flagged ticks do no background work.
     app.do_sleep();
     for _ in 0..10 {
-        app.on_tick();
+        idle_tick(&mut app);
     }
     assert!(!cached(&app, 1), "no prefetch while soft-asleep");
-    // Awake: ticks warm the trim boxes, then rasterise page 1 (one page
-    // ahead only: page 2 gets a trim box but no raster).
+    assert_eq!(prefetch(&app), None, "no prefetch started asleep");
+    // Awake: the waking gesture's own tick (not idle) starts nothing.
     app.on_gesture(next()); // wakes; the gesture itself does nothing else
+    app.set_wait_idle(false); // as the run loop does for a gesture tick
+    app.on_tick();
+    assert_eq!(prefetch(&app), None, "no prefetch on a post-gesture tick");
+    // Idle ticks warm the trim boxes one per tick, then rasterise page 1
+    // on its own tick: after the first idle tick there is still no raster.
+    idle_tick(&mut app);
+    assert_eq!(prefetch(&app), Some((1, 1)), "one trim box warmed");
+    assert!(
+        !cached(&app, 1),
+        "raster is a later tick than the trim boxes"
+    );
     for _ in 0..12 {
-        app.on_tick();
+        idle_tick(&mut app);
     }
     assert!(cached(&app, 1), "page 1 prefetched");
+    assert_eq!(prefetch(&app), Some((1, 4)), "prefetch finished");
     assert!(!cached(&app, 2), "at most one page of prefetch");
-    // Turning to page 1 prefetches page 2 in turn.
+    // Done: further idle ticks do no more work.
+    for _ in 0..5 {
+        idle_tick(&mut app);
+    }
+    assert_eq!(prefetch(&app), Some((1, 4)));
+    assert!(!cached(&app, 2));
+    // Turning to page 1 prefetches page 2 in turn, on idle ticks.
+    app.set_wait_idle(false);
     app.on_gesture(next());
     assert_eq!(app.reader.as_ref().unwrap().chapter_idx, 1);
     for _ in 0..12 {
-        app.on_tick();
+        idle_tick(&mut app);
     }
     assert!(cached(&app, 2), "page 2 prefetched after the turn");
+}
+
+#[test]
+fn quick_page_turns_do_no_prefetch_render_between_them() {
+    let (_dir, mut app) = setup();
+    fs::write(
+        app.paths.books.join("Manual.pdf"),
+        crate::book::sample_pdf(
+            "Manual",
+            &["First page", "Second page", "Third page", "Fourth"],
+        ),
+    )
+    .unwrap();
+    app.start().unwrap();
+    tap_tile(&mut app, "Manual.pdf");
+    let cached =
+        |app: &TestApp, page: usize| app.reader.as_ref().unwrap().book.pdf_raster_cached(page);
+    // Turn, tick (post-gesture), turn, tick: no idle tick happens, so no
+    // prefetch stage runs and nothing is rendered ahead of the turns.
+    // (The pages turned TO are of course rasterised by their own draws.)
+    for _ in 0..2 {
+        app.on_gesture(next());
+        app.on_tick();
+    }
+    assert_eq!(app.reader.as_ref().unwrap().chapter_idx, 2);
+    assert!(
+        !cached(&app, 3),
+        "the page after the quick turns was not prefetched"
+    );
+    assert_eq!(
+        app.reader.as_ref().unwrap().prefetch,
+        None,
+        "prefetch never started"
+    );
 }
 
 #[test]

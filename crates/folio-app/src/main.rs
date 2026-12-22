@@ -285,11 +285,14 @@ fn run_loop(
         let timeout = Some(poll_timeout_ms(app.is_sleeping(), app.covers_busy()));
         match input.next_event(timeout) {
             Ok(Some(g)) => {
+                app.set_wait_idle(false);
                 if app.on_gesture(g) == Outcome::Exit {
                     return 0;
                 }
             }
-            Ok(None) => {}
+            // The wait timed out: this tick is idle, so the loop may do
+            // bounded background work (the PDF prefetch) in it.
+            Ok(None) => app.set_wait_idle(true),
             Err(e) => {
                 eprintln!("folio run: input: {e}");
                 return 1;
