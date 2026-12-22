@@ -454,6 +454,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// Flushes the log file and the filesystem, so nothing the suspend
     /// sequence saved is only in a page cache when the device freezes.
     fn sync_storage(&self) {
+        self.sync_count.set(self.sync_count.get() + 1);
         if let Ok(f) = OpenOptions::new().append(true).open(&self.paths.log) {
             let _ = f.sync_all();
         }

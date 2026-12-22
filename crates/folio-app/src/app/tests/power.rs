@@ -1567,7 +1567,12 @@ use std::rc::Rc;
 
 /// A `MockSuspend` behind shared ownership, so a test can script and
 /// inspect it while the app owns the trait object.
-struct SharedSuspend(Rc<std::cell::RefCell<MockSuspend>>);
+struct SharedSuspend(
+    Rc<std::cell::RefCell<MockSuspend>>,
+    /// (sync counter, value it held when `suspend_mem` was called):
+    /// the order test's proof that the sync landed before the write.
+    Option<(Rc<Cell<u32>>, Rc<Cell<i64>>)>,
+);
 
 type SharedMock = Rc<std::cell::RefCell<MockSuspend>>;
 type SpoilGuard = Box<dyn Fn(&mut TestApp, &SharedMock)>;
@@ -1586,6 +1591,9 @@ impl RealSuspend for SharedSuspend {
         self.0.borrow_mut().pmic_interrupt_count()
     }
     fn suspend_mem(&mut self) -> Result<(), HalError> {
+        if let Some((counter, at_write)) = &self.1 {
+            at_write.set(i64::from(counter.get()));
+        }
         self.0.borrow_mut().suspend_mem()
     }
 }
@@ -1643,7 +1651,7 @@ fn real_sleep_app_with_note(
     app.poll_sleep = no_sleep;
     app.charger_settle_step = Duration::from_secs(1);
     let shared = Rc::new(std::cell::RefCell::new(mock));
-    app.set_real_suspend(Box::new(SharedSuspend(shared.clone())));
+    app.set_real_suspend(Box::new(SharedSuspend(shared.clone(), None)));
     unlock_app_with_note(&mut app, note);
     app.start().unwrap();
     soft_sleep(&mut app);
@@ -1737,7 +1745,7 @@ fn real_sleep_needs_soft_sleep_upload_off_drive_home_and_30_minutes() {
     let (dir, mut app) = setup();
     app.config.power.real_sleep = true;
     let shared = Rc::new(std::cell::RefCell::new(MockSuspend::guards_pass()));
-    app.set_real_suspend(Box::new(SharedSuspend(shared.clone())));
+    app.set_real_suspend(Box::new(SharedSuspend(shared.clone(), None)));
     app.start().unwrap();
     app.last_input = Instant::now() - Duration::from_secs(31 * 60);
     app.real_sleep_tick_at(Instant::now());
@@ -1819,7 +1827,13 @@ fn real_sleep_order_is_save_frame_wait_recheck_write_then_charger_wake() {
     let mut mock = MockSuspend::guards_pass();
     mock.wake_with_power = true;
     let shared = Rc::new(std::cell::RefCell::new(mock));
-    app.set_real_suspend(Box::new(SharedSuspend(shared.clone())));
+    // The suspend write snapshots the app's sync counter: proof the
+    // flush+sync ran before the write, not just during the attempt.
+    let sync_at_write = Rc::new(Cell::new(-1i64));
+    app.set_real_suspend(Box::new(SharedSuspend(
+        shared.clone(),
+        Some((app.sync_count.clone(), sync_at_write.clone())),
+    )));
     unlock_app(&mut app);
     app.start().unwrap();
     app.open_book("long.txt");
@@ -1832,6 +1846,8 @@ fn real_sleep_order_is_save_frame_wait_recheck_write_then_charger_wake() {
     let presents_before = app.display.present_count();
     let waits_before = seen.borrow().len();
     let keep_awake_calls = app.power.screensaver_calls.len();
+    app.wifi.enabled = true;
+    assert_eq!(app.sync_count.get(), 0, "no sync yet");
 
     app.real_sleep_tick_at(Instant::now());
 
@@ -1864,6 +1880,10 @@ fn real_sleep_order_is_save_frame_wait_recheck_write_then_charger_wake() {
     );
     assert_eq!(suspend_count(&shared), 1, "exactly one mem write");
     assert_eq!(app.power.suspend_count, 0, "lipc suspend stays unused");
+    // Wi-Fi off and the flush+sync both landed before that write.
+    assert!(!app.wifi.enabled, "Wi-Fi off before the write");
+    assert_eq!(sync_at_write.get(), 1, "sync ran before the write");
+    assert_eq!(app.sync_count.get(), 1, "exactly one sync in the attempt");
     // At the panel wait inside the attempt, the frame had been sent
     // (exactly one new present) and the library was already saved.
     let seen = seen.borrow();
@@ -1968,7 +1988,7 @@ fn a_failed_sleep_frame_or_panel_wait_never_writes_mem() {
     let (_dir, mut app) = flaky_app(fail.clone());
     app.config.power.real_sleep = true;
     let shared = Rc::new(std::cell::RefCell::new(MockSuspend::guards_pass()));
-    app.set_real_suspend(Box::new(SharedSuspend(shared.clone())));
+    app.set_real_suspend(Box::new(SharedSuspend(shared.clone(), None)));
     unlock_app(&mut app);
     app.start().unwrap();
     app.do_sleep();
@@ -1984,7 +2004,7 @@ fn a_failed_sleep_frame_or_panel_wait_never_writes_mem() {
     let (_dir, mut app, _seen) = wait_watch_app(Rc::new(Cell::new(true)));
     app.config.power.real_sleep = true;
     let shared = Rc::new(std::cell::RefCell::new(MockSuspend::guards_pass()));
-    app.set_real_suspend(Box::new(SharedSuspend(shared.clone())));
+    app.set_real_suspend(Box::new(SharedSuspend(shared.clone(), None)));
     unlock_app(&mut app);
     app.start().unwrap();
     app.do_sleep();
@@ -2533,4 +2553,42 @@ fn a_failed_write_with_power_now_present_is_a_charger_wake() {
         "log was {}",
         log_text(&app)
     );
+}
+
+#[test]
+fn each_suspend_read_failing_alone_blocks_the_write() {
+    // PMIC wakeup unreadable, everything else passing.
+    let mut mock = MockSuspend::guards_pass();
+    mock.pmic_read_fail = true;
+    let (_dir, mut app, shared) = real_sleep_app(mock);
+    app.real_sleep_tick_at(Instant::now());
+    assert_eq!(suspend_count(&shared), 0, "pmic read alone");
+    assert!(app.sleeping);
+    assert!(log_text(&app).contains("real sleep blocked (pmic wakeup unreadable)"));
+
+    // `mem` unreadable, everything else passing.
+    let mut mock = MockSuspend::guards_pass();
+    mock.mem_read_fail = true;
+    let (_dir, mut app, shared) = real_sleep_app(mock);
+    app.real_sleep_tick_at(Instant::now());
+    assert_eq!(suspend_count(&shared), 0, "mem read alone");
+    assert!(app.sleeping);
+    assert!(log_text(&app).contains("real sleep blocked (suspend states unreadable)"));
+
+    // External power unreadable, everything else passing.
+    let mut mock = MockSuspend::guards_pass();
+    mock.external_read_fail = true;
+    let (_dir, mut app, shared) = real_sleep_app(mock);
+    app.real_sleep_tick_at(Instant::now());
+    assert_eq!(suspend_count(&shared), 0, "external read alone");
+    assert!(app.sleeping);
+    assert!(log_text(&app).contains("real sleep blocked (external power unreadable)"));
+
+    // Keep-awake unreadable (only that read), everything else passing.
+    let (_dir, mut app, shared) = real_sleep_app(MockSuspend::guards_pass());
+    app.power.fail = true;
+    app.real_sleep_tick_at(Instant::now());
+    assert_eq!(suspend_count(&shared), 0, "keep-awake read alone");
+    assert!(app.sleeping);
+    assert!(log_text(&app).contains("real sleep blocked (keep awake unreadable)"));
 }

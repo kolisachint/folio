@@ -18,11 +18,12 @@ mod upload;
 #[cfg(test)]
 mod tests;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -410,6 +411,10 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// The last lock state logged (see `log_note_state`): a key like
     /// `unlocked` or `locked:<reason>`, so each state is logged once.
     note_logged: Option<String>,
+    /// How many times `sync_storage` ran. The real-sleep order test
+    /// reads it from inside the suspend write to prove the sync (and
+    /// the Wi-Fi off with it) landed before the write.
+    sync_count: Rc<Cell<u32>>,
     /// How long `handle_after_resume` polls external power
     /// (`CHARGER_SETTLE_WINDOW`) and the pause between polls. Tests
     /// shrink the step and replace the sleeper.
@@ -655,6 +660,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             charger_settle_window: CHARGER_SETTLE_WINDOW,
             charger_settle_step: CHARGER_SETTLE_STEP,
             poll_sleep: std::thread::sleep,
+            sync_count: Rc::new(Cell::new(0)),
             resumed_flag: false,
             count_budget: reader::COUNT_BUDGET,
         }

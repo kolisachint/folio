@@ -217,6 +217,12 @@ pub struct MockSuspend {
     pub external_power_present: bool,
     /// When set, every read fails with `Unverified`.
     pub read_fail: bool,
+    /// When set, only `external_power` fails.
+    pub external_read_fail: bool,
+    /// When set, only `pmic_wakeup_enabled` fails.
+    pub pmic_read_fail: bool,
+    /// When set, only `mem_available` fails.
+    pub mem_read_fail: bool,
     /// When set, `suspend_mem` fails (the write returns an error).
     pub write_fail: bool,
     /// A failed write also leaves external power present (the charger
@@ -258,6 +264,9 @@ impl MockSuspend {
             pmic_enabled: true,
             external_power_present: false,
             read_fail: false,
+            external_read_fail: false,
+            pmic_read_fail: false,
+            mem_read_fail: false,
             write_fail: false,
             power_on_write_fail: false,
             wake_with_power: false,
@@ -273,9 +282,9 @@ impl MockSuspend {
         }
     }
 
-    fn read<T>(&mut self, event: &str, value: T) -> Result<T, HalError> {
+    fn read<T>(&mut self, event: &str, fail: bool, value: T) -> Result<T, HalError> {
         self.events.push(event.to_string());
-        if self.read_fail {
+        if self.read_fail || fail {
             return Err(HalError::Unverified("mock suspend read"));
         }
         Ok(value)
@@ -285,12 +294,14 @@ impl MockSuspend {
 impl RealSuspend for MockSuspend {
     fn mem_available(&mut self) -> Result<bool, HalError> {
         let v = self.mem_available;
-        self.read("mem_available", v)
+        let f = self.mem_read_fail;
+        self.read("mem_available", f, v)
     }
 
     fn pmic_wakeup_enabled(&mut self) -> Result<bool, HalError> {
         let v = self.pmic_enabled;
-        self.read("pmic_wakeup_enabled", v)
+        let f = self.pmic_read_fail;
+        self.read("pmic_wakeup_enabled", f, v)
     }
 
     fn external_power(&mut self) -> Result<bool, HalError> {
@@ -299,7 +310,8 @@ impl RealSuspend for MockSuspend {
             .power_from_read
             .is_some_and(|n| self.external_reads >= n);
         let v = self.external_power_present || settled;
-        self.read("external_power", v)
+        let f = self.external_read_fail;
+        self.read("external_power", f, v)
     }
 
     fn pmic_interrupt_count(&mut self) -> Result<u64, HalError> {
