@@ -17,10 +17,17 @@
 //! finger 0. Two-finger support on this IR panel is (verify).
 //!
 //! `SYN_DROPPED` means the kernel lost events. The decoder forgets which fingers
-//! are down (no Up is sent), keeps the last known x and y of each slot (the
-//! kernel does not resend an axis that did not change), discards input until
-//! the next `SYN_REPORT`, and the reader resets the gesture recognizer with no
-//! gesture.
+//! are down (no Up is sent) and the reader resets the gesture recognizer with no
+//! gesture. Until the next `SYN_REPORT` the tracking IDs are ignored, but the
+//! slot and the positions are kept: the kernel does not resend an axis that did
+//! not change, so a position sent inside the drop may be the only copy.
+//!
+//! Timing. The reader asks the kernel to stamp each event with
+//! `CLOCK_MONOTONIC` (`EVIOCSCLOCKID`, (verify) on the device). A press is then
+//! as long as the finger was really down, however late the app reads the events.
+//! A stamp that is impossible (later than the read, more than 60 s old, or
+//! before the last event used) is replaced by the read time. If the ioctl fails,
+//! every event is timed by its read time.
 
 #[cfg(target_os = "linux")]
 use crate::device_facts::{INPUT_EVENT_SIZE, TOUCH_DEVICE_PATH};
@@ -214,8 +221,18 @@ impl TouchDecoder {
             return;
         }
         if self.dropping {
-            if ev.ty == EV_SYN && ev.code == SYN_REPORT {
-                self.dropping = false;
+            // Inside the drop only the slot and the positions are kept. The
+            // kernel sends an axis only when it changes, so a position sent
+            // here may be the only copy the decoder will ever see. Tracking IDs
+            // are not kept: they decide Down and Up, which the drop erased.
+            match (ev.ty, ev.code) {
+                (EV_SYN, SYN_REPORT) => self.dropping = false,
+                (EV_ABS, ABS_MT_SLOT) => self.slot = ev.value,
+                (EV_ABS, ABS_MT_POSITION_X) => self.set_x(ev.value),
+                (EV_ABS, ABS_MT_POSITION_Y) => self.set_y(ev.value),
+                (EV_ABS, ABS_X) if self.slot == 0 => self.set_x(ev.value),
+                (EV_ABS, ABS_Y) if self.slot == 0 => self.set_y(ev.value),
+                _ => {}
             }
             return;
         }
@@ -227,19 +244,11 @@ impl TouchDecoder {
                     self.seen_tracking = true;
                 }
             }
-            (EV_ABS, ABS_MT_POSITION_X) => {
-                if let Some(i) = self.current_index() {
-                    self.slots[i].x = Some(ev.value);
-                }
-            }
-            (EV_ABS, ABS_MT_POSITION_Y) => {
-                if let Some(i) = self.current_index() {
-                    self.slots[i].y = Some(ev.value);
-                }
-            }
+            (EV_ABS, ABS_MT_POSITION_X) => self.set_x(ev.value),
+            (EV_ABS, ABS_MT_POSITION_Y) => self.set_y(ev.value),
             // Single-touch axes belong to finger 0.
-            (EV_ABS, ABS_X) if self.slot == 0 => self.slots[0].x = Some(ev.value),
-            (EV_ABS, ABS_Y) if self.slot == 0 => self.slots[0].y = Some(ev.value),
+            (EV_ABS, ABS_X) if self.slot == 0 => self.set_x(ev.value),
+            (EV_ABS, ABS_Y) if self.slot == 0 => self.set_y(ev.value),
             (EV_KEY, BTN_TOUCH) => self.btn_touch = ev.value != 0,
             (EV_SYN, SYN_REPORT) => self.report(t_ms, out),
             _ => {}
@@ -249,6 +258,21 @@ impl TouchDecoder {
     /// The index of the current slot, if it is one this decoder tracks.
     fn current_index(&self) -> Option<usize> {
         usize::try_from(self.slot).ok().filter(|&i| i < MAX_FINGERS)
+    }
+
+    /// Sets the x of the current slot. A slot this decoder does not track
+    /// (one that is out of range) is ignored.
+    fn set_x(&mut self, v: i32) {
+        if let Some(i) = self.current_index() {
+            self.slots[i].x = Some(v);
+        }
+    }
+
+    /// Sets the y of the current slot. See `set_x`.
+    fn set_y(&mut self, v: i32) {
+        if let Some(i) = self.current_index() {
+            self.slots[i].y = Some(v);
+        }
     }
 
     fn report(&mut self, t_ms: u64, out: &mut Vec<TouchSample>) {
@@ -291,12 +315,93 @@ impl TouchDecoder {
     }
 }
 
-/// How many more reads `next_event` makes without blocking, once a pinch move
-/// is waiting. Bounded, so a flood of input cannot hold the caller forever.
+/// How many more reads `read_ready` makes without blocking. Bounded, so a flood
+/// of input cannot hold the caller forever.
 #[cfg(target_os = "linux")]
 const READY_READS_MAX: usize = 16;
 
+/// The longest age an input stamp may have, in µs, before it is judged
+/// impossible and the read time is used instead.
+const MAX_STAMP_AGE_US: i64 = 60_000_000;
+
+/// The time to use for one input event, in µs on the monotonic clock.
+///
+/// `stamp_us` is the kernel's time for the event, `now_us` the time the reader
+/// read it, and `last_us` the time of the last event used. The stamp is used
+/// when it is possible: not later than `now_us`, not more than
+/// `MAX_STAMP_AGE_US` before it, and not before `last_us` (time must not go
+/// backwards). Otherwise the read time is used. The read time is never before
+/// `last_us`, because the reader only moves forward.
+pub(crate) fn choose_event_time(stamp_us: i64, now_us: i64, last_us: i64) -> i64 {
+    let possible =
+        stamp_us <= now_us && stamp_us >= now_us - MAX_STAMP_AGE_US && stamp_us >= last_us;
+    if possible {
+        stamp_us
+    } else {
+        now_us
+    }
+}
+
+/// `EVIOCSCLOCKID`: `_IOW('E', 0xa0, int)`. Makes the kernel stamp the events
+/// of an input device with the clock given as the argument. Added in kernel
+/// 3.4. (verify) on the Kindle's 3.10 kernel, on the touch node.
+#[cfg(target_os = "linux")]
+const EVIOCSCLOCKID: u32 = 0x4004_45a0;
+
+/// Asks the kernel to stamp the events on `fd` with CLOCK_MONOTONIC. Returns
+/// false if the ioctl fails, and then the reader uses the read time.
+#[cfg(target_os = "linux")]
+fn use_monotonic_stamps(fd: std::os::unix::io::RawFd) -> bool {
+    let clock = libc::CLOCK_MONOTONIC as libc::c_int;
+    // SAFETY: `fd` is an open descriptor owned by the caller, and the argument
+    // points to one c_int that the kernel only reads.
+    unsafe { libc::ioctl(fd, EVIOCSCLOCKID as _, &clock as *const libc::c_int) == 0 }
+}
+
+/// Time now on CLOCK_MONOTONIC, in µs. The kernel stamps input with the same
+/// clock once `use_monotonic_stamps` has worked.
+#[cfg(target_os = "linux")]
+#[allow(clippy::unnecessary_cast)] // tv_nsec is i32 on 32-bit ARM, i64 on the host.
+fn monotonic_us() -> i64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid timespec for the call to fill in. CLOCK_MONOTONIC
+    // is always available on Linux, so the call does not fail.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    ts.tv_sec as i64 * 1_000_000 + ts.tv_nsec as i64 / 1000
+}
+
+/// Where the reader reads the time from.
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+enum Clock {
+    /// The real monotonic clock.
+    Monotonic,
+    /// A clock the tests move by hand, in µs.
+    #[cfg(test)]
+    Manual(std::sync::Arc<std::sync::atomic::AtomicI64>),
+}
+
+#[cfg(target_os = "linux")]
+impl Clock {
+    fn now_us(&self) -> i64 {
+        match self {
+            Clock::Monotonic => monotonic_us(),
+            #[cfg(test)]
+            Clock::Manual(now) => now.load(std::sync::atomic::Ordering::SeqCst),
+        }
+    }
+}
+
 /// Evdev touch reader. Linux only. Needs both device facts set.
+///
+/// Each event is timed by the kernel's stamp, so a press is as long as the
+/// finger was down, not as long as the app took to read it. Input is read and
+/// fed before any timer is judged, and every timer is judged at the time of the
+/// sample it comes before. A long-press that is due before a lift is therefore
+/// reported only if the finger really was down that long.
 #[cfg(target_os = "linux")]
 pub struct EvdevInput {
     file: std::fs::File,
@@ -304,10 +409,17 @@ pub struct EvdevInput {
     decoder: TouchDecoder,
     calib: Calibration,
     gestures: GestureRecognizer,
-    origin: std::time::Instant,
+    clock: Clock,
+    /// True if the kernel stamps the events with `clock`. False when the
+    /// ioctl failed, and then every event is timed by its read time.
+    kernel_stamps: bool,
+    /// The clock reading when the reader was made. Times are counted from it.
+    origin_us: i64,
+    /// The time of the last event used, in µs on `clock`. Starts at the origin.
+    last_us: i64,
     pending: VecDeque<Gesture>,
     buf: Vec<u8>,
-    /// Samples from the current read. Kept between reads to reuse the buffer.
+    /// Samples from one event. Kept between events to reuse the buffer.
     samples: Vec<TouchSample>,
 }
 
@@ -316,12 +428,21 @@ impl EvdevInput {
     /// Open the touch node. Returns `Unverified` while `TOUCH_DEVICE_PATH` or
     /// `INPUT_EVENT_SIZE` is `None`.
     pub fn open(calib: Calibration, cfg: GestureConfig) -> Result<Self, HalError> {
+        use std::os::unix::io::AsRawFd;
         let path = crate::require(TOUCH_DEVICE_PATH, "TOUCH_DEVICE_PATH")?;
         let size = crate::require(INPUT_EVENT_SIZE, "INPUT_EVENT_SIZE")?;
         let layout = EventLayout::from_size(size)
             .ok_or_else(|| HalError::Format(format!("unsupported input_event size {size}")))?;
         let file = std::fs::OpenOptions::new().read(true).open(path)?;
-        Ok(Self::from_file(file, layout, calib, cfg))
+        let kernel_stamps = use_monotonic_stamps(file.as_raw_fd());
+        Ok(Self::from_file(
+            file,
+            layout,
+            calib,
+            cfg,
+            Clock::Monotonic,
+            kernel_stamps,
+        ))
     }
 
     /// Wrap an already open event stream. `open` uses it for the device node,
@@ -331,22 +452,45 @@ impl EvdevInput {
         layout: EventLayout,
         calib: Calibration,
         cfg: GestureConfig,
+        clock: Clock,
+        kernel_stamps: bool,
     ) -> Self {
+        let origin_us = clock.now_us();
         EvdevInput {
             file,
             layout,
             decoder: TouchDecoder::new(),
             calib,
             gestures: GestureRecognizer::new(cfg),
-            origin: std::time::Instant::now(),
+            clock,
+            kernel_stamps,
+            origin_us,
+            last_us: origin_us,
             pending: VecDeque::new(),
             buf: vec![0u8; 64 * layout.size()],
             samples: Vec::new(),
         }
     }
 
+    /// Milliseconds since the reader was made, for a time in µs.
+    fn ms_since_origin(&self, us: i64) -> u64 {
+        ((us - self.origin_us).max(0) / 1000) as u64
+    }
+
     fn now_ms(&self) -> u64 {
-        self.origin.elapsed().as_millis() as u64
+        self.ms_since_origin(self.clock.now_us())
+    }
+
+    /// The time to use for the event with kernel stamp `stamp_us`, which was
+    /// read at `now_us`. Records it as the last time used.
+    fn event_time_us(&mut self, stamp_us: i64, now_us: i64) -> i64 {
+        let t = if self.kernel_stamps {
+            choose_event_time(stamp_us, now_us, self.last_us)
+        } else {
+            now_us
+        };
+        self.last_us = t;
+        t
     }
 
     /// Wait up to `timeout_ms` (-1 = forever) for the fd to be readable.
@@ -371,9 +515,10 @@ impl EvdevInput {
         Ok(Some(r > 0))
     }
 
+    /// Reads one batch of events and feeds them in order.
     fn read_and_feed(&mut self) -> Result<(), HalError> {
         use std::io::Read;
-        let now = self.now_ms();
+        let now_us = self.clock.now_us();
         let n = match self.file.read(&mut self.buf) {
             Ok(0) => {
                 return Err(HalError::Io(std::io::Error::new(
@@ -387,47 +532,58 @@ impl EvdevInput {
         };
         let size = self.layout.size();
         let whole = n - n % size;
-        self.samples.clear();
-        for chunk in self.buf[..whole].chunks_exact(size) {
+        // Taken out of `self` so the batch can be walked while the state changes.
+        let buf = std::mem::take(&mut self.buf);
+        for chunk in buf[..whole].chunks_exact(size) {
             let Some(ev) = parse_event(chunk, self.layout) else {
                 continue;
             };
             if decode_power_event(&ev).is_some() {
-                self.pending.push_front(Gesture::Power);
+                self.pending.push_back(Gesture::Power);
                 continue;
             }
-            self.decoder.feed(&ev, now, &mut self.samples);
-        }
-        // A long-press or long-hold that fell due before this batch comes first.
-        while let Some(g) = self.gestures.poll(now) {
-            push_coalesced(&mut self.pending, g);
-        }
-        let samples = std::mem::take(&mut self.samples);
-        for s in &samples {
-            let s = self.calib.apply_sample(*s);
-            if let Some(g) = self.gestures.feed(s) {
-                push_coalesced(&mut self.pending, g);
+            let t_us = self.event_time_us(ev.time_us, now_us);
+            let mut samples = std::mem::take(&mut self.samples);
+            self.decoder
+                .feed(&ev, self.ms_since_origin(t_us), &mut samples);
+            for s in samples.drain(..) {
+                self.feed_sample(s);
             }
+            self.samples = samples;
         }
-        self.samples = samples;
-        // A sample can make two gestures due at once: the rest are queued in
-        // the recognizer, and come out here in order.
-        while let Some(g) = self.gestures.poll(now) {
-            push_coalesced(&mut self.pending, g);
-        }
+        self.buf = buf;
         Ok(())
     }
 
-    /// Reads whatever input is already waiting, without blocking. Called before
-    /// a pinch move is returned, so the caller gets the newest one.
-    fn read_ready(&mut self) -> Result<(), HalError> {
+    /// Feeds one touch sample. The timers due before its time are judged
+    /// first, so a press is judged at the moment its own events happened.
+    fn feed_sample(&mut self, s: TouchSample) {
+        self.fire_timers(s.t_ms);
+        if let Some(g) = self.gestures.feed(self.calib.apply_sample(s)) {
+            push_coalesced(&mut self.pending, g);
+        }
+        // A sample can make two gestures due at once: the rest are queued in
+        // the recognizer, and come out here in order.
+        self.fire_timers(s.t_ms);
+    }
+
+    /// Moves every timer gesture due at `now_ms` into `pending`, in order.
+    fn fire_timers(&mut self, now_ms: u64) {
+        while let Some(g) = self.gestures.poll(now_ms) {
+            push_coalesced(&mut self.pending, g);
+        }
+    }
+
+    /// Reads and feeds the input already waiting, without blocking. Returns
+    /// false if the read limit was reached with input still waiting.
+    fn read_ready(&mut self) -> Result<bool, HalError> {
         for _ in 0..READY_READS_MAX {
             match self.wait_readable(0)? {
                 Some(true) => self.read_and_feed()?,
-                _ => break,
+                _ => return Ok(true),
             }
         }
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -437,14 +593,20 @@ impl Input for EvdevInput {
         let user_deadline = timeout_ms
             .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms as u64));
         loop {
-            if matches!(self.pending.front(), Some(Gesture::PinchMove { .. })) {
-                self.read_ready()?;
-            }
+            // Everything already waiting is read and fed before any timer is
+            // judged. So a press whose lift is waiting is judged by its real
+            // length, however long the app was away.
+            let drained = self.read_ready()?;
             if let Some(g) = self.pending.pop_front() {
                 return Ok(Some(g));
             }
+            if !drained {
+                // The read limit was hit with input still waiting: read on.
+                continue;
+            }
             let now = self.now_ms();
-            if let Some(g) = self.gestures.poll(now) {
+            self.fire_timers(now);
+            if let Some(g) = self.pending.pop_front() {
                 return Ok(Some(g));
             }
             let user_left = match user_deadline {
@@ -1277,31 +1439,45 @@ mod tests {
         }
     }
 
+    /// A pipe: the read end as a `File` for the reader, and the write end for
+    /// the test. Linux only, like the reader.
+    #[cfg(target_os = "linux")]
+    fn pipe_pair() -> (std::fs::File, std::fs::File) {
+        use std::os::unix::io::FromRawFd;
+        let mut fds = [0 as libc::c_int; 2];
+        // SAFETY: pipe(2) writes two new descriptors into the 2-element array.
+        let r = unsafe { libc::pipe(fds.as_mut_ptr()) };
+        assert_eq!(r, 0, "pipe(2) failed");
+        // SAFETY: both descriptors are new and owned by nothing else. Each is
+        // wrapped exactly once.
+        unsafe {
+            (
+                std::fs::File::from_raw_fd(fds[0]),
+                std::fs::File::from_raw_fd(fds[1]),
+            )
+        }
+    }
+
     /// The reader on a pipe, so the blocking path, timers and coalescing run
     /// as they do on the device. Linux only, like the reader.
     #[cfg(target_os = "linux")]
     mod pipe {
         use super::*;
         use std::io::Write;
-        use std::os::unix::io::FromRawFd;
         use std::time::{Duration, Instant};
 
         /// A reader on the read end of a pipe, and the write end for the test.
+        /// The clock is the real one, and the kernel does not stamp the pipe.
         fn input(cfg: GestureConfig) -> (EvdevInput, std::fs::File) {
-            let mut fds = [0 as libc::c_int; 2];
-            // SAFETY: pipe(2) writes two new descriptors into the 2-element array.
-            let r = unsafe { libc::pipe(fds.as_mut_ptr()) };
-            assert_eq!(r, 0, "pipe(2) failed");
-            // SAFETY: both descriptors are new and owned by nothing else. Each
-            // is wrapped exactly once.
-            let (rd, wr) = unsafe {
-                (
-                    std::fs::File::from_raw_fd(fds[0]),
-                    std::fs::File::from_raw_fd(fds[1]),
-                )
-            };
-            let reader =
-                EvdevInput::from_file(rd, EventLayout::Layout16, Calibration::default(), cfg);
+            let (rd, wr) = pipe_pair();
+            let reader = EvdevInput::from_file(
+                rd,
+                EventLayout::Layout16,
+                Calibration::default(),
+                cfg,
+                Clock::Monotonic,
+                false,
+            );
             (reader, wr)
         }
 
@@ -1539,6 +1715,636 @@ mod tests {
             let (mut r, mut w) = input(GestureConfig::default());
             send(&mut w, &[(EV_KEY, KEY_POWER, 1), SYN]);
             assert_eq!(r.next_event(Some(500)).unwrap(), Some(Gesture::Power));
+        }
+    }
+
+    /// The time rules for one event's stamp.
+    #[test]
+    fn choose_event_time_uses_a_possible_stamp_and_the_read_time_otherwise() {
+        let now = 100_000_000; // 100 s
+        let last = 90_000_000;
+        // Possible: between the last time used and now, and not too old.
+        assert_eq!(choose_event_time(95_000_000, now, last), 95_000_000);
+        assert_eq!(choose_event_time(now, now, last), now);
+        assert_eq!(choose_event_time(last, now, last), last);
+        assert_eq!(
+            choose_event_time(now - MAX_STAMP_AGE_US, now, 0),
+            now - MAX_STAMP_AGE_US
+        );
+        // Later than the read.
+        assert_eq!(choose_event_time(now + 1, now, last), now);
+        // More than 60 s before the read.
+        assert_eq!(choose_event_time(now - MAX_STAMP_AGE_US - 1, now, 0), now);
+        // Going backwards from the last time used.
+        assert_eq!(choose_event_time(last - 1, now, last), now);
+        // Nonsense values from a bad clock.
+        assert_eq!(choose_event_time(i64::MAX, now, last), now);
+        assert_eq!(choose_event_time(i64::MIN, now, last), now);
+    }
+
+    /// The exact case from the device: a touch lands inside a dropped sync at
+    /// (300,300). Its tracking id is lost, but its positions are not. The next
+    /// tap at (300,500) only sends a new id and a new y, so its x must come from
+    /// the drop.
+    #[test]
+    fn a_tap_after_a_drop_gets_its_x_from_inside_the_drop() {
+        let mut d = TouchDecoder::new();
+        assert_eq!(
+            run(
+                &mut d,
+                &[
+                    (EV_ABS, ABS_MT_SLOT, 0),
+                    (EV_ABS, ABS_MT_TRACKING_ID, 1),
+                    (EV_ABS, ABS_MT_POSITION_X, 100),
+                    (EV_ABS, ABS_MT_POSITION_Y, 100),
+                    SYN,
+                ],
+                1,
+            ),
+            vec![sample(1, 0, TouchKind::Down { x: 100, y: 100 })]
+        );
+        assert_eq!(
+            run(&mut d, &[(EV_ABS, ABS_MT_TRACKING_ID, -1), SYN], 2),
+            vec![sample(2, 0, TouchKind::Up)]
+        );
+        // The drop, with the touch at (300,300) inside it. Only the reset comes
+        // out: the touch's Down was lost with its tracking id.
+        assert_eq!(
+            run(
+                &mut d,
+                &[
+                    (EV_SYN, SYN_DROPPED, 0),
+                    (EV_ABS, ABS_MT_SLOT, 0),
+                    (EV_ABS, ABS_MT_TRACKING_ID, 2),
+                    (EV_ABS, ABS_MT_POSITION_X, 300),
+                    (EV_ABS, ABS_MT_POSITION_Y, 300),
+                    SYN,
+                ],
+                3,
+            ),
+            vec![sample(3, 0, TouchKind::Reset)]
+        );
+        // The touch lifts, and then the tap comes.
+        assert!(run(&mut d, &[(EV_ABS, ABS_MT_TRACKING_ID, -1), SYN], 4).is_empty());
+        assert_eq!(
+            run(
+                &mut d,
+                &[
+                    (EV_ABS, ABS_MT_SLOT, 0),
+                    (EV_ABS, ABS_MT_TRACKING_ID, 3),
+                    (EV_ABS, ABS_MT_POSITION_Y, 500),
+                    SYN,
+                ],
+                5,
+            ),
+            vec![sample(5, 0, TouchKind::Down { x: 300, y: 500 })]
+        );
+    }
+
+    /// A slot the decoder does not track, named inside a drop, must not take
+    /// the positions. Slot 0 keeps its own x afterwards.
+    #[test]
+    fn positions_of_an_untracked_slot_inside_a_drop_are_ignored() {
+        let mut d = TouchDecoder::new();
+        run(
+            &mut d,
+            &[
+                (EV_ABS, ABS_MT_SLOT, 0),
+                (EV_ABS, ABS_MT_POSITION_X, 100),
+                (EV_ABS, ABS_MT_POSITION_Y, 100),
+                SYN,
+            ],
+            1,
+        );
+        // Only the reset comes out of the drop.
+        assert_eq!(
+            run(
+                &mut d,
+                &[
+                    (EV_SYN, SYN_DROPPED, 0),
+                    (EV_ABS, ABS_MT_SLOT, 7),
+                    (EV_ABS, ABS_MT_POSITION_X, 900),
+                    (EV_ABS, ABS_MT_POSITION_Y, 900),
+                    SYN,
+                ],
+                2,
+            ),
+            vec![sample(2, 0, TouchKind::Reset)]
+        );
+        assert_eq!(
+            run(
+                &mut d,
+                &[
+                    (EV_ABS, ABS_MT_SLOT, 0),
+                    (EV_ABS, ABS_MT_TRACKING_ID, 4),
+                    (EV_ABS, ABS_MT_POSITION_Y, 60),
+                    SYN,
+                ],
+                3,
+            ),
+            vec![sample(3, 0, TouchKind::Down { x: 100, y: 60 })]
+        );
+    }
+
+    /// The true stream the random drop test plays: reports of events, with the
+    /// true positions of every slot after each report.
+    #[derive(Clone)]
+    struct TrueEv {
+        ev: (u16, u16, i32),
+        /// For a position event: its slot and axis (0 = x, 1 = y).
+        pos: Option<(usize, usize)>,
+        /// For a SYN_REPORT: the true positions of the tracked slots.
+        truth: Option<[[i32; 2]; MAX_FINGERS]>,
+    }
+
+    fn true_stream(rng: &mut Lcg, reports: usize) -> Vec<TrueEv> {
+        let mut truth = [[0i32; 2]; MAX_FINGERS];
+        let mut out = Vec::new();
+        for _ in 0..reports {
+            for _ in 0..1 + rng.below(3) {
+                let slot = rng.below(5) as usize;
+                out.push(TrueEv {
+                    ev: (EV_ABS, ABS_MT_SLOT, slot as i32),
+                    pos: None,
+                    truth: None,
+                });
+                if rng.below(3) == 0 {
+                    let id = if rng.below(3) == 0 {
+                        -1
+                    } else {
+                        1 + rng.below(50) as i32
+                    };
+                    out.push(TrueEv {
+                        ev: (EV_ABS, ABS_MT_TRACKING_ID, id),
+                        pos: None,
+                        truth: None,
+                    });
+                }
+                // The kernel sends an axis only when it changes. Here each
+                // axis changes at random.
+                for axis in [0, 1] {
+                    if rng.below(2) == 0 {
+                        let (code, range) = if axis == 0 {
+                            (ABS_MT_POSITION_X, 600)
+                        } else {
+                            (ABS_MT_POSITION_Y, 800)
+                        };
+                        let v = rng.below(range) as i32;
+                        if slot < MAX_FINGERS {
+                            truth[slot][axis] = v;
+                        }
+                        out.push(TrueEv {
+                            ev: (EV_ABS, code, v),
+                            pos: Some((slot, axis)),
+                            truth: None,
+                        });
+                    }
+                }
+            }
+            out.push(TrueEv {
+                ev: SYN,
+                pos: None,
+                truth: Some(truth),
+            });
+        }
+        out
+    }
+
+    /// A SYN_REPORT that the decoder must check: the true positions, and which
+    /// axes are stale. An axis is stale when its last true change was lost, so
+    /// the decoder cannot know its value.
+    struct Check {
+        /// Index of the SYN_REPORT in the delivered events.
+        at: usize,
+        truth: [[i32; 2]; MAX_FINGERS],
+        stale: [[bool; 2]; MAX_FINGERS],
+    }
+
+    /// Plays the true stream through random drops and returns the events the
+    /// decoder gets, with a `Check` for each report that is not in a drop.
+    ///
+    /// A drop loses some events, then sends SYN_DROPPED, then delivers the rest
+    /// of its report up to the SYN_REPORT. Slot changes are never lost: a lost
+    /// slot change would send positions to the wrong finger, and no decoder can
+    /// tell that apart. Everything else may be lost.
+    fn with_drops(rng: &mut Lcg, stream: &[TrueEv]) -> (Vec<(u16, u16, i32)>, Vec<Check>) {
+        fn is_slot(e: &TrueEv) -> bool {
+            e.ev.0 == EV_ABS && e.ev.1 == ABS_MT_SLOT
+        }
+        // Records a position event as delivered (fresh) or lost (stale).
+        fn note(stale: &mut [[bool; 2]; MAX_FINGERS], e: &TrueEv, delivered: bool) {
+            if let Some((slot, axis)) = e.pos {
+                if slot < MAX_FINGERS {
+                    stale[slot][axis] = !delivered;
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let mut checks = Vec::new();
+        let mut stale = [[true; 2]; MAX_FINGERS];
+        let n = stream.len();
+        let mut i = 0;
+        while i < n {
+            if i + 1 < n && rng.below(8) == 0 {
+                let end = (i + 1 + rng.below(10) as usize).min(n);
+                for e in &stream[i..end] {
+                    if is_slot(e) {
+                        out.push(e.ev);
+                    } else {
+                        note(&mut stale, e, false);
+                    }
+                }
+                if end >= n {
+                    break;
+                }
+                out.push((EV_SYN, SYN_DROPPED, 0));
+                // The rest of the report, up to its SYN_REPORT, is delivered.
+                // That SYN ends the drop, and is not checked.
+                let mut k = end;
+                loop {
+                    let e = &stream[k];
+                    out.push(e.ev);
+                    note(&mut stale, e, true);
+                    k += 1;
+                    if e.truth.is_some() || k == n {
+                        break;
+                    }
+                }
+                i = k;
+            } else {
+                let e = &stream[i];
+                out.push(e.ev);
+                note(&mut stale, e, true);
+                if let Some(truth) = e.truth {
+                    checks.push(Check {
+                        at: out.len() - 1,
+                        truth,
+                        stale,
+                    });
+                }
+                i += 1;
+            }
+        }
+        (out, checks)
+    }
+
+    /// After random drops, every Down or Move that the decoder gives for a
+    /// finger whose x and y are both fresh has the true position. Over 300
+    /// seeds of 60 reports, with drops that lose positions and whole reports.
+    #[test]
+    fn dropped_sync_positions_match_the_true_positions_over_random_drops() {
+        let mut checked = 0usize;
+        let mut drops = 0usize;
+        for seed in 1..=300u64 {
+            let mut rng = Lcg(seed);
+            let stream = true_stream(&mut rng, 60);
+            let (evs, checks) = with_drops(&mut rng, &stream);
+            drops += evs
+                .iter()
+                .filter(|&&e| e == (EV_SYN, SYN_DROPPED, 0))
+                .count();
+            let mut dec = TouchDecoder::new();
+            let mut samples = Vec::new();
+            let mut next = 0;
+            for (idx, &(ty, code, value)) in evs.iter().enumerate() {
+                samples.clear();
+                dec.feed(
+                    &RawEvent {
+                        time_us: 0,
+                        ty,
+                        code,
+                        value,
+                    },
+                    idx as u64,
+                    &mut samples,
+                );
+                let Some(c) = checks.get(next).filter(|c| c.at == idx) else {
+                    continue;
+                };
+                next += 1;
+                for s in &samples {
+                    let (TouchKind::Down { x, y } | TouchKind::Move { x, y }) = s.kind else {
+                        continue;
+                    };
+                    let f = s.finger as usize;
+                    if f < MAX_FINGERS && !c.stale[f][0] && !c.stale[f][1] {
+                        assert_eq!(
+                            (x, y),
+                            (c.truth[f][0], c.truth[f][1]),
+                            "seed {seed}, event {idx}: finger {f}"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(drops > 500, "only {drops} drops were played");
+        assert!(checked > 500, "only {checked} positions were checked");
+    }
+
+    /// The reader on a clock the test moves by hand. Nothing sleeps: "blocking"
+    /// the reader is moving the clock on while the kernel keeps the events.
+    #[cfg(target_os = "linux")]
+    mod timed {
+        use super::*;
+        use std::collections::VecDeque;
+        use std::io::Write;
+        use std::sync::atomic::{AtomicI64, Ordering};
+        use std::sync::Arc;
+
+        /// The clock starts here, in µs. Stamps are counted from it.
+        const START_US: i64 = 1_000_000_000;
+        const MS: i64 = 1_000;
+
+        type Ev = (u16, u16, i32);
+
+        struct Sim {
+            r: EvdevInput,
+            w: std::fs::File,
+            now: Arc<AtomicI64>,
+            /// Events the kernel writes when the clock reaches their time.
+            scheduled: VecDeque<(i64, Vec<Ev>)>,
+        }
+
+        impl Sim {
+            fn new(kernel_stamps: bool) -> Self {
+                let (rd, w) = pipe_pair();
+                let now = Arc::new(AtomicI64::new(START_US));
+                let r = EvdevInput::from_file(
+                    rd,
+                    EventLayout::Layout16,
+                    Calibration::default(),
+                    GestureConfig::default(),
+                    Clock::Manual(now.clone()),
+                    kernel_stamps,
+                );
+                Sim {
+                    r,
+                    w,
+                    now,
+                    scheduled: VecDeque::new(),
+                }
+            }
+
+            fn now(&self) -> i64 {
+                self.now.load(Ordering::SeqCst)
+            }
+
+            /// Moves the clock on by `ms`.
+            fn advance_ms(&self, ms: i64) {
+                self.now.fetch_add(ms * MS, Ordering::SeqCst);
+            }
+
+            /// Schedules `evs` to be written when the clock reaches `t_us`.
+            fn at(&mut self, t_us: i64, evs: Vec<Ev>) {
+                let pos = self.scheduled.partition_point(|(t, _)| *t <= t_us);
+                self.scheduled.insert(pos, (t_us, evs));
+            }
+
+            /// Writes `evs` now, each stamped `stamp_us`.
+            fn write(&mut self, stamp_us: i64, evs: &[Ev]) {
+                let mut buf = Vec::new();
+                for &(ty, code, value) in evs {
+                    buf.extend(bytes16(
+                        (stamp_us / 1_000_000) as i32,
+                        (stamp_us % 1_000_000) as i32,
+                        ty,
+                        code,
+                        value,
+                    ));
+                }
+                self.w.write_all(&buf).unwrap();
+            }
+
+            /// Writes everything scheduled up to the clock.
+            fn deliver(&mut self) {
+                let now = self.now();
+                while self.scheduled.front().is_some_and(|(t, _)| *t <= now) {
+                    let (t, evs) = self.scheduled.pop_front().unwrap();
+                    self.write(t, &evs);
+                }
+            }
+
+            /// Reads gestures the way the app does: after each gesture the app is
+            /// busy for `block_ms`. Runs until the clock reaches `until_us`, and
+            /// then reads what is left.
+            fn run(&mut self, block_ms: i64, until_us: i64) -> Vec<Gesture> {
+                let mut out = Vec::new();
+                while self.now() < until_us {
+                    self.deliver();
+                    match self.r.next_event(Some(0)).unwrap() {
+                        Some(g) => {
+                            out.push(g);
+                            self.advance_ms(block_ms);
+                        }
+                        None => self.advance_ms(1),
+                    }
+                }
+                self.deliver();
+                while let Some(g) = self.r.next_event(Some(0)).unwrap() {
+                    out.push(g);
+                }
+                out
+            }
+        }
+
+        /// A finger down on `slot` at (x,y) with tracking id `id`, with its report.
+        fn down(slot: i32, id: i32, x: i32, y: i32) -> Vec<Ev> {
+            vec![
+                (EV_ABS, ABS_MT_SLOT, slot),
+                (EV_ABS, ABS_MT_TRACKING_ID, id),
+                (EV_ABS, ABS_MT_POSITION_X, x),
+                (EV_ABS, ABS_MT_POSITION_Y, y),
+                SYN,
+            ]
+        }
+
+        /// `slot` lifts, with its report.
+        fn lift(slot: i32) -> Vec<Ev> {
+            vec![
+                (EV_ABS, ABS_MT_SLOT, slot),
+                (EV_ABS, ABS_MT_TRACKING_ID, -1),
+                SYN,
+            ]
+        }
+
+        /// A press at `t_us` on slot 0, lifted `hold_us` later.
+        fn press(sim: &mut Sim, t_us: i64, hold_us: i64, id: i32, x: i32, y: i32) {
+            sim.at(t_us, down(0, id, x, y));
+            sim.at(t_us + hold_us, lift(0));
+        }
+
+        /// A time `ms` after the start of the clock, in µs.
+        fn at_ms(ms: i64) -> i64 {
+            START_US + ms * MS
+        }
+
+        #[test]
+        fn ten_quick_taps_are_ten_taps_however_long_the_app_blocks() {
+            for block in [0, 300, 500, 700, 900, 3000] {
+                let mut sim = Sim::new(true);
+                for i in 0..10 {
+                    press(
+                        &mut sim,
+                        at_ms(1_000 + 250 * i),
+                        80 * MS,
+                        1 + i as i32,
+                        100 + i as i32,
+                        200,
+                    );
+                }
+                let got = sim.run(block, at_ms(1_000 + 2_500 + 5_000));
+                let want: Vec<Gesture> = (0..10)
+                    .map(|i| Gesture::Tap { x: 100 + i, y: 200 })
+                    .collect();
+                assert_eq!(got, want, "app blocked {block} ms after each gesture");
+            }
+        }
+
+        #[test]
+        fn a_real_700_ms_hold_is_a_long_press_then_a_release_however_late_it_is_read() {
+            for block in [0, 300, 3000] {
+                let mut sim = Sim::new(true);
+                press(&mut sim, at_ms(1_000), 700 * MS, 1, 100, 200);
+                let got = sim.run(block, at_ms(1_000 + 6_000));
+                assert_eq!(
+                    got,
+                    vec![Gesture::LongPress { x: 100, y: 200 }, Gesture::Release],
+                    "app blocked {block} ms"
+                );
+            }
+        }
+
+        #[test]
+        fn a_real_3200_ms_hold_is_long_press_long_hold_release_however_late_it_is_read() {
+            for block in [0, 300, 3000] {
+                let mut sim = Sim::new(true);
+                press(&mut sim, at_ms(1_000), 3_200 * MS, 1, 100, 200);
+                let got = sim.run(block, at_ms(1_000 + 8_000));
+                assert_eq!(
+                    got,
+                    vec![
+                        Gesture::LongPress { x: 100, y: 200 },
+                        Gesture::LongHold { x: 100, y: 200 },
+                        Gesture::Release,
+                    ],
+                    "app blocked {block} ms"
+                );
+            }
+        }
+
+        #[test]
+        fn taps_holds_and_taps_come_out_in_the_order_of_the_touches() {
+            let mut sim = Sim::new(true);
+            press(&mut sim, at_ms(1_000), 80 * MS, 1, 50, 50);
+            press(&mut sim, at_ms(2_000), 700 * MS, 2, 300, 300);
+            press(&mut sim, at_ms(3_000), 80 * MS, 3, 500, 700);
+            let got = sim.run(3_000, at_ms(12_000));
+            assert_eq!(
+                got,
+                vec![
+                    Gesture::Tap { x: 50, y: 50 },
+                    Gesture::LongPress { x: 300, y: 300 },
+                    Gesture::Release,
+                    Gesture::Tap { x: 500, y: 700 },
+                ]
+            );
+        }
+
+        #[test]
+        fn a_finger_still_for_10_s_is_ignored_by_its_stamps() {
+            // Finger 1 rests at (100,200) from 1 s. Finger 2 lands on slot 1 at
+            // 11.5 s and lifts at 11.6 s. Finger 1 lifts at 12 s. Nothing is read
+            // until 12 s. Finger 1 is stuck by its stamps when finger 2 lands, so
+            // finger 2 is a plain tap, not a pinch.
+            let mut sim = Sim::new(true);
+            sim.at(at_ms(1_000), down(0, 1, 100, 200));
+            sim.at(at_ms(11_500), down(1, 2, 300, 200));
+            sim.at(at_ms(11_600), lift(1));
+            sim.at(at_ms(12_000), lift(0));
+            sim.advance_ms(12_000);
+            let got = sim.run(0, at_ms(20_000));
+            assert_eq!(
+                got,
+                vec![
+                    Gesture::LongPress { x: 100, y: 200 },
+                    Gesture::LongHold { x: 100, y: 200 },
+                    Gesture::Tap { x: 300, y: 200 },
+                    Gesture::Release,
+                ]
+            );
+        }
+
+        #[test]
+        fn without_kernel_stamps_a_late_read_times_the_press_by_the_read() {
+            // A pipe cannot take the stamp ioctl, so the reader must fall back.
+            let (rd, _w) = pipe_pair();
+            use std::os::unix::io::AsRawFd;
+            assert!(!use_monotonic_stamps(rd.as_raw_fd()));
+
+            // The same 700 ms hold, read 3 s late. With the stamps, it is a long
+            // press. Without them the reader only knows when it read the events,
+            // so both are one tap. That is the limit of the fallback.
+            let mut with = Sim::new(true);
+            press(&mut with, at_ms(1_000), 700 * MS, 1, 100, 200);
+            with.advance_ms(3_000);
+            assert_eq!(
+                with.run(0, at_ms(10_000)),
+                vec![Gesture::LongPress { x: 100, y: 200 }, Gesture::Release]
+            );
+            let mut without = Sim::new(false);
+            press(&mut without, at_ms(1_000), 700 * MS, 1, 100, 200);
+            without.advance_ms(3_000);
+            assert_eq!(
+                without.run(0, at_ms(10_000)),
+                vec![Gesture::Tap { x: 100, y: 200 }]
+            );
+        }
+
+        #[test]
+        fn a_stamp_in_the_future_is_replaced_by_the_read_time() {
+            let mut sim = Sim::new(true);
+            sim.advance_ms(1_000);
+            let now = sim.now();
+            sim.write(now + 10_000 * MS, &down(0, 1, 100, 100));
+            sim.write(now, &lift(0));
+            assert_eq!(
+                sim.run(0, at_ms(5_000)),
+                vec![Gesture::Tap { x: 100, y: 100 }]
+            );
+        }
+
+        #[test]
+        fn a_stamp_that_goes_backwards_is_replaced_by_the_read_time() {
+            // The lift is stamped before the press, so it cannot be used. It is
+            // read at 1 s, so the press lasts 900 ms: a long press.
+            let mut sim = Sim::new(true);
+            sim.advance_ms(1_000);
+            sim.write(at_ms(100), &down(0, 1, 100, 100));
+            sim.write(at_ms(50), &lift(0));
+            assert_eq!(
+                sim.run(0, at_ms(5_000)),
+                vec![Gesture::LongPress { x: 100, y: 100 }, Gesture::Release]
+            );
+        }
+
+        #[test]
+        fn a_clock_jump_of_over_60_s_uses_the_read_time_and_taps_still_work() {
+            // The clock jumps 70 s while nothing is read. The events from before
+            // the jump are older than 60 s, so they are read at the read time.
+            let mut sim = Sim::new(true);
+            sim.advance_ms(70_000);
+            sim.write(at_ms(1_000), &down(0, 1, 100, 100));
+            sim.write(at_ms(1_080), &lift(0));
+            let later = sim.now() + 500 * MS;
+            press(&mut sim, later, 80 * MS, 2, 200, 200);
+            assert_eq!(
+                sim.run(0, later + 5_000 * MS),
+                vec![
+                    Gesture::Tap { x: 100, y: 100 },
+                    Gesture::Tap { x: 200, y: 200 }
+                ]
+            );
         }
     }
 }
