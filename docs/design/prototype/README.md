@@ -2,9 +2,11 @@
 
 Clickable mockup of the Folio reader UI for a 7-inch e-ink screen.
 
-- **v2 is current:** `folio-v2.html` (single file, needs network for the Tailwind CDN).
+- **v6 is current:** `folio-v6.html` (single file; needs network only for the web
+  fonts and for opening your own EPUB or PDF).
+- **v2 is kept for history:** `folio-v2.html` (needs network for the Tailwind CDN).
 - **v1 is kept for history:** `folio-v1-ui.html`, plus `ui-review.html` from the same round.
-- Open it: `open docs/design/prototype/folio-v2.html` on the Mac.
+- Open it: `open docs/design/prototype/folio-v6.html` on the Mac.
 - It is a **mockup, not the device UI**. The real UI is drawn in
   `crates/folio-app/src/ui.rs` + `zones.rs` (Rust, GC16 full refresh).
 
