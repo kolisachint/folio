@@ -98,6 +98,11 @@ impl Counts {
         }
     }
 
+    /// Pages in chapter `chapter`, once it has been counted.
+    pub fn chapter_len(&self, chapter: usize) -> Option<u32> {
+        self.pages.get(chapter).copied().flatten()
+    }
+
     /// The first chapter that has not been counted yet.
     pub fn next_unknown(&self) -> Option<usize> {
         self.pages.iter().position(Option::is_none)

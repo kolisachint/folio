@@ -12,8 +12,10 @@ use std::io::{self, BufReader, Cursor};
 use std::path::{Path, PathBuf};
 
 use crate::limits::{MAX_IMAGE_BYTES, MAX_PDF_BYTES, MAX_TEXT_BYTES};
+use crate::pdf_geom;
 use folio_doc::{runs_text, Block, Chapter, Meta, Run};
-use folio_layout::{GrayImage, ImageSource};
+use folio_hal::Rect;
+use folio_layout::{Canvas, GrayImage, ImageSource};
 use folio_parse::pdf::{PdfDoc, PdfError};
 use folio_parse::{markdown, Epub};
 
@@ -89,6 +91,15 @@ const PDF_TRIM_MIN_PAD: f32 = 4.0;
 /// Above 1 it darkens the anti-aliased midtones so thin strokes read as
 /// solid black, while pure white stays white and black stays black.
 const PDF_GAMMA: f32 = 1.6;
+/// Width-fitted page rasters (`Book::pdf_page_at`) kept: at most
+/// `PDF_WIDTH_CACHE_ENTRIES` and `PDF_WIDTH_CACHE_BYTES` (the newest is
+/// always kept), and only for pages within `PDF_CACHE_RADIUS` of the last one.
+const PDF_WIDTH_CACHE_ENTRIES: usize = 6;
+const PDF_WIDTH_CACHE_BYTES: usize = 24_000_000;
+/// Width of the small whole-page copy for the map (`Book::pdf_thumb`), and how
+/// many such copies are kept.
+pub const PDF_THUMB_W: u32 = 160;
+const PDF_THUMB_ENTRIES: usize = 4;
 /// Images with more pixels than this are refused before decoding.
 const MAX_PIXELS: u64 = 12_000_000;
 /// Largest side, and most bytes the decoder may allocate at once.
@@ -214,6 +225,10 @@ enum Store {
         /// The view last asked for: `(view_w, view_h, zoom_pct)`. Layout
         /// (`pdf:` images) and `pdf_image` use it.
         view: (u32, u32, u32),
+        /// Pages rasterised to a width (`pdf_page_at`), newest first.
+        by_width: Vec<(usize, u32, GrayImage)>,
+        /// Small whole-page copies for the map (`pdf_thumb`), newest first.
+        thumbs: Vec<(usize, GrayImage)>,
     },
 }
 
@@ -534,6 +549,7 @@ impl Book {
             boxes,
             trim,
             view,
+            ..
         } = &mut self.store
         else {
             return None;
@@ -586,6 +602,179 @@ impl Book {
             kept == 1 || (kept <= PDF_CACHE_ENTRIES && bytes <= PDF_CACHE_BYTES)
         });
         rendered.first().map(|(_, img)| img)
+    }
+}
+
+impl Book {
+    /// PDF page `i` rasterised so that its trimmed width is `width_px`
+    /// pixels, tone-mapped like [`Book::pdf_view_image`] and quantised to 16
+    /// grays. Past `PDF_MAX_RASTER_PX` the raster is smaller, and the caller
+    /// scales it. Cached by page and width (a few pages around the last one,
+    /// bounded by bytes), so a pan or a redraw never renders twice. `None`
+    /// for other formats, a page past the end, or a zero width.
+    pub fn pdf_page_at(&mut self, i: usize, width_px: u32) -> Option<&GrayImage> {
+        let Store::Pdf {
+            doc,
+            pages,
+            boxes,
+            trim,
+            by_width,
+            ..
+        } = &mut self.store
+        else {
+            return None;
+        };
+        if i >= *pages || width_px == 0 {
+            return None;
+        }
+        if let Some(at) = by_width
+            .iter()
+            .position(|(p, w, _)| *p == i && *w == width_px)
+        {
+            let hit = by_width.remove(at);
+            by_width.insert(0, hit);
+            return by_width.first().map(|(_, _, img)| img);
+        }
+        let (b, (pw, ph)) = pdf_box(doc, boxes, i, *pages, *trim)?;
+        let (bw, bh) = ((b[2] - b[0]) * pw, (b[3] - b[1]) * ph);
+        let scale = pdf_scale_width(bw, bh, width_px, PDF_MAX_RASTER_PX);
+        let size = (
+            ((bw * scale).round() as u32).max(1),
+            ((bh * scale).round() as u32).max(1),
+        );
+        #[cfg(test)]
+        renders::bump();
+        let gray = doc
+            .render_region(i, scale, (b[0] * pw * scale, b[1] * ph * scale), size)
+            .ok()?;
+        let mut img = GrayImage {
+            w: gray.w,
+            h: gray.h,
+            pixels: gray.gray,
+        };
+        tone_map(&mut img.pixels);
+        by_width.insert(0, (i, width_px, img));
+        by_width.retain(|(p, _, _)| p.abs_diff(i) <= PDF_CACHE_RADIUS);
+        let mut bytes = 0;
+        let mut kept = 0;
+        by_width.retain(|(_, _, img)| {
+            bytes += img.pixels.len();
+            kept += 1;
+            kept == 1 || (kept <= PDF_WIDTH_CACHE_ENTRIES && bytes <= PDF_WIDTH_CACHE_BYTES)
+        });
+        by_width.first().map(|(_, _, img)| img)
+    }
+
+    /// Size of page `i` after trimming, in points (1/72 inch), as
+    /// `(width, height)`. Nothing is rendered at full size: the trim box is
+    /// found from a small render, once per page, and then kept. The shape is
+    /// what the reader needs for the page's height. `None` for other formats
+    /// or a page past the end.
+    pub fn pdf_page_ratio(&mut self, i: usize) -> Option<(f32, f32)> {
+        let Store::Pdf {
+            doc,
+            pages,
+            boxes,
+            trim,
+            ..
+        } = &mut self.store
+        else {
+            return None;
+        };
+        if i >= *pages {
+            return None;
+        }
+        let (b, (pw, ph)) = pdf_box(doc, boxes, i, *pages, *trim)?;
+        Some(((b[2] - b[0]) * pw, (b[3] - b[1]) * ph))
+    }
+
+    /// Whole page `i` at [`PDF_THUMB_W`] pixels wide, for the map. Made by
+    /// shrinking a cached width render of the page when there is one, else by
+    /// rendering it at that width. `None` for other formats or a page past
+    /// the end.
+    pub fn pdf_thumb(&mut self, i: usize) -> Option<&GrayImage> {
+        if !self.has_thumb(i) {
+            let made = match self.wider_render(i) {
+                Some(img) => img,
+                None => self.pdf_page_at(i, PDF_THUMB_W)?.clone(),
+            };
+            if let Store::Pdf { thumbs, .. } = &mut self.store {
+                thumbs.insert(0, (i, made));
+                thumbs.truncate(PDF_THUMB_ENTRIES);
+            }
+        }
+        let Store::Pdf { thumbs, .. } = &mut self.store else {
+            return None;
+        };
+        let at = thumbs.iter().position(|(p, _)| *p == i)?;
+        let hit = thumbs.remove(at);
+        thumbs.insert(0, hit);
+        thumbs.first().map(|(_, img)| img)
+    }
+
+    fn has_thumb(&self, i: usize) -> bool {
+        matches!(&self.store, Store::Pdf { thumbs, .. } if thumbs.iter().any(|(p, _)| *p == i))
+    }
+
+    /// A cached width render of page `i` at least [`PDF_THUMB_W`] wide, shrunk to thumb size.
+    fn wider_render(&self, i: usize) -> Option<GrayImage> {
+        let Store::Pdf { by_width, .. } = &self.store else {
+            return None;
+        };
+        by_width
+            .iter()
+            .find(|(p, w, _)| *p == i && *w >= PDF_THUMB_W)
+            .map(|(_, _, img)| shrink(img, PDF_THUMB_W))
+    }
+}
+
+/// Trim box of page `i` (see [`Book::pdf_view_image`] for trimming) as
+/// fractions `[x0, y0, x1, y1]`, with the page size in points. Without
+/// trimming, or for a blank page, the whole page.
+fn pdf_box(
+    doc: &PdfDoc,
+    boxes: &mut HashMap<usize, Option<[f32; 4]>>,
+    i: usize,
+    pages: usize,
+    trim: bool,
+) -> Option<([f32; 4], (f32, f32))> {
+    let size = doc.page_size(i).ok()?;
+    let b = if trim {
+        pdf_trim_box(doc, boxes, i, pages)
+    } else {
+        [0.0, 0.0, 1.0, 1.0]
+    };
+    Some((b, size))
+}
+
+/// Pixels per point for a `bw` x `bh` point box whose width is `width_px`,
+/// lowered so the raster has at most `max_px` pixels.
+fn pdf_scale_width(bw: f32, bh: f32, width_px: u32, max_px: u64) -> f32 {
+    let (bw, bh) = (f64::from(bw.max(1.0)), f64::from(bh.max(1.0)));
+    let s = f64::from(width_px) / bw;
+    let shrink = (max_px as f64 / (bw * bh * s * s)).sqrt().min(1.0);
+    // Each side stays a valid u16 for the renderer.
+    let s = (s * shrink).min(f64::from(u16::MAX) / bw.max(bh));
+    s as f32
+}
+
+/// `img` resampled to `width` pixels wide, keeping its shape. Averages the
+/// source pixels, as the reader does for a page drawn smaller than its raster.
+fn shrink(img: &GrayImage, width: u32) -> GrayImage {
+    let height = ((u64::from(img.h) * u64::from(width) + u64::from(img.w) / 2)
+        / u64::from(img.w.max(1)))
+    .max(1) as u32;
+    let mut c = Canvas::new(width, height);
+    pdf_geom::draw(
+        img,
+        (0.0, 0.0, width as f32, height as f32),
+        Rect::full(width, height),
+        &mut c,
+    );
+    GrayImage {
+        w: width,
+        h: height,
+        pixels: c.pixels,
     }
 }
 
@@ -992,6 +1181,8 @@ fn open_pdf(path: &Path, rel: &str, name: &str) -> Result<Book, BookError> {
             boxes: HashMap::new(),
             trim: PDF_TRIM,
             view: (PDF_DEFAULT_VIEW.0, PDF_DEFAULT_VIEW.1, 100),
+            by_width: Vec::new(),
+            thumbs: Vec::new(),
         },
         toc: None,
     })
@@ -2099,5 +2290,148 @@ mod tests {
         let out = cover_fit(tall, 30, 30);
         assert_eq!((out.w, out.h), (30, 30));
         assert!(out.pixels.iter().all(|&v| v == 200));
+    }
+}
+
+#[cfg(test)]
+mod width_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn three_page() -> (tempfile::TempDir, Book) {
+        let d = tempdir().unwrap();
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/three-page.pdf");
+        fs::copy(src, d.path().join("three.pdf")).unwrap();
+        let b = Book::open(d.path(), "three.pdf").unwrap();
+        (d, b)
+    }
+
+    #[test]
+    fn width_render_has_the_asked_width_and_the_page_shape() {
+        let (_d, mut b) = three_page();
+        let (w, h) = b.pdf_page_ratio(0).unwrap();
+        let img = b.pdf_page_at(0, 300).unwrap();
+        assert_eq!(img.w, 300);
+        assert_eq!(img.pixels.len(), 300 * img.h as usize);
+        let want = h / w * 300.0;
+        assert!(
+            (img.h as f32 - want).abs() <= 1.5,
+            "h {} want {want}",
+            img.h
+        );
+        assert!(img.pixels.iter().any(|&v| v < 128), "page has ink");
+    }
+
+    #[test]
+    fn width_renders_are_cached_by_page_and_width() {
+        let (_d, mut b) = three_page();
+        let start = renders::get();
+        b.pdf_page_at(0, 300).unwrap();
+        assert_eq!(renders::get() - start, 1);
+        b.pdf_page_at(0, 300).unwrap();
+        assert_eq!(renders::get() - start, 1, "same page and width: no render");
+        b.pdf_page_at(0, 200).unwrap();
+        assert_eq!(renders::get() - start, 2, "another width renders again");
+        b.pdf_page_at(1, 300).unwrap();
+        assert_eq!(renders::get() - start, 3, "another page renders again");
+        let Store::Pdf { by_width, .. } = &b.store else {
+            unreachable!()
+        };
+        assert!(by_width.len() <= PDF_WIDTH_CACHE_ENTRIES);
+        let bytes: usize = by_width.iter().map(|(_, _, i)| i.pixels.len()).sum();
+        assert!(bytes <= PDF_WIDTH_CACHE_BYTES);
+    }
+
+    #[test]
+    fn width_cache_drops_pages_far_from_the_last_one() {
+        let (_d, mut b) = three_page();
+        b.pdf_page_at(0, 300).unwrap();
+        b.pdf_page_at(2, 300).unwrap();
+        let Store::Pdf { by_width, .. } = &b.store else {
+            unreachable!()
+        };
+        assert!(by_width
+            .iter()
+            .all(|(p, _, _)| p.abs_diff(2) <= PDF_CACHE_RADIUS));
+    }
+
+    #[test]
+    fn width_render_bad_requests_are_none() {
+        let (_d, mut b) = three_page();
+        assert!(b.pdf_page_at(0, 0).is_none(), "zero width");
+        assert!(b.pdf_page_at(99, 300).is_none(), "past the end");
+        assert!(b.pdf_page_ratio(99).is_none());
+        assert!(b.pdf_thumb(99).is_none());
+        let d = tempdir().unwrap();
+        fs::write(d.path().join("a.txt"), "text").unwrap();
+        let mut t = Book::open(d.path(), "a.txt").unwrap();
+        assert!(t.pdf_page_at(0, 300).is_none(), "not a PDF");
+        assert!(t.pdf_page_ratio(0).is_none());
+        assert!(t.pdf_thumb(0).is_none());
+    }
+
+    #[test]
+    fn page_ratio_is_the_trimmed_size_without_a_full_render() {
+        let (_d, mut b) = three_page();
+        let start = renders::get();
+        let (w, h) = b.pdf_page_ratio(0).unwrap();
+        assert_eq!(renders::get(), start, "no full-size render");
+        assert!(w > 0.0 && h > 0.0);
+        let Store::Pdf { doc, .. } = &b.store else {
+            unreachable!()
+        };
+        let (pw, ph) = doc.page_size(0).unwrap();
+        assert!(w <= pw + 0.01 && h <= ph + 0.01, "trimmed is no bigger");
+    }
+
+    #[test]
+    fn thumb_is_160_wide_and_comes_from_a_cached_render() {
+        let (_d, mut b) = three_page();
+        b.pdf_page_at(0, 400).unwrap();
+        let start = renders::get();
+        let t = b.pdf_thumb(0).unwrap();
+        assert_eq!(t.w, PDF_THUMB_W);
+        assert_eq!(t.pixels.len(), t.w as usize * t.h as usize);
+        assert_eq!(renders::get(), start, "shrunk from the 400 px render");
+        // Asked again: from the thumbnail cache.
+        b.pdf_thumb(0).unwrap();
+        assert_eq!(renders::get(), start);
+    }
+
+    #[test]
+    fn thumb_without_a_cached_render_renders_the_thumb_size() {
+        let (_d, mut b) = three_page();
+        let start = renders::get();
+        let t = b.pdf_thumb(1).unwrap();
+        assert_eq!(t.w, PDF_THUMB_W);
+        assert_eq!(renders::get() - start, 1);
+    }
+
+    #[test]
+    fn width_scale_is_capped_by_pixels() {
+        let (w, h) = (612.0, 792.0);
+        let s = pdf_scale_width(w, h, 100_000, PDF_MAX_RASTER_PX);
+        let pixels = (w * s).floor() * (h * s).floor();
+        assert!(pixels as u64 <= PDF_MAX_RASTER_PX, "got {pixels} pixels");
+        let exact = pdf_scale_width(w, h, 300, PDF_MAX_RASTER_PX);
+        assert!(
+            (w * exact - 300.0).abs() < 0.01,
+            "width is the asked one below the cap"
+        );
+    }
+
+    #[test]
+    fn shrink_averages_and_keeps_the_shape() {
+        let mut img = GrayImage {
+            w: 40,
+            h: 20,
+            pixels: vec![0; 800],
+        };
+        for (i, p) in img.pixels.iter_mut().enumerate() {
+            *p = if (i % 40 + i / 40) % 2 == 0 { 0 } else { 200 };
+        }
+        let small = shrink(&img, 20);
+        assert_eq!((small.w, small.h), (20, 10));
+        assert!((small.pixels[5 * 20 + 10] as i32 - 100).abs() <= 20);
     }
 }
