@@ -228,6 +228,17 @@ pub struct MockSuspend {
     pub power_from_read: Option<u32>,
     /// How many times `external_power` was called.
     pub external_reads: u32,
+    /// The PMIC interrupt total `pmic_interrupt_count` returns.
+    pub pmic_irq: u64,
+    /// When set, the interrupt count rises by one from the second read
+    /// on: a charger interrupt landing mid-attempt.
+    pub irq_flip_after_first_read: bool,
+    /// When set, `pmic_interrupt_count` fails from the second read on.
+    pub irq_fail_after_first_read: bool,
+    /// When set, every `pmic_interrupt_count` fails.
+    pub irq_read_fail: bool,
+    /// How many times `pmic_interrupt_count` was called.
+    pub irq_reads: u32,
     /// How many times the `mem` write was attempted.
     pub suspend_count: u32,
     /// Every call, in order: `external_power`, `pmic_wakeup_enabled`,
@@ -248,6 +259,11 @@ impl MockSuspend {
             wake_with_power: false,
             power_from_read: None,
             external_reads: 0,
+            pmic_irq: 100,
+            irq_flip_after_first_read: false,
+            irq_fail_after_first_read: false,
+            irq_read_fail: false,
+            irq_reads: 0,
             suspend_count: 0,
             events: Vec::new(),
         }
@@ -280,6 +296,23 @@ impl RealSuspend for MockSuspend {
             .is_some_and(|n| self.external_reads >= n);
         let v = self.external_power_present || settled;
         self.read("external_power", v)
+    }
+
+    fn pmic_interrupt_count(&mut self) -> Result<u64, HalError> {
+        self.events.push("pmic_interrupt_count".to_string());
+        self.irq_reads += 1;
+        if self.read_fail
+            || self.irq_read_fail
+            || (self.irq_fail_after_first_read && self.irq_reads > 1)
+        {
+            return Err(HalError::Unverified("mock pmic interrupt count"));
+        }
+        let bumped = if self.irq_flip_after_first_read && self.irq_reads > 1 {
+            self.pmic_irq + 1
+        } else {
+            self.pmic_irq
+        };
+        Ok(bumped)
     }
 
     fn suspend_mem(&mut self) -> Result<(), HalError> {

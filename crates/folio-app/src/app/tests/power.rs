@@ -1582,6 +1582,9 @@ impl RealSuspend for SharedSuspend {
     fn external_power(&mut self) -> Result<bool, HalError> {
         self.0.borrow_mut().external_power()
     }
+    fn pmic_interrupt_count(&mut self) -> Result<u64, HalError> {
+        self.0.borrow_mut().pmic_interrupt_count()
+    }
     fn suspend_mem(&mut self) -> Result<(), HalError> {
         self.0.borrow_mut().suspend_mem()
     }
@@ -1851,7 +1854,9 @@ fn real_sleep_order_is_save_frame_wait_recheck_write_then_charger_wake() {
             "external_power",
             "pmic_wakeup_enabled",
             "mem_available",
+            "pmic_interrupt_count",
             "external_power",
+            "pmic_interrupt_count",
             "suspend_mem",
             "external_power",
         ],
@@ -2035,6 +2040,8 @@ fn fake_sysfs_app(
     fs::write(&state_path, "freeze standby mem\n").unwrap();
     fs::write(&wakeup_path, "enabled\n").unwrap();
     fs::write(&ac_path, "0\n").unwrap();
+    let interrupts_path = sysfs.path().join("interrupts");
+    fs::write(&interrupts_path, " 276:         25   gpio-mxc  bd7181x\n").unwrap();
     let paths = Paths::new(dir.path());
     fs::create_dir_all(&paths.books).unwrap();
     fs::write(paths.books.join("long.txt"), words(3000)).unwrap();
@@ -2053,6 +2060,7 @@ fn fake_sysfs_app(
         state_path,
         wakeup_path,
         ac_path.clone(),
+        interrupts_path,
     )));
     unlock_app(&mut app);
     (dir, sysfs, app, ac_path)
@@ -2461,4 +2469,48 @@ fn a_failed_library_save_never_suspends_and_retries_later() {
     fs::remove_dir(&app.paths.library).unwrap();
     app.real_sleep_tick_at(t0 + Duration::from_secs(61));
     assert_eq!(suspend_count(&shared), 1, "saves again, then suspends");
+}
+
+#[test]
+fn a_pmic_interrupt_during_the_attempt_blocks_the_write() {
+    let mut mock = MockSuspend::guards_pass();
+    mock.irq_flip_after_first_read = true;
+    let (_dir, mut app, shared) = real_sleep_app(mock);
+    let t0 = Instant::now();
+    app.real_sleep_tick_at(t0);
+    assert_eq!(suspend_count(&shared), 0, "interrupt moved: no write");
+    assert!(app.sleeping);
+    assert!(!app.sleep_frame_real, "the soft frame is restored");
+    assert!(
+        log_text(&app).contains("the PMIC interrupt count changed"),
+        "log was {}",
+        log_text(&app)
+    );
+    // Healed, the next due attempt suspends.
+    shared.borrow_mut().irq_flip_after_first_read = false;
+    app.real_sleep_tick_at(t0 + Duration::from_secs(61));
+    assert_eq!(suspend_count(&shared), 1);
+}
+
+#[test]
+fn a_failed_pmic_interrupt_read_blocks_the_write_at_either_read() {
+    // Failing from the start: the attempt stops before any frame change.
+    let mut mock = MockSuspend::guards_pass();
+    mock.irq_read_fail = true;
+    let (_dir, mut app, shared) = real_sleep_app(mock);
+    app.real_sleep_tick_at(Instant::now());
+    assert_eq!(suspend_count(&shared), 0, "start read failed: no write");
+    assert!(app.sleeping);
+    assert!(!app.sleep_frame_real);
+    assert!(log_text(&app).contains("cannot read the PMIC interrupt count"));
+
+    // Failing only on the pre-write re-read.
+    let mut mock = MockSuspend::guards_pass();
+    mock.irq_fail_after_first_read = true;
+    let (_dir, mut app, shared) = real_sleep_app(mock);
+    app.real_sleep_tick_at(Instant::now());
+    assert_eq!(suspend_count(&shared), 0, "re-read failed: no write");
+    assert!(app.sleeping);
+    assert!(!app.sleep_frame_real, "the soft frame is restored");
+    assert!(log_text(&app).contains("cannot re-read the PMIC interrupt count"));
 }

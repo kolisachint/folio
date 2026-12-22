@@ -617,6 +617,20 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             "real sleep: {} min idle, all guards pass: suspending (mem)",
             REAL_SLEEP_AFTER.as_secs() / 60
         ));
+        // The PMIC interrupt total at the start of the attempt: a
+        // charger plugged in during the attempt raises it before
+        // `online` flips (~1 s lag), so it is read again right before
+        // the write and any change (or failed read) aborts.
+        let irq_start = match self.suspend_ctl.pmic_interrupt_count() {
+            Ok(n) => n,
+            Err(e) => {
+                self.log(&format!(
+                    "real sleep: cannot read the PMIC interrupt count ({e:?}); staying in soft sleep"
+                ));
+                self.real_sleep_next_check = Some(now + REAL_SLEEP_RECHECK_EVERY);
+                return;
+            }
+        };
         if matches!(self.screen, Screen::Reader | Screen::EndOfBook) {
             self.save_position();
         }
@@ -657,6 +671,27 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             Err(e) => {
                 self.log(&format!(
                     "real sleep: cannot re-check external power ({e:?}); staying in soft sleep"
+                ));
+                self.real_sleep_next_check = Some(now + REAL_SLEEP_RECHECK_EVERY);
+                self.restore_soft_sleep_frame();
+                return;
+            }
+        }
+        // Right before the write: the interrupt total must not have
+        // moved since the start of the attempt.
+        match self.suspend_ctl.pmic_interrupt_count() {
+            Ok(n) if n == irq_start => {}
+            Ok(n) => {
+                self.log(&format!(
+                    "real sleep: the PMIC interrupt count changed ({irq_start} -> {n}); a charger may be arriving; staying in soft sleep"
+                ));
+                self.real_sleep_next_check = Some(now + REAL_SLEEP_RECHECK_EVERY);
+                self.restore_soft_sleep_frame();
+                return;
+            }
+            Err(e) => {
+                self.log(&format!(
+                    "real sleep: cannot re-read the PMIC interrupt count ({e:?}); staying in soft sleep"
                 ));
                 self.real_sleep_next_check = Some(now + REAL_SLEEP_RECHECK_EVERY);
                 self.restore_soft_sleep_frame();
