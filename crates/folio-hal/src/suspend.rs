@@ -46,7 +46,6 @@ pub struct SysfsSuspend {
     /// `None` while the matching device fact is still `None`: reads and
     /// writes then fail with `Unverified` instead of touching a guess.
     state_path: Option<PathBuf>,
-    state_value: String,
     wakeup_path: Option<PathBuf>,
     ac_online_path: Option<PathBuf>,
 }
@@ -58,7 +57,6 @@ impl SysfsSuspend {
     pub fn device_default() -> Self {
         SysfsSuspend {
             state_path: SYS_POWER_STATE_PATH.map(PathBuf::from),
-            state_value: REAL_SUSPEND_STATE.unwrap_or("").to_string(),
             wakeup_path: PMIC_WAKEUP_PATH.map(PathBuf::from),
             ac_online_path: AC_ONLINE_PATH.map(PathBuf::from),
         }
@@ -73,7 +71,6 @@ impl SysfsSuspend {
     ) -> Self {
         SysfsSuspend {
             state_path: Some(state_path.into()),
-            state_value: "mem".to_string(),
             wakeup_path: Some(wakeup_path.into()),
             ac_online_path: Some(ac_online_path.into()),
         }
@@ -138,10 +135,6 @@ pub fn state_listed(text: &str, value: &str) -> bool {
 impl RealSuspend for SysfsSuspend {
     fn mem_available(&mut self) -> Result<bool, HalError> {
         let value = require(REAL_SUSPEND_STATE, "REAL_SUSPEND_STATE")?;
-        // `state_value` mirrors the fact for `with_paths`; the fact wins on
-        // the device so a changed constant is honoured. With fake paths
-        // the fact still applies, which is what the tests assert.
-        let _ = &self.state_value;
         Ok(state_listed(&read_trim(self.state_file()?)?, value))
     }
 
