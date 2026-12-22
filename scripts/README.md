@@ -7,9 +7,9 @@ files go on the USB drive (`/Volumes/Kindle` or `/Volumes/KINDLE`).
 
     scripts/stage-device-kit.sh
 
-Builds `folio-app` for `armv7-unknown-linux-musleabi` (through
+Builds `folio-app` for `armv7-unknown-linux-musleabihf` (through
 `~/.agents/skills/this-machine/scripts/cargo-locked.sh`), checks the binary is
-static ARM EABI5 soft-float, and writes:
+static ARM EABI5 hard-float, and writes:
 
     ~/kindle-stage/<UTC date>-<short sha>/
       folio/folio.new            the binary
@@ -72,7 +72,7 @@ button is broken, so these fail the build rather than warn.
 
     scripts/verify-arm-binary.sh <path-to-binary>
 
-Checks a built `folio` is a static ARM EABI5 soft-float binary with no
+Checks a built `folio` is a static ARM EABI5 hard-float binary with no
 INTERP segment. `stage-device-kit.sh` and CI share this one script so the
 checks cannot drift apart.
 

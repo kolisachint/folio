@@ -120,10 +120,10 @@ jobs:
           key: armv7-release
 
       - name: Build ARM binary
-        run: cargo build --release --locked --target armv7-unknown-linux-musleabi -p folio-app
+        run: cargo build --release --locked --target armv7-unknown-linux-musleabihf -p folio-app
 
-      - name: Verify static ARM soft-float binary
-        run: scripts/verify-arm-binary.sh target/armv7-unknown-linux-musleabi/release/folio
+      - name: Verify static ARM hard-float binary
+        run: scripts/verify-arm-binary.sh target/armv7-unknown-linux-musleabihf/release/folio
 
       # Reuses the Mac staging script unchanged: documents/, folio/folio.new
       # (+ .sha256), folio/books/ fixtures, licenses/ (LICENSE, OFL.txt,
@@ -144,7 +144,7 @@ jobs:
           mkdir -p dist
           tar -czf "dist/folio-kit-$VERSION.tar.gz" -C "$kit" \
             documents folio/folio.new folio/folio.new.sha256 folio/books licenses MANIFEST.txt
-          cp target/armv7-unknown-linux-musleabi/release/folio "dist/folio-armv7-$VERSION"
+          cp target/armv7-unknown-linux-musleabihf/release/folio "dist/folio-armv7-$VERSION"
           chmod +x "dist/folio-armv7-$VERSION"
           (cd dist && sha256sum "folio-kit-$VERSION.tar.gz" "folio-armv7-$VERSION" > SHA256SUMS)
           cat dist/SHA256SUMS

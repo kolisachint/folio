@@ -4,7 +4,7 @@
 #   scripts/stage-device-kit.sh [--no-build] [--allow-dirty] [--help]
 #
 # Builds the ARM binary (unless --no-build), checks it is a static ARM EABI5
-# soft-float executable, and writes ~/kindle-stage/<UTC date>-<short sha>/ with:
+# hard-float (VFP) executable, and writes ~/kindle-stage/<UTC date>-<short sha>/ with:
 #
 #   folio/folio.new            the binary (the device "Folio install" scriptlet
 #                              copies folio/folio; this script never touches a
@@ -73,7 +73,7 @@ UTC_STAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$REPO/target}"
 export CARGO_TARGET_DIR
-BIN="$CARGO_TARGET_DIR/armv7-unknown-linux-musleabi/release/folio"
+BIN="$CARGO_TARGET_DIR/armv7-unknown-linux-musleabihf/release/folio"
 
 if [ "$NO_BUILD" -eq 0 ]; then
     BUILT=yes
@@ -82,8 +82,8 @@ if [ "$NO_BUILD" -eq 0 ]; then
         echo "error: cargo wrapper not found or not executable: $CARGO_LOCKED" >&2
         exit 1
     fi
-    echo "building folio-app for armv7-unknown-linux-musleabi (target dir $CARGO_TARGET_DIR)"
-    "$CARGO_LOCKED" build --release --locked --target armv7-unknown-linux-musleabi -p folio-app
+    echo "building folio-app for armv7-unknown-linux-musleabihf (target dir $CARGO_TARGET_DIR)"
+    "$CARGO_LOCKED" build --release --locked --target armv7-unknown-linux-musleabihf -p folio-app
 else
     BUILT=no-build
 fi

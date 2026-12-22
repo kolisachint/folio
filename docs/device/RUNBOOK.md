@@ -45,9 +45,9 @@ How this session works:
    scripts/stage-device-kit.sh
    ```
 
-   It builds `folio-app` for `armv7-unknown-linux-musleabi` through `cargo-locked.sh` (locked), checks the binary is static ARM EABI5 soft-float, and stages `~/kindle-stage/latest` (a symlink to `~/kindle-stage/<UTC date>-<short sha>/`) with `folio/folio.new`, `folio/folio.new.sha256`, `documents/` (the scriptlets from `launchers/scriptlets/`), `folio/books/` (the reading fixtures) and `MANIFEST.txt` (sha256 of every staged file).
+   It builds `folio-app` for `armv7-unknown-linux-musleabihf` through `cargo-locked.sh` (locked), checks the binary is static ARM EABI5 hard-float, and stages `~/kindle-stage/latest` (a symlink to `~/kindle-stage/<UTC date>-<short sha>/`) with `folio/folio.new`, `folio/folio.new.sha256`, `documents/` (the scriptlets from `launchers/scriptlets/`), `folio/books/` (the reading fixtures) and `MANIFEST.txt` (sha256 of every staged file).
 
-   Pass: the script ends by printing `staged: ...`, `latest: ...`, `9 scriptlets` and `15 fixtures`. If-fail: read the first error. The script refuses a dirty tree (commit, or pass `--allow-dirty`) and refuses a binary that is not static soft-float ARM. Do not switch to `musleabihf`. STOP: no staged kit, no device step.
+   Pass: the script ends by printing `staged: ...`, `latest: ...`, `9 scriptlets` and `15 fixtures`. If-fail: read the first error. The script refuses a dirty tree (commit, or pass `--allow-dirty`) and refuses a binary that is not static hard-float ARM. Do not switch back to `musleabi`; the launchers refuse to run this build unless `/proc/cpuinfo` lists `vfp`. STOP: no staged kit, no device step.
 
    A draft GitHub release kit ([RELEASE.md](RELEASE.md)) is an alternative source for the same contents.
 
@@ -718,10 +718,10 @@ The project already has `rust-toolchain.toml` at the root, pinned to 1.98.1, wit
 cat rust-toolchain.toml
 ```
 
-Pass: `channel = "1.98.1"` and `targets` includes `armv7-unknown-linux-musleabi`. Change the pin only after a tested upgrade. Then:
+Pass: `channel = "1.98.1"` and `targets` includes `armv7-unknown-linux-musleabihf`. Change the pin only after a tested upgrade. Then:
 
 ```sh
-rustup target add armv7-unknown-linux-musleabi
+rustup target add armv7-unknown-linux-musleabihf
 ```
 
 Check: the command says the target is installed.
@@ -737,29 +737,31 @@ Do not switch back to zigbuild unless that is fixed.
 
 ### Step 4.4: Build
 
-Target: `armv7-unknown-linux-musleabi` (soft-float, static). NOT `musleabihf`.
+Target: `armv7-unknown-linux-musleabihf` (hard-float, static, `cortex-a9`). NOT `musleabi`.
 
 ```sh
-cargo build --target armv7-unknown-linux-musleabi --release
+cargo build --target armv7-unknown-linux-musleabihf --release
 ```
 
-Check: the build ends with no errors. Binary: `target/armv7-unknown-linux-musleabi/release/folio`.
+Check: the build ends with no errors. Binary: `target/armv7-unknown-linux-musleabihf/release/folio`.
 
 First build 2026-10-11: 5,311,564 bytes, SHA-256 `bfbe2232…` (changes with code).
 
-If it fails: read the first error. Do not change the target to musleabihf.
+If it fails: read the first error. Do not change the target back to musleabi.
 
 ### Step 4.5: Install binutils and set READELF
 
 macOS ships no readelf. `file` gives a quick first check:
 
 ```sh
-file target/armv7-unknown-linux-musleabi/release/folio
+file target/armv7-unknown-linux-musleabihf/release/folio
 ```
 
 Want: `ELF 32-bit LSB executable, ARM, EABI5 … statically linked`.
-Checked 2026-10-11 without binutils: no INTERP or DYNAMIC header,
-`e_flags` 0x05000200 (soft-float), no `Tag_ABI_VFP_args`. Same ABI as `/bin/busybox`.
+Checked 2026-10-11 on the old soft-float build: no INTERP or DYNAMIC header,
+`e_flags` 0x05000200. The hard-float build has `e_flags` 0x05000400 and
+`Tag_ABI_VFP_args: VFP registers`; it is static, so it does not share the
+soft-float userland ABI.
 For the full check, install binutils:
 
 ```sh
@@ -772,16 +774,21 @@ Use the same shell for Step 4.6. The variable exists only in that shell.
 
 Check: `ls` shows the path.
 
-### Step 4.6: Check static and soft-float
+### Step 4.6: Check static and hard-float
 
 ```sh
-"$READELF" -d target/armv7-unknown-linux-musleabi/release/folio
-"$READELF" -A target/armv7-unknown-linux-musleabi/release/folio
+"$READELF" -d target/armv7-unknown-linux-musleabihf/release/folio
+"$READELF" -A target/armv7-unknown-linux-musleabihf/release/folio
 ```
 
-Check: no `NEEDED` lines (static), and NO line containing `Tag_ABI_VFP_args: VFP registers` (soft-float).
+Check: no `NEEDED` lines (static), `Tag_ABI_VFP_args: VFP registers` is
+present (hard-float), and the `.fpu` or object attributes show VFPv3 for
+Cortex-A9. Also confirm on the device that `/proc/cpuinfo` Features lists
+`vfp`: `folio-install.sh` and the launchers refuse without it.
 
-If it fails: a `NEEDED` line means a shared library; `VFP registers` means hard-float. Do not copy the binary to the Kindle. Fix the build.
+If it fails: a `NEEDED` line means a shared library; a missing
+`Tag_ABI_VFP_args` means soft-float. Do not copy the binary to the Kindle.
+Fix the build.
 
 Exit: every Check above passes.
 
@@ -803,13 +810,13 @@ SSH is not available on this device (Step 2.5). The only way is over USB, with t
 1. Write down the SHA-256 of the Mac binary:
 
 ```sh
-shasum -a 256 target/armv7-unknown-linux-musleabi/release/folio
+shasum -a 256 target/armv7-unknown-linux-musleabihf/release/folio
 ```
 
 2. Copy the binary and its checksum into the Kindle's USB drive, with the binary named `folio.new`:
 
 ```sh
-cp target/armv7-unknown-linux-musleabi/release/folio /Volumes/KINDLE/folio/folio.new
+cp target/armv7-unknown-linux-musleabihf/release/folio /Volumes/KINDLE/folio/folio.new
 (cd /Volumes/KINDLE/folio && shasum -a 256 folio.new > folio.new.sha256)
 ```
 

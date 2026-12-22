@@ -60,8 +60,8 @@ Pushing the tag starts `.github/workflows/release.yml`, which:
    `CHANGELOG.md` has a section for it;
 2. re-runs the full CI gate (`ci.yml` via `workflow_call`: host
    fmt/clippy/tests, scriptlet guards, ARM build, cargo deny, `ci-ok`);
-3. builds `folio` for `armv7-unknown-linux-musleabi` and verifies it with
-   `scripts/verify-arm-binary.sh` (static ARM EABI5 soft-float, no INTERP);
+3. builds `folio` for `armv7-unknown-linux-musleabihf` and verifies it with
+   `scripts/verify-arm-binary.sh` (static ARM EABI5 hard-float, no INTERP);
 4. stages the device kit with `scripts/stage-device-kit.sh --no-build`;
 5. creates a **draft** release titled `Folio X.Y.Z` with the changelog
    section as notes, and uploads:

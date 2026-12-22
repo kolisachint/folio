@@ -68,6 +68,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   releases with a device kit (see `docs/device/RELEASE.md`).
 
 ### Changed
+- **Faster Kindle build.** The ARM binary is built for
+  `armv7-unknown-linux-musleabihf` (`-Ctarget-cpu=cortex-a9`) at
+  `opt-level = 3` instead of soft-float `musleabi` at `opt-level = "s"`.
+  f32 maths now uses VFP instructions instead of `__aeabi_*` software
+  calls. Static binary with no interpreter, so the hard-float ABI is
+  self-contained; the launchers and installer refuse unless `/proc/cpuinfo`
+  lists `vfp`.
 - **Safety toasts.** The keep-awake toast now reads "Keep-awake not confirmed.
   Menu, then Exit to Kindle." A toast too long for the title line is wrapped
   into a band under the bar, so it is never cut. Under the Kids lock the lock

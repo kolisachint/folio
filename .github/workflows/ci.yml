@@ -93,18 +93,18 @@ jobs:
           key: armv7
 
       - name: Build release binary
-        run: cargo build --release --locked --target armv7-unknown-linux-musleabi -p folio-app
+        run: cargo build --release --locked --target armv7-unknown-linux-musleabihf -p folio-app
 
       # Same check scripts/stage-device-kit.sh runs locally: static ARM
-      # EABI5 soft-float, no INTERP. One script, no drift between CI and Mac.
-      - name: Verify static ARM soft-float binary
-        run: scripts/verify-arm-binary.sh target/armv7-unknown-linux-musleabi/release/folio
+      # EABI5 hard-float, no INTERP. One script, no drift between CI and Mac.
+      - name: Verify static ARM hard-float binary
+        run: scripts/verify-arm-binary.sh target/armv7-unknown-linux-musleabihf/release/folio
 
       # The cross binary cannot run on this host, so `folio --version`
       # cannot be smoke-tested here; record what it would print instead.
       - name: Record build in job summary
         run: |
-          bin=target/armv7-unknown-linux-musleabi/release/folio
+          bin=target/armv7-unknown-linux-musleabihf/release/folio
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           sha256=$(sha256sum "$bin" | awk '{print $1}')
           {
@@ -121,7 +121,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: folio-armv7
-          path: target/armv7-unknown-linux-musleabi/release/folio
+          path: target/armv7-unknown-linux-musleabihf/release/folio
           if-no-files-found: error
 
   deny:

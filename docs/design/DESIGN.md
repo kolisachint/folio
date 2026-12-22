@@ -139,7 +139,7 @@ The powerd and wifid rows have candidate properties, still to test.
 | Waveform IDs | Read the mxcfb and EPDC headers on the device; never copy from one source alone | Before M1 (read over SSH after S1) |
 | mxcfb ioctl numbers and `mxcfb_update_data` layout for this kernel (verify) | Read the headers on the device; write the numbers and layout in Rust (§13) | Before M1 |
 | Touch device node | `cat /proc/bus/input/devices`; find the `eventN` for touch | M2 |
-| Binary ABI | `readelf -A` on a device binary; expect soft-float | M1 |
+| Binary ABI | `readelf -A` on a device binary; expect hard-float (`Tag_ABI_VFP_args: VFP registers`), and `/proc/cpuinfo` Features lists `vfp` | M1 |
 | Serial UART levels and pads | Multimeter and UART adapter; 1.8 V logic (verify) | Before S2 |
 | Wake sources | Test charger plug, RTC alarm and the USB cable (verify) | M2 (recheck in S3) |
 | Keep powerd from suspending the device | `preventScreenSaver` set to 1 (KOReader/KUAL convention). Check the device stays awake for an hour with the stock UI idle (RUNBOOK acceptance) | Acceptance test (RUNBOOK) |
@@ -262,7 +262,7 @@ Each stage must meet its exit criteria before the next one starts. S2 is a hard 
 
 - One static binary, `folio`.
 - Language: Rust.
-- Target: `armv7-unknown-linux-musleabi` (soft-float, static). Not `musleabihf`.
+- Target: `armv7-unknown-linux-musleabihf` (hard-float VFP, static, `cortex-a9`). The launchers refuse to install or start unless `/proc/cpuinfo` lists `vfp`.
 - Build tool: plain `cargo build`, linked by `rust-lld` (`.cargo/config.toml`).
   `cargo-zigbuild` was tried and fails to link (zig 0.17 musl, RUNBOOK Step 4.3).
 
@@ -636,7 +636,7 @@ Step-by-step commands for S0, S1, S2, Mac setup and M1: see `docs/device/RUNBOOK
 |------|-------|-----|
 | Layout tests | Mac | Headless render to PNG. About 5 golden fixtures: .txt, Markdown with an image, Markdown table, EPUB chapter, long paragraph. Unit tests for line breaking and anchors. |
 | Licence check | Mac and CI | `cargo-deny` in CI (Section 13). |
-| Cross-compile | Mac | `cargo build --target armv7-unknown-linux-musleabi --release` |
+| Cross-compile | Mac | `cargo build --target armv7-unknown-linux-musleabihf --release` |
 | ABI check | Device | `readelf -A` on device binaries before first run (verify) |
 | Deploy | Mac to device | Copy to `/mnt/us/folio/` over USB, then tap **Folio install**. SSH is not available on this device (RUNBOOK Step 2.5) |
 | Run | Device | From a scriptlet during S3; at boot after S4 |
@@ -700,7 +700,7 @@ v1.1 work is listed in Section 14. The milestones are the v1 plan. The corner ta
 | Boot loop | Device will not start Folio | Safe-mode file, `respawn limit`, SSH access. |
 | Brick | Device unusable | S2 images on the Mac. Tested USB recovery path. |
 | Wipe during jailbreak | Amazon data lost. LanguageBreak wipes the device; scope of wipe (verify). | Owner accepts losing Amazon data, which is not kept. USB drive copied to the Mac before S1 (§5 S0, §11 row 20). Full eMMC image only after the jailbreak (S2). |
-| Soft-float mismatch | Binary will not run | Static musl soft-float build. Check with `readelf`. |
+| Float ABI / VFP mismatch | Binary will not run | Static musl hard-float build for Cortex-A9; check with `readelf` and `scripts/verify-arm-binary.sh`. Launchers refuse unless `/proc/cpuinfo` lists `vfp`. |
 | Closed third-party binaries in the recovery bundle | Security or trust risk. Flagged by Windows Defender. | Prefer open `uuu` and `fastboot` on the Mac (verify). |
 | Open upload page (no PIN) | Anyone on the same Wi-Fi can upload files | Server runs only while Get books is open; accepts .epub, .pdf, .md, .txt and .zip, with a size cap by kind (§7.8); no delete or download endpoints; Wi-Fi off otherwise. |
 | Licence contamination | A GPL/AGPL dependency would force Folio off MIT | cargo-deny in CI; no FBInk, crengine, MuPDF; KOReader and Plato used as reading references only, never copied. |

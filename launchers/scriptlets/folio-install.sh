@@ -192,7 +192,7 @@ if command -v pidof >/dev/null 2>&1 && pidof folio >/dev/null 2>&1; then
 fi
 
 if [ ! -f "$NEW" ]; then
-    echo "No $NEW. On the Mac: cp target/armv7-unknown-linux-musleabi/release/folio $NEW"
+    echo "No $NEW. On the Mac: cp target/armv7-unknown-linux-musleabihf/release/folio $NEW"
     echo "Then: shasum -a 256 folio.new > folio.new.sha256  (both in $DIR)"
     log "missing $NEW"
     exit 1

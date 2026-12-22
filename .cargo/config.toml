@@ -1,4 +1,12 @@
 # Link the Kindle target with Rust's bundled lld and self-contained musl.
 # cargo-zigbuild (zig 0.17) fails here: its musl lacks fminimum_num/fmaximum_numf.
-[target.armv7-unknown-linux-musleabi]
+#
+# The Kindle (i.MX6 SoloLite, Cortex-A9) is hard-float: Folio is fully static
+# with no interpreter, so the hard-float ABI only has to agree with itself.
+# The kernel still needs VFP; the launchers refuse to install or start the
+# binary unless /proc/cpuinfo lists vfp. NEON is left off: rustc warns that
+# the +neon target feature is unstable and this device's cpuinfo Features
+# line has not been recorded yet.
+[target.armv7-unknown-linux-musleabihf]
 linker = "rust-lld"
+rustflags = ["-C", "target-cpu=cortex-a9"]

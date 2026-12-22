@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Verify a built folio binary is what the Kindle (KT3) needs: a 32-bit ARM
-# EABI5 soft-float executable, statically linked, with no PT_INTERP segment.
+# EABI5 hard-float (VFP) executable, statically linked, with no PT_INTERP
+# segment.
 #
 #   scripts/verify-arm-binary.sh <path-to-binary>
 #
@@ -62,12 +63,12 @@ if [ -n "$READELF" ]; then
     HDR=$("$READELF" -h "$BIN")
     FLAGS=$(printf '%s\n' "$HDR" | grep -E '^[[:space:]]*Flags:' || true)
     echo "readelf flags: ${FLAGS:-<none>}"
-    if printf '%s\n' "$FLAGS" | grep -qi 'hard-float'; then
-        echo "error: binary uses the hard-float ABI: $BIN" >&2
+    if printf '%s\n' "$FLAGS" | grep -qi 'soft-float'; then
+        echo "error: binary uses the soft-float ABI: $BIN" >&2
         exit 1
     fi
-    if ! printf '%s\n' "$FLAGS" | grep -qi 'soft-float'; then
-        echo "error: readelf flags do not show soft-float: ${FLAGS:-<none>}" >&2
+    if ! printf '%s\n' "$FLAGS" | grep -qi 'hard-float'; then
+        echo "error: readelf flags do not show hard-float: ${FLAGS:-<none>}" >&2
         exit 1
     fi
     PHDRS=$("$READELF" -l "$BIN")
@@ -95,10 +96,10 @@ with open(path, "rb") as f:
     if e_machine != 40:  # EM_ARM
         sys.exit("error: not an ARM binary (e_machine=%d): %s" % (e_machine, path))
     # EF_ARM_ABI_FLOAT_SOFT = 0x200, EF_ARM_ABI_FLOAT_HARD = 0x400.
-    if e_flags & 0x400:
-        sys.exit("error: binary uses the hard-float ABI (e_flags=0x%x): %s" % (e_flags, path))
-    if not (e_flags & 0x200):
-        sys.exit("error: e_flags do not show the soft-float ABI (e_flags=0x%x): %s" % (e_flags, path))
+    if e_flags & 0x200:
+        sys.exit("error: binary uses the soft-float ABI (e_flags=0x%x): %s" % (e_flags, path))
+    if not (e_flags & 0x400):
+        sys.exit("error: e_flags do not show the hard-float ABI (e_flags=0x%x): %s" % (e_flags, path))
     f.seek(e_phoff)
     for _ in range(e_phnum):
         ph = f.read(e_phentsize)
@@ -107,10 +108,10 @@ with open(path, "rb") as f:
         p_type = struct.unpack_from("<I", ph, 0)[0]
         if p_type == 3:  # PT_INTERP
             sys.exit("error: binary has a PT_INTERP program header (not static): " + path)
-print("elf header: ARM soft-float (e_flags=0x%x), no PT_INTERP, %d program headers" % (e_flags, e_phnum))
+print("elf header: ARM hard-float (e_flags=0x%x), no PT_INTERP, %d program headers" % (e_flags, e_phnum))
 PY
 else
     echo "warning: no llvm-readelf, readelf or python3; relying on file(1) only" >&2
 fi
 
-echo "ok: $BIN is a static ARM EABI5 soft-float binary with no INTERP"
+echo "ok: $BIN is a static ARM EABI5 hard-float binary with no INTERP"

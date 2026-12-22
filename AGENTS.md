@@ -71,7 +71,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 bash scripts/check-scriptlets.sh
 sh scripts/test-launchers.sh
-cargo build --release --target armv7-unknown-linux-musleabi -p folio-app
+cargo build --release --target armv7-unknown-linux-musleabihf -p folio-app
 ```
 
 All host checks must stay green at every commit. Do not skip or ignore tests.

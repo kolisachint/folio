@@ -75,7 +75,7 @@ Re-bless the golden renders (only after a deliberate layout change):
 
 Build the ARM binary:
 
-    cargo build --release --locked --target armv7-unknown-linux-musleabi -p folio-app
+    cargo build --release --locked --target armv7-unknown-linux-musleabihf -p folio-app
 
 `.cargo/config.toml` links it with `rust-lld` (zig is not needed).
 Then check the binary with `readelf` and `sha256sum`. See RUNBOOK §4 and §5.2.
@@ -84,7 +84,7 @@ Then check the binary with `readelf` and `sha256sum`. See RUNBOOK §4 and §5.2.
 
 CI is `.github/workflows/ci.yml`. On pull requests and pushes to `main` and
 `folio-*` it runs host fmt, clippy and tests, the launcher guards
-(`scripts/check-scriptlets.sh`), the ARM build (checked static and soft-float
+(`scripts/check-scriptlets.sh`), the ARM build (checked static and hard-float
 by `scripts/verify-arm-binary.sh`) and cargo deny, behind one required
 `ci-ok` check.
 
@@ -122,7 +122,7 @@ KUAL is not installed on this device (WinterBreak runs scriptlets instead). The 
 
 The owner's full procedure is RUNBOOK "Next session / next steps (owner: plug in and tap, no SSH)". It has Pass, If-fail and STOP rules for each step. In short:
 
-1. On the Mac: host checks green, ARM build, static and soft-float check, then stage the kit with `scripts/stage-device-kit.sh` (`~/kindle-stage/latest`).
+1. On the Mac: host checks green, ARM build, static and hard-float check, then stage the kit with `scripts/stage-device-kit.sh` (`~/kindle-stage/latest`).
 2. Plug into the Mac (the only charger) and let the stock UI charge to at least 50%.
 3. Copy the kit with `scripts/copy-to-kindle.sh` (scriptlets to `documents/`, the new binary and its checksum to `folio/`, the fixtures to `folio/books/`), then eject.
 4. Tap **Folio keep awake** (must print `KEEP-AWAKE OK`), then **Folio install** (must print `INSTALLED <first8>…<last8>` matching the sha256 you wrote down from `folio.new.sha256`).
