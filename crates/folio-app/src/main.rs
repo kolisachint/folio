@@ -308,6 +308,11 @@ fn run_loop(
             timed_out && !touching && !STOP.load(std::sync::atomic::Ordering::SeqCst),
         );
         app.on_tick();
+        // A real suspend resumed inside the tick: drop stale touch
+        // contacts before reading input again.
+        if app.take_resumed() {
+            input.reset_after_resume();
+        }
         if app.exit_requested() {
             return 0;
         }

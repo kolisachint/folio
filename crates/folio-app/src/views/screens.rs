@@ -493,6 +493,16 @@ pub fn draw_end(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene, st: &Status, t
 /// The soft-sleep picture: the kit's sleep scene with "Tap to wake" under the
 /// moon. A touch anywhere wakes.
 pub fn draw_sleep(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene) {
+    draw_sleep_caption(fonts, c, s, "Tap to wake");
+}
+
+/// The real-sleep picture: the same scene, but touch cannot wake the
+/// device (it has no power in suspend), so the caption names the charger.
+pub fn draw_sleep_charger(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene) {
+    draw_sleep_caption(fonts, c, s, "Plug in the charger to wake");
+}
+
+fn draw_sleep_caption(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene, caption_text: &str) {
     let (w, h) = (c.width as i32, c.height as i32);
     draw_sleep_scene(c, w as u32, h as u32);
     let landscape = w > h;
@@ -506,7 +516,7 @@ pub fn draw_sleep(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene) {
     } else {
         (24.0 * k, 765.0)
     };
-    let caption = "Tap to wake";
+    let caption = caption_text;
     let cw = text_w(fonts, Face::SansBold, px, caption) as f32;
     text(
         fonts,
@@ -813,6 +823,20 @@ mod tests {
             );
             // The caption is drawn in white on the dark picture.
             assert!(c.pixels.contains(&255));
+        }
+    }
+
+    #[test]
+    fn real_sleep_picture_is_one_wake_area_with_the_charger_caption() {
+        let mut f = Fonts::new();
+        for (w, h) in [(600u32, 800u32), (800, 600)] {
+            let mut c = Canvas::new(w, h);
+            let mut s = Scene::default();
+            draw_sleep_charger(&mut f, &mut c, &mut s);
+            assert_eq!(s.hots.len(), 1);
+            assert_eq!(s.at(0, 0).unwrap().action, Action::Wake);
+            assert!(c.pixels.contains(&0), "the picture is drawn");
+            assert!(c.pixels.contains(&255), "the caption is drawn");
         }
     }
 

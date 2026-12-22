@@ -1,8 +1,13 @@
 //! Power and device health: keep-awake, battery, soft sleep and wake, the idle timer, powerd
-//! events, resume detection and USB drive mode.
+//! events, resume detection, the guarded real sleep and USB drive mode.
 //!
-//! Folio never suspends the device (AGENTS.md). "Sleep" here is a soft sleep: the sleep frame
-//! on screen, Wi-Fi off, the upload server stopped and no periodic redraws. A tap wakes it.
+//! "Sleep" here is first a soft sleep: the sleep frame on screen, Wi-Fi off,
+//! the upload server stopped and no periodic redraws; a tap wakes it. Real
+//! suspend happens only through the one guarded path below (AGENTS.md):
+//! `[power] real_sleep` (default false until the one-off device test
+//! passes), 30 minutes idle on top of soft sleep, every guard confirming
+//! immediately before the single `mem` write, and a charger as the only
+//! intended wake.
 
 use super::*;
 
@@ -299,6 +304,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.bubble = None;
         self.finger_down = false;
         self.sleeping = true;
+        self.sleep_frame_real = false;
         self.woken_touch = None;
         self.show_sleep_frame();
         // Saved above, then settle the panel: the wait can block up to 10 s.
@@ -314,6 +320,21 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.push(&canvas, Kind::Full);
     }
 
+    /// Draws the real-sleep frame ("Plug in the charger to wake") with a
+    /// full refresh. True only when the frame was sent: a failed present
+    /// (the failure counter moved, or a display fault was recorded)
+    /// means the panel may not show it, and the caller must not suspend.
+    fn show_real_sleep_frame(&mut self) -> bool {
+        let failures_before = self.present_failures;
+        let mut canvas = self.new_canvas();
+        let mut scene = Scene::default();
+        views::screens::draw_sleep_charger(&mut self.fonts, &mut canvas, &mut scene);
+        self.scene = scene;
+        self.sleep_frame_real = true;
+        self.push(&canvas, Kind::Full);
+        self.present_failures <= failures_before && self.display_fault.is_none()
+    }
+
     /// Leaves soft sleep. Redraws the screen that was up, with a full refresh.
     pub(super) fn wake(&mut self) {
         self.sleeping = false;
@@ -322,6 +343,16 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.bubble = None;
         self.finger_down = false;
         self.lock_taps = 0;
+        // A full wake is the next input the guarded path waits for: any
+        // real-sleep block (unexpected wakes, failed writes, keep-awake
+        // lost after a resume) ends here.
+        self.real_sleep_blocked = false;
+        self.real_sleep_write_failures = 0;
+        self.real_sleep_next_check = None;
+        self.real_sleep_block_reason = None;
+        self.unexpected_wakes.clear();
+        self.unexpected_wake_until = None;
+        self.sleep_frame_real = false;
         // Resume detection is not needed here: the redraw happens either way.
         self.clock_last = (self.clock_source)();
         // Waking onto Home is building a Home screen, so it
@@ -373,7 +404,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// Full redraw of what is on screen: the sleep frame while asleep, else the screen.
     pub(super) fn redraw(&mut self) {
-        if self.sleeping {
+        if self.sleeping && self.sleep_frame_real {
+            self.show_real_sleep_frame();
+        } else if self.sleeping {
             self.show_sleep_frame();
         } else {
             self.present_full();
@@ -397,6 +430,283 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if now.saturating_duration_since(self.last_input) >= limit {
             self.log(&format!("idle for {minutes} min: soft sleep"));
             self.do_sleep();
+        }
+    }
+
+    // ----- Real sleep (the one guarded suspend path, AGENTS.md) -----
+
+    /// Flushes the log file and the filesystem, so nothing the suspend
+    /// sequence saved is only in a page cache when the device freezes.
+    fn sync_storage(&self) {
+        if let Ok(f) = OpenOptions::new().append(true).open(&self.paths.log) {
+            let _ = f.sync_all();
+        }
+        // SAFETY: sync(2) takes no arguments and cannot fail the caller.
+        unsafe {
+            libc::sync();
+        }
+    }
+
+    /// Why real sleep must not suspend right now, as (reason, detail), or
+    /// `None` when every guard confirms. Any failed read is a block: the
+    /// caller stays in soft sleep and checks again later. The keep-awake
+    /// guard is a fresh read, not the cached periodic one, and external
+    /// power is read here and once more immediately before the write.
+    fn real_sleep_guard_block(&mut self) -> Option<(&'static str, String)> {
+        if self.upload.is_some() {
+            return Some(("upload running", "the upload server is running".into()));
+        }
+        if self.touch_down || self.finger_down {
+            return Some(("finger down", "a finger is down".into()));
+        }
+        match self.suspend_ctl.external_power() {
+            Err(e) => {
+                return Some((
+                    "external power unreadable",
+                    format!("cannot read external power: {e:?}"),
+                ))
+            }
+            Ok(true) => return Some(("external power present", "on the charger".into())),
+            Ok(false) => {}
+        }
+        match self.suspend_ctl.pmic_wakeup_enabled() {
+            Err(e) => {
+                return Some((
+                    "pmic wakeup unreadable",
+                    format!("cannot read the PMIC wakeup gate: {e:?}"),
+                ))
+            }
+            Ok(false) => {
+                return Some((
+                    "pmic wakeup not enabled",
+                    "the PMIC wakeup gate does not read enabled".into(),
+                ))
+            }
+            Ok(true) => {}
+        }
+        match self.power.screensaver_blocked() {
+            Err(e) => {
+                return Some((
+                    "keep awake unreadable",
+                    format!("cannot read preventScreenSaver: {e:?}"),
+                ))
+            }
+            Ok(false) => {
+                return Some((
+                    "keep awake not confirmed",
+                    "preventScreenSaver does not read 1".into(),
+                ))
+            }
+            Ok(true) => {}
+        }
+        match self.suspend_ctl.mem_available() {
+            Err(e) => {
+                return Some((
+                    "suspend states unreadable",
+                    format!("cannot read /sys/power/state: {e:?}"),
+                ))
+            }
+            Ok(false) => return Some(("mem not listed", "mem is not in /sys/power/state".into())),
+            Ok(true) => {}
+        }
+        None
+    }
+
+    /// Back to the soft sleep frame after an aborted real-sleep attempt:
+    /// the panel must not keep saying "plug in the charger" for a device
+    /// that is staying awake and tap-wakeable.
+    fn restore_soft_sleep_frame(&mut self) {
+        self.sleep_frame_real = false;
+        self.show_sleep_frame();
+    }
+
+    /// The guarded attempt, in the exact order of DESIGN §7.9: save the
+    /// position and library, show the real-sleep frame, wait for the
+    /// panel, Wi-Fi off, flush and sync, check external power once more,
+    /// then one `mem` write. A failed frame or panel wait does not
+    /// suspend. The write blocks until the device resumes; the resume
+    /// is handled before this returns.
+    fn attempt_real_sleep(&mut self, now: Instant) {
+        self.log(&format!(
+            "real sleep: {} min idle, all guards pass: suspending (mem)",
+            REAL_SLEEP_AFTER.as_secs() / 60
+        ));
+        if matches!(self.screen, Screen::Reader | Screen::EndOfBook) {
+            self.save_position();
+        }
+        self.flush_position();
+        self.flush_perf();
+        self.save_library();
+        if !self.show_real_sleep_frame() {
+            self.log("real sleep: the sleep frame failed; staying in soft sleep");
+            self.real_sleep_next_check = Some(now + REAL_SLEEP_RECHECK_EVERY);
+            self.restore_soft_sleep_frame();
+            return;
+        }
+        if !self.wait_display_idle() {
+            self.log("real sleep: the panel did not settle; staying in soft sleep");
+            self.real_sleep_next_check = Some(now + REAL_SLEEP_RECHECK_EVERY);
+            self.restore_soft_sleep_frame();
+            return;
+        }
+        // Wi-Fi off, as soft sleep does (the server is already stopped).
+        self.stop_upload();
+        self.sync_storage();
+        // One last external-power check, immediately before the write.
+        match self.suspend_ctl.external_power() {
+            Ok(false) => {}
+            Ok(true) => {
+                self.log("real sleep: the charger appeared; staying in soft sleep");
+                self.real_sleep_next_check = Some(now + REAL_SLEEP_RECHECK_EVERY);
+                self.restore_soft_sleep_frame();
+                return;
+            }
+            Err(e) => {
+                self.log(&format!(
+                    "real sleep: cannot re-check external power ({e:?}); staying in soft sleep"
+                ));
+                self.real_sleep_next_check = Some(now + REAL_SLEEP_RECHECK_EVERY);
+                self.restore_soft_sleep_frame();
+                return;
+            }
+        }
+        match self.suspend_ctl.suspend_mem() {
+            Err(e) => {
+                self.real_sleep_write_failures += 1;
+                let failures = self.real_sleep_write_failures;
+                self.log(&format!(
+                    "real sleep: suspend write failed ({failures}/{REAL_SLEEP_MAX_WRITE_FAILURES}): {e:?}; staying in soft sleep"
+                ));
+                if failures >= REAL_SLEEP_MAX_WRITE_FAILURES {
+                    self.real_sleep_blocked = true;
+                    self.log(
+                        "real sleep: 3 failed writes; staying in soft sleep until the next input or charger",
+                    );
+                } else {
+                    self.real_sleep_next_check = Some(now + REAL_SLEEP_WRITE_RETRY_EVERY);
+                }
+                self.restore_soft_sleep_frame();
+            }
+            // The device has resumed (this call froze while suspended).
+            Ok(()) => self.handle_after_resume(),
+        }
+    }
+
+    /// Handles a resume from a real suspend. Keep-awake is re-asserted
+    /// and confirmed first (the 60 s schedule froze with the monotonic
+    /// clock, so it would not come due on its own), the battery is read
+    /// fresh for the same reason, and only then does external power
+    /// decide: present wakes fully (the idle timer resets in `wake`);
+    /// absent is an unexpected wake.
+    pub(super) fn handle_after_resume(&mut self) {
+        self.resumed_flag = true;
+        self.clock_last = (self.clock_source)();
+        self.finger_down = false;
+        self.bubble = None;
+        self.woken_touch = None;
+        self.lock_taps = 0;
+        self.lock_tap_at = None;
+        self.real_sleep_write_failures = 0;
+        self.real_sleep_block_reason = None;
+        self.real_sleep_next_check = None;
+        self.assert_keep_awake("after-resume");
+        if !self.config.power.keep_awake {
+            self.keep_awake_at = Some(Instant::now());
+        }
+        let confirmed = matches!(self.power.screensaver_blocked(), Ok(true));
+        self.check_battery();
+        self.battery_at = Some(Instant::now());
+        if !confirmed {
+            self.log(
+                "real sleep: keep awake NOT confirmed after resume; staying in soft sleep (a tap wakes)",
+            );
+            self.real_sleep_blocked = true;
+            self.restore_soft_sleep_frame();
+            return;
+        }
+        match self.suspend_ctl.external_power() {
+            Ok(true) => {
+                self.log("real sleep: charger wake; waking fully");
+                self.wake();
+            }
+            Ok(false) => self.unexpected_wake("no external power"),
+            Err(e) => self.unexpected_wake(&format!("external power unreadable ({e:?})")),
+        }
+    }
+
+    /// A resume with no charger. The sleep frame stays up and a tap
+    /// within `UNEXPECTED_WAKE_TAP_WINDOW` wakes fully (the ordinary
+    /// sleeping wake); after the window the tick suspends again. The
+    /// `UNEXPECTED_WAKE_LIMIT`-th such wake inside the span blocks real
+    /// sleep until the next input or charger.
+    fn unexpected_wake(&mut self, why: &str) {
+        let now_wall = SystemTime::now();
+        self.unexpected_wakes.retain(|w| {
+            now_wall
+                .duration_since(*w)
+                .map(|d| d < UNEXPECTED_WAKE_WINDOW_SPAN)
+                .unwrap_or(true)
+        });
+        self.unexpected_wakes.push(now_wall);
+        let count = self.unexpected_wakes.len();
+        if count >= UNEXPECTED_WAKE_LIMIT {
+            self.real_sleep_blocked = true;
+            self.unexpected_wake_until = None;
+            self.log(&format!(
+                "real sleep: unexpected wake ({why}); {count} within an hour: staying in soft sleep until the next input or charger"
+            ));
+            self.restore_soft_sleep_frame();
+        } else {
+            self.unexpected_wake_until = Some(Instant::now() + UNEXPECTED_WAKE_TAP_WINDOW);
+            self.log(&format!(
+                "real sleep: unexpected wake ({why}); a tap within 60 s wakes, then real sleep again"
+            ));
+        }
+    }
+
+    /// The real-sleep idle check, called from `on_tick` while soft-asleep.
+    /// `now` is a parameter so tests can move the clock. With
+    /// `[power] real_sleep` off (the default) this never suspends.
+    pub(super) fn real_sleep_tick_at(&mut self, now: Instant) {
+        if !self.config.power.real_sleep || !self.sleeping || self.usb_exported {
+            return;
+        }
+        if self.real_sleep_blocked {
+            // Until the next input (`wake` clears it) or a charger.
+            match self.suspend_ctl.external_power() {
+                Ok(true) => {
+                    self.real_sleep_blocked = false;
+                    self.log("real sleep: charger present; unblocked (no suspend while charging)");
+                }
+                _ => return,
+            }
+        }
+        if let Some(until) = self.unexpected_wake_until {
+            if now < until {
+                return;
+            }
+            self.unexpected_wake_until = None;
+        }
+        if self.real_sleep_next_check.is_some_and(|at| now < at) {
+            return;
+        }
+        if now.saturating_duration_since(self.last_input) < REAL_SLEEP_AFTER {
+            return;
+        }
+        match self.real_sleep_guard_block() {
+            Some((reason, detail)) => {
+                if self.real_sleep_block_reason != Some(reason) {
+                    self.real_sleep_block_reason = Some(reason);
+                    self.log(&format!(
+                        "real sleep blocked ({reason}): {detail}; staying in soft sleep"
+                    ));
+                }
+                self.real_sleep_next_check = Some(now + REAL_SLEEP_RECHECK_EVERY);
+            }
+            None => {
+                self.real_sleep_block_reason = None;
+                self.attempt_real_sleep(now);
+            }
         }
     }
 

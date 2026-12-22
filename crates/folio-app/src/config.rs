@@ -126,6 +126,12 @@ pub struct PowerConfig {
     /// Soft-sleep after this many minutes with no touch or upload activity.
     /// Default 10. 0 means never. Soft sleep is not a suspend: see AGENTS.md.
     pub sleep_after_minutes: u32,
+    /// Real suspend after 30 minutes idle (the guarded path in
+    /// `folio_hal::suspend`). Default false: it stays off until the
+    /// one-off device test proves that writing `mem` suspends and that
+    /// plugging in a charger wakes the device (verify). With it false
+    /// Folio never suspends, exactly as before.
+    pub real_sleep: bool,
 }
 
 /// Screen orientation. Landscape is the device turned clockwise (USB port
@@ -211,6 +217,7 @@ impl Default for PowerConfig {
         PowerConfig {
             keep_awake: true,
             sleep_after_minutes: 10,
+            real_sleep: false,
         }
     }
 }
@@ -353,7 +360,7 @@ type ValueCheck = fn(&toml::Value) -> bool;
 
 /// The keys whose value is checked on its own: table, key, the test, and the
 /// choices to name in the warning.
-const CHECKED: [(&str, &str, ValueCheck, &str); 4] = [
+const CHECKED: [(&str, &str, ValueCheck, &str); 5] = [
     ("reader", "font", is_font_choice, "book, clear or kids"),
     ("reader", "spacing", is_spacing_choice, "close or wide"),
     (
@@ -363,6 +370,7 @@ const CHECKED: [(&str, &str, ValueCheck, &str); 4] = [
         "a whole number from 1 to 50",
     ),
     ("ui", "tip_seen", is_bool, "true or false"),
+    ("power", "real_sleep", is_bool, "true or false"),
 ];
 
 fn is_font_choice(v: &toml::Value) -> bool {
@@ -496,6 +504,23 @@ left = "prev"
         let (c, err) = Config::parse("[power]\nkeep_awake = true\n");
         assert!(err.is_none());
         assert_eq!(c.power.sleep_after_minutes, 10);
+    }
+
+    #[test]
+    fn real_sleep_defaults_off_and_parses_on() {
+        let (c, err) = Config::parse("");
+        assert!(err.is_none());
+        assert!(
+            !c.power.real_sleep,
+            "off until the one-off device test passes"
+        );
+        let (c, err) = Config::parse("[power]\nreal_sleep = true\n");
+        assert!(err.is_none(), "{err:?}");
+        assert!(c.power.real_sleep);
+        // A non-boolean falls back to the default (off) with a warning.
+        let (c, warning) = Config::parse("[power]\nreal_sleep = \"yes\"\n");
+        assert!(!c.power.real_sleep);
+        assert!(warning.unwrap_or_default().contains("real_sleep"));
     }
 
     #[test]
