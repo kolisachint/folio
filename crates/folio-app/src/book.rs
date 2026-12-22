@@ -94,6 +94,12 @@ const MAX_PIXELS: u64 = 12_000_000;
 /// Largest side, and most bytes the decoder may allocate at once.
 const MAX_SIDE: u32 = 8000;
 const MAX_DECODE_ALLOC: u64 = 48 * 1024 * 1024;
+/// Total pixels (bytes) held by the PDF raster cache at once. A full
+/// 2400 px-wide A4 raster is 8.2 MB, so the cap holds about two of those,
+/// or many smaller ones (a 600 px page is under 0.5 MB). Turning back and
+/// zooming back are then cache hits instead of re-renders, while memory
+/// stays bounded on the 512 MB Kindle.
+const PDF_RASTER_CACHE_BYTES: u64 = 16 * 1024 * 1024;
 /// Decoded images are shrunk to fit this box.
 const MAX_W: u32 = 600;
 const MAX_H: u32 = 800;
@@ -159,6 +165,30 @@ fn named(e: BookError, name: &str) -> BookError {
     }
 }
 
+/// One cached PDF raster: a whole page (`ox`/`oy` 0) or a region of the
+/// page rastered at `width`, whose top-left sits at (`ox`, `oy`) pixels
+/// of that whole-page raster.
+struct RasterEntry {
+    page: usize,
+    width: u32,
+    ox: u32,
+    oy: u32,
+    img: GrayImage,
+}
+
+/// Bytes held by `rasters` (8-bit gray, so bytes are pixels).
+fn raster_bytes(rasters: &[RasterEntry]) -> u64 {
+    rasters.iter().map(|e| e.img.pixels.len() as u64).sum()
+}
+
+/// Drops least-recently-used entries (the vec is newest first) until the
+/// cache is within [`PDF_RASTER_CACHE_BYTES`], always keeping the newest.
+fn trim_rasters(rasters: &mut Vec<RasterEntry>) {
+    while rasters.len() > 1 && raster_bytes(rasters) > PDF_RASTER_CACHE_BYTES {
+        rasters.pop();
+    }
+}
+
 pub struct Book {
     pub rel: String,
     pub format: Format,
@@ -209,9 +239,9 @@ enum Store {
         boxes: HashMap<usize, Option<[f32; 4]>>,
         /// Trim margins (`PDF_TRIM`).
         trim: bool,
-        /// The last page rasterised to a width (`pdf_page_at`): page, width
-        /// and picture. Only one is held, so a page turn or a zoom frees the last.
-        raster: Option<(usize, u32, GrayImage)>,
+        /// Rasterised pages and regions (`pdf_page_at`, regions of it),
+        /// newest first, bounded by [`PDF_RASTER_CACHE_BYTES`].
+        rasters: Vec<RasterEntry>,
         /// Small whole-page copies for the map (`pdf_thumb`), newest first.
         thumbs: Vec<(usize, GrayImage)>,
     },
@@ -493,14 +523,14 @@ impl Book {
     pub fn set_pdf_trim(&mut self, on: bool) {
         if let Store::Pdf {
             trim,
-            raster,
+            rasters,
             thumbs,
             ..
         } = &mut self.store
         {
             if *trim != on {
                 *trim = on;
-                *raster = None;
+                rasters.clear();
                 thumbs.clear();
             }
         }
@@ -511,16 +541,83 @@ impl Book {
     /// PDF page `i` rasterised so that its trimmed width is `width_px`
     /// pixels, tone-mapped for e-ink and quantised to 16 grays. Past
     /// `PDF_MAX_RASTER_PX` the raster is smaller, and the caller scales it.
-    /// The last raster is kept, so a pan or a redraw of the same page and
-    /// width never renders twice. `None` for other formats, a page past the
-    /// end, or a zero width.
+    /// Rasters are kept in a bounded cache ([`PDF_RASTER_CACHE_BYTES`]), so
+    /// a pan, a redraw, a turn back or a zoom back to a page and width
+    /// already shown never renders twice. `None` for other formats, a page
+    /// past the end, or a zero width.
     pub fn pdf_page_at(&mut self, i: usize, width_px: u32) -> Option<&GrayImage> {
+        let hit = {
+            let Store::Pdf { pages, rasters, .. } = &mut self.store else {
+                return None;
+            };
+            if i >= *pages || width_px == 0 {
+                return None;
+            }
+            match rasters
+                .iter()
+                .position(|e| e.page == i && e.width == width_px && e.ox == 0 && e.oy == 0)
+            {
+                Some(at) => {
+                    let entry = rasters.remove(at);
+                    rasters.insert(0, entry);
+                    true
+                }
+                None => false,
+            }
+        };
+        if hit {
+            let Store::Pdf { rasters, .. } = &mut self.store else {
+                return None;
+            };
+            return rasters.first().map(|e| &e.img);
+        }
+        let img = self.render_full_page(i, width_px)?;
+        let Store::Pdf { rasters, .. } = &mut self.store else {
+            return None;
+        };
+        Self::insert_raster(rasters, i, width_px, 0, 0, img);
+        rasters.first().map(|e| &e.img)
+    }
+
+    /// Inserts (or replaces) a cached raster at the front, then enforces the
+    /// byte cap by dropping the oldest entries.
+    fn insert_raster(
+        rasters: &mut Vec<RasterEntry>,
+        page: usize,
+        width: u32,
+        ox: u32,
+        oy: u32,
+        img: GrayImage,
+    ) {
+        rasters.retain(|e| {
+            !(e.page == page
+                && e.width == width
+                && e.ox == ox
+                && e.oy == oy
+                && e.img.w == img.w
+                && e.img.h == img.h)
+        });
+        rasters.insert(
+            0,
+            RasterEntry {
+                page,
+                width,
+                ox,
+                oy,
+                img,
+            },
+        );
+        trim_rasters(rasters);
+    }
+
+    /// Renders and tone-maps the whole trimmed page `i` at `width_px`
+    /// (before the pixel cap). The caller caches it.
+    fn render_full_page(&mut self, i: usize, width_px: u32) -> Option<GrayImage> {
         let Store::Pdf {
             doc,
             pages,
             boxes,
             trim,
-            raster,
             ..
         } = &mut self.store
         else {
@@ -529,9 +626,6 @@ impl Book {
         if i >= *pages || width_px == 0 {
             return None;
         }
-        if matches!(raster, Some((p, w, _)) if *p == i && *w == width_px) {
-            return raster.as_ref().map(|(_, _, img)| img);
-        }
         let (b, (pw, ph)) = pdf_box(doc, boxes, i, *pages, *trim)?;
         let (bw, bh) = ((b[2] - b[0]) * pw, (b[3] - b[1]) * ph);
         let scale = pdf_scale_width(bw, bh, width_px, PDF_MAX_RASTER_PX);
@@ -539,9 +633,6 @@ impl Book {
             ((bw * scale).round() as u32).max(1),
             ((bh * scale).round() as u32).max(1),
         );
-        // Drop the held raster before drawing this one, so two never live at
-        // once: a page turn or a zoom costs one raster's worth of memory at most.
-        *raster = None;
         #[cfg(test)]
         renders::bump();
         let gray = doc
@@ -553,8 +644,7 @@ impl Book {
             pixels: gray.gray,
         };
         tone_map(&mut img.pixels);
-        *raster = Some((i, width_px, img));
-        raster.as_ref().map(|(_, _, img)| img)
+        Some(img)
     }
 
     /// Size of page `i` after trimming, in points (1/72 inch), as
@@ -608,15 +698,16 @@ impl Book {
         matches!(&self.store, Store::Pdf { thumbs, .. } if thumbs.iter().any(|(p, _)| *p == i))
     }
 
-    /// A cached width render of page `i` at least [`PDF_THUMB_W`] wide, shrunk to thumb size.
+    /// A cached whole-page render of page `i` at least [`PDF_THUMB_W`]
+    /// wide (the newest such), shrunk to thumb size.
     fn wider_render(&self, i: usize) -> Option<GrayImage> {
-        let Store::Pdf { raster, .. } = &self.store else {
+        let Store::Pdf { rasters, .. } = &self.store else {
             return None;
         };
-        raster
-            .as_ref()
-            .filter(|(p, w, _)| *p == i && *w >= PDF_THUMB_W)
-            .map(|(_, _, img)| shrink(img, PDF_THUMB_W))
+        rasters
+            .iter()
+            .find(|e| e.page == i && e.width >= PDF_THUMB_W && e.ox == 0 && e.oy == 0)
+            .map(|e| shrink(&e.img, PDF_THUMB_W))
     }
 }
 
@@ -1064,7 +1155,7 @@ fn open_pdf(path: &Path, rel: &str, name: &str) -> Result<Book, BookError> {
             pages,
             boxes: HashMap::new(),
             trim: PDF_TRIM,
-            raster: None,
+            rasters: Vec::new(),
             thumbs: Vec::new(),
         },
         toc: None,
@@ -1388,39 +1479,73 @@ mod tests {
         // Again (a pan, a redraw): no render.
         b.pdf_page_at(0, 200).unwrap();
         assert_eq!(renders::get() - start, first);
-        // Turn forward: one new render. The raster of page 0 was dropped for it,
-        // so turning back renders page 0 again (deliberate: one raster at a time).
+        // Turn forward: one new render. The page-0 raster is kept (bounded
+        // cache), so turning back is a hit, not a re-render.
         b.pdf_page_at(1, 200).unwrap();
         assert_eq!(renders::get() - start, first + 1);
         b.pdf_page_at(0, 200).unwrap();
-        assert_eq!(renders::get() - start, first + 2);
+        assert_eq!(renders::get() - start, first + 1, "turn back: cached");
         // The layout's `pdf:` image is 600 wide: one more render.
         b.images().load("pdf:0").unwrap();
-        assert_eq!(renders::get() - start, first + 3);
-        // Another width renders again.
+        assert_eq!(renders::get() - start, first + 2);
+        // Another width renders again, and older widths stay cached too.
         b.pdf_page_at(0, 300).unwrap();
-        assert_eq!(renders::get() - start, first + 4);
-        let Store::Pdf { raster, .. } = &b.store else {
+        assert_eq!(renders::get() - start, first + 3);
+        b.pdf_page_at(0, 200).unwrap();
+        assert_eq!(renders::get() - start, first + 3, "zoom back: cached");
+        let Store::Pdf { rasters, .. } = &b.store else {
             unreachable!()
         };
         assert!(
-            matches!(raster, Some((0, 300, _))),
-            "only the last raster is held"
+            rasters
+                .iter()
+                .any(|e| e.page == 0 && e.width == 300 && e.ox == 0),
+            "the newest raster is held, with older ones within the cap"
         );
+        assert!(raster_bytes(rasters) <= PDF_RASTER_CACHE_BYTES);
     }
 
     #[test]
-    fn pdf_one_raster_is_held_and_a_new_one_drops_it() {
+    fn raster_cache_evicts_oldest_past_the_byte_cap() {
+        // Pure eviction, with fake entries of known sizes: three 8 MB
+        // rasters cannot all fit under the 16 MB cap.
+        let entry = |page: usize, px: usize| RasterEntry {
+            page,
+            width: 100,
+            ox: 0,
+            oy: 0,
+            img: GrayImage {
+                w: px as u32,
+                h: 1,
+                pixels: vec![0; px],
+            },
+        };
+        let mb = 8 * 1024 * 1024;
+        let mut rasters = vec![entry(2, mb), entry(1, mb), entry(0, mb)];
+        trim_rasters(&mut rasters);
+        assert!(raster_bytes(&rasters) <= PDF_RASTER_CACHE_BYTES);
+        assert_eq!(
+            rasters.iter().map(|e| e.page).collect::<Vec<_>>(),
+            vec![2, 1],
+            "newest kept, oldest dropped"
+        );
+        // One entry bigger than the cap is still kept (it is the page on screen).
+        let mut rasters = vec![entry(0, (PDF_RASTER_CACHE_BYTES + 16) as usize)];
+        trim_rasters(&mut rasters);
+        assert_eq!(rasters.len(), 1);
+    }
+
+    #[test]
+    fn pdf_rasters_of_recent_pages_are_held_together() {
         let (_d, mut b) = fixture_pdf();
         b.pdf_page_at(0, 200).unwrap();
         b.pdf_page_at(1, 200).unwrap();
-        let Store::Pdf { raster, .. } = &b.store else {
+        let Store::Pdf { rasters, .. } = &b.store else {
             unreachable!()
         };
-        assert!(
-            matches!(raster, Some((1, 200, _))),
-            "the page-0 raster is gone"
-        );
+        assert!(rasters.iter().any(|e| e.page == 0 && e.width == 200));
+        assert!(rasters.iter().any(|e| e.page == 1 && e.width == 200));
+        assert_eq!(rasters.first().map(|e| (e.page, e.width)), Some((1, 200)));
     }
 
     #[test]
@@ -2195,13 +2320,15 @@ mod width_tests {
         assert_eq!(renders::get() - start, 2, "another width renders again");
         b.pdf_page_at(1, 300).unwrap();
         assert_eq!(renders::get() - start, 3, "another page renders again");
-        let Store::Pdf { raster, .. } = &b.store else {
+        // Earlier widths are still cached within the byte cap.
+        b.pdf_page_at(0, 300).unwrap();
+        b.pdf_page_at(0, 200).unwrap();
+        assert_eq!(renders::get() - start, 3, "no re-renders");
+        let Store::Pdf { rasters, .. } = &b.store else {
             unreachable!()
         };
-        assert!(
-            matches!(raster, Some((1, 300, _))),
-            "only the last raster is held"
-        );
+        assert!(rasters.iter().any(|e| e.page == 1 && e.width == 300));
+        assert!(rasters.iter().any(|e| e.page == 0 && e.width == 200));
     }
 
     #[test]
