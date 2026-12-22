@@ -421,6 +421,9 @@ pub struct EvdevInput {
     /// The time of the last event used, in µs on `clock`. Starts at the origin.
     last_us: i64,
     pending: VecDeque<Gesture>,
+    /// The node path, kept so a read error after a resume can reopen it.
+    /// Empty for the pipes the tests wrap with `from_file`.
+    path: std::path::PathBuf,
     buf: Vec<u8>,
     /// Samples from one event. Kept between events to reuse the buffer.
     samples: Vec<TouchSample>,
@@ -438,14 +441,9 @@ impl EvdevInput {
             .ok_or_else(|| HalError::Format(format!("unsupported input_event size {size}")))?;
         let file = std::fs::OpenOptions::new().read(true).open(path)?;
         let kernel_stamps = use_monotonic_stamps(file.as_raw_fd());
-        Ok(Self::from_file(
-            file,
-            layout,
-            calib,
-            cfg,
-            Clock::Monotonic,
-            kernel_stamps,
-        ))
+        let mut input = Self::from_file(file, layout, calib, cfg, Clock::Monotonic, kernel_stamps);
+        input.path = std::path::PathBuf::from(path);
+        Ok(input)
     }
 
     /// Wrap an already open event stream. `open` uses it for the device node,
@@ -470,6 +468,7 @@ impl EvdevInput {
             origin_us,
             last_us: origin_us,
             pending: VecDeque::new(),
+            path: std::path::PathBuf::new(),
             buf: vec![0u8; 64 * layout.size()],
             samples: Vec::new(),
         }
@@ -577,6 +576,43 @@ impl EvdevInput {
         }
     }
 
+    /// Drops every stale contact, as after a real suspend resumes: the
+    /// decoder and the recognizer forget all fingers (a press whose
+    /// LongPress fired still queues its Release, and a pinched reported
+    /// pinch its PinchEnd at ratio 1000, so the app clears its bubble),
+    /// gestures queued before the suspend go, and the event clock restarts
+    /// at now. Touch had no power while suspended, so anything the
+    /// recognizer still believes is stale.
+    pub fn reset_after_resume(&mut self) {
+        self.pending.clear();
+        self.decoder = TouchDecoder::new();
+        self.last_us = self.clock.now_us();
+        let sample = TouchSample {
+            t_ms: self.now_ms(),
+            finger: 0,
+            kind: TouchKind::Reset,
+        };
+        self.feed_sample(sample);
+    }
+
+    /// Reopens the touch node after a read error (a resumed device may
+    /// present a fresh node) and drops stale contacts. False when there
+    /// is no path to reopen or the open fails; the caller then reports
+    /// the original error.
+    fn reopen_after_error(&mut self) -> bool {
+        use std::os::unix::io::AsRawFd;
+        if self.path.as_os_str().is_empty() {
+            return false;
+        }
+        let Ok(file) = std::fs::OpenOptions::new().read(true).open(&self.path) else {
+            return false;
+        };
+        self.kernel_stamps = use_monotonic_stamps(file.as_raw_fd());
+        self.file = file;
+        self.reset_after_resume();
+        true
+    }
+
     /// Reads and feeds the input already waiting, without blocking. Returns
     /// false if the read limit was reached with input still waiting.
     fn read_ready(&mut self) -> Result<bool, HalError> {
@@ -607,7 +643,17 @@ impl Input for EvdevInput {
             // Everything already waiting is read and fed before any timer is
             // judged. So a press whose lift is waiting is judged by its real
             // length, however long the app was away.
-            let drained = self.read_ready()?;
+            let drained = match self.read_ready() {
+                Ok(d) => d,
+                Err(e) => {
+                    // A resumed device may have dropped the node: reopen
+                    // it once and drop stale contacts instead of failing.
+                    if self.reopen_after_error() {
+                        continue;
+                    }
+                    return Err(e);
+                }
+            };
             if let Some(g) = self.pending.pop_front() {
                 return Ok(Some(g));
             }
@@ -644,7 +690,14 @@ impl Input for EvdevInput {
                 Some(ms) => ms.min(i32::MAX as u64) as i32,
             };
             match self.wait_readable(poll_ms)? {
-                Some(true) => self.read_and_feed()?,
+                Some(true) => {
+                    if let Err(e) = self.read_and_feed() {
+                        if self.reopen_after_error() {
+                            continue;
+                        }
+                        return Err(e);
+                    }
+                }
                 Some(false) => {}
                 // A signal (SIGTERM and friends): report nothing, so the caller
                 // can check its stop flag even while it blocks with no timeout.
@@ -1739,6 +1792,30 @@ mod tests {
                 &cat(&[touch_down(0, 1, 100, 100), touch_down(1, 2, 200, 100)]),
             );
             assert_eq!(r.next_event(Some(900)).unwrap(), None);
+        }
+
+        #[test]
+        fn reset_after_resume_drops_a_stale_contact_and_a_fresh_tap_still_works() {
+            let (mut r, mut w) = input(GestureConfig::default());
+            // A finger lands before the suspend and never lifts in the
+            // recognizer's view (touch loses power in suspend).
+            send(&mut w, &touch_down(0, 1, 100, 100));
+            assert_eq!(r.next_event(Some(50)).unwrap(), None);
+            assert!(r.touching(), "the stale finger counts before the reset");
+            // Resume: the stale contact is dropped at once.
+            r.reset_after_resume();
+            assert!(!r.touching(), "no stale contact survives the reset");
+            // Its late lift (queued by the driver across the suspend)
+            // produces nothing...
+            send(&mut w, &touch_up(0));
+            assert_eq!(r.next_event(Some(200)).unwrap(), None);
+            // ...and a fresh tap is a plain tap, not a swipe from the
+            // stale position.
+            send(&mut w, &cat(&[touch_down(0, 2, 300, 400), touch_up(0)]));
+            assert_eq!(
+                r.next_event(Some(500)).unwrap(),
+                Some(Gesture::Tap { x: 300, y: 400 })
+            );
         }
 
         #[test]

@@ -26,6 +26,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
+use folio_hal::suspend::{RealSuspend, SysfsSuspend};
 use folio_hal::usb::UsbState;
 use folio_hal::{Display, Gesture, HalError, Power, Rotation, Usb, Wifi};
 use folio_layout::layout::{Pos, Settings};
@@ -118,6 +119,43 @@ const POSITION_FLUSH_AFTER: Duration = Duration::from_secs(3);
 /// again while soft-asleep or while the Mac has the drive: lipc writes nothing
 /// to `/mnt/us`.
 const KEEP_AWAKE_EVERY: Duration = Duration::from_secs(60);
+
+/// Idle time after which soft sleep becomes a real suspend, when
+/// `[power] real_sleep` is on. The soft-sleep idle (`sleep_after_minutes`,
+/// default 10) comes first and stays exactly as it was; a tap during
+/// soft sleep wakes the device, so this longer bound needs the same
+/// no-input run. `Instant` (CLOCK_MONOTONIC) does not advance while
+/// suspended, so after a resume this bound is already met again unless
+/// the resume handling resets `last_input` (the charger wake does).
+const REAL_SLEEP_AFTER: Duration = Duration::from_secs(30 * 60);
+/// How soon a guard that blocked real sleep is checked again. Slow on
+/// purpose: while soft-asleep the loop wakes every ~2 s for USB anyway,
+/// and a blocked guard (a charger plugged in, a failed read) is not a
+/// reason to spin.
+const REAL_SLEEP_RECHECK_EVERY: Duration = Duration::from_secs(60);
+/// Pause between failed suspend writes (spec: at most 3, 5 minutes apart).
+const REAL_SLEEP_WRITE_RETRY_EVERY: Duration = Duration::from_secs(5 * 60);
+/// Failed suspend writes tolerated before staying in soft sleep until
+/// the next input or a charger.
+const REAL_SLEEP_MAX_WRITE_FAILURES: u32 = 3;
+/// How long the resume path polls external power before it calls a
+/// wake unexpected. The PMIC interrupt rises before
+/// `bd7181x_ac/online` flips (measured about a second apart), so a real
+/// charger wake can still read "no power" on the first read.
+const CHARGER_SETTLE_WINDOW: Duration = Duration::from_secs(5);
+/// Pause between external-power polls inside `CHARGER_SETTLE_WINDOW`.
+const CHARGER_SETTLE_STEP: Duration = Duration::from_millis(250);
+
+/// After an unexpected wake (a resume with no charger), a tap within
+/// this window wakes the device fully; after it, Folio suspends again.
+const UNEXPECTED_WAKE_TAP_WINDOW: Duration = Duration::from_secs(60);
+/// Unexpected wakes (resumes with no charger) tolerated inside
+/// `UNEXPECTED_WAKE_WINDOW_SPAN` before staying in soft sleep until the
+/// next input or charger.
+const UNEXPECTED_WAKE_LIMIT: usize = 3;
+/// The span in which `UNEXPECTED_WAKE_LIMIT` unexpected wakes block
+/// further real sleep. Wall-clock based: monotonic time stops in suspend.
+const UNEXPECTED_WAKE_WINDOW_SPAN: Duration = Duration::from_secs(3600);
 
 /// The Home toast shown at start when the powerd read-back is not `true`.
 const KEEP_AWAKE_TOAST: &str = "Keep-awake not confirmed. Menu, then Exit to Kindle.";
@@ -326,6 +364,54 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// all: a drag reports nothing until it lifts, so its waits look
     /// like timeouts and must not be treated as idle.
     touch_down: bool,
+    /// The guarded real-suspend control (`/sys/power/state` via
+    /// `folio_hal::suspend`). Defaults to the device paths; tests inject
+    /// a mock or a fake sysfs with `set_real_suspend`.
+    suspend_ctl: Box<dyn RealSuspend>,
+    /// True while the frame on screen is the real-sleep frame ("Plug in
+    /// the charger to wake") rather than the soft one ("Tap to wake").
+    sleep_frame_real: bool,
+    /// When the next real-sleep guard check may run. `None` means now.
+    real_sleep_next_check: Option<Instant>,
+    /// The last guard that blocked real sleep, so it is logged once per
+    /// reason instead of every check.
+    real_sleep_block_reason: Option<&'static str>,
+    /// Suspend writes that returned an error in a row. Reset by any
+    /// successful write or wake.
+    real_sleep_write_failures: u32,
+    /// Real sleep is off until the next input or a charger: set after
+    /// `UNEXPECTED_WAKE_LIMIT` unexpected wakes inside the span, after
+    /// `REAL_SLEEP_MAX_WRITE_FAILURES` failed writes, or when keep-awake
+    /// could not be confirmed after a resume.
+    real_sleep_blocked: bool,
+    /// Wall-clock times of unexpected wakes (resumes with no charger),
+    /// pruned to `UNEXPECTED_WAKE_WINDOW_SPAN`. Cleared by a full wake.
+    unexpected_wakes: Vec<SystemTime>,
+    /// A tap wakes fully until this instant (an unexpected wake);
+    /// afterwards real sleep is attempted again.
+    unexpected_wake_until: Option<Instant>,
+    /// True from a real suspend's resume until the next full wake: the
+    /// sleep screen is up because of real sleep, so a charger appearing
+    /// now wakes fully instead of counting as another unexpected wake.
+    /// Soft sleep by button or idle timer never sets it, so sleeping on
+    /// the charger by button still stays asleep.
+    in_real_sleep_episode: bool,
+    /// The kernel release the charger-wake pass note is checked
+    /// against (`/proc/sys/kernel/osrelease`). Injectable for tests.
+    osrelease_path: std::path::PathBuf,
+    /// The last lock state logged (see `log_note_state`): a key like
+    /// `unlocked` or `locked:<reason>`, so each state is logged once.
+    note_logged: Option<String>,
+    /// How long `handle_after_resume` polls external power
+    /// (`CHARGER_SETTLE_WINDOW`) and the pause between polls. Tests
+    /// shrink the step and replace the sleeper.
+    charger_settle_window: Duration,
+    charger_settle_step: Duration,
+    /// How the settle poll waits between reads. Injectable for tests.
+    poll_sleep: fn(Duration),
+    /// Set when a real suspend has resumed and not yet been handed to
+    /// the input layer (see `take_resumed`).
+    resumed_flag: bool,
     /// Time slice for page counting per tick. Tests set it to zero to
     /// force a slice to end mid-chapter deterministically.
     count_budget: Duration,
@@ -546,6 +632,21 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             perf: PerfStats::default(),
             last_wait_idle: false,
             touch_down: false,
+            suspend_ctl: Box::new(SysfsSuspend::device_default()),
+            sleep_frame_real: false,
+            real_sleep_next_check: None,
+            real_sleep_block_reason: None,
+            real_sleep_write_failures: 0,
+            real_sleep_blocked: false,
+            unexpected_wakes: Vec::new(),
+            unexpected_wake_until: None,
+            in_real_sleep_episode: false,
+            osrelease_path: std::path::PathBuf::from("/proc/sys/kernel/osrelease"),
+            note_logged: None,
+            charger_settle_window: CHARGER_SETTLE_WINDOW,
+            charger_settle_step: CHARGER_SETTLE_STEP,
+            poll_sleep: std::thread::sleep,
+            resumed_flag: false,
             count_budget: reader::COUNT_BUDGET,
         }
     }
@@ -555,6 +656,25 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// the drive, `log` holds the line in memory instead of writing it.
     pub fn set_version_line(&mut self, line: String) {
         self.start_note = Some(line);
+    }
+
+    /// Replaces the real-suspend control. The device binary uses the
+    /// sysfs default; tests inject a mock or a fake sysfs.
+    pub fn set_real_suspend(&mut self, ctl: Box<dyn RealSuspend>) {
+        self.suspend_ctl = ctl;
+    }
+
+    /// Points the pass-note kernel check at another osrelease file
+    /// (tests). The device default is `/proc/sys/kernel/osrelease`.
+    pub fn set_osrelease_path(&mut self, path: impl Into<std::path::PathBuf>) {
+        self.osrelease_path = path.into();
+    }
+
+    /// True once since the last call when a real suspend has resumed.
+    /// The run loop then drops stale touch contacts in the input layer
+    /// (`EvdevInput::reset_after_resume`).
+    pub fn take_resumed(&mut self) -> bool {
+        std::mem::take(&mut self.resumed_flag)
     }
 
     pub fn start(&mut self) -> Result<(), HalError> {
@@ -582,6 +702,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         // AGENTS.md: the device must stay wakeable by touch. This value is
         // never reset to 0 at runtime, not even on exit.
         self.assert_keep_awake("start");
+        // Once per run: whether real sleep is locked by the pass note
+        // (and why) or unlocked. Re-checked at every due attempt.
+        self.log_note_state();
         // The battery schedule starts with the keep-awake one (when enabled).
         if self.battery_at.is_none() {
             self.battery_at = self.keep_awake_at;
@@ -1030,13 +1153,20 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// no frame was lost, and the panel may still have finished the update.
     /// Callers save the position and library BEFORE this call, because the
     /// wait can block for up to 10 s (two 5 s kernel waits).
-    fn wait_display_idle(&mut self) {
+    /// True when the panel settled. The real-sleep path needs the
+    /// answer (a failed wait means no suspend); the other callers ignore
+    /// it, as an error there loses no frame.
+    fn wait_display_idle(&mut self) -> bool {
         let result = self.display.wait_idle();
         if let Some(note) = self.display.take_note() {
             self.log(&format!("display: {note}"));
         }
-        if let Err(e) = result {
-            self.log(&format!("display wait: {e:?}"));
+        match result {
+            Ok(()) => true,
+            Err(e) => {
+                self.log(&format!("display wait: {e:?}"));
+                false
+            }
         }
     }
 
@@ -1266,6 +1396,16 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
         // First, so a plug-in wakes a soft sleep before anything else runs.
         self.usb_poll();
+        // Real sleep is attempted from soft sleep, on the idle clock. It
+        // suspends inside this call (the process freezes) and handles
+        // the resume before returning, so `resume_check` below must not
+        // also redraw: the resume handling stamps `clock_last` itself.
+        if self.sleeping && !self.usb_exported {
+            self.real_sleep_tick_at(Instant::now());
+            if self.exit_requested {
+                return;
+            }
+        }
         if self.resume_check() {
             self.redraw();
         }

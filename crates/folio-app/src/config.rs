@@ -126,6 +126,14 @@ pub struct PowerConfig {
     /// Soft-sleep after this many minutes with no touch or upload activity.
     /// Default 10. 0 means never. Soft sleep is not a suspend: see AGENTS.md.
     pub sleep_after_minutes: u32,
+    /// Real suspend after 30 minutes idle (the guarded path in
+    /// `folio_hal::suspend`). Default true, but real sleep also needs
+    /// the charger-wake pass note (`state/charger-wake-ok`, written by
+    /// the one-off device test) to validate against the running
+    /// kernel: without a valid note Folio stays in soft sleep. Setting
+    /// this false turns real sleep off; a malformed value also means
+    /// false, never the default.
+    pub real_sleep: bool,
 }
 
 /// Screen orientation. Landscape is the device turned clockwise (USB port
@@ -211,6 +219,7 @@ impl Default for PowerConfig {
         PowerConfig {
             keep_awake: true,
             sleep_after_minutes: 10,
+            real_sleep: true,
         }
     }
 }
@@ -245,6 +254,13 @@ impl Config {
             Ok(table) => table,
             Err(e) => return (Config::default(), Some(e.to_string())),
         };
+        // A malformed `real_sleep` means false, not the (true) default:
+        // dropping the key below would otherwise hide the mistake.
+        let real_sleep_bad = table
+            .get("power")
+            .and_then(|v| v.as_table())
+            .and_then(|t| t.get("real_sleep"))
+            .is_some_and(|v| !v.is_bool());
         let warnings = drop_unknown_values(&mut table);
         let checked = toml::to_string(&table)
             .map_err(|e| e.to_string())
@@ -253,6 +269,9 @@ impl Config {
             Ok(config) => config,
             Err(e) => return (Config::default(), Some(e)),
         };
+        if real_sleep_bad {
+            config.power.real_sleep = false;
+        }
         if config.margins_migrated() {
             config.reader.margins = DEFAULT_MARGINS;
         }
@@ -353,7 +372,7 @@ type ValueCheck = fn(&toml::Value) -> bool;
 
 /// The keys whose value is checked on its own: table, key, the test, and the
 /// choices to name in the warning.
-const CHECKED: [(&str, &str, ValueCheck, &str); 4] = [
+const CHECKED: [(&str, &str, ValueCheck, &str); 5] = [
     ("reader", "font", is_font_choice, "book, clear or kids"),
     ("reader", "spacing", is_spacing_choice, "close or wide"),
     (
@@ -363,6 +382,7 @@ const CHECKED: [(&str, &str, ValueCheck, &str); 4] = [
         "a whole number from 1 to 50",
     ),
     ("ui", "tip_seen", is_bool, "true or false"),
+    ("power", "real_sleep", is_bool, "true or false"),
 ];
 
 fn is_font_choice(v: &toml::Value) -> bool {
@@ -496,6 +516,26 @@ left = "prev"
         let (c, err) = Config::parse("[power]\nkeep_awake = true\n");
         assert!(err.is_none());
         assert_eq!(c.power.sleep_after_minutes, 10);
+    }
+
+    #[test]
+    fn real_sleep_defaults_on_but_malformed_means_off() {
+        let (c, err) = Config::parse("");
+        assert!(err.is_none());
+        assert!(c.power.real_sleep, "on by default; the pass note locks it");
+        let (c, err) = Config::parse("[power]\nreal_sleep = false\n");
+        assert!(err.is_none(), "{err:?}");
+        assert!(!c.power.real_sleep, "false in the config turns it off");
+        let (c, err) = Config::parse("[power]\nreal_sleep = true\n");
+        assert!(err.is_none(), "{err:?}");
+        assert!(c.power.real_sleep);
+        // A malformed (non-boolean) value means false, not the default,
+        // with a warning naming the key.
+        for bad in ["\"yes\"", "3"] {
+            let (c, warning) = Config::parse(&format!("[power]\nreal_sleep = {bad}\n"));
+            assert!(!c.power.real_sleep, "{bad} must mean off");
+            assert!(warning.unwrap_or_default().contains("real_sleep"), "{bad}");
+        }
     }
 
     #[test]

@@ -889,6 +889,20 @@ pmic_alarm_cleared() {
     [ "$(tr -d ' \r\n' < "$SYS_ROOT/class/rtc/rtc0/wakealarm" 2>/dev/null)" = "0" ]
 }
 sleep_log_has() { grep -q -E "$1" "$ROOT/folio/sleep-test.txt"; }
+# note_shape_ok <file> <kernel or ->: one line matching Folio's charger-wake
+# pass-note format (v1 usb <elapsed 5..=284> <kernel> <date>).
+note_shape_ok() {
+    awk -v kern="${2:--}" '
+        { if (seen) exit 1; seen = 1
+            n = split($0, f, /[ \t]+/)
+            if (!(n == 5 && f[1] == "v1" && f[2] == "usb" &&
+                  f[3] ~ /^[0-9]+$/ && f[3] + 0 >= 5 && f[3] + 0 <= 284 &&
+                  f[4] != "" && (kern == "-" || f[4] == kern) &&
+                  f[5] ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/)) exit 1
+        }
+        END { if (!seen) exit 1 }
+    ' "$1"
+}
 
 # line_of <fixed text>: last matching line number in the call log, or 0
 line_of() {
@@ -2850,6 +2864,10 @@ check "sleep usb: KEEP-AWAKE 1" out_has 'KEEP-AWAKE: 1'
 check "sleep usb: log path line" out_has "Log: $ROOT/folio/sleep-test.txt"
 check "sleep usb: pass note written" note_present
 check "sleep usb: note format" sh -c 'grep -q "^v1 usb 30 $(uname -r) [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$" "$1"' _ "$ROOT/folio/state/charger-wake-ok"
+check "sleep usb: shared charger-wake fixture has valid note shape" \
+    note_shape_ok "$REPO/crates/folio-app/tests/fixtures/charger-wake-ok.note" -
+check "sleep usb: script note matches shared charger-wake fixture shape" \
+    note_shape_ok "$ROOT/folio/state/charger-wake-ok" "$(uname -r)"
 check "sleep usb: no temp note left" sh -c '! ls "$1"/charger-wake-ok.tmp.* >/dev/null 2>&1' _ "$ROOT/folio/state"
 check "sleep usb: suspend write happened" power_state_is_mem
 check "sleep usb: both alarms cleared" alarm_cleared

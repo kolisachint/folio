@@ -16,26 +16,79 @@ has already lost access to a device this way.
 
 Therefore:
 
-- Folio, and anything Folio launches, must never let the device suspend.
-- `preventScreenSaver` stays at `1` after Folio exits. The launchers set it
-  to `1` again before `start lab126_gui`, so the stock UI does not auto-sleep
-  either.
-- "Sleep" in Folio is a **soft sleep**: sleep frame on screen, Wi-Fi off,
-  upload server stopped, no periodic redraws, input wait bounded to 2 s so a
-  USB plug-in is seen. Never a suspend. A tap wakes it.
-- Never call powerd suspend (`KindlePower::suspend`) or write
-  `/sys/power/state` from the runtime. The HAL function is kept for future
-  use only (see `crates/folio-hal/src/lipc.rs`).
+- Folio, and anything Folio launches, must never let the device suspend,
+  **except the two owner-approved paths: the guarded real sleep after
+  30 min idle in Folio, and the one-off `Folio sleep test` scriptlet
+  (`launchers/scriptlets/folio-sleep-test.sh`)** (see below). There is no
+  other suspend.
+- `preventScreenSaver` stays at `1` always, including after Folio exits.
+  The launchers set it to `1` again before `start lab126_gui`, so the
+  stock UI does not auto-sleep either.
+- "Sleep" in Folio starts as a **soft sleep**: sleep frame on screen,
+  Wi-Fi off, upload server stopped, no periodic redraws, input wait
+  bounded to 2 s so a USB plug-in is seen. A tap wakes it. Soft sleep
+  (default 10 min idle, `[power] sleep_after_minutes`) is unchanged.
+- Real sleep is the guarded escalation from soft sleep, and nothing
+  else may suspend the device:
+  - `[power] real_sleep` must be on (it defaults to true; `false` in the
+    config, or a malformed value, turns it off). Real sleep also needs a
+    valid charger-wake pass note: `state/charger-wake-ok`, written only
+    by the separate one-off device test (a wall charger really woke the
+    device), one line `v1 usb <elapsed 5..=284> <kernel release> <date>`
+    with the kernel release equal to the running one. A missing,
+    unreadable, malformed or mismatched note means locked: soft sleep
+    only. The note is re-read at every due attempt, logged once per
+    state, and Folio never creates, changes or deletes it.
+  - Checked just before the write, every one must hold: 30 minutes
+    since the last input; already soft-asleep; a valid pass note (see
+    above); no external power; the
+    PMIC wakeup gate reads `enabled`
+    (`/sys/bus/i2c/devices/0-004b/power/wakeup`, so a charger interrupt
+    can wake the device); keep-awake reads `1`; `mem` is listed in
+    `/sys/power/state`; no upload or download running; the USB drive
+    not exported; no finger down. If any read fails, Folio stays in
+    soft sleep, logs it once, and re-checks later at a slow rate.
+  - Then, in order: save the reading position and library, show the
+    real-sleep frame ("Plug in the charger to wake"), wait for the
+    panel, Wi-Fi off, flush the log, sync; check external power once
+    more; one write of `mem` to `/sys/power/state` (the constant in
+    `device_facts.rs`, (verify) until the device test passes). A failed
+    frame or panel wait means no suspend. A failed write retries at
+    most 3 times, 5 minutes apart, then stays in soft sleep.
+  - Wake is by charging cable only: no timer wake, no "sleep now"
+    button, no wake from the power button or touch (touch has no power
+    in suspend). After a resume, keep-awake is re-asserted and
+    confirmed first, then external power is polled for up to 5 s (the
+    PMIC interrupt precedes `bd7181x_ac/online` by about a second);
+    present within the window wakes fully (full refresh, idle timer
+    reset), as does a charger appearing at any later time while the
+    sleep screen is up, and neither counts as unexpected. A resume
+    with no external power after the window
+    is unexpected: the sleep screen stays, a tap within 60 s wakes it,
+    then it sleeps again; after 3 unexpected wakes within an hour it
+    stays in soft sleep until the next input or charger.
+  - Never sleep while external power is present.
+- Only two paths may write `/sys/power/state`: `folio_hal::suspend` from
+  the guarded real-sleep path above, and the one-off `Folio sleep test`
+  scriptlet (`launchers/scriptlets/folio-sleep-test.sh`), which refuses
+  unless both RTC alarms are armed and read back, writes `mem` exactly
+  once, and clears both alarms on every path (the guard in
+  `scripts/check-scriptlets.sh` allows only that scriptlet in `launchers/`).
+  Never call powerd suspend (`KindlePower::suspend`): the HAL function stays
+  unused (see `crates/folio-hal/src/lipc.rs`).
 - Never rely on the power button for any feature. A `Power` gesture or a
   `goingToScreenSaver` event may be logged, but must never exit or sleep the
   device by itself.
 - Always keep a way to reach the device: touch, the Wi-Fi upload page, and
-  SSH or USB as described in RUNBOOK.
+  SSH or USB as described in RUNBOOK. (In real sleep, touch is gone by
+  design: the way in is the charger, which is why every guard above
+  exists.)
 
 Any change that touches power, the launcher scripts (`launchers/scriptlets/`,
 `launchers/kual/folio/run.sh`), `lab126_gui` start or stop, or Wi-Fi must keep this
 guarantee. It must also be covered by the on-device acceptance checklist in
-`docs/device/RUNBOOK.md`.
+`docs/device/RUNBOOK.md`. Any change to the guarded real-sleep path must keep
+every guard and be covered by the real-sleep tests in RUNBOOK §7.4.
 
 ## Layout
 

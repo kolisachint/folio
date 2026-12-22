@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::net::Ipv4Addr;
 
+use crate::suspend::RealSuspend;
 use crate::usb::UsbState;
 use crate::{Display, Gesture, HalError, Input, Power, RefreshMode, Usb, Wifi};
 
@@ -199,6 +200,103 @@ impl Power for MockPower {
     }
 }
 
+/// The guarded real-suspend control, stood in for app tests. Every read
+/// succeeds unless `read_fail` is set (then `Unverified`, like an
+/// unfilled device fact). `wake_with_power` scripts the resume:
+/// `suspend_mem` succeeding means the device resumed, and with it set
+/// external power is then present, as after a charger wake; without it
+/// the resume is unexpected. `events` records each call in order, so a
+/// test can check the guard and write sequence.
+#[derive(Debug, Default, Clone)]
+pub struct MockSuspend {
+    /// `mem` is listed in `/sys/power/state`.
+    pub mem_available: bool,
+    /// The PMIC wakeup gate reads `enabled`.
+    pub pmic_enabled: bool,
+    /// External (charger) power is present.
+    pub external_power_present: bool,
+    /// When set, every read fails with `Unverified`.
+    pub read_fail: bool,
+    /// When set, `suspend_mem` fails (the write returns an error).
+    pub write_fail: bool,
+    /// A successful suspend resumes with external power present.
+    pub wake_with_power: bool,
+    /// External power reads as present from this 1-based
+    /// `external_power` call on, without `wake_with_power`: the charger
+    /// settling after a wake interrupt (`bd7181x_ac/online` lagging the
+    /// PMIC interrupt by a second in the device log).
+    pub power_from_read: Option<u32>,
+    /// How many times `external_power` was called.
+    pub external_reads: u32,
+    /// How many times the `mem` write was attempted.
+    pub suspend_count: u32,
+    /// Every call, in order: `external_power`, `pmic_wakeup_enabled`,
+    /// `mem_available`, `suspend_mem`.
+    pub events: Vec<String>,
+}
+
+impl MockSuspend {
+    /// All guards pass and no charger is connected: a suspend would
+    /// resume unexpectedly (no power) unless `wake_with_power` is set.
+    pub fn guards_pass() -> Self {
+        MockSuspend {
+            mem_available: true,
+            pmic_enabled: true,
+            external_power_present: false,
+            read_fail: false,
+            write_fail: false,
+            wake_with_power: false,
+            power_from_read: None,
+            external_reads: 0,
+            suspend_count: 0,
+            events: Vec::new(),
+        }
+    }
+
+    fn read<T>(&mut self, event: &str, value: T) -> Result<T, HalError> {
+        self.events.push(event.to_string());
+        if self.read_fail {
+            return Err(HalError::Unverified("mock suspend read"));
+        }
+        Ok(value)
+    }
+}
+
+impl RealSuspend for MockSuspend {
+    fn mem_available(&mut self) -> Result<bool, HalError> {
+        let v = self.mem_available;
+        self.read("mem_available", v)
+    }
+
+    fn pmic_wakeup_enabled(&mut self) -> Result<bool, HalError> {
+        let v = self.pmic_enabled;
+        self.read("pmic_wakeup_enabled", v)
+    }
+
+    fn external_power(&mut self) -> Result<bool, HalError> {
+        self.external_reads += 1;
+        let settled = self
+            .power_from_read
+            .is_some_and(|n| self.external_reads >= n);
+        let v = self.external_power_present || settled;
+        self.read("external_power", v)
+    }
+
+    fn suspend_mem(&mut self) -> Result<(), HalError> {
+        self.events.push("suspend_mem".to_string());
+        self.suspend_count += 1;
+        if self.write_fail {
+            return Err(HalError::Io(std::io::Error::other(
+                "mock suspend write failed",
+            )));
+        }
+        if self.wake_with_power {
+            self.external_power_present = true;
+        }
+        Ok(())
+    }
+}
+
 /// A USB state that tests set by hand. `fail` makes `state` return the same
 /// `Unverified` error as an unfilled device fact.
 #[derive(Debug, Default, Clone)]
@@ -320,6 +418,39 @@ mod tests {
         assert_eq!(u.state().unwrap(), UsbState::Configured);
         u.fail = true;
         assert!(matches!(u.state(), Err(HalError::Unverified(_))));
+    }
+
+    #[test]
+    fn suspend_mock_scripts_guards_and_the_resume_power_state() {
+        let mut s = MockSuspend::guards_pass();
+        assert!(s.mem_available().unwrap());
+        assert!(s.pmic_wakeup_enabled().unwrap());
+        assert!(!s.external_power().unwrap());
+        s.suspend_mem().unwrap();
+        assert_eq!(s.suspend_count, 1);
+        assert!(!s.external_power().unwrap(), "unexpected resume: no power");
+        // A charger wake flips external power on as the write resumes.
+        s.wake_with_power = true;
+        s.suspend_mem().unwrap();
+        assert!(s.external_power().unwrap());
+        assert_eq!(
+            s.events,
+            vec![
+                "mem_available",
+                "pmic_wakeup_enabled",
+                "external_power",
+                "suspend_mem",
+                "external_power",
+                "suspend_mem",
+                "external_power",
+            ]
+        );
+        s.read_fail = true;
+        assert!(matches!(s.external_power(), Err(HalError::Unverified(_))));
+        s.read_fail = false;
+        s.write_fail = true;
+        assert!(matches!(s.suspend_mem(), Err(HalError::Io(_))));
+        assert_eq!(s.suspend_count, 3, "failed writes still count as attempts");
     }
 
     #[test]

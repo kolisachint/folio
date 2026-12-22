@@ -15,6 +15,7 @@ pub mod lipc;
 pub mod mock;
 pub mod net;
 pub mod rotation;
+pub mod suspend;
 pub mod usb;
 
 pub use gesture::{Calibration, Gesture, GestureConfig, GestureRecognizer, TouchKind, TouchSample};
@@ -152,11 +153,13 @@ pub trait Input {
     }
 }
 
-/// Sleep and screensaver control.
+/// Sleep and screensaver control through powerd (lipc).
 ///
 /// The Kindle's power button is broken, so nothing but the charger can wake a
-/// device that has suspended. The runtime must never call `suspend` (AGENTS.md).
-/// Folio's "sleep" is a soft sleep in the app, not a call to this trait.
+/// device that has suspended. The runtime must never call `suspend`
+/// (AGENTS.md); the one guarded real-sleep path lives in the `suspend`
+/// module and writes `/sys/power/state` directly. Folio's ordinary "sleep"
+/// is a soft sleep in the app, not a call to this trait.
 pub trait Power {
     /// Ask powerd to suspend the device.
     ///
