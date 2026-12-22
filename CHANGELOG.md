@@ -49,6 +49,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   Saved as `[display] orientation` in `config.toml`. `folio render --landscape DIR`
   writes the landscape screens. Host-tested; the on-device check is RUNBOOK
   §7.4 test 15 (verify).
+- **Real sleep (guarded, off by default).** With `[power] real_sleep = true`,
+  soft sleep escalates after 30 minutes idle to a real suspend: every guard
+  (no external power, PMIC charger wake enabled, keep-awake reads 1, `mem`
+  listed, nothing uploading, drive home, no finger down) must confirm
+  immediately before one `mem` write to `/sys/power/state`, after saving the
+  position and library, showing "Plug in the charger to wake", settling the
+  panel, Wi-Fi off and sync. Plugging in a charger wakes Folio fully (full
+  refresh, place kept); an unexpected wake gets a 60 s tap window, and 3 in
+  an hour stay in soft sleep. The switch defaults to false until the
+  one-off device test passes (RUNBOOK §7.4 tests 29-32, verify). The lipc
+  suspend stays unused and `preventScreenSaver` 1 always, including after
+  exit.
 - **Keep-awake read-back and guardian.** Folio sets powerd's
   `preventScreenSaver` to 1 at start, reads it back, and re-asserts it every
   60 s. Soft sleep only (sleep frame, Wi-Fi off, upload server stopped, bounded
