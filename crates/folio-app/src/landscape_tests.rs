@@ -4,7 +4,6 @@
 //!
 //! This module is a child of `app`, so it can read the reader's state.
 
-use super::reader::PDF_SCROLL_OVERLAP;
 use super::tests::*;
 use super::*;
 use crate::scene::Action;
@@ -269,10 +268,11 @@ fn reopened_book_keeps_its_place_after_the_library_turn() {
     open_landscape(&mut app, "long.txt");
     assert!(page_shows(&app, pos), "same text on screen in landscape");
 }
-/// The landscape PDF's chapter (page) and top offset in the view.
-fn pdf_place(app: &mut TestApp) -> (usize, i32, i32) {
-    let (y, lo, _) = app.pdf_scroll_state().expect("landscape PDF at Fit");
-    (app.reader.as_ref().unwrap().chapter_idx, y, lo)
+/// The landscape PDF's page, the pan down it, and how far down it may go.
+fn pdf_place(app: &mut TestApp) -> (usize, f32, f32) {
+    let r = app.reader.as_ref().expect("a book is open");
+    let (_, my) = r.geom.lim();
+    (r.chapter_idx, r.geom.py, my)
 }
 
 #[test]
@@ -284,50 +284,47 @@ fn landscape_pdf_scrolls_a_screen_then_turns_the_page() {
     let back = ltap(50, 300);
 
     // Fit-width: the page is taller than the view and starts at its top.
-    let (page, y, lo) = pdf_place(&mut app);
-    assert_eq!((page, y), (0, 0));
-    assert!(lo < 0, "taller than the view");
-    let step = app.pdf_scroll_state().unwrap().2;
-    assert_eq!(step, app.pdf_view_size().1 as i32 - PDF_SCROLL_OVERLAP);
+    let (page, py, my) = pdf_place(&mut app);
+    assert_eq!((page, py), (0, 0.0));
+    assert!(my > 0.0, "taller than the view");
+    // A tap moves the view down 85% of its height (the prototype's step).
+    let view_h = app.reader.as_ref().unwrap().geom.view().h as f32;
+    let step = view_h * 0.85;
 
     // Down a screen at a time to the page's bottom, then the next page's top.
-    let mut want = 0;
-    while want > lo {
-        want = (want - step).max(lo);
+    let mut want = 0.0f32;
+    while want < my {
+        want = (want + step).min(my);
         app.on_gesture(next);
-        assert_eq!(pdf_place(&mut app), (0, want, lo), "down one screen");
+        assert_eq!(pdf_place(&mut app), (0, want, my), "down one screen");
     }
     app.on_gesture(next);
     assert_eq!(pdf_place(&mut app).0, 1, "next page");
-    assert_eq!(pdf_place(&mut app).1, 0, "at its top");
+    assert_eq!(pdf_place(&mut app).1, 0.0, "at its top");
 
     // Back: the previous page at its bottom, then up a screen at a time.
     app.on_gesture(back);
-    let (page, y, lo) = pdf_place(&mut app);
-    assert_eq!((page, y), (0, lo), "previous page, at its bottom");
-    let mut want = lo;
-    while want < 0 {
-        want = (want + step).min(0);
+    let (page, py, my) = pdf_place(&mut app);
+    assert_eq!((page, py), (0, my), "previous page, at its bottom");
+    let mut want = my;
+    while want > 0.0 {
+        want = (want - step).max(0.0);
         app.on_gesture(back);
-        assert_eq!(pdf_place(&mut app), (0, want, lo), "up one screen");
+        assert_eq!(pdf_place(&mut app), (0, want, my), "up one screen");
     }
     app.on_gesture(back);
     assert_eq!(
         pdf_place(&mut app),
-        (0, 0, lo),
+        (0, 0.0, my),
         "first page: nothing before"
     );
 
     // 1:1 crisp render at the full width: the raster is exactly 800 wide.
     let r = app.reader.as_mut().unwrap();
-    let img = r
-        .book
-        .pdf_view_image(0, 800, u32::from(u16::MAX), 100)
-        .unwrap();
+    let img = r.book.pdf_page_at(0, 800).unwrap();
     assert_eq!(img.w, 800, "fit-width raster, no upscaling");
 
-    // The page fills the 800 px width: ink near both sides is possible, and
-    // the frame is 800 x 600.
+    // The page fills the 800 px width: the frame is 800 x 600.
     assert_eq!(logical(&app).len(), 800 * 600);
 }
 
@@ -336,10 +333,16 @@ fn portrait_pdf_still_turns_a_whole_page_per_tap() {
     let (_dir, mut app) = setup("");
     app.start().unwrap();
     tap_tile(&mut app, "manual.pdf");
-    assert!(app.pdf_scroll_state().is_none());
+    let r = app.reader.as_ref().unwrap();
+    assert_eq!(
+        r.geom.lim(),
+        (0.0, 0.0),
+        "a fitted portrait page has no pan"
+    );
     app.on_gesture(Gesture::Tap { x: 550, y: 400 });
-    assert_eq!(app.reader.as_ref().unwrap().chapter_idx, 1);
-    assert_eq!(app.reader.as_ref().unwrap().pan, None);
+    let r = app.reader.as_ref().unwrap();
+    assert_eq!(r.chapter_idx, 1);
+    assert_eq!((r.geom.px, r.geom.py), (0.0, 0.0));
 }
 
 #[test]
@@ -381,4 +384,33 @@ fn old_default_margins_are_migrated_at_start() {
     .unwrap();
     app.reload_config();
     assert_eq!(app.settings.margin_px, 40);
+}
+
+#[test]
+fn landscape_menu_open_and_close_ten_times_keeps_the_exact_page() {
+    // The menu narrows the text to make room for its rail; closing restores
+    // the full width at the same place, so nothing drifts over cycles.
+    let (_dir, mut app) = landscape();
+    app.start().unwrap();
+    open_landscape(&mut app, "long.txt");
+    for _ in 0..3 {
+        app.on_gesture(ltap(750, 400));
+    }
+    let here = |app: &TestApp| {
+        let r = app.reader.as_ref().unwrap();
+        (r.chapter_idx, r.page, r.starts[r.page])
+    };
+    let start = here(&app);
+    for cycle in 0..10 {
+        app.on_gesture(ltap(300, 40));
+        assert!(app.menu, "cycle {cycle}: a top tap opens the menu");
+        assert_eq!(
+            here(&app).0,
+            start.0,
+            "cycle {cycle}: same chapter with the menu"
+        );
+        app.on_gesture(ltap(300, 400));
+        assert!(!app.menu, "cycle {cycle}: a bare tap closes it");
+        assert_eq!(here(&app), start, "cycle {cycle}: the exact place is kept");
+    }
 }

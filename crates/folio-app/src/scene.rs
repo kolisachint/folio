@@ -238,8 +238,9 @@ pub enum SheetView<'a> {
 
 /// The line under a page of text.
 pub struct FooterView<'a> {
-    /// Reading time left in the chapter (or book).
-    pub minutes: u32,
+    /// Reading time left in the chapter. `None` leaves the minutes out (a PDF,
+    /// or a page with no words), so the footer never says "0 min".
+    pub minutes: Option<u32>,
     /// "12 / 240".
     pub place: &'a str,
     /// Set when the battery is at 10% or less and not charging.

@@ -157,9 +157,17 @@ fn place(app: &TestApp) -> String {
     app.place_text()
 }
 
-/// The open chapter's name, as the Chapters sheet shows it for the current chapter.
+/// The name of the contents entry the place is in (the book title when the
+/// book has no contents, or the place comes before its first entry).
 fn chapter_label(app: &mut TestApp) -> String {
-    app.current_name()
+    match app.toc_state_current() {
+        Some(i) => app.toc_titles()[i].clone(),
+        None => app
+            .reader
+            .as_ref()
+            .map(|r| r.book.title.clone())
+            .unwrap_or_default(),
+    }
 }
 
 /// A tap on the page at (x, y). With the menu closed this turns a page.
@@ -473,7 +481,11 @@ fn zoomed_pdf_page_still_shows_ink() {
     tap_book(&mut app, "Manual.pdf");
     bar_larger(&mut app);
     bar_larger(&mut app);
-    assert_eq!(reader(&app).zoom, 2, "Aa+ twice from Fit is 150%");
+    assert!(
+        (reader(&app).geom.zoom - 1.5).abs() < 1e-6,
+        "Aa+ twice from Fit is 150%: {}",
+        reader(&app).geom.zoom
+    );
     hide_bar(&mut app);
     let shown = content_ink(&app);
     assert!(
@@ -585,6 +597,12 @@ fn epub_position_in_a_later_chapter_survives_a_restart() {
     app.start().unwrap();
     tap_book(&mut app, EPUB3);
     assert_eq!(at(&app), here, "the saved chapter and page come back");
+    // First press: to the start of this chapter (the spec's chapter rule).
+    show_bar(&mut app);
+    tap_action(&mut app, &Action::ChapterPrev);
+    hide_bar(&mut app);
+    assert_eq!(at(&app), (1, 0), "to the start of the chapter first");
+    // Second press: the previous chapter.
     show_bar(&mut app);
     tap_action(&mut app, &Action::ChapterPrev);
     hide_bar(&mut app);
@@ -682,11 +700,14 @@ fn pdf_imports_opens_and_pages_zooms_and_fits() {
 
     // Zoom in with Aa+, then Fit goes back to 100%.
     bar_larger(&mut app);
-    assert_eq!(reader(&app).zoom, 1);
+    assert!((reader(&app).geom.zoom - 1.25).abs() < 1e-6);
     show_bar(&mut app);
     tap_action(&mut app, &Action::Fit);
-    assert_eq!(reader(&app).zoom, 0, "Fit goes back to 100%");
-    assert_eq!(reader(&app).pan, None);
+    assert!(
+        (reader(&app).geom.zoom - 1.0).abs() < 1e-6,
+        "Fit goes back to 100%"
+    );
+    assert_eq!((reader(&app).geom.px, reader(&app).geom.py), (0.0, 0.0));
     assert_eq!(at(&app), (2, 0), "zoom keeps the page");
     hide_bar(&mut app);
 
@@ -829,4 +850,86 @@ fn size_limit_text_on_disk_is_refused_by_the_reader() {
     tap_book(&mut app, "huge.txt");
     let msg = library_message(&app).unwrap_or_default();
     assert!(msg.contains("too large"), "{msg}");
+}
+
+#[test]
+fn pdf_pinch_shows_a_bubble_then_zooms_on_release_keeping_the_page() {
+    let (_dir, mut app) = import(PDF3, PDF3);
+    tap_book(&mut app, PDF3);
+    next(&mut app);
+    assert_eq!(at(&app), (1, 0));
+    let before = reader(&app).geom.zoom;
+
+    // While the fingers move: a bubble with the ratio, and no zoom yet.
+    app.on_gesture(Gesture::PinchMove {
+        ratio: 1750,
+        cx: 300,
+        cy: 400,
+    });
+    assert_eq!(app.bubble.as_deref(), Some("1.75×"));
+    assert_eq!(reader(&app).geom.zoom, before, "no zoom until release");
+
+    // On release: the zoom is applied (to the nearest twentieth), the bubble
+    // goes, and the page stays.
+    app.on_gesture(Gesture::PinchEnd {
+        ratio: 1750,
+        cx: 300,
+        cy: 400,
+    });
+    assert!(app.bubble.is_none());
+    assert!(
+        (reader(&app).geom.zoom - 1.75).abs() < 1e-4,
+        "{}",
+        reader(&app).geom.zoom
+    );
+    assert_eq!(at(&app), (1, 0), "the place is kept");
+}
+
+#[test]
+fn pdf_pan_moves_the_page_and_a_tap_at_the_bottom_turns_it() {
+    let (_dir, mut app) = import(PDF3, PDF3);
+    tap_book(&mut app, PDF3);
+    app.on_gesture(Gesture::PinchEnd {
+        ratio: 2000,
+        cx: 300,
+        cy: 400,
+    });
+    assert!((reader(&app).geom.zoom - 2.0).abs() < 1e-4);
+
+    // Swipe up on release pans the page down; repeated swipes reach its bottom.
+    app.on_gesture(Gesture::Swipe {
+        x: 300,
+        y: 600,
+        dx: 0,
+        dy: -300,
+    });
+    assert!(
+        reader(&app).geom.py > 0.0,
+        "the page moved against the finger"
+    );
+    for _ in 0..50 {
+        app.on_gesture(Gesture::Swipe {
+            x: 300,
+            y: 600,
+            dx: 0,
+            dy: -400,
+        });
+    }
+    let (_, max_y) = reader(&app).geom.lim();
+    assert!(
+        (reader(&app).geom.py - max_y).abs() < 1.0,
+        "stops at the bottom edge"
+    );
+    assert_eq!(at(&app), (0, 0));
+
+    // A forward tap pans right first (the prototype's step), then, at the
+    // bottom-right, turns the page: so tap forward until the page changes.
+    let mut taps = 0;
+    while at(&app).0 == 0 && taps < 20 {
+        next(&mut app);
+        taps += 1;
+    }
+    assert_eq!(at(&app), (1, 0), "the next page, from its top");
+    assert!(taps >= 1, "the pan came before the turn");
+    assert!(reader(&app).geom.py.abs() < 1.0);
 }

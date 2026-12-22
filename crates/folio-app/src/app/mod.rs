@@ -28,7 +28,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use folio_hal::usb::UsbState;
 use folio_hal::{Display, Gesture, HalError, Power, Rotation, Usb, Wifi};
-use folio_layout::layout::{page_index_for, page_starts, paginate_from, render, Pos, Settings};
+use folio_layout::layout::{Pos, Settings};
 use folio_layout::{Canvas, Fonts};
 
 use crate::book::{self, Book};
@@ -99,15 +99,6 @@ pub enum Sheet {
 pub const FONT_STEPS: [f32; 8] = [20.0, 23.0, 26.0, 30.0, 34.0, 40.0, 48.0, 56.0];
 /// Default font step: 26 px.
 const DEFAULT_FONT_STEP: usize = 2;
-/// Reader view for a PDF page: the content area between the margins, full
-/// width, from `PDF_VIEW_TOP` down to the footer band (600 x 770 in
-/// portrait, 800 x 570 in landscape). The page is trimmed to its content,
-/// so the view keeps almost no chrome of its own.
-const PDF_VIEW_TOP: u32 = 4;
-const PDF_VIEW_BOTTOM: u32 = folio_layout::FOOTER_PX;
-/// A pan far below any page: `pdf_view::offset` clamps it to the page's
-/// bottom edge. Used to open the previous page at its bottom.
-const PDF_PAN_BOTTOM: i32 = -1_000_000;
 
 /// Consecutive failed presents the event loop tolerates before `folio run` gives up.
 /// One failure is logged and the next frame retries. This many in a row means the
@@ -831,10 +822,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             _ => Vec::new(),
         };
         let chapters: Vec<String> = match &sheet {
-            Sheet::Toc { .. } => self.chapter_titles(),
+            Sheet::Toc { .. } => self.toc_titles(),
             _ => Vec::new(),
         };
-        let current = self.current_chapter();
+        let current = self.toc_state_current();
         let (font, roomy) = (
             self.letters_font(),
             self.config.reader.spacing == Spacing::Wide,
@@ -1100,31 +1091,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.relayout_reader();
     }
 
-    /// Lays the reader's chapter out again with the current settings, keeping the place.
-    fn relayout_reader(&mut self) {
-        let Some(r) = self.reader.as_mut() else {
-            return;
-        };
-        let old = r.starts[r.page.min(r.starts.len() - 1)];
-        let mut starts = page_starts(
-            &mut self.fonts,
-            &self.settings,
-            &r.chapter,
-            &mut r.book.images(),
-        );
-        if starts.is_empty() {
-            starts.push((0, 0));
-        }
-        r.page = page_index_for(&starts, old).min(starts.len() - 1);
-        r.starts = starts;
-        r.pan = None;
-    }
-
     // ----- Actions -----
 
     /// Runs the action of a touched hot area. `rect` is that area, `x`, `y`
     /// the touch in logical pixels. Returns `Exit` for the Exit button.
-    pub fn on_action(&mut self, a: Action, rect: folio_hal::Rect, x: i32, _y: i32) -> Outcome {
+    pub fn on_action(&mut self, a: Action, rect: folio_hal::Rect, x: i32, y: i32) -> Outcome {
         match a {
             Action::Nothing => {}
             // Home (library.rs)
@@ -1167,7 +1138,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             Action::Retry => self.enter_upload(),
             // The end of a book and the reader (reader.rs)
             Action::ReadAgain => self.read_again(),
-            Action::Books => self.go_home_root(),
+            Action::Books => {
+                self.menu = false;
+                self.sheet = None;
+                self.go_home_root();
+            }
             Action::Font(i) => self.set_font(i),
             Action::Roomy(wide) => self.set_roomy(wide),
             Action::Goto(i) => self.goto_chapter(i),
@@ -1183,7 +1158,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             | Action::Letters
             | Action::Toc
             | Action::Map
-            | Action::TipOff => self.on_read_action(a, rect, x),
+            | Action::TipOff => self.on_read_action(a, rect, x, y),
         }
         Outcome::Continue
     }

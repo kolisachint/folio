@@ -71,6 +71,20 @@ fn seed(root: &Path) -> Result<Paths, String> {
     fs::create_dir_all(b.join("Reference")).map_err(|e| e.to_string())?;
     fs::write(b.join("Reference/Ten Notes.txt"), lorem("Ten Notes", 2))
         .map_err(|e| e.to_string())?;
+    // A tall page of text lines, so a fit-width view can scroll down it. The
+    // lines are joined inside the page's one text string: each `) Tj` moves
+    // down 40 points and starts the next line.
+    let lines: Vec<String> = (1..=14)
+        .map(|i| format!("Line {i} of the long manual"))
+        .collect();
+    fs::write(
+        b.join("Long.pdf"),
+        sample_pdf("Long manual", &[&lines.join(") Tj 0 -40 Td (")]),
+    )
+    .map_err(|e| e.to_string())?;
+    // An EPUB with a contents list (NCX), for the Contents sheet.
+    let alice = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/alice-epub2.epub");
+    fs::copy(&alice, b.join("Alice.epub")).map_err(|e| format!("{}: {e}", alice.display()))?;
     Ok(paths)
 }
 
@@ -80,9 +94,14 @@ fn boot(paths: Paths, orientation: Orientation, tip: bool) -> Result<MockApp, St
     let mut config = Config::default();
     config.display.orientation = orientation;
     config.ui.tip_seen = !tip;
+    // The v6 shots show a battery at 82 percent.
+    let power = MockPower {
+        battery: Some(82),
+        ..MockPower::default()
+    };
     let mut app = App::new(
         MockDisplay::new(600, 800),
-        MockPower::default(),
+        power,
         MockWifi::default(),
         MockUsb::default(),
         paths,
@@ -196,6 +215,23 @@ pub fn render_all(out: &Path) -> Result<Vec<PathBuf>, String> {
     act(&mut app, Action::Letters)?;
     snap(&app, out, "reader-letters", &mut made)?;
 
+    // Home after reading: the keep-reading card shows the last book.
+    let mut app = fresh(false)?;
+    open_item(&mut app, &root, "", "notes.txt")?;
+    open_menu(&mut app);
+    act(&mut app, Action::Books)?;
+    snap(&app, out, "home-keep-reading", &mut made)?;
+
+    // An EPUB with contents: the list, and a chapter opened from it.
+    let mut app = fresh(false)?;
+    open_item(&mut app, &root, "", "Alice.epub")?;
+    open_menu(&mut app);
+    act(&mut app, Action::Toc)?;
+    snap(&app, out, "epub-contents", &mut made)?;
+    act(&mut app, Action::Goto(1))?;
+    open_menu(&mut app);
+    snap(&app, out, "epub-menu", &mut made)?;
+
     let mut app = fresh(true)?;
     open_item(&mut app, &root, "", "poems.txt")?;
     snap(&app, out, "reader-tip", &mut made)?;
@@ -205,6 +241,16 @@ pub fn render_all(out: &Path) -> Result<Vec<PathBuf>, String> {
     snap(&app, out, "pdf", &mut made)?;
     open_menu(&mut app);
     snap(&app, out, "pdf-menu", &mut made)?;
+
+    // Zoomed in by a pinch: the corner map shows the place in the page.
+    let mut app = fresh(false)?;
+    open_item(&mut app, &root, "", "Manual.pdf")?;
+    app.on_gesture(folio_hal::Gesture::PinchEnd {
+        ratio: 2000,
+        cx: 300,
+        cy: 400,
+    });
+    snap(&app, out, "pdf-zoomed", &mut made)?;
 
     let mut app = fresh(false)?;
     app.wifi.address = Some(Ipv4Addr::new(192, 168, 1, 50));
@@ -267,11 +313,19 @@ pub fn render_landscape(out: &Path) -> Result<Vec<PathBuf>, String> {
     open_menu(&mut app);
     snap(&app, out, "land-reader-menu", &mut made)?;
 
+    // The tall page: fit to the width, it is taller than the view, so a tap
+    // scrolls it a screen (and the page stays).
     let mut app = fresh()?;
-    open_item(&mut app, &root, "", "Manual.pdf")?;
+    open_item(&mut app, &root, "", "Long.pdf")?;
     snap(&app, out, "land-pdf", &mut made)?;
     let g = app.tap_at(750, 300);
     app.on_gesture(g);
+    let (page, pan) = app.reader_page_and_pan().ok_or("no book open")?;
+    if page != 0 || pan <= 0.0 {
+        return Err(format!(
+            "the landscape PDF did not scroll: page {page}, pan {pan}"
+        ));
+    }
     snap(&app, out, "land-pdf-scrolled", &mut made)?;
 
     let mut app = fresh()?;

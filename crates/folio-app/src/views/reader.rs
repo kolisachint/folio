@@ -130,18 +130,20 @@ pub fn draw_footer(fonts: &mut Fonts, c: &mut Canvas, v: &FooterView) {
     let base = baseline_for(fonts, top, FOOT_H as u32, Face::SansBold, FOOT_PX);
     let icon_y = top + (FOOT_H - FOOT_ICON as i32) / 2;
 
-    icons::draw(fonts, c, Ic::Time, inset, icon_y, FOOT_ICON, INK_FOOT);
-    let minutes = format!("{} min", v.minutes);
-    text(
-        fonts,
-        c,
-        Face::SansBold,
-        FOOT_PX,
-        (inset + FOOT_ICON as i32 + FOOT_GAP) as f32,
-        base,
-        &minutes,
-        INK_FOOT,
-    );
+    if let Some(minutes) = v.minutes {
+        icons::draw(fonts, c, Ic::Time, inset, icon_y, FOOT_ICON, INK_FOOT);
+        let minutes = format!("{minutes} min");
+        text(
+            fonts,
+            c,
+            Face::SansBold,
+            FOOT_PX,
+            (inset + FOOT_ICON as i32 + FOOT_GAP) as f32,
+            base,
+            &minutes,
+            INK_FOOT,
+        );
+    }
 
     let place_w = text_w(fonts, Face::SansBold, FOOT_PX, v.place) as i32;
     let place_x = w - inset - place_w;
@@ -378,6 +380,7 @@ fn draw_top_and_panel(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene, v: &Read
         };
         draw_map(c, mapb, m.page, m.view);
         s.push(box_rect, Action::Map);
+        s.push(mapb, Action::Map);
     }
 }
 
@@ -525,13 +528,14 @@ fn draw_rail(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene, v: &ReadMenuView)
         let rows = (tools.len() as i32 + cols - 1) / cols;
         let map_y = tools_y + rows * RAIL_CELL_H + RAIL_PAD;
         hline(c, cx, map_y, cw.max(0) as u32, 2, RULE);
+        let (mw, mh) = menu_map_size(m.page, true);
+        // The whole rail box below the tools is the touch target.
         let box_rect = Rect {
             x: cx,
             y: map_y,
             w: cw.max(0) as u32,
             h: (h - map_y).max(0) as u32,
         };
-        let (mw, mh) = menu_map_size(m.page, true);
         let region_x = cx + RAIL_MAP_PAD_X;
         let region_w = (cw - 2 * RAIL_MAP_PAD_X).max(0);
         let region_y = map_y + 2 + RAIL_MAP_PAD_Y;
@@ -544,6 +548,7 @@ fn draw_rail(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene, v: &ReadMenuView)
         };
         draw_map(c, mapb, m.page, m.view);
         s.push(box_rect, Action::Map);
+        s.push(mapb, Action::Map);
     }
 }
 
@@ -728,7 +733,10 @@ pub fn draw_corner_map(c: &mut Canvas, s: &mut Scene, v: &MapView, big: bool) {
         h: mh,
     };
     draw_map(c, mapb, v.page, v.view);
+    // The whole box is the touch target; the picture on top gives the exact
+    // place a tap moves the view to.
     s.push(box_rect, Action::Map);
+    s.push(mapb, Action::Map);
 }
 
 /// Draws the page as a small picture with a black border and a white
@@ -1206,7 +1214,7 @@ mod tests {
         let mut f = Fonts::new();
         let mut p = Canvas::new(600, 800);
         let v = FooterView {
-            minutes: 6,
+            minutes: Some(6),
             place: "12 / 240",
             battery_low: Some(9),
         };
@@ -1217,7 +1225,7 @@ mod tests {
         assert!(p.pixels[..(800 - 28) * 600].iter().all(|&px| px == 255));
         let mut l = Canvas::new(800, 600);
         let long = FooterView {
-            minutes: u32::MAX,
+            minutes: Some(u32::MAX),
             place: &"9".repeat(500),
             battery_low: None,
         };

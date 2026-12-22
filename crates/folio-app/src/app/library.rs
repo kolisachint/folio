@@ -482,7 +482,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 crate::views::sheets::list_pages(n, landscape)
             }
             Some(Sheet::Toc { .. }) => {
-                let n = self.chapter_titles().len();
+                let n = self.toc_titles().len();
                 crate::views::sheets::list_pages(n, landscape)
             }
             _ => return,

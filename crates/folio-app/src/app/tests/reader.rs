@@ -153,3 +153,91 @@ fn a_tap_on_the_page_closes_the_open_menu() {
     assert!(!app.menu, "a bare tap closes the menu");
     assert_eq!(app.reader.as_ref().unwrap().page, page, "and turns no page");
 }
+
+/// Where the reader is: (chapter, page within it).
+fn spot(app: &TestApp) -> (usize, usize) {
+    let r = app.reader.as_ref().expect("a book is open");
+    (r.chapter_idx, r.page)
+}
+
+/// True when `action` is on the frame and enabled (a greyed-out button still
+/// takes the touch, so the enabled flag is what says it works).
+fn enabled(app: &TestApp, action: &Action) -> bool {
+    app.find_hot(action).is_some_and(|h| h.enabled)
+}
+
+#[test]
+fn slider_tap_jumps_records_a_jump_back_and_undo_returns() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    open_menu(&mut app);
+    assert!(!enabled(&app, &Action::JumpBack), "nothing to undo yet");
+
+    let start = spot(&app);
+    let track = app
+        .find_hot(&Action::Slide)
+        .expect("slider on the menu")
+        .rect;
+    // Four fifths along the track.
+    let x = track.x + (track.w as i32 * 4) / 5;
+    let y = track.y + track.h as i32 / 2;
+    tap_at(&mut app, x, y);
+    let jumped = spot(&app);
+    assert_ne!(jumped, start, "the slider moves the reader");
+    assert!(jumped.1 > start.1, "forward, to later in the book");
+    assert!(enabled(&app, &Action::JumpBack), "the jump is recorded");
+
+    tap_action(&mut app, &Action::JumpBack);
+    assert_eq!(spot(&app), start, "undo goes back to where the jump began");
+    assert!(
+        !enabled(&app, &Action::JumpBack),
+        "nothing left to undo, so the button is off"
+    );
+}
+
+#[test]
+fn contents_jump_is_recorded_and_undoes_to_the_last_place() {
+    // Alice has an NCX contents list; the plain test EPUB has none.
+    let (_dir, mut app) = setup();
+    let book = app.paths.books.join("alice.epub");
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/alice-epub2.epub"),
+        &book,
+    )
+    .unwrap();
+    app.start().unwrap();
+    app.open_book("alice.epub");
+    assert_eq!(spot(&app).0, 0);
+
+    open_menu(&mut app);
+    tap_action(&mut app, &Action::Toc);
+    tap_action(&mut app, &Action::Goto(1));
+    assert_eq!(spot(&app).0, 1, "the contents entry opens its chapter");
+    assert!(
+        enabled(&app, &Action::JumpBack),
+        "a contents jump is recorded"
+    );
+
+    open_menu(&mut app);
+    tap_action(&mut app, &Action::JumpBack);
+    assert_eq!(spot(&app).0, 0, "undo returns to the chapter it came from");
+}
+
+#[test]
+fn first_run_tip_shows_on_the_first_book_and_its_off_button_saves_it() {
+    let (_dir, mut app) = setup();
+    write_epub(&app.paths.books.join("novel.epub"), 2);
+    app.start().unwrap();
+    app.config.ui.tip_seen = false;
+    app.open_book("novel.epub");
+    assert!(app.tip, "the tip covers the first book opened");
+
+    tap_action(&mut app, &Action::TipOff);
+    assert!(!app.tip, "the tip goes away");
+    let (saved, _) = Config::load(&app.paths.config);
+    assert!(
+        saved.ui.tip_seen,
+        "and it is saved, so it does not come back"
+    );
+}

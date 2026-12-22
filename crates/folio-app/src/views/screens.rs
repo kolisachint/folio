@@ -933,7 +933,7 @@ mod tests {
         let status_on = st();
         for (tag, w, h) in [("p", 600u32, 800u32), ("l", 800, 600)] {
             let foot = crate::scene::FooterView {
-                minutes: 6,
+                minutes: Some(6),
                 place: "12 / 240",
                 battery_low: None,
             };
@@ -941,7 +941,7 @@ mod tests {
             reader::draw_footer(&mut f, &mut c, &foot);
             save(&c, &format!("footer_{tag}.png"));
             let low = crate::scene::FooterView {
-                minutes: 6,
+                minutes: Some(6),
                 place: "12 / 240",
                 battery_low: Some(9),
             };
