@@ -68,6 +68,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   releases with a device kit (see `docs/device/RELEASE.md`).
 
 ### Changed
+- **Reader saves after the page is shown.** A page turn (and a jump, the
+  slider or a text size change) draws and sends the new page before the
+  reading place is saved; the place is applied in memory and `library.json`
+  is written on a tick, and at once on book close, soft sleep, USB export
+  and exit.
+- **PDF region rendering and raster cache.** At high zoom only the
+  visible region is rendered. A bounded 16 MB cache keeps PDF rasters, so
+  turning or zooming back reuses one instead of rendering it again.
+- **Next PDF page prepared when idle.** After an idle tick the reader warms
+  and rasterises the next PDF page, at most one page ahead and never while
+  asleep or with a finger down.
+- **Faster PDF resampling.** The scalar drawing path computes its spans
+  once per draw instead of per pixel; the output is unchanged.
+- **Page counting no longer blocks taps.** An EPUB's chapters are counted
+  in short slices across ticks, and no background work runs while a finger
+  is down.
+- **Perf summary in the log.** Page turns, zooms, pans, pinches, jumps and
+  text resizes keep their timings in memory and write one summary line per
+  action kind to `log.txt` on book close, soft sleep, USB connect and exit,
+  never on each turn. `wait_prev` is the time waiting for the previous
+  panel update plus pack and send; `gesture` is the time from gesture
+  handled to frame sent.
 - **Deferred display update wait.** `KindleFb::present` waits for the
   previous `MXCFB_WAIT_FOR_UPDATE_COMPLETE` marker just before the next
   framebuffer write instead of blocking after every update. The kernel wait
