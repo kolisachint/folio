@@ -6,7 +6,7 @@ It reads EPUB, PDF, Markdown and plain text. It receives files from an iPhone ov
 
 Its power button is broken, so Folio never suspends the device. Instead:
 
-- **Soft sleep.** Folio shows a sleep frame, turns Wi-Fi off, stops the upload server and waits for input. The corner tap, a power press and idle time (`[power] sleep_after_minutes`, default 10) start it. Any tap wakes it, and so does a USB plug-in.
+- **Soft sleep.** Folio shows a sleep picture, turns Wi-Fi off, stops the upload server and waits for input. The Sleep button (Menu sheet or the reading menu) and idle time (`[power] sleep_after_minutes`, default 10) start it. Any tap wakes it, and so does a USB plug-in. The power button does nothing.
 - **Keep-awake.** Folio sets powerd's `preventScreenSaver` to 1 at start and never resets it. The launchers set it to 1 again before they start the stock UI, so the stock UI does not auto-suspend either (`[power] keep_awake`, default true).
 
 - **USB drive mode.** Plug the Mac in and Folio wakes from soft sleep and shows "USB connected. Eject on the Mac to continue." While the Mac has the drive, Folio writes nothing to `/mnt/us`, and uploads in flight stop writing. The upload server stays off after eject until Upload is reopened. Eject, and Folio rescans `books/` and re-reads `config.toml`. The feature is inert until the USB state node is set on the Kindle (`USB_STATE_PATH`, verify; docs/device/FACTS.md).
@@ -15,28 +15,26 @@ The rules are in AGENTS.md. Do not weaken them.
 
 ## Status
 
-`main` is the current candidate (`folio-v2` is merged into it): the v2 UI,
-keep-awake hardening, the no-SSH device session, CI and releases. What it
-has:
+The v6 UI (DESIGN v11, prototype `docs/design/prototype/folio-v6.html`) is
+built and host-tested as separate pieces: the library and sheets, the reader
+overlays, Get books, the end and sleep screens, the drawing kit, the cover
+cache, the clock, and the `full_every`, `font`, `spacing` and `tip_seen`
+config keys. The app state machine still runs the v2 screens, so v6 is not
+yet what the app shows. The app wiring and the device checks come next
+(RUNBOOK §7.4, tests 16 to 27, all still to be done on the Kindle).
 
-- **Library.** Folders, Move, and New folder with the on-screen keyboard. Delete with confirmation. Bold UI matching the approved demo.
-- **Upload.** Wi-Fi on only while the Upload screen is open. Files go into the folder you select on the upload page.
-- **Reader.**
-  - EPUB: chapters, Prev and Next chapter, and whole-book page counts in the footer and menu (counted in the background, one chapter per tick).
-  - PDF: fit-to-page, zoom with a pan pad, Fit to reset. Zoom starts at the top left.
-  - Markdown and plain text: font steps (Aa− and Aa+).
-  - The reader menu has a title strip. Its bottom edge blanks the band to the first full line, so no half-cut line shows.
-- **Formats.** Four format families are covered by fixtures and end-to-end tests: EPUB 2 and 3 (including a missing spine and a truncated file), PDF (including a broken xref), TXT (UTF-8, Latin-1, CRLF and empty files) and Markdown (including a zipped folder that imports as one book with its images).
-- **Sleep.** Soft sleep and keep-awake, as above.
-- **CI.** See the CI section.
+What v6 brings:
+
+- **Library.** A cover grid of six tiles a page with a keep-reading card, folders, Move or delete mode, a Menu sheet, Kids lock, and a landscape side bar. Covers are read in the background, so a damaged book does not stop the library.
+- **Reader.** Tap zones (the top band for the reading menu, the left third back), swipe, pinch for text size or PDF zoom, a progress slider, chapters, a Letters sheet (Book, Clear and Kids faces; close or wide lines), a landscape rail, and a first-run tip.
+- **Text.** Justified body text. Hindi and Marathi with Devanagari fonts (rustybuzz for Devanagari runs).
+- **Refresh.** Partial GC16 refresh for page turns and small changes, with a full refresh every `[display] full_every` turns (default 6). `full_every = 1` is the fallback if ghosting shows.
+- **Sleep.** Soft sleep from the Sleep button or idle time, as above.
+
+Earlier on the device (2026-10-12 and 2026-12-21): the library, Upload, Wi-Fi, reading, soft sleep and keep-awake were run. The owner confirmed Upload and exit to the stock UI. The device still holds the old binary at `/mnt/us/folio/folio`. Do not run it: it has no keep-awake, and the device suspended under it once already (RUNBOOK §7.1).
 
 Test status: run `cargo test --workspace` (see CI for the current counts). One test is ignored by default: a dev dump that writes PGM screens to `/tmp/folio-ui` (`cargo test -p folio-app -- --ignored`), not a check. `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` must be clean.
 
-On the device:
-
-- The last binary run on the Kindle was from 2026-10-12. It covered the library, Upload, Wi-Fi and reading. The owner confirmed Upload and exit to the stock UI. A later build with PDF was never copied to the device (RUNBOOK).
-- The device still holds that old binary at `/mnt/us/folio/folio`. Do not run it: it has no keep-awake, and the device suspended under it once already (RUNBOOK §7.1).
-- PDF, folders, Move, zoom and pan, the menu changes, soft sleep, keep-awake and USB drive mode are host-tested and screenshot-checked only. They need the device acceptance steps in RUNBOOK §7.4 and the plug-in procedure below.
 - The ARM build must be made from this commit. Its size and SHA-256 are recorded in the build record for the commit, not in this file.
 
 The facts live in `crates/folio-hal/src/device_facts.rs`. Screen, touch and Wi-Fi facts are filled from the device. The remaining `None`s fail closed by design.
@@ -114,8 +112,8 @@ KUAL is not installed on this device (WinterBreak runs scriptlets instead). The 
 
 ## Docs
 
-- Design: [docs/design/DESIGN.md](docs/design/DESIGN.md) (Draft v10)
-- UI prototype (current, v2): [docs/design/prototype/folio-v2.html](docs/design/prototype/folio-v2.html). Earlier: `folio-v1-ui.html` in the same folder.
+- Design: [docs/design/DESIGN.md](docs/design/DESIGN.md) (Draft v11)
+- UI prototype (current, v6): [docs/design/prototype/folio-v6.html](docs/design/prototype/folio-v6.html). Earlier: `folio-v2.html` and `folio-v1-ui.html` in the same folder (see its README).
 - Runbook: [docs/device/RUNBOOK.md](docs/device/RUNBOOK.md)
 - Device facts log: [docs/device/FACTS.md](docs/device/FACTS.md)
 - Session notes: [docs/sessions/](docs/sessions/)

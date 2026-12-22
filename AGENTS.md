@@ -43,7 +43,11 @@ guarantee. It must also be covered by the on-device acceptance checklist in
   Device facts (lipc names, input nodes) live in `device_facts.rs`. An
   unverified fact is `None` and fails closed with `HalError::Unverified`.
 - `crates/folio-app`: screens, storage, upload server, config, and the
-  `folio` binary (`main.rs` is the run loop).
+  `folio` binary (`main.rs` is the run loop). The v6 screens are drawn by
+  `views/` (library, sheets, reader overlays, Get books, end and sleep) with
+  the drawing kit in `kit/`. `scene.rs` is the contract: each view records its
+  touch areas there. `covers.rs` makes the library covers on a background
+  thread. `app/` is the state machine.
 - `crates/folio-doc`, `folio-parse`, `folio-layout`: document model, parsers
   and layout.
 - `launchers/scriptlets/` and `launchers/kual/folio/`: device launchers and
@@ -52,9 +56,10 @@ guarantee. It must also be covered by the on-device acceptance checklist in
   scripts (see `scripts/README.md`).
 - `.github/workflows/`: CI (`ci.yml`) and the tag-driven draft release
   (`release.yml`).
-- `docs/design/`: DESIGN.md, the UI prototypes (`prototype/`, v2 is current)
-  and the archive. `docs/device/`: RUNBOOK.md, FACTS.md and RELEASE.md (the
-  release flow). `docs/sessions/`: dated session notes.
+- `docs/design/`: DESIGN.md, the UI prototypes (`prototype/`, v6 is current;
+  v1 and v2 are history) and the archive. `docs/device/`: RUNBOOK.md,
+  FACTS.md and RELEASE.md (the release flow). `docs/sessions/`: dated session
+  notes.
 - `CHANGELOG.md`: release notes; `scripts/release.sh` moves `[Unreleased]`
   into the new `[<version>]` section.
 

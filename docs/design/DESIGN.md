@@ -1,7 +1,7 @@
 # Folio: Own Software on a Kindle 8th Gen — Design Doc
 
-**Status:** Draft v10
-**Date:** 2026-12-21
+**Status:** Draft v11
+**Date:** 2026-12-22
 
 **Revision history:**
 
@@ -17,6 +17,7 @@
 | v8 | v1 UI update: folders and Move, reader menu with font steps and PDF zoom, Upload with a folder picker, restyled sleep and end screens (§7.7). Landscape is deferred. |
 | v9 | v1 candidate update (2026-10-20): format fixtures and end-to-end tests for EPUB, PDF, TXT and Markdown; EPUB whole-book page counts; the reader menu blanks the band under its title strip, so no half-cut line shows (§7.7); `folio render --formats`; soft sleep and keep-awake, as the power button is broken (§7.9); CI workflow under `.github/workflows/`. Touch confirmed as zforce2 on the device. Cable wake is no longer relied on. |
 | v10 | v2 UI (2026-12-21): the v2 prototype `docs/design/prototype/folio-v2.html` is adopted, with the owner decisions in §7.7 (GC16 everywhere, toasts until the next tap, FAT-safe keyboard). Repo reorganised: docs under `docs/design`, `docs/device` and `docs/sessions`; launchers under `launchers/`. Keep-awake now has a read-back, a launcher guardian loop and a launcher gate (§7.9). SSH is unavailable on the device, so the procedures use scriptlets and USB copy (RUNBOOK). |
+| v11 | v6 UI (2026-12-22): the v6 prototype `docs/design/prototype/folio-v6.html` is adopted (§7.7). Library with a cover grid and a keep-reading card; Menu sheet; Kids lock; Get books; reader touch zones and reading menu; zoom, pan and pinch; landscape side bar and rail; first-run tip; soft sleep from the Sleep button only (the corner tap and the power button do nothing). Partial GC16 refresh with a full refresh every `[display] full_every` turns (§7.4). Hindi and Marathi with Devanagari fonts and rustybuzz (§7.6). Justified body text. `finished` flag and cover cache (§7.8). |
 
 "Folio" is a working name.
 
@@ -74,27 +75,27 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 | Amazon removal | v1 disables Amazon UI and services with upstart override files. Files stay on disk. Replacing and deleting them is v1.1. | Smallest change that still boots Folio. Disabled services can be re-enabled by removing the override files. |
 | Safety | Full eMMC backup and a tested USB recovery path before anything is deleted. | A bad change must be reversible. |
 | File receive | On-device upload page in v1, no PIN (open on the home Wi-Fi). Dropbox pull moves to v1.1, built only after v1 is stable on the device. | Owner choice; simplest path first. |
-| Library UI | Text list in v1 (title, author, progress as chapter fraction or byte %, sorted by last opened). Cover grid later. | Owner choice; less e-ink refresh and no cover extraction needed. |
+| Library UI | Cover grid with a keep-reading card, six tiles a page (§7.7). A book with no cover gets one of four drawn covers. Covers are read in the background and cached, so a damaged book does not stop the library (§7.8). The v1 text list is replaced. | Owner adopted the v6 prototype (2026-12-22). |
 | Highlights and notes | Not in v1. v1.1 candidate. | The v1 goal is reading. The position model (spine index + block + char offset) is already a stable anchor, so highlights can be added later without a format change. |
 | Name | "Folio" (confirmed). | Owner confirmed. |
 | License | MIT for Folio's own code (owner choice). See §13. | Owner choice. |
 | Renderer | Own pure-Rust EPUB, Markdown and text engine. Supports a common CSS subset only. | Layout and e-ink output stay under Folio's control. |
 | Wi-Fi | Use the network already saved on the Kindle. Folio turns Wi-Fi on only while the Upload screen is open, and off on close and before sleep (§7.9). wifid reconnects by itself (test in S3). If that fails, Folio sets the network via lipc from `[wifi]` in `config.toml`. | No on-screen keyboard is needed in v1. Wi-Fi is off while reading. Own Wi-Fi code is v1.1. |
 | Airplane mode | On from S0. Turned off at the end of S1, after `renameotabin` is in place. Folio then turns Wi-Fi on and off through wifid (lipc). Own Wi-Fi code is v1.1. | OTA is blocked by the renamed binaries, not by the radio being off. |
-| Navigation | Centre tap in Reader shows a top bar (Library, Upload, Sleep). Library has its own bar (Upload, Exit to Kindle). §7.7. | Owner choice. One rule for every screen. |
-| Delete | Long-press a book in Library, then confirm. Deletes the file (or folder) and its position. | Owner choice. |
+| Navigation | A tap on the top band of a reading page opens the reading menu. The Library has a top bar (Turn, Wi-Fi, Menu). Menu opens a sheet with New folder, Move or delete, Kids lock, Sleep and Exit to Kindle. §7.7. | Owner adopted the v6 prototype (2026-12-22). One rule for every screen. |
+| Delete | Long-press a book or folder to open its sheet, then Delete and confirm. Move or delete mode (Menu sheet) also works on tiles. Deletes the file (or folder) and its position. | Owner choice. The long press stays; Move or delete mode is added in v6. |
 | Upload name clash | Keep both. The new file gets " (2)", " (3)" and so on. | Owner choice. Nothing is overwritten. |
-| Sleep screen | Folio draws a sleep frame: "Sleeping" and "Tap anywhere to wake". Folio then waits. It does not suspend. | The power button is broken and a suspended device can only be woken by a drained battery and the charger (AGENTS.md). Soft sleep keeps the device reachable by touch. |
-| Exit | "Exit to Kindle" in the Library bar. Amazon UI is started again on exit and after a crash loop. | Owner choice. Never leave a blank screen. |
+| Sleep screen | Folio draws a sleep picture with "Tap to wake" under it. Folio then waits. It does not suspend. | The power button is broken and a suspended device can only be woken by a drained battery and the charger (AGENTS.md). Soft sleep keeps the device reachable by touch. |
+| Exit | "Exit to Kindle" in the Menu sheet of the Library. Amazon UI is started again on exit and after a crash loop. | Owner choice. Never leave a blank screen. |
 | lipc access | Folio runs the device's `lipc-get-prop`, `lipc-set-prop` and `lipc-send-event` tools as child processes (exact ones per call: verify in M2). It does not link Amazon's lipc library. | No Amazon code is linked, so no licence question. Calls are rare. |
 | Config | `config.toml` edited over USB from the Mac. There is no menu screen. | No on-screen keyboard or settings UI is needed in v1. |
 | Owner profile | Comfortable with Rust. Has a Mac and a micro-USB cable. | These are the tools the plan assumes. |
-| Languages | English only in v1. Hindi and Marathi in v1.1 (§14). | Owner choice; cuts the Devanagari text pipeline from v1. |
-| Text engine | swash for Latin shaping (kerning, ligatures) and rasterization. No rustybuzz, cosmic-text or fontdue in v1. | One engine for v1. The Devanagari design (rustybuzz) is kept in §14. |
-| Fonts | Noto Serif Regular, Italic and Bold (body); Noto Sans Regular (UI). All OFL-1.1. Static instances, not variable fonts. Literata dropped. | One design family gives even text colour; static instances keep the rasterizer simple. |
-| Hyphenation and justification | None in v1. Ragged-right; lines break at spaces and hyphens. | Keeps layout small. Both are v1.1 (§14). |
-| Refresh | Full GC16 refresh on every page turn and screen change. Partial refresh in v1.1. | No ghosting; only one waveform mode is needed. Cost: slower and flashier (§10). |
-| Sleep | Soft sleep (§7.9): the top-left corner tap, the power button, or `[power] sleep_after_minutes` (default 10) of no input. Any tap wakes. Folio never suspends the device. | The power button is broken. Only the charger wakes a suspended device, so Folio must never suspend it. |
+| Languages | English, Hindi and Marathi. Hindi and Marathi text is drawn with Devanagari fonts (§7.6). Shaping is in place; Devanagari line breaking, search and language tags are in §14. | Owner adopted the v6 prototype, which ships Hindi and Marathi sample books. |
+| Text engine | swash for Latin shaping (kerning, ligatures) and rasterization. rustybuzz for Devanagari runs only, because swash has no Indic shaper. No cosmic-text or fontdue. | swash has no Indic shaper, so Devanagari needs rustybuzz. Latin stays on one engine. |
+| Fonts | Book: Noto Serif (Regular, Italic, Bold). Clear: Noto Sans. Kids: Andika. UI: Noto Sans. Devanagari: Noto Serif and Noto Sans Devanagari, and Baloo 2 for Kids. All OFL-1.1. Static instances, not variable fonts. Literata dropped. | Three reader faces chosen in the Letters sheet. Static instances keep the rasterizer simple. |
+| Hyphenation and justification | Body text is justified up to 30 px, except Kids and Devanagari. Lines break at spaces and hyphens. Hyphenation is not done (§14). | Justified text is the look of the v6 prototype. |
+| Refresh | GC16 partial refresh for page turns and small changes. A full GC16 refresh every `[display] full_every` page turns (default 6), and on opening a book, sleep, wake, rotation and screen changes (§7.4). | Partial refresh is quicker and flashes less. The full refresh clears ghosting. `full_every = 1` gives the old full refresh on every turn. |
+| Sleep | Soft sleep (§7.9): the Sleep button (Menu sheet, reading menu) or `[power] sleep_after_minutes` (default 10) of no input. Any tap wakes. The power button does nothing. Folio never suspends the device. | The power button is broken. Only the charger wakes a suspended device, so Folio must never suspend it. The corner tap is gone (v6). |
 | Keep awake | Folio sets powerd `preventScreenSaver` to 1 at start and never resets it. The launchers set it to 1 again before they start the stock UI. Config `[power] keep_awake` (default true). | The stock UI must not auto-suspend either. The values are unverified on the device (RUNBOOK acceptance test). |
 | Idle exit to stock UI | Not used. Returning to the stock UI is never how long sleep is handled. | Sleep stays inside Folio, where Folio controls it. |
 | Boot | One upstart job starts Folio at boot. Enabled after about a week of running Folio from the scriptlet. | Gives a trial period before Folio replaces the boot path. |
@@ -319,11 +320,21 @@ ssid = "HomeNetwork"
 psk  = "changeme"
 
 [reader]
-size = 26
+size = 26                   # pixels, 20 to 56; the text size steps are 20 23 26 30 34 40 48 56
 margins = 12                # pixels; an old `margins = 40` without margins_v2 is read as 12 and rewritten
+font = "book"               # "book" (Noto Serif), "clear" (Noto Sans) or "kids" (Andika)
+spacing = "close"           # line spacing: "close" or "wide"
 
 [display]
-orientation = "portrait"    # or "landscape"; set by the Library's rotate button
+orientation = "portrait"    # or "landscape"; set by the Turn button
+full_every = 6              # a full refresh every N page turns, from 1 to 50 (§7.4)
+
+[power]
+keep_awake = true
+sleep_after_minutes = 10    # 0 = never
+
+[ui]
+tip_seen = false            # true once the first-time reader tip is dismissed
 
 # [debug]
 # open = "books/sample.epub"   # M3–M4 only
@@ -334,9 +345,17 @@ orientation = "portrait"    # or "landscape"; set by the Library's rotate button
 
 ### 7.4 Display refresh strategy
 
+Both modes use the GC16 waveform over the whole screen. Partial mode drives only the pixels that changed, which is quicker and flashes less. Full mode clears ghosting.
+
 | Context | Mode | Notes |
 |---------|------|-------|
-| Every page turn and screen change | GC16 full refresh | Wait for completion using a non-zero update marker. See Section 7.2 for the marker warning. No partial updates in v1 (§14). |
+| Page turns; menus, sheets, keys, toasts, bubbles; library paging; font, spacing and zoom changes; the clock's minute | GC16 partial | Default for small changes. |
+| Opening a book; sleep; wake; rotation; going to another screen; the first frame after start | GC16 full | Wait for completion using a non-zero update marker. See Section 7.2 for the marker warning. |
+| Every `[display] full_every` page turns (default 6, from 1 to 50) | GC16 full | `full_every = 1` makes every page turn full, the fallback if ghosting shows. |
+| After 20 partial updates in a row, of any kind | GC16 full | Clears ghosting when there are no page turns. |
+
+- Only page turns count toward `full_every`. Every partial update counts toward the run of 20.
+- If the kernel rejects a partial update, the driver sends a full one (`folio-hal` `fb.rs`). The partial update mode value is unverified on the device (`device_facts.rs`; RUNBOOK §7.4 partial refresh tests).
 
 ### 7.5 Rendering pipeline
 
@@ -366,95 +385,120 @@ orientation = "portrait"    # or "landscape"; set by the Library's rotate button
 
 | Role | Font | Licence |
 |------|------|---------|
-| Body | Noto Serif Regular, Italic, Bold | OFL-1.1 |
-| UI | Noto Sans Regular | OFL-1.1 |
+| Book text | Noto Serif Regular, Italic, Bold | OFL-1.1 |
+| Clear text | Noto Sans Regular, Bold | OFL-1.1 |
+| Kids text | Andika Regular, Bold | OFL-1.1 |
+| UI | Noto Sans Regular, Bold | OFL-1.1 |
+| Hindi and Marathi, Book | Noto Serif Devanagari Regular, Bold | OFL-1.1 |
+| Hindi and Marathi, Clear and UI | Noto Sans Devanagari Regular, Bold | OFL-1.1 |
+| Hindi and Marathi, Kids | Baloo 2 Regular, Bold | OFL-1.1 |
 
 - Ship static instances, not variable fonts.
-- Fonts are embedded in the binary with `include_bytes!`. Four static files are small; this avoids a font path on the device. They count toward the memory budget (§7.9).
-- Ship OFL.txt with the binary.
-- v1 has no monospace font. Code blocks use the fonts above (verify on device in M3). Noto Sans Mono is v1.1 (§14).
+- Fonts are embedded in the binary with `include_bytes!`, so there is no font path on the device. They count toward the memory budget (§7.9).
+- Latin text is shaped and rasterized with swash. Devanagari runs are shaped with rustybuzz, because swash has no Indic shaper, and rasterized with swash.
+- Clear and Kids have no italic file, and no Devanagari face has an italic. Italic in those is a software slant of 12 degrees.
+- Ship `assets/fonts/OFL.txt` with the binary. Do not modify fonts that have a Reserved Font Name.
+- There is no monospace font. Code blocks use the body fonts. Noto Sans Mono is in §14.
 
 ### 7.7 Screens and interaction
 
-Screen is 600x800 px in portrait. All sizes below are in pixels. Every screen change is a full GC16 refresh.
+The screen is 600 x 800 px in portrait and 800 x 600 px in landscape. Sizes below are device pixels. The design is the v6 prototype, `docs/design/prototype/folio-v6.html`. The views in `crates/folio-app/src/views/` draw it, with the widgets in `kit/`. Each view also records the touch areas it draws in a scene (`scene.rs`). A touch takes the action of the area it lands in, so the picture and the touch zones cannot disagree. Where the mockup and this spec differ, the spec wins (see "Differences from the prototype").
 
-**Landscape.** The rotate button on the Library's top bar (left of Wi-Fi Upload) switches the whole UI between portrait and landscape; its icon shows the shape it switches to. Landscape is the device turned clockwise, USB port on the left: the screen is 800 wide and 600 tall. The app draws every screen into a canvas of the logical size and turns the frame in software before the panel update (`folio-hal` `rotation.rs`); the framebuffer's own rotation is never changed. Touches are turned back in one place (`App::on_gesture`). The choice is saved as `[display] orientation` and restored at start. In landscape the same layout is stretched or moved (`zones::Geom`): the Library is compact (64 px top bar, 56 px action row, 82 px rows, a 64x100 sleep corner) and shows 5 rows a page, dialogs sit centred clear of the sleep corner, the keyboard has 80 px keys and 70 px rows, and EPUB, TXT and Markdown are laid out again at 800x600 with the position kept by text offset (EPUB page counts are cached per orientation). A PDF fills the width, rendered 1:1 at 800 px from its trimmed content box: a forward tap scrolls down one screen less a 48 px overlap, and at the page's bottom turns to the next page at its top; a back tap scrolls up, and at the top goes to the previous page at its bottom. Portrait PDF is unchanged. Turning the panel is a full GC16 refresh like any screen change.
+**Common rules**
 
-**Touch rules (checked in this order):**
+- The library and the reading menu show a status line: the local clock (12-hour, no AM or PM, such as 7:05), the battery with a charging mark, and a Wi-Fi mark while Wi-Fi is on.
+- Taps act at finger-up, so a long press never also counts as a tap.
+- **LongPress**: a finger held still for 800 ms. **LongHold**: 3 s after the LongPress, so about 3.8 s from touch-down (verify on the IR touch).
+- **Swipe**: a move of more than 50 px that is mostly sideways (more than 1.3 times the vertical move).
+- Buttons are at least 66 px tall. A pressed button is not inverted (see "Differences from the prototype").
+- Any change to the picture is a refresh, partial or full, as set out in §7.4.
 
-| Order | Zone | Action |
-|-------|------|--------|
-| 1 | Sleep corner: top-left box, 100x100 | Sleep (§7.9). Works on every screen. No button is placed in this box; a small sleep mark may be drawn. Top-left, so it is away from next page (right third), the most-used tap. |
-| 2 | Bar or dialog, if shown | Press the button under the finger. A tap outside the bar hides it. A tap outside a dialog cancels it. |
-| 3 | Screen-specific zones | See each screen below. |
+**Library**
 
-- **Long-press:** finger down for 800 ms or more without moving more than 20 px (verify on IR touch in M2).
-- **Buttons:** at least 80 px tall, text labels in Noto Sans, no icons only.
-- Taps are acted on at finger-up, so a long-press never also counts as a tap.
+The library opens at My Books, the root folder. Folders are real subdirectories of `books/`, up to 3 levels deep.
 
-**Library (file manager)**
+- *Portrait*, from the top: the bar (title and status line), the keep-reading card, six tiles (three to a row, two rows) and the pager. In Move or delete mode the bar shows "Tap a book or folder" and a Done button.
+- *Landscape*: a 232 px side bar on the left, with the title, the card, the pager and a row of buttons at its foot. The grid is on the right, with two rows of 300 px.
+- Top bar buttons: **Turn** (switches portrait and landscape; its icon shows the shape it switches to), **Wi-Fi** (opens Get books) and **Menu** (opens the Menu sheet). In Kids mode only Turn and the lock button are shown.
+- **Keep-reading card**: the last book opened that is not finished and still exists. In portrait it shows only in the root folder. In landscape it shows in any folder. It is not shown in Move or delete mode. A tap opens the book at its place.
+- **Tiles**: folders first, then books, each A to Z. A book shows its cover, its title (at most two lines) and a progress bar, which is empty until the book is opened and full when it is finished. A folder shows its number of books and up to two covers from inside.
+- **Covers**: a book's own cover is scaled to fill a 3:4 frame. Until it is ready, or when the book has none, one of four drawn covers shows. The drawn cover is chosen by a stable hash of the file name. Covers are read on one background thread and cached (§7.8). The library redraws once when a cover arrives. A damaged book does not stop the library: its cover is simply not made.
+- **Pager**: [Back] page number [More]. Back is off on the first page and More on the last.
+- **Tap** a book to open it at its saved place; tap a folder to open it. In Move or delete mode a tap on a tile opens its sheet instead.
+- **Long-press** a tile to open its sheet.
 
-The library lists one folder at a time. Folders are real subdirectories of `books/`, up to 3 levels deep (`Home › A › B › C`).
+**Sheets**
 
-- Top bar: moon (sleep corner), path, rotate (portrait or landscape), Wi-Fi Upload icon, Exit to Kindle.
-- Action row: [‹ Back] [+ Folder] [Move] [Delete]. Back is disabled at Home. Move and Delete are disabled when nothing is selected. A disabled button keeps its place and is drawn with a dashed border.
-- 5 rows of 100 px (5 rows of 82 px in landscape). Each has a select box (tap to select). Tapping a folder opens it; tapping a book opens it at its saved position. Long-press a row to select it. One item can be selected at a time, and a selected row is shown inverted.
-- Folders come first, then books, each A to Z.
-- Meta line: "EPUB · 1.8 MB · 42%" (or "Not started"), and "Folder · 3 items".
-- Bottom nav: [‹ Prev] page label [Next ›]. A message (for example "Moved X to Fiction") replaces the page label until the next tap.
+Sheets are drawn over the library or the reader. In portrait they rise from the bottom. In landscape they are panels on the right: 430 px wide, or 264 px for the letters panel. A tap on the area beside or above a sheet closes it.
 
-**Modals** (centred card, 4 px border; a tap outside cancels):
+| Sheet | Shows | Buttons |
+|-------|-------|---------|
+| Menu | Actions for the library | New folder, Move or delete, Kids lock, Sleep, Exit to Kindle, Close |
+| Item | The title of a book or folder | Open, Move, Delete, Close |
+| Move | "Move to…", the destinations: My Books for the root, else a path such as "Fiction › Classics". Eight a page (seven in landscape). "There is no other folder yet." when empty | Tap a destination |
+| Delete | "Delete “X”?", and for a folder how many books are inside. "You cannot undo this." | Keep it, Delete |
+| Kids | "Turn on Kids lock?", and what it hides | Not now, Lock |
+| New folder | A name field and a keyboard | Cancel, Make folder |
 
-- *Delete*: "Delete “Moby Dick”?" or "Delete folder “Fiction” and its 3 books?". [Cancel] [Delete].
-- *Move to*: Home and every folder except the current one, the item itself and its subfolders. Destinations that would go past 3 levels are hidden. Tap a row to move. Paged when there are more than 5.
-- *New folder*: a name field and an on-screen keyboard (letters on one page, digits and `- _ ( ) .` on the 123 page). Names may use letters, digits, spaces and `. - _ ( )`. `/ \ :` and leading dots are refused. A clash gets " 2", " 3" and so on. Letters are lowercase; the first letter of an empty name is a capital (v2, see below).
+Destinations that would go past 3 levels, the item itself and its subfolders are not offered in Move.
 
-Moving a folder is refused if it would go into itself or below itself, or past the 3-level limit. Moving or deleting a book also moves or drops its reading position (positions are keyed by path, §7.8).
+- **Keyboard** (New folder): letters are lowercase, except the first letter of a name and the first letter after a space. A 123 page has digits and `- _ ( ) .`. The symbol page offers FAT-safe signs only. There is no Shift key. Names may use letters, digits, spaces and `. - _ ( )`. `/ \ :` and leading dots are refused. A name that clashes gets " 2", " 3" and so on.
+- **Move or delete mode** (Menu sheet): the keep-reading card is hidden. A tap on a tile opens its sheet. Done ends the mode.
+
+**Toasts**
+
+A toast replaces the title line until the next touch. It does not time out, because a timer would make the panel flash. Good news has a tick: "✓ Made", "✓ Moved", "✓ Deleted", "✓ Locked", "✓ Unlocked", "✓ New book". Errors and warnings have no tick, for example "No more levels" when a folder would pass 3 levels, and the battery and keep-awake messages (§7.9). The long-press hint "Hold 3 seconds" has no tick. These texts replace the v2 texts ("Created", "Moved to", "Deleted" with the name).
+
+**Kids lock**
+
+Menu, Kids lock, Lock. It hides Wi-Fi, the Menu button, long-press sheets, Move, Delete and Exit to Kindle. Reading still works: page turns, the reading menu, sleep and rotation. On the Lock button a tap shows "Hold 3 seconds"; a LongHold on it unlocks and shows "✓ Unlocked". The lock is not saved: a restart unlocks, so nobody can be shut out for good. The safety exits (battery and keep-awake, §7.9) still work in Kids mode.
+
+**Get books**
+
+Opened from the Wi-Fi button in the library only. Wi-Fi goes on when it opens, and off when Done is tapped, on sleep and on the timeouts in §7.9.
+
+- Bar: "Get books" and [Done]. Done returns to the library.
+- Ready: three steps. "Same Wi-Fi as the phone". "Scan, or open", with the QR code and the address in a box. "Send EPUB, PDF, MD or TXT". Under them, "Waiting for books…", then "Got N" with the newest names (at most two).
+- Turning on: "Wi-Fi…". No Wi-Fi: "No Wi-Fi here", "Join a Wi-Fi network in Kindle settings. Then try again.", with [Try again]. A failed start: "That did not work", "The upload page did not start. Try again.", with [Try again].
+- A new book shows the toast "✓ New book".
+- The phone page is the real upload page, with a folder picker (§7.8). The upload rules are unchanged.
 
 **Reader**
 
-- Tap zones with the menu hidden: left third previous page, right third next page, centre third shows the menu. The top-left sleep corner has no moon drawn over the text.
-- Footer (menu hidden): title in grey on the left, "12 / 240" on the right, and a 2 px progress bar at y 756.
-- Margins: 40 px left and right, 48 px top, 64 px bottom.
-- Menu (centre tap): top bar [Moon][‹ Library][Wi-Fi][Aa-][Aa+]. For PDF the last two are [Zoom-][Zoom+]. Then a title strip with "Size 4/8" or "Zoom 150%", and a bottom panel with "Page 12 of 240 · 5%" and [‹ Prev chapter] [Next chapter ›] (EPUB), or [Prev page] [Next page] (PDF). A tap outside the bars hides the menu.
-- Font size: steps of 18, 20, 23, 26, 30, 34, 40 and 48 px, default 26. A step re-lays out the chapter at the same position and saves `[reader] size` to `config.toml`.
-- PDF zoom: 100, 125, 150, 200 and 300%, done on the raster page. Above 100% the bottom panel starts at y 480 and a 3x3 pan pad (90 px cells) sits below the progress line. Each cell pans by a third of the view, clamped to the page edges. The centre cell is Fit.
+- A book opens with a full refresh. The first book ever opened shows a tip, once. It has three dashed boxes: "Menu" at the top, "Back" at the left and "Next page" at the right. A "Start reading" button closes it and saves `[ui] tip_seen = true`.
+- **Touch zones on a bare page**: the top band (above y 110) opens the reading menu. The left 30% goes back a page. The rest goes forward. A tap on the page while the menu is open closes the menu.
+- **Swipe**: left turns forward and right turns back. On a zoomed PDF a swipe pans instead (see PDF below).
+- **Pinch**: changes the text size or the PDF zoom. A bubble shows the new value, "Aa 4 / 8" for text or "1.75×" for a PDF. The change is applied when the finger lifts.
+- **Footer** (menu closed): minutes left in the chapter or book on the left, and the place ("12 / 240") on the right. At 10% battery or less, and not charging, a battery shows in the footer.
+- **Reading menu**: opened by a tap on the top band. In portrait it is a 60 px bar at the top (My books, the clock and the battery) and a panel at the bottom, with a progress slider and the buttons below. The buttons are: Previous and Next (page, or chapter in a book with more than one chapter), Chapters, Letters, Smaller and Bigger, Zoom out, Zoom in and Full page (PDF), Back to page N (after a jump), Turn sideways or upright, and Sleep (the moon). In landscape the menu is a 264 px rail on the right, with the buttons in a grid.
+- The menu stays open after its size, zoom and page buttons, so several changes can be made in a row.
+- With the menu open in portrait, the page moves down below the bar and is cut at the last whole line above the panel. With the rail open in landscape, the text is laid out narrower and keeps the same first word on screen. That layout is not saved as the place.
+- **Chapters**: an EPUB with more than one chapter has Previous and Next chapter. The Chapters sheet lists them and marks the current one. Previous chapter first goes to the start of the current chapter, then to the one before.
+- **Back to page N**: after a jump by the slider or a chapter, the menu offers to go back to the page you left.
+- **Slider**: drag it to move to a place in the book (or a page in a PDF).
+- **Letters sheet**: three typefaces, Book (Noto Serif), Clear (Noto Sans) and Kids (Andika), and two line spacings, "Lines close" and "Lines wide". A change applies at once and is saved to `[reader] font` and `spacing`.
+- **Text size**: eight steps, 20, 23, 26, 30, 34, 40, 48 and 56 px (default 26). Smaller and Bigger step through them, and pinch does too. The chosen step is saved to `[reader] size`.
+- **PDF**: a page is drawn from its raster. Zoom steps are 100, 125, 150, 200, 250 and 300%. Zoom in and out step through them, and pinch goes up to 300%. Above 100% a swipe pans the page. The small map of the whole page shows the part on screen in a frame, and a swipe on the map moves the view there. Full page returns to the whole page. A page turn resets the pan. A portrait page is shown whole; in landscape it fits the width. Zoom and pan work in both.
+- **End of book**: "The End", "You finished", the title, and two buttons. My books goes to the root library. Read again opens the book from its start. A tap elsewhere does nothing. Reaching the end marks the book finished.
 
-**Upload**
+**Landscape**
 
-- Top bar: moon, "Wi-Fi Upload", [Done].
-- Ready: QR code (300 px), two numbered steps, the URL in a dashed box, "Received this session: N books", and the last three names.
-- Turning on: Wi-Fi icon. No Wi-Fi: "No Wi-Fi connection" with [Retry]. Error: the message with [Retry].
-- The phone page (GET /) has a Folder picker (Home plus every folder). POST /upload saves into the chosen folder. A folder that has gone is refused with a message.
+The Turn button switches the whole UI between portrait and landscape. The choice is saved as `[display] orientation` and restored at start. The landscape Library and reader use the layouts above. The app draws each screen into a canvas of the logical size and turns the frame in software before the panel update. Touches are turned back in one place. The framebuffer's own rotation is never changed.
 
-**Sleep frame**
+**Sleep**
 
-- White, "Sleeping", a moon, and "Tap anywhere to wake". The book title is not shown (v1 sleep frame). This copy is the same in `ui.rs` (`draw_sleep`).
+- The Sleep button: in the Menu sheet and in the reading menu (moon). Also idle time: after `[power] sleep_after_minutes` (default 10) with no touch.
+- Soft sleep (§7.9) shows the sleep picture with "Tap to wake" under it. Wi-Fi goes off and the upload server stops. The position is saved. Nothing is redrawn while asleep. The input wait is bounded to 2 s, so a USB plug-in is seen.
+- Any tap wakes. The screen that was up comes back with a full refresh. The release after the waking tap is ignored.
+- The power button does nothing. The old top-left sleep corner is gone.
 
-**End of book**
+**Clock**
 
-- "The End", the book title, and [‹ Library].
+On the Library, Get books, the end screen and while the reading menu is open, the clock is redrawn (partial) when the minute changes. It is never redrawn while asleep or while the Mac has the drive. It does not count as activity for the idle sleep.
 
-**Errors shown to the user**
+**Differences from the prototype**
 
-| Case | Where | Text (short) |
-|------|-------|--------------|
-| DRM or encrypted EPUB | Upload reply; Library message line if copied over USB | "Can't open: this book has DRM." |
-| Parse failure | Upload reply or Library message line | "Can't open <name>: file is damaged." |
-| Wrong file type | Upload reply | "Only .epub, .md, .txt and .zip." |
-| Bad zip | Upload reply | "Zip must hold exactly one .md file" / "Zip too large or unsafe paths" |
-| Too large / storage full | Upload reply | "File too large" or "Storage full" |
-
-Only encrypted content documents count as DRM. Font obfuscation entries in `META-INF/encryption.xml` are ignored.
-
-**v2 changes (2026-12-21):** the v2 prototype `docs/design/prototype/folio-v2.html` is adopted. The spec here and `zones.rs` stay the pixel source of truth.
-
-- **Keyboard:** Letters are lowercase; the first letter of an empty name is a capital (a deliberate difference from the v2 prototype). The symbol page offers FAT-safe symbols only.
-- **Toasts:** `Created “X”`, `Moved to <folder>`, `Deleted “X”`, and "Folders nest 3 levels deep at most" when a new folder would pass the limit. A move never shows this toast: destinations that would pass the limit are hidden from the Move list. A folder or move name clash gets the " 2" suffix (then " 3" and so on).
-- **Upload:** Done returns to where you came from (Library or reader). The Library rescans on each upload and shows `Uploaded X`.
-- **PDF:** a page turn resets pan. A zoom keeps pan proportional.
-- **Reader footer:** the chapter title on the left.
-- **Owner decisions:** full GC16 refresh everywhere (partial refresh is deferred to v1.1). Toasts stay until the next tap (no timers).
+The power button does nothing: it is broken, and AGENTS.md forbids using it for a feature. There is no sleep corner. A toast stays until the next touch, not for 2.6 s. A pressed button is not inverted, because that would cost an extra refresh. A PDF page dragged by a finger moves when the finger lifts, not live. The keyboard's symbol page has FAT-safe signs only. Kids lock is not saved over a restart. The third Get books step names all four formats. The upload page is the real one, with a folder picker. The clock's time zone comes from the device's zone file (verify). Where the mockup and the spec differ, the spec wins.
 
 ### 7.8 Storage and data
 
@@ -466,7 +510,8 @@ Only encrypted content documents count as DRM. Font obfuscation entries in `META
    SAFE              (optional; safe mode, §6.2)
    log.txt           (rotated to log.old.txt at 256 KB, on start)
    books/            uploaded files; a .zip becomes books/<name>/
-   state/library.json   positions and order
+   state/library.json   positions, order and finished flags
+   state/covers/     cached cover pictures (§7.9 Covers)
    tmp/              upload in progress; emptied at start
 ```
 
@@ -490,6 +535,8 @@ Only encrypted content documents count as DRM. Font obfuscation entries in `META
 
 - `seq` is a counter, bumped on each open or upload. `opened` and `added` store it. Sorting uses it, so no clock is needed.
 - `byte` is used for the `.md` and `.txt` percentage.
+- `finished` is written only when it is true. Reaching the end of a book sets it, and the library shows the book as finished (a full progress bar). Opening a finished book starts it again from page 1 and clears the flag. Its position is kept until then.
+- The keep-reading card shows the most recently opened book that is not finished.
 - Saved on every page turn, before sleep and on exit. Always written to a temp file, then renamed.
 - Unknown or broken file: start fresh and log it. Books keep working; only positions are lost.
 
@@ -510,24 +557,26 @@ Only encrypted content documents count as DRM. Font obfuscation entries in `META
 - `.zip` rules: exactly one `.md` file (at the root or in one top folder). No absolute paths or `..`. At most 500 entries and 100 MB unpacked. Extracted to `tmp/` first, then renamed to `books/<name>/`. Missing images show their alt text.
 - On an iPhone, make the zip in the Files app (long-press folder, Compress).
 
-**Delete:** removes the file or folder and its `library.json` entry. Then the message line shows "Removed <title>".
+**Delete:** removes the file or folder and its `library.json` entry. Then the toast "✓ Deleted" shows (§7.7).
+
+**Covers:** `state/covers/` holds one cached picture per book, named by a hash of the book's path. Each entry records the book's size and modification time; a changed book is read again. Covers are read on one background thread, never while the Mac has the drive, and a book that fails gets a "no picture" entry so it is not tried on every start.
 
 ### 7.9 Runtime rules
 
 **Wi-Fi:** off while reading. Opening Upload turns it on through wifid (lipc; exact property, verify in M5). Leaving Upload, sleeping or exiting turns it off. On start, Folio turns Wi-Fi off if wifid has reconnected.
 
-**Sleep (soft sleep). Triggers: the top-left corner tap, a power press (while awake), the Upload screen's Sleep, and idle time.**
+**Sleep (soft sleep). Triggers: the Sleep button (Menu sheet and reading menu), and idle time. The power button and the top-left corner do nothing.**
 
 Root cause that set this design (RUNBOOK, 2026-10-20): the power button is broken, so the only wake source is the charger. A real suspend (powerd) on this device could not be undone by Folio.
 
 1. Save position and library.
 2. Stop the upload server and turn Wi-Fi off.
-3. Draw the sleep frame ("Sleeping", "Tap anywhere to wake") with a full refresh.
+3. Draw the sleep picture with "Tap to wake" under it, with a full refresh.
 4. Wait for input with no redraws. The input wait is bounded to 2 s, so a USB plug-in is seen, and a tap ends it at once. Between waits, powerd events and the resume check run.
 
 Folio never calls powerd suspend or writes `/sys/power/state`. `KindlePower::suspend` stays in the HAL unused, with its event name `None`. Wiring it up is forbidden while the button is broken (AGENTS.md).
 
-Waking: any tap, or a power press while asleep, redraws the screen that was up with a full GC16 refresh. A power press while awake soft-sleeps. It never exits.
+Waking: any tap redraws the screen that was up, with a full GC16 refresh. The release after the waking tap is ignored. A power press is logged and does nothing else: it never sleeps, wakes or exits.
 
 Idle: with `[power] sleep_after_minutes` (default 10, 0 = never), Folio soft-sleeps after that many minutes with no touch and no upload activity.
 
@@ -541,7 +590,7 @@ Idle: with `[power] sleep_after_minutes` (default 10, 0 = never), Folio soft-sle
 
 **powerd events (diagnostics only):** if `lipc-wait-event` is on PATH, Folio runs it for `goingToScreenSaver`, `outOfScreenSaver`, `resuming`, `charging` and `notCharging` (names and flags unverified) and logs every line. On `goingToScreenSaver` it logs a warning, re-asserts `preventScreenSaver` 1 and calls `wake_up` (`wakeUp` on powerd, seen as a write property on 2026-10-11, value unverified). It never exits or sleeps. A missing tool only logs.
 
-**Evdev power key:** the `KEY_POWER` decode stays, but the press only soft-sleeps or wakes. The probe scriptlet reports which input nodes advertise the key. Folio does not poll other nodes.
+**Evdev power key:** the `KEY_POWER` decode stays, but the press is only logged. It never sleeps, wakes or exits (AGENTS.md). The probe scriptlet reports which input nodes advertise the key. Folio does not poll other nodes.
 
 **Stop signals and exit:** SIGHUP, SIGINT and SIGTERM set a stop flag. The loop checks it and returns, and so does every other exit: the Exit button, an input or display error, and a caught panic. All of them run `App::shutdown`: save position and library, Wi-Fi off, upload stopped. A `kill -9` cannot be caught. The launcher then restores the stock UI, and `preventScreenSaver` stays 1, so the stock UI still does not suspend.
 
@@ -561,7 +610,7 @@ Idle: with `[power] sleep_after_minutes` (default 10, 0 = never), Folio soft-sle
 - S4: `folio.conf` uses `normal exit 0` so a clean exit is not respawned. Its `post-stop` runs `start lab126_gui` on a clean exit or once the respawn limit is hit (verify upstart stanzas).
 - A panic hook writes the message to `log.txt` and exits non-zero.
 
-**Config:** read at start and after USB eject. A missing key uses the built-in default. A broken file uses all defaults and logs the error. `size` is in pixels, the saved reader step (18 to 48, default 26). Aa buttons write it back; comments in the file are not kept when it is rewritten. `[touch]` holds calibration from M2 (keys decided in M2). `[power]` holds `keep_awake` (default true) and `sleep_after_minutes` (default 10, 0 = never); see the keep-awake and soft-sleep rules above. `[display] orientation` is `"portrait"` (default) or `"landscape"`; the rotate button writes it back. The sleep and exit frames are drawn in the current orientation.
+**Config:** read at start and after USB eject. A missing key uses the built-in default. A broken file uses all defaults and logs the error. `size` is in pixels, the saved reader step (20 to 56, default 26). Smaller and Bigger write it back, and so does pinch; comments in the file are not kept when it is rewritten. `font` (`"book"`, `"clear"` or `"kids"`) and `spacing` (`"close"` or `"wide"`) are written by the Letters sheet. `[display] full_every` (1 to 50, default 6) sets the full refresh interval (§7.4). `[ui] tip_seen` is set once the first-time reader tip is dismissed. A value outside its choices takes its default, and a warning is logged. `[touch]` holds calibration from M2 (keys decided in M2). `[power]` holds `keep_awake` (default true) and `sleep_after_minutes` (default 10, 0 = never); see the keep-awake and soft-sleep rules above. `[display] orientation` is `"portrait"` (default) or `"landscape"`; the Turn button writes it back. The sleep and exit frames are drawn in the current orientation.
 
 **Memory budget (512 MB total, shared with Amazon's kernel and daemons):**
 
@@ -715,8 +764,8 @@ v1.1 work is listed in Section 14.
 
 - **Folio's own code:** MIT.
 - **Allowed dependency licences:** MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0 (webpki-roots).
-- **v1 external crates:** libc, swash, quick-xml, zip, pulldown-cmark, image, tiny_http, serde, serde_json, toml. Each is expected to be MIT or Apache-2.0 (verify with cargo-deny).
-- **Fonts:** Noto Serif and Noto Sans, both OFL-1.1. Embed as data, ship the OFL text, and do not modify fonts that have a Reserved Font Name.
+- **External crates (v11, from `Cargo.toml`):** libc, serde, serde_json, toml, zip, tiny_http, image, qrcode, zeno, swash, rustybuzz, quick-xml, pulldown-cmark, hayro (PDF rendering, with its embedded fonts) and, for tests only, tempfile. Each is expected to be MIT, Apache-2.0 or another allowed licence (verify with cargo-deny; hayro and its embedded fonts need a check of their own).
+- **Fonts:** Noto Serif, Noto Sans, Noto Serif Devanagari and Noto Sans Devanagari, Andika and Baloo 2, all OFL-1.1 (`assets/fonts/OFL.txt`). Embed as data, ship the OFL text, and do not modify fonts that have a Reserved Font Name.
 - **Forbidden:** GPL, AGPL, LGPL (static linking), LPPL. Specifically excluded:
   - FBInk (GPL-3.0-or-later).
   - crengine (GPL, verify).
@@ -742,16 +791,16 @@ Binary releases must ship a THIRD_PARTY_LICENSES file (e.g. generated with cargo
 
 ## 14. v1.1 backlog
 
-Everything removed from v1 is listed here, so nothing is lost. Items are not scheduled.
+Everything removed from v1 is listed here, so nothing is lost. Items are not scheduled. Items done in v11 are struck through and kept for the record.
 
 | Item | Why deferred |
 |------|--------------|
 | Keep position across rename and re-upload | v1 keys positions by path (§7.8). Needs a content key (for example hash of the first 1 MB plus size) and a "replace" choice on name clash. Hashing is slow on this CPU. |
-| Hindi and Marathi | Owner decision: English only in v1. |
-| Devanagari shaping: rustybuzz with per-run language (`set_script`, `set_language`) | Needs rustybuzz in place of swash for Devanagari runs. Language is set per run: from EPUB lang/xml:lang, else per-book setting, else config default. |
-| Devanagari fonts: Noto Serif Devanagari (body), Noto Sans Devanagari (UI) | Font work. Check that Noto Serif Devanagari's GSUB has a Marathi (MAR) `locl` feature with fontTools. If not, use Tiro Devanagari Marathi (OFL, verify). |
-| Marathi vs Hindi forms (ल, श, eyelash ra) | Needs the Marathi `locl` check above and golden tests with lang=mr and lang=hi. |
-| Devanagari line breaking | Danda (। ॥) break-after; unicode-linebreak (UAX #14); no break or stretch inside a conjunct cluster; unicode-segmentation for grapheme clusters. |
+| ~~Hindi and Marathi~~ | Done in v11 (§7.6, §2 Languages). On-device check still to do (RUNBOOK §7.4). |
+| Devanagari shaping: per-run language (`set_language`) | Done in v11 for the script: Devanagari runs are shaped with rustybuzz (`set_script`). Open: the language of each run, from EPUB lang/xml:lang, else a per-book setting, else the config default. Every run is shaped as Hindi today. |
+| ~~Devanagari fonts: Noto Serif Devanagari (body), Noto Sans Devanagari (UI)~~ | Done in v11 (§7.6), with Baloo 2 for Kids. The Marathi `locl` check is in the next rows. |
+| Marathi vs Hindi forms (ल, श, eyelash ra) | Needs a check that Noto Serif Devanagari has the Marathi (MAR) `locl` feature (fontTools; if not, Tiro Devanagari Marathi, OFL, verify), and golden tests with lang=mr and lang=hi. |
+| Devanagari line breaking | Partly done in v11: a word is never cut inside a cluster (`linebreak.rs`). Open: danda (। ॥) break-after; unicode-linebreak (UAX #14); unicode-segmentation for grapheme clusters. |
 | Devanagari search | NFC normalization (unicode-normalization). Nukta letters U+0958–095F decompose under NFC, so query and text must both be normalized. |
 | Language tags and config key | `lang` tags on runs; `devanagari_lang` config key for files with no tag. Depends on Devanagari shaping. |
 | Golden tests against HarfBuzz | Reference renders with hb-view for conjuncts, reph and matras. Needs Devanagari shaping first. |
@@ -764,20 +813,20 @@ Everything removed from v1 is listed here, so nothing is lost. Items are not sch
 | Strip Amazon files (S6) | Deletes files. Only after the replacements are proven and S2 backups are checked. |
 | Replace `volumd` with own USB gadget | `g_mass_storage`. Wi-Fi config over USB depends on it, so it is replaced first. |
 | Deregistration of Amazon account | Not needed for Folio to run. Do it after the jailbreak is settled. |
-| Partial refresh with GC16 every N pages | v1 uses full refresh on every page. Add when the reading comfort cost is measured. Waveform IDs for GL16 or DU (verify). |
+| ~~Partial refresh with GC16 every N pages~~ | Done in v11 (§7.4): GC16 partial, with a full refresh every `[display] full_every` turns. Open: GL16 or DU waveforms (verify). |
 | Floyd–Steinberg dithering | v1 quantizes images to 16 levels without dithering. Add if image quality needs it. |
-| Hyphenation (English) and justification | v1 is ragged-right with no hyphenation. en-us patterns need a licence check (verify). |
-| EPUB TOC (`nav.xhtml` or NCX) | v1 uses spine next/prev only. |
+| Hyphenation (English) | Justification is done in v11 (§7.7). Hyphenation is open: v1 has none, and en-us patterns need a licence check (verify). |
+| ~~EPUB TOC (`nav.xhtml` or NCX)~~ | Done in v11 (Chapters sheet, §7.7). |
 | Markdown footnotes, real tables | v1 shows tables as plain rows. |
 | Obsidian `[[link]]` and `![[embed]]` preprocessor | Not needed for plain Markdown reading. |
 | Menu screen | v1 settings are `config.toml` edited over USB. |
 | Search | Not needed to read. |
 | Highlights and notes | v1 goal is reading. The position model is already a stable anchor. |
-| Cover grid library | v1 is a text list. |
-| Idle auto-sleep (`idle_minutes`) | v1 sleep is a manual corner tap. |
+| ~~Cover grid library~~ | Done in v11 (§7.7, §7.8). |
+| ~~Idle auto-sleep (`idle_minutes`)~~ | Done in v11 as `[power] sleep_after_minutes` (§7.9). |
 | Desktop window simulator | v1 uses headless PNG renders on the Mac (§8). |
 | Noto Sans Mono for code | v1 ships only Noto Serif and Noto Sans (§7.6). |
-| mDNS name and QR code on Upload screen | v1 shows the IP address only. |
+| mDNS name on the Upload screen | The QR code is done in v11 (Get books, §7.7). The mDNS name is open. |
 | Pagination cache | v1 paginates lazily per chapter. Add only if measured slow. |
 | `unicode-linebreak` and `unicode-segmentation` | v1 breaks on spaces and hyphens in swash. Needed for Devanagari and UAX #14 cases. |
 
