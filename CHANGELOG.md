@@ -21,9 +21,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   damaged book does not stop the library.
 - **Kids lock.** Hides Wi-Fi, the Menu button, the long-press sheets, Move,
   Delete and Exit to Kindle. Holding the lock button for 3 s unlocks, and so
-  do ten taps on it in a row (each within 2 s of the last). It is not saved.
+  do ten taps on it in a row (each within 3 s of the last). It is not saved.
   A restart unlocks, but nobody can restart the device while Exit is hidden,
-  so these are the way out. Unverified on the panel: RUNBOOK test 20.
+  so these are the way out. Unverified on the panel: RUNBOOK test 21.
 - **Hindi and Marathi.** Devanagari text with Noto Serif Devanagari, Noto
   Sans Devanagari and Baloo 2 (Kids). Devanagari runs are shaped with
   rustybuzz. Fonts are OFL-1.1.
