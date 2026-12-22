@@ -182,6 +182,33 @@ pub const WIFI_ENABLE_VALUES: Option<(&str, &str)> = Some(("1", "0"));
 // USB drive mode (volumd exports /mnt/us to the Mac)
 // ---------------------------------------------------------------------------
 
+/// (verify) sysfs file listing the suspend states this kernel offers.
+/// Measured 2026-12-23: `freeze standby mem` (device log
+/// `device-logs-20261223-0028/wake-check.txt`). Only the guarded real-sleep
+/// path in `suspend.rs` writes it, and only when `[power] real_sleep` is on.
+pub const SYS_POWER_STATE_PATH: Option<&str> = Some("/sys/power/state");
+
+/// (verify) the suspend state Folio writes. `mem` is listed on this kernel,
+/// but that writing it suspends and that a charger plug wakes the device
+/// from it is exactly what the separate one-off device test must show
+/// before `[power] real_sleep` defaults on. Until that test passes the
+/// config switch stays false, so this value is never written.
+pub const REAL_SUSPEND_STATE: Option<&str> = Some("mem");
+
+/// (verify) the PMIC's wakeup gate: `power/wakeup` on the bd7181x i2c
+/// device (0-004b). Measured 2026-12-23 reading `enabled`, with its
+/// interrupt rising when a charger is plugged in. Real sleep requires it
+/// to read `enabled` immediately before suspending; that it then wakes
+/// the device from suspend is (verify) by the one-off test.
+pub const PMIC_WAKEUP_PATH: Option<&str> = Some("/sys/bus/i2c/devices/0-004b/power/wakeup");
+
+/// (verify) AC adapter `online` (1 = charger present, 0 = not) for the
+/// bd7181x PMIC. Measured 2026-12-23 going 0 -> 1 on a wall charger,
+/// together with `imx6_usb_charger/type` becoming `USB_DCP`. Real sleep
+/// never suspends while this reads 1, and a resume with it at 1 is the
+/// charger wake.
+pub const AC_ONLINE_PATH: Option<&str> = Some("/sys/class/power_supply/bd7181x_ac/online");
+
 /// (verify) sysfs node that shows the USB gadget state. Candidate:
 /// `/sys/devices/virtual/android_usb/android0/state`, with values
 /// `DISCONNECTED`, `CONNECTED` and `CONFIGURED` on Android-style gadget
