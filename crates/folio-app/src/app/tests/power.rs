@@ -2402,3 +2402,32 @@ fn unplugging_restarts_the_real_sleep_idle_count_without_waking_or_logging() {
         "due again after the restarted count"
     );
 }
+
+#[test]
+fn critical_battery_skips_the_exit_while_charging_only() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    app.power.battery = Some(8);
+    app.power.charging = Some(true);
+    let base = app.battery_at.unwrap();
+    app.keep_awake_tick_at(base + Duration::from_secs(60));
+    app.keep_awake_tick_at(base + Duration::from_secs(120));
+    assert!(!app.exit_requested(), "charging at 8% must not exit");
+    assert_eq!(app.battery_critical_readings, 0, "no count while powered");
+    // Unplugged: the same readings count again.
+    app.power.charging = Some(false);
+    app.keep_awake_tick_at(base + Duration::from_secs(180));
+    assert!(!app.exit_requested(), "one unplugged critical reading");
+    app.keep_awake_tick_at(base + Duration::from_secs(240));
+    assert!(app.exit_requested(), "two unplugged critical readings exit");
+
+    // Unreadable power counts too (fail closed, as before).
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    app.power.battery = Some(8);
+    app.power.charging = None;
+    let base = app.battery_at.unwrap();
+    app.keep_awake_tick_at(base + Duration::from_secs(60));
+    app.keep_awake_tick_at(base + Duration::from_secs(120));
+    assert!(app.exit_requested(), "unreadable power still exits");
+}

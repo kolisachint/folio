@@ -142,7 +142,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     self.battery_bucket = Some(bucket);
                     self.log(&format!("battery: {pct}%"));
                 }
-                if pct <= BATTERY_CRITICAL_PCT {
+                // While external power is present a critical reading is
+                // charging, not dying: it resets the count (and falls
+                // into the low-battery toast below) instead of exiting
+                // to the stock UI. Absent or unreadable power counts.
+                if pct <= BATTERY_CRITICAL_PCT && charging_read != Some(true) {
                     self.battery_critical_readings += 1;
                     if self.battery_critical_readings >= 2 && !self.exit_requested {
                         self.exit_requested = true;
