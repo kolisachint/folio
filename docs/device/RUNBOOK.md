@@ -934,8 +934,9 @@ If the screen goes to sleep during the magnet test, take the magnet away. If it 
 Run it on the stock UI with Folio not running. It is read-only except the
 keep-awake assert (`preventScreenSaver = 1`): it never suspends, never writes
 sysfs, `wakealarm` or `power/wakeup`, never mounts, and never stops or starts
-the stock UI. It takes about 2 minutes, and returns 1 to keep-awake on every
-exit path. (verify the on-screen prompts and that the log appears.)
+the stock UI. It takes about 3 minutes, bounded by elapsed time, and returns
+1 to keep-awake on every exit path. (verify the on-screen prompts and that the
+log appears.)
 
 1. Copy `launchers/scriptlets/folio-wake-check.sh` to `documents/` with the
    other scriptlets (the kit script stages it). Eject.
@@ -943,12 +944,18 @@ exit path. (verify the on-screen prompts and that the log appears.)
    Confirm the screen says keep-awake was confirmed; if it says
    `WAKE CHECK STOPPED: keep-awake not confirmed`, do not continue.
 3. For the ~60 s magnet stage, move a weak fridge magnet slowly around all
-   four edges and across the front. The result is shown as
-   `MAGNET: found`, `no reaction` or `no sensor`.
-4. For the ~60 s USB stage, unplug any cable, then plug in a **wall charger or
+   four edges and across the front, on and off the sensor. The result is
+   shown as `MAGNET: found`, `no reaction` or `no sensor`. When
+   `hall_detect` changes both ways (0 and 1, then back) the stage ends about
+   5 s later.
+4. For the ~60 s USB stage, if the screen says power is plugged in, first
+   unplug the cable (it waits up to 30 s). Then plug in a **wall charger or
    power bank**, never a computer (a computer can take `/mnt/us` away). The
-   result is shown as `USB: event seen` or `no event`. If a computer is seen,
-   the script stops cleanly and says so.
+   stage ends about 5 s after a clear event. It reports one of:
+   `USB: event seen, PMIC irq yes`, `USB: event seen, PMIC irq no`,
+   `USB: no event`, `USB: not tested (still plugged in)` or
+   `USB: stopped (computer)`. The PMIC interrupt is the `bd7181x` line in
+   `/proc/interrupts`; it is logged separately from the USB interrupt total.
 5. Photograph the final screen:
    `WAKE CHECK DONE`, `MAGNET: ...`, `USB: ...`, `TIMER: present|missing`,
    `KEEP-AWAKE: 1`. Then plug in USB and copy `/mnt/us/folio/wake-check.txt`
@@ -964,9 +971,16 @@ What the results mean (see the log's "proves / does not prove" lines):
   an absent/unwired sensor still creates `hall_detect` after a successful
   probe and can read a constant value, so `no reaction` does not prove the
   sensor is absent either. `no sensor` only means no `hall_detect` node.
-- `USB: event seen` proves the charger event changed charging state,
-  PMIC/USB `wakeup_count` or interrupt counts while awake; it does **not**
-  prove USB wakes from suspend.
+- `USB: event seen, PMIC irq yes|no` proves a non-battery power_supply
+  `online` went 0 -> 1 or powerd `isCharging` went 0 -> 1 while awake. It does
+  **not** prove USB wakes from suspend. Interrupt and `wakeup_count` changes
+  are supporting evidence only (a lone RTC or PMIC interrupt tick is not an
+  event). `PMIC irq yes` means the `bd7181x` interrupt count rose during the
+  stage; it is the likely wake source but not proof of wake.
+- `USB: no event` means external power never went absent -> present.
+- `USB: not tested (still plugged in)` means it never saw the unplug, so no
+  absent -> present test ran. `USB: stopped (computer)` means a computer USB
+  connection was seen; use a wall charger.
 - `TIMER: present` means an RTC `wakealarm` node exists; it does not prove
   the RTC alarm IRQ is wake-enabled or wakes from suspend.
 - The script never tests a real suspend: the power button is broken, so a

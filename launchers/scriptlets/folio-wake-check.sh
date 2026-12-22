@@ -13,8 +13,9 @@
 # recorded if lost) and asserted again on every exit path.
 #
 # It snapshots the wake-related device facts to a log, then runs a ~60 s
-# magnet stage and a ~60 s USB power stage. The log is buffered in
-# $FOLIO_TMP/folio-wake-check.txt and copied to
+# magnet stage and a ~60 s USB power stage (about 3 minutes total, bounded by
+# elapsed time, and ending each stage ~5 s after a clear success). The log is
+# buffered in $FOLIO_TMP/folio-wake-check.txt and copied to
 # $FOLIO_ROOT/folio/wake-check.txt at the end only if /mnt/us is mounted
 # (the host test harness overrides FOLIO_ROOT). When run from /mnt/us the
 # script first re-execs itself from a /tmp copy, so unmounting /mnt/us
@@ -25,6 +26,7 @@
 #
 # Environment overrides (host tests only; the device uses the defaults):
 #   FOLIO_ROOT, FOLIO_TMP, FOLIO_SYSFS, PROC_ROOT, FOLIO_WAKE_CHECK_SECS,
+#   FOLIO_WAKE_CHECK_UNPLUG_SECS, FOLIO_WAKE_CHECK_GRACE_SECS,
 #   FOLIO_WAKE_CHECK_TMP, FOLIO_WAKE_CHECK_RUN.
 # POSIX sh only: the device runs busybox ash.
 
@@ -40,6 +42,14 @@ POWERD=com.lab126.powerd
 STAGE_SECS=${FOLIO_WAKE_CHECK_SECS:-60}
 case "$STAGE_SECS" in
     ''|*[!0-9]*) STAGE_SECS=60 ;;
+esac
+UNPLUG_SECS=${FOLIO_WAKE_CHECK_UNPLUG_SECS:-30}
+case "$UNPLUG_SECS" in
+    ''|*[!0-9]*) UNPLUG_SECS=30 ;;
+esac
+GRACE_SECS=${FOLIO_WAKE_CHECK_GRACE_SECS:-5}
+case "$GRACE_SECS" in
+    ''|*[!0-9]*) GRACE_SECS=5 ;;
 esac
 OUT=$FOLIO_ROOT/folio/wake-check.txt
 TMP_LOG=$FOLIO_TMP/folio-wake-check.txt
@@ -125,6 +135,18 @@ log() {
 
 ts() {
     date '+%Y-%m-%d %H:%M:%S'
+}
+
+# now_secs: whole seconds from /proc/uptime, falling back to date +%s.
+now_secs() {
+    if [ -r "$PROC_ROOT/uptime" ]; then
+        ns_v=$(awk 'NR == 1 { printf "%d\n", $1 }' "$PROC_ROOT/uptime" 2>/dev/null)
+        case "$ns_v" in
+            ''|*[!0-9]*) ;;
+            *) printf '%s' "$ns_v"; return 0 ;;
+        esac
+    fi
+    date +%s
 }
 
 log_ts() {
@@ -239,7 +261,22 @@ ensure_keep_awake() {
     fi
 }
 
+# Check keep-awake about every 10 s, not on every poll.
+KA_NEXT=$(( $(now_secs) + 10 ))
+maybe_keep_awake() {
+    mka_now=$(now_secs)
+    if [ "$mka_now" -ge "$KA_NEXT" ]; then
+        ensure_keep_awake
+        KA_NEXT=$(( $(now_secs) + 10 ))
+    fi
+}
+
 # --- helpers for reads ------------------------------------------------------
+# The PMIC IRQ action name is bd7181x (regmap_irq_chip.name in
+# drivers/mfd/bd7181x.c, passed to request_threaded_irq in regmap-irq.c).
+# Match only the whole action name, not bd7181x-rtc.
+IRQ_PMIC_RE='bd7181x([[:space:]]|$)'
+IRQ_USB_RE='usb|otg|udc|ci_hdrc|ehci|dwc'
 # Selected /proc/interrupts lines: hall, PMIC, USB and RTC.
 irq_lines() {
     [ -r "$PROC_ROOT/interrupts" ] || return 0
@@ -285,6 +322,22 @@ charging_key() {
         ck_out="$ck_out $ck_n:type=$ck_t,online=$ck_o,status=$ck_s"
     done
     printf '%s' "$ck_out"
+}
+
+# 1 when any non-battery power_supply reports online=1.
+external_power_present() {
+    epp_out=0
+    for epp_d in "$SYS_ROOT"/class/power_supply/*; do
+        [ -d "$epp_d" ] || continue
+        epp_t=$(read_trim "$epp_d/type")
+        case "$epp_t" in
+            Battery|battery) continue ;;
+        esac
+        if [ "$(read_trim "$epp_d/online")" = "1" ]; then
+            epp_out=1
+        fi
+    done
+    printf '%s' "$epp_out"
 }
 
 lipc_is_charging() {
@@ -455,12 +508,10 @@ fi
 # --- fractional sleep check -------------------------------------------------
 if sleep 0.25 2>/dev/null; then
     POLL_SLEEP=0.25
-    POLLS=$((STAGE_SECS * 4))
     log ""
     log "poll sleep: 0.25 s (about 4/s)"
 else
     POLL_SLEEP=1
-    POLLS=$STAGE_SECS
     log ""
     log "poll sleep: 1 s fallback (fractional sleep not supported)"
 fi
@@ -473,24 +524,36 @@ if [ -z "$HALL_DETECT" ]; then
     log "magnet: skipped; no hall device node"
 else
     log ""
-    log "=== magnet stage (${STAGE_SECS} s)"
-    say "MAGNET STAGE (${STAGE_SECS}s): move a magnet slowly around all four edges and the front of the Kindle now."
+    log "=== magnet stage (${STAGE_SECS} s, early end ${GRACE_SECS} s after both-way change)"
     MAG_LAST_DET=$(read_trim "$HALL_DETECT")
     MAG_LAST_IRQ=$(irq_total 'heisenberg_hall|hall')
-    log "magnet baseline: hall_detect=$MAG_LAST_DET hall_irq=$MAG_LAST_IRQ"
+    MAG_SEQ=$MAG_LAST_DET
+    MAG_SEEN_01=0
+    MAG_SEEN_10=0
     MAG_FOUND=0
     MAG_CHANGES=0
-    kg_i=0
-    while [ "$kg_i" -lt "$POLLS" ]; do
+    log "magnet baseline: hall_detect=$MAG_LAST_DET hall_irq=$MAG_LAST_IRQ"
+    say "MAGNET STAGE (${STAGE_SECS}s): move a magnet slowly around all four edges and the front of the Kindle now."
+    say "Move it on and off the sensor: the test looks for hall_detect to change both ways (0 and 1, then back)."
+    MAG_START=$(now_secs)
+    MAG_END=$((MAG_START + STAGE_SECS))
+    MAG_SUCCESS_AT=0
+    MAG_POLLS=0
+    while :; do
         sleep "$POLL_SLEEP"
-        kg_i=$((kg_i + 1))
-        if [ $((kg_i % 4)) -eq 0 ]; then
-            ensure_keep_awake
-        fi
+        MAG_POLLS=$((MAG_POLLS + 1))
+        maybe_keep_awake
         mag_det=$(read_trim "$HALL_DETECT")
         mag_irq=$(irq_total 'heisenberg_hall|hall')
         if [ "$mag_det" != "$MAG_LAST_DET" ]; then
             log "$(date '+%H:%M:%S') magnet change: hall_detect $MAG_LAST_DET -> $mag_det"
+            if [ "$MAG_LAST_DET" = "0" ] && [ "$mag_det" = "1" ]; then
+                MAG_SEEN_01=1
+            fi
+            if [ "$MAG_LAST_DET" = "1" ] && [ "$mag_det" = "0" ]; then
+                MAG_SEEN_10=1
+            fi
+            MAG_SEQ="$MAG_SEQ -> $mag_det"
             MAG_FOUND=1
             MAG_CHANGES=$((MAG_CHANGES + 1))
             MAG_LAST_DET=$mag_det
@@ -501,7 +564,21 @@ else
             MAG_CHANGES=$((MAG_CHANGES + 1))
             MAG_LAST_IRQ=$mag_irq
         fi
+        if [ "$MAG_SUCCESS_AT" = 0 ] && [ "$MAG_SEEN_01" = 1 ] && [ "$MAG_SEEN_10" = 1 ]; then
+            MAG_SUCCESS_AT=$(now_secs)
+            log "$(date '+%H:%M:%S') magnet success: hall_detect changed both ways; ending ${GRACE_SECS}s after"
+        fi
+        mag_now=$(now_secs)
+        if [ "$MAG_SUCCESS_AT" != 0 ] && [ "$mag_now" -ge $((MAG_SUCCESS_AT + GRACE_SECS)) ]; then
+            log "magnet stage end: early (elapsed $((mag_now - MAG_START))s, polls $MAG_POLLS)"
+            break
+        fi
+        if [ "$mag_now" -ge "$MAG_END" ]; then
+            log "magnet stage end: time limit (elapsed $((mag_now - MAG_START))s, polls $MAG_POLLS)"
+            break
+        fi
     done
+    log "magnet values seen: $MAG_SEQ"
     if [ "$MAG_FOUND" = 1 ]; then
         MAGNET_RESULT=found
     else
@@ -526,94 +603,197 @@ fi
 
 # --- 4. USB power stage -----------------------------------------------------
 log ""
-log "=== USB stage (${STAGE_SECS} s)"
+log "=== USB stage (${STAGE_SECS} s, unplug wait ${UNPLUG_SECS} s, early end ${GRACE_SECS} s)"
 USB_RESULT="no event"
+USB_STOPPED=0
+USB_PMIC_IRQ_ROSE=no
 if computer_connected; then
     log_ts "computer USB connection seen before the USB stage; stopping cleanly"
-    say "Computer USB detected: stopping cleanly (unplug, use a wall charger)."
+    say "Computer USB detected: stopping cleanly."
+    USB_RESULT="stopped (computer)"
 else
-    USB_LAST_CHG=$(charging_key)
-    USB_LAST_PMIC=$(pmic_wakeup_count)
-    USB_LAST_USB=$(usb_wakeup_key)
-    USB_LAST_IRQ=$(irq_total 'bd718|pmic|004b|usb|otg|udc|ci_hdrc|ehci|dwc|rtc|alarm')
-    USB_LAST_LIPC=$(lipc_is_charging)
-    log "usb baseline: charging=$USB_LAST_CHG"
-    log "usb baseline: pmic_wakeup_count=$USB_LAST_PMIC usb_wakeup_count=$USB_LAST_USB irq_total=$USB_LAST_IRQ lipc_isCharging=$USB_LAST_LIPC"
-    say "USB STAGE (${STAGE_SECS}s): unplug any cable, then plug in a WALL CHARGER or power bank now."
-    say "Do NOT plug into a computer: a computer can take /mnt/us away while the script runs."
-    USB_EVENT=0
-    USB_STOPPED=0
-    kg_i=0
-    while [ "$kg_i" -lt "$POLLS" ]; do
-        sleep "$POLL_SLEEP"
-        kg_i=$((kg_i + 1))
-        if [ $((kg_i % 4)) -eq 0 ]; then
-            ensure_keep_awake
-        fi
-        if computer_connected; then
-            log_ts "computer USB connection seen; stopping cleanly"
-            say "Computer USB detected: stopping cleanly."
-            USB_STOPPED=1
-            break
-        fi
-        usb_chg=$(charging_key)
-        usb_pmic=$(pmic_wakeup_count)
-        usb_usb=$(usb_wakeup_key)
-        usb_irq=$(irq_total 'bd718|pmic|004b|usb|otg|udc|ci_hdrc|ehci|dwc|rtc|alarm')
-        if [ "$usb_chg" != "$USB_LAST_CHG" ]; then
-            log "$(date '+%H:%M:%S') usb change: charging $USB_LAST_CHG -> $usb_chg"
-            USB_EVENT=1
-            USB_LAST_CHG=$usb_chg
-        fi
-        if [ "$usb_pmic" != "$USB_LAST_PMIC" ]; then
-            log "$(date '+%H:%M:%S') usb change: PMIC wakeup_count $USB_LAST_PMIC -> $usb_pmic"
-            USB_EVENT=1
-            USB_LAST_PMIC=$usb_pmic
-        fi
-        if [ "$usb_usb" != "$USB_LAST_USB" ]; then
-            log "$(date '+%H:%M:%S') usb change: USB wakeup_count $USB_LAST_USB -> $usb_usb"
-            USB_EVENT=1
-            USB_LAST_USB=$usb_usb
-        fi
-        if [ "$usb_irq" != "$USB_LAST_IRQ" ]; then
-            log "$(date '+%H:%M:%S') usb change: PMIC/USB/RTC interrupt total $USB_LAST_IRQ -> $usb_irq"
-            USB_EVENT=1
-            USB_LAST_IRQ=$usb_irq
-        fi
-        if [ $((kg_i % 4)) -eq 0 ]; then
-            usb_lipc=$(lipc_is_charging)
-            if [ "$usb_lipc" != "$USB_LAST_LIPC" ]; then
-                log "$(date '+%H:%M:%S') usb change: powerd isCharging $USB_LAST_LIPC -> $usb_lipc"
-                USB_EVENT=1
-                USB_LAST_LIPC=$usb_lipc
+    usb_ext_init=$(external_power_present)
+    usb_lipc_init=$(lipc_is_charging)
+    usb_power_init=0
+    [ "$usb_ext_init" = "1" ] && usb_power_init=1
+    [ "$usb_lipc_init" = "1" ] && usb_power_init=1
+    usb_do_stage=1
+    if [ "$usb_power_init" = 1 ]; then
+        log "usb: power present at start (external=$usb_ext_init lipc_isCharging=${usb_lipc_init:-none}); asking unplug first"
+        log "usb unplug wait start: ${UNPLUG_SECS}s"
+        say "USB STAGE: power is plugged in. Unplug the cable now (${UNPLUG_SECS}s), then wait for the plug-in prompt."
+        say "Unplug any cable (wall charger or computer) now."
+        USB_UNPLUG_START=$(now_secs)
+        USB_UNPLUG_END=$((USB_UNPLUG_START + UNPLUG_SECS))
+        usb_unplugged=0
+        while :; do
+            maybe_keep_awake
+            if computer_connected; then
+                log_ts "computer USB connection seen while waiting for unplug; stopping cleanly"
+                say "Computer USB detected: stopping cleanly."
+                USB_RESULT="stopped (computer)"
+                USB_STOPPED=1
+                usb_do_stage=0
+                break
             fi
+            u_ext=$(external_power_present)
+            u_lipc=$(lipc_is_charging)
+            if [ "$u_ext" != "1" ] && [ "$u_lipc" != "1" ]; then
+                usb_unplugged=1
+                log_ts "usb unplugged: external_power=$u_ext lipc_isCharging=${u_lipc:-none}"
+                break
+            fi
+            u_now=$(now_secs)
+            if [ "$u_now" -ge "$USB_UNPLUG_END" ]; then
+                break
+            fi
+            sleep "$POLL_SLEEP"
+        done
+        if [ "$USB_STOPPED" != 1 ] && [ "$usb_unplugged" != 1 ]; then
+            log_ts "usb power still present after ${UNPLUG_SECS}s; not testing USB"
+            USB_RESULT="not tested (still plugged in)"
+            usb_do_stage=0
         fi
-    done
-    if [ "$USB_EVENT" = 1 ]; then
-        USB_RESULT="event seen"
-    else
-        USB_RESULT="no event"
     fi
-    say "USB: $USB_RESULT"
-    log "usb result: $USB_RESULT (stopped_early: $USB_STOPPED)"
-    if [ "$USB_RESULT" = "event seen" ]; then
-        log "  proves: the USB power event changed charging state, PMIC/USB wakeup_count or interrupt counts"
-        log "  while the device was awake (the event reached the kernel wake code while awake)."
-        log "  does not prove: that it wakes the device from a real suspend (not tested)."
-    else
-        log "  proves: no watched charging/wakeup/interrupt value changed in this window."
+    if [ "$usb_do_stage" = 1 ]; then
+        USB_LAST_EXT=$(external_power_present)
+        USB_LAST_LIPC=$(lipc_is_charging)
+        USB_LAST_CHG=$(charging_key)
+        USB_LAST_PMIC=$(pmic_wakeup_count)
+        USB_LAST_USB=$(usb_wakeup_key)
+        USB_PMIC_IRQ_BASE=$(irq_total "$IRQ_PMIC_RE")
+        USB_LAST_PMIC_IRQ=$USB_PMIC_IRQ_BASE
+        USB_LAST_USB_IRQ=$(irq_total "$IRQ_USB_RE")
+        log "usb baseline: external_power=$USB_LAST_EXT lipc_isCharging=${USB_LAST_LIPC:-none}"
+        log "usb baseline: charging=$USB_LAST_CHG"
+        log "usb baseline: pmic_irq(bd7181x)=$USB_PMIC_IRQ_BASE usb_irq=$USB_LAST_USB_IRQ"
+        log "usb baseline: pmic_wakeup_count=$USB_LAST_PMIC usb_wakeup_count=$USB_LAST_USB"
+        say "USB STAGE (${STAGE_SECS}s): plug in a WALL CHARGER or power bank now."
+        say "Do NOT plug into a computer: a computer can take /mnt/us away while the script runs."
+        USB_EVENT=0
+        USB_SUCCESS_AT=0
+        USB_POLLS=0
+        USB_START=$(now_secs)
+        USB_END=$((USB_START + STAGE_SECS))
+        USB_NEXT_LIPC=$((USB_START + 1))
+        while :; do
+            sleep "$POLL_SLEEP"
+            USB_POLLS=$((USB_POLLS + 1))
+            maybe_keep_awake
+            if computer_connected; then
+                log_ts "computer USB connection seen during USB stage; stopping cleanly"
+                say "Computer USB detected: stopping cleanly."
+                USB_RESULT="stopped (computer)"
+                USB_STOPPED=1
+                break
+            fi
+            usb_chg=$(charging_key)
+            usb_pmic=$(pmic_wakeup_count)
+            usb_usb=$(usb_wakeup_key)
+            usb_ext=$(external_power_present)
+            usb_pmic_irq=$(irq_total "$IRQ_PMIC_RE")
+            usb_irq=$(irq_total "$IRQ_USB_RE")
+            usb_now=$(now_secs)
+            if [ "$usb_now" -ge "$USB_NEXT_LIPC" ]; then
+                usb_lipc=$(lipc_is_charging)
+                USB_NEXT_LIPC=$(( $(now_secs) + 1 ))
+                if [ "$usb_lipc" != "$USB_LAST_LIPC" ]; then
+                    if [ "$USB_LAST_LIPC" = "0" ] && [ "$usb_lipc" = "1" ]; then
+                        log "$(date '+%H:%M:%S') usb event: powerd isCharging 0 -> 1"
+                        USB_EVENT=1
+                        if [ "$USB_SUCCESS_AT" = 0 ]; then
+                            USB_SUCCESS_AT=$(now_secs)
+                        fi
+                    else
+                        log "$(date '+%H:%M:%S') usb change (supporting): powerd isCharging ${USB_LAST_LIPC:-none} -> ${usb_lipc:-none}"
+                    fi
+                    USB_LAST_LIPC=$usb_lipc
+                fi
+            fi
+            if [ "$usb_ext" != "$USB_LAST_EXT" ]; then
+                if [ "$USB_LAST_EXT" = "0" ] && [ "$usb_ext" = "1" ]; then
+                    log "$(date '+%H:%M:%S') usb event: external power online 0 -> 1"
+                    USB_EVENT=1
+                    if [ "$USB_SUCCESS_AT" = 0 ]; then
+                        USB_SUCCESS_AT=$(now_secs)
+                    fi
+                else
+                    log "$(date '+%H:%M:%S') usb change (supporting): external power online $USB_LAST_EXT -> $usb_ext"
+                fi
+                USB_LAST_EXT=$usb_ext
+            fi
+            if [ "$usb_chg" != "$USB_LAST_CHG" ]; then
+                log "$(date '+%H:%M:%S') usb change (supporting): charging $USB_LAST_CHG -> $usb_chg"
+                USB_LAST_CHG=$usb_chg
+            fi
+            if [ "$usb_pmic" != "$USB_LAST_PMIC" ]; then
+                log "$(date '+%H:%M:%S') usb change (supporting): PMIC wakeup_count $USB_LAST_PMIC -> $usb_pmic"
+                USB_LAST_PMIC=$usb_pmic
+            fi
+            if [ "$usb_usb" != "$USB_LAST_USB" ]; then
+                log "$(date '+%H:%M:%S') usb change (supporting): USB wakeup_count $USB_LAST_USB -> $usb_usb"
+                USB_LAST_USB=$usb_usb
+            fi
+            if [ "$usb_pmic_irq" != "$USB_LAST_PMIC_IRQ" ]; then
+                log "$(date '+%H:%M:%S') usb change (supporting): PMIC interrupt count (bd7181x) $USB_LAST_PMIC_IRQ -> $usb_pmic_irq"
+                case "$usb_pmic_irq" in
+                    ''|*[!0-9]*) ;;
+                    *)
+                        if [ "$usb_pmic_irq" -gt "$USB_PMIC_IRQ_BASE" ]; then
+                            USB_PMIC_IRQ_ROSE=yes
+                        fi
+                        ;;
+                esac
+                USB_LAST_PMIC_IRQ=$usb_pmic_irq
+            fi
+            if [ "$usb_irq" != "$USB_LAST_USB_IRQ" ]; then
+                log "$(date '+%H:%M:%S') usb change (supporting): USB interrupt count $USB_LAST_USB_IRQ -> $usb_irq"
+                USB_LAST_USB_IRQ=$usb_irq
+            fi
+            usb_now=$(now_secs)
+            if [ "$USB_SUCCESS_AT" != 0 ] && [ "$usb_now" -ge $((USB_SUCCESS_AT + GRACE_SECS)) ]; then
+                log "usb stage end: early (elapsed $((usb_now - USB_START))s, polls $USB_POLLS)"
+                break
+            fi
+            if [ "$usb_now" -ge "$USB_END" ]; then
+                log "usb stage end: time limit (elapsed $((usb_now - USB_START))s, polls $USB_POLLS)"
+                break
+            fi
+        done
+        if [ "$USB_STOPPED" != 1 ]; then
+            if [ "$USB_EVENT" = 1 ]; then
+                USB_RESULT="event seen, PMIC irq $USB_PMIC_IRQ_ROSE"
+            else
+                USB_RESULT="no event"
+            fi
+            log "usb pmic irq: baseline=$USB_PMIC_IRQ_BASE last=$USB_LAST_PMIC_IRQ rose=$USB_PMIC_IRQ_ROSE"
+        fi
+    fi
+fi
+say "USB: $USB_RESULT"
+log "usb result: $USB_RESULT"
+case "$USB_RESULT" in
+    event\ seen*)
+        log "  proves: external power went from absent to present (non-battery power_supply online 0 -> 1 or"
+        log "  powerd isCharging 0 -> 1) while awake; the event reached the kernel wake code while awake."
+        log "  does not prove: that it wakes the device from a real suspend (not tested). PMIC irq at plug-in: $USB_PMIC_IRQ_ROSE."
+        ;;
+    no\ event)
+        log "  proves: external power did not go from absent to present in this window (no non-battery"
+        log "  power_supply online 0 -> 1 and no powerd isCharging 0 -> 1). Interrupt and wakeup_count"
+        log "  changes are supporting evidence only and did not count as an event."
         log "  does not prove: that USB power cannot wake the device (cable not plugged, no state change, or"
         log "  the driver does not update these counters while awake)."
-    fi
-fi
-log "timer result: $TIMER_RESULT"
-if [ "$TIMER_RESULT" = present ]; then
-    log "  proves: an RTC wakealarm node exists (the RTC driver exposes an alarm interface)."
-    log "  does not prove: that the RTC alarm irq is wake-enabled or wakes the device from suspend."
-else
-    log "  proves: no /sys/class/rtc/rtc*/wakealarm node was found."
-    log "  does not prove: that no RTC hardware exists (the driver or its alarm support may be missing)."
-fi
+        ;;
+    not\ tested*)
+        log "  proves: power was still present after asking for an unplug, so no clean absent-to-present test ran."
+        log "  does not prove: anything about USB wake."
+        ;;
+    stopped*)
+        log "  proves: a computer USB connection was seen; the USB stage stopped cleanly to protect /mnt/us."
+        log "  does not prove: anything about USB wake (use a wall charger, not a computer)."
+        ;;
+esac
 
 # --- 5. Final screen --------------------------------------------------------
 ensure_keep_awake
