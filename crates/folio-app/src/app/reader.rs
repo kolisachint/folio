@@ -312,11 +312,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         } else {
             r.page > 0 || r.chapter_idx > 0
         };
-        let thumb = if pdf {
-            r.book.pdf_thumb(page).cloned()
-        } else {
-            None
-        };
+        // Borrowed, not cloned: the draws below only read it, alongside
+        // `self.fonts` (a disjoint field), so no copy is needed per draw.
+        let thumb = if pdf { r.book.pdf_thumb(page) } else { None };
         let view_rect = r.geom.map_view();
         let zoomed_pan = pdf && r.geom.zoomed() && {
             let (mx, my) = r.geom.lim();
