@@ -609,6 +609,24 @@ write_arm_elf() {
     printf 'ARM binary payload\n' >> "$1"
 }
 
+# The real 52-byte ELF header of the new hard-float release binary
+# (e_flags 0x05000400 at offset 36) plus a payload, and the real header of
+# the older soft-float binary (e_flags 0x05000200) for rollback tests.
+write_real_hf_elf() {
+    printf '\177ELF\001\001\001\000\000\000\000\000\000\000\000\000\002\000\050\000\001\000\000\000\211\246\172\000\064\000\000\000\074\106\063\001\000\004\000\005\064\000\040\000\012\000\050\000\041\000\037\000' > "$1"
+    printf 'ARM binary payload\n' >> "$1"
+}
+
+write_real_sf_elf() {
+    printf '\177ELF\001\001\001\000\000\000\000\000\000\000\000\000\002\000\050\000\001\000\000\000\070\155\172\000\064\000\000\000\354\204\323\000\000\002\000\005\064\000\040\000\012\000\050\000\025\000\024\000' > "$1"
+    printf 'ARM binary payload\n' >> "$1"
+}
+
+# e_flags (4 bytes little-endian at offset 36), as raw hex bytes on one line.
+elf_eflags_hex() {
+    dd if="$1" bs=1 skip=36 count=4 2>/dev/null | od -An -tx1 | tr -s ' \n' ' ' | sed 's/^ //;s/ $//'
+}
+
 # ===== launcher: gate passes =====
 new_scenario launcher-gate-pass
 run_script folio-launcher.sh
@@ -1584,6 +1602,75 @@ run_script folio-install.sh
 check "install: broken prev not counted exits 0" [ "$CODE" -eq 0 ]
 check "install: broken prev not counted prints none" \
     out_has 'kept as prev: none'
+
+# ===== folio-install.sh: real ELF headers (hard-float new, soft-float rollback) =====
+new_scenario install-real-hard-float-hdr
+old_folio
+write_real_hf_elf "$ROOT/folio/folio.new"
+cp "$ROOT/folio/folio.new" "$WORK/new.bin"
+printf '%s  folio.new\n' "$(sha256_of "$ROOT/folio/folio.new")" \
+    > "$ROOT/folio/folio.new.sha256"
+flags=$(elf_eflags_hex "$ROOT/folio/folio.new")
+check "install: real new binary fixture has e_flags 0x05000400" \
+    [ "$flags" = "00 04 00 05" ]
+run_script folio-install.sh
+check "install: real hard-float header exits 0" [ "$CODE" -eq 0 ]
+check "install: real hard-float header prints INSTALLED" out_has 'INSTALLED '
+check "install: real hard-float header installs the binary" \
+    cmp -s "$ROOT/folio/folio" "$WORK/new.bin"
+check "install: real hard-float header keeps prev" \
+    cmp -s "$ROOT/folio/folio.prev" "$WORK/old.bin"
+
+# An older soft-float binary can still be installed by the same script (rollback
+# by reinstall): the install check does not reject the old e_flags 0x05000200.
+new_scenario install-real-soft-float-hdr
+old_folio
+write_real_sf_elf "$ROOT/folio/folio.new"
+cp "$ROOT/folio/folio.new" "$WORK/new.bin"
+printf '%s  folio.new\n' "$(sha256_of "$ROOT/folio/folio.new")" \
+    > "$ROOT/folio/folio.new.sha256"
+flags=$(elf_eflags_hex "$ROOT/folio/folio.new")
+check "install: old soft-float fixture has e_flags 0x05000200" \
+    [ "$flags" = "00 02 00 05" ]
+run_script folio-install.sh
+check "install: old soft-float header exits 0" [ "$CODE" -eq 0 ]
+check "install: old soft-float header prints INSTALLED" out_has 'INSTALLED '
+check "install: old soft-float header installs the binary" \
+    cmp -s "$ROOT/folio/folio" "$WORK/new.bin"
+
+# Failed install of the new binary rolls back to the old soft-float binary,
+# and the restored copy still starts (--version works).
+new_scenario install-rollback-old-soft-float
+old_folio
+write_real_hf_elf "$ROOT/folio/folio.new"
+printf '%s  folio.new\n' "$(sha256_of "$ROOT/folio/folio.new")" \
+    > "$ROOT/folio/folio.new.sha256"
+FAKE_MV_FAIL=1
+export FAKE_MV_FAIL
+run_script folio-install.sh
+check "install: rollback to old exits 1" [ "$CODE" -eq 1 ]
+check "install: rollback to old restored the old binary" \
+    cmp -s "$ROOT/folio/folio" "$WORK/old.bin"
+check "install: rollback to old binary is executable" [ -x "$ROOT/folio/folio" ]
+check "install: rollback to old binary starts (--version)" \
+    sh -c '"$1" --version 2>/dev/null | grep -q "^folio "' _ "$ROOT/folio/folio"
+
+# The launcher starts the older soft-float binary on a VFPv3 CPU.
+new_scenario launcher-old-soft-float
+cat > "$ROOT/folio/folio" <<'EOF'
+#!/bin/sh
+echo "folio $*" >> "$CALL_LOG"
+if [ "$1" = "--version" ]; then
+    echo "folio 0.0.0-old (01d01d, 2025-12-01)"
+    exit 0
+fi
+exit 0
+EOF
+chmod +x "$ROOT/folio/folio"
+run_script folio-launcher.sh
+check "launcher: old soft-float binary exits 0" [ "$CODE" -eq 0 ]
+check "launcher: old soft-float binary runs" log_has '^folio run$'
+check "launcher: old soft-float binary restores the UI" log_has '^start lab126_gui$'
 
 new_scenario install-cpu-vfp-only
 old_folio
