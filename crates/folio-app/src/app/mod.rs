@@ -241,6 +241,14 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     woken_touch: Option<Instant>,
     /// When touch or upload activity last happened. Drives the idle soft sleep.
     last_input: Instant,
+    /// When external power last went from present to absent (seen by
+    /// the 60 s battery poll, including while soft-asleep). Real sleep
+    /// counts its 30 min from here when it is later than `last_input`:
+    /// after a long charge `last_input` is hours old, and without this
+    /// real sleep would start within a minute of unplugging and the
+    /// tap-wakeable soft screen would stop working. Silent: setting it
+    /// writes nothing to flash and wakes nothing.
+    unplugged_at: Option<Instant>,
     /// Where the clocks are read from. Tests replace it to simulate a suspend.
     clock_source: fn() -> Option<ClockSample>,
     /// The last clock reading, for resume detection (DESIGN §7.9).
@@ -583,6 +591,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             sleeping: false,
             woken_touch: None,
             last_input: Instant::now(),
+            unplugged_at: None,
             clock_source: resume::sample,
             clock_last: None,
             listing: Vec::new(),

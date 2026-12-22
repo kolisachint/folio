@@ -2353,3 +2353,52 @@ fn a_note_appearing_or_disappearing_while_running_is_respected() {
     assert!(!app.paths.charger_wake_note.exists());
     assert!(log_text(&app).contains("real sleep locked (pass note missing)"));
 }
+
+#[test]
+fn unplugging_restarts_the_real_sleep_idle_count_without_waking_or_logging() {
+    let (_dir, mut app, shared) = real_sleep_app(MockSuspend::guards_pass());
+    // Hours of charge: the last input is ancient, so without the reset
+    // real sleep would fire at the next tick.
+    app.last_input = Instant::now() - Duration::from_secs(2 * 3600);
+    app.power.battery = Some(50);
+    let base = app.battery_at.unwrap();
+
+    // On the charger (settles the battery bucket log line).
+    app.power.charging = Some(true);
+    app.keep_awake_tick_at(base + Duration::from_secs(60));
+    assert!(app.charging);
+    let settled_log = fs::read(&app.paths.log).unwrap_or_default();
+
+    // An unreadable read in between fakes no unplug.
+    app.power.charging = None;
+    app.keep_awake_tick_at(base + Duration::from_secs(120));
+    assert!(app.charging, "the cached state survives an unreadable read");
+    assert!(app.unplugged_at.is_none());
+
+    // Unplug: detected by the same 60 s poll, while soft-asleep.
+    app.power.charging = Some(false);
+    app.keep_awake_tick_at(base + Duration::from_secs(180));
+    assert!(!app.charging);
+    let unplugged = app.unplugged_at.expect("the unplug restarted the count");
+    assert_eq!(
+        fs::read(&app.paths.log).unwrap_or_default(),
+        settled_log,
+        "the transition wrote nothing to flash"
+    );
+    assert!(app.sleeping, "the screen did not wake");
+
+    // Not due any more: no suspend, no redraw, tap-wakeable soft sleep.
+    let presents = app.display.present_count();
+    app.real_sleep_tick_at(Instant::now());
+    assert_eq!(suspend_count(&shared), 0, "the count restarted at unplug");
+    assert_eq!(app.display.present_count(), presents, "no redraw");
+    assert!(app.sleeping);
+
+    // Thirty minutes after the unplug it is due again.
+    app.real_sleep_tick_at(unplugged + Duration::from_secs(31 * 60));
+    assert_eq!(
+        suspend_count(&shared),
+        1,
+        "due again after the restarted count"
+    );
+}

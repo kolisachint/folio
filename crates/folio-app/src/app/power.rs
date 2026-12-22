@@ -121,7 +121,18 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// the stock UI, like keep-awake lost twice. An unreadable level (for
     /// example an unverified fact) is logged once and ignored.
     fn check_battery(&mut self) {
-        self.charging = self.power.charging().unwrap_or(false);
+        // The one charging read the 60 s poll already makes: a definite
+        // present -> absent change restarts the real-sleep idle count
+        // (see `unplugged_at`). An unreadable read keeps the cached
+        // state, so a flaky read cannot fake an unplug. No log line:
+        // this runs while soft-asleep and must not write to flash.
+        let charging_read = self.power.charging().ok();
+        if self.charging && charging_read == Some(false) {
+            self.unplugged_at = Some(Instant::now());
+        }
+        if let Some(c) = charging_read {
+            self.charging = c;
+        }
         match self.power.battery_percent() {
             Ok(pct) => {
                 self.battery = Some(pct);
@@ -808,7 +819,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if self.real_sleep_next_check.is_some_and(|at| now < at) {
             return;
         }
-        if now.saturating_duration_since(self.last_input) < REAL_SLEEP_AFTER {
+        // The 30 min count restarts at an unplug (see `unplugged_at`),
+        // so a device charged for hours does not really sleep a minute
+        // after the cable comes out.
+        let idle_since = self
+            .unplugged_at
+            .filter(|at| *at > self.last_input)
+            .unwrap_or(self.last_input);
+        if now.saturating_duration_since(idle_since) < REAL_SLEEP_AFTER {
             return;
         }
         // The pass-note lock is read at every due attempt, not only at
