@@ -1,7 +1,26 @@
-//! The Upload screen: starting and leaving the Wi-Fi upload session, and polling the
-//! upload server for books received while it is open.
+//! The "Get books" screen: starting and leaving the Wi-Fi upload session, and
+//! polling the upload server for books received while it is open. Opened
+//! from Home only; Done goes back to Home where it was.
 
 use super::*;
+
+/// What the Upload screen shows (`WifiView` in the scene is drawn from it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum UploadState {
+    /// Wi-Fi is turning on: waiting for an address.
+    TurningOn,
+    /// No address came in time.
+    NoWifi,
+    /// Wi-Fi or the server failed; the message is shown.
+    Error(String),
+    /// The server runs at `url`. `received` holds the last names (oldest first),
+    /// `total` the uploads in this session.
+    Ready {
+        url: String,
+        received: Vec<String>,
+        total: usize,
+    },
+}
 
 impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     // ----- Upload (DESIGN §7.7, §7.9) -----
@@ -9,28 +28,15 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// Shows the Upload screen and turns Wi-Fi on. The address is found by `try_ready`.
     pub(super) fn enter_upload(&mut self) {
         // Uploads are refused while the Mac has the drive (DESIGN §7.9).
-        if self.usb_exported {
+        if self.usb_exported || self.kids {
             return;
         }
-        // A retry on the Upload screen keeps the origin of the first entry.
-        if !matches!(self.screen, Screen::Upload) {
-            self.upload_from = match &self.screen {
-                Screen::Library { folder, page, .. } => UploadFrom::Library {
-                    folder: folder.clone(),
-                    page: *page,
-                },
-                Screen::Reader { .. } => UploadFrom::Reader,
-                _ => UploadFrom::Library {
-                    folder: String::new(),
-                    page: 0,
-                },
-            };
-        }
+        self.sheet = None;
         self.screen = Screen::Upload;
-        self.upload_view = UploadView::TurningOn;
-        self.present();
+        self.upload_state = UploadState::TurningOn;
+        self.present_full();
         if let Err(e) = self.wifi.set_enabled(true) {
-            self.set_upload_view(UploadView::Error(e.to_string()));
+            self.set_upload_state(UploadState::Error(e.to_string()));
             return;
         }
         self.upload_since = Some(Instant::now());
@@ -55,21 +61,23 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 Ok(server) => {
                     let url = format!("http://{ip}:{}", server.local_port());
                     self.upload = Some(server);
-                    self.set_upload_view(UploadView::Ready {
+                    self.set_upload_state(UploadState::Ready {
                         url,
                         received: Vec::new(),
                         total: 0,
                     });
                 }
-                Err(e) => self.set_upload_view(UploadView::Error(format!("Upload server: {e}"))),
+                Err(e) => {
+                    self.set_upload_state(UploadState::Error(format!("Upload server: {e}")));
+                }
             }
         } else if timed_out {
-            self.set_upload_view(UploadView::NoWifi);
+            self.set_upload_state(UploadState::NoWifi);
         }
     }
 
-    fn set_upload_view(&mut self, view: UploadView) {
-        self.upload_view = view;
+    fn set_upload_state(&mut self, state: UploadState) {
+        self.upload_state = state;
         self.present();
     }
 
@@ -83,17 +91,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
     }
 
-    /// Uploads received so far in this Upload session.
-    pub(super) fn upload_total(&self) -> usize {
-        match &self.upload_view {
-            UploadView::Ready { total, .. } => *total,
-            _ => 0,
-        }
-    }
-
     /// Done on the Upload screen: Wi-Fi off, server stopped, and back to
-    /// where Upload was opened from (the same library folder and page, or the
-    /// book page with the menu hidden).
+    /// Home at the folder and page it was on.
     pub(super) fn leave_upload(&mut self) {
         // The tick after an upload already rescanned. Only scan again when
         // an upload arrived since then, including one not drained yet.
@@ -107,12 +106,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             self.scan_books();
         }
         self.scanned_upload_total = 0;
-        match self.upload_from.clone() {
-            UploadFrom::Library { folder, page } => self.go_library(folder, page, None, None),
-            UploadFrom::Reader => {
-                self.screen = Screen::Reader { bar: false };
-                self.present();
-            }
-        }
+        let folder = self.folder.clone();
+        let page = self.lib_page;
+        self.set_home(folder, page, None);
+        self.present_full();
     }
 }

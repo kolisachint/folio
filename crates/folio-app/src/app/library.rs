@@ -1,9 +1,17 @@
-//! The Library screen: the folder listing and book metadata, the tiles and rows, the
-//! Delete, Move and New folder modals, and the taps that drive them.
+//! Home (the library): the tiles and their pictures, the keep-reading card,
+//! folders and paging, "move or delete" mode, and the item, move, delete and
+//! New folder sheets with the taps that drive them.
+//!
+//! Book metadata (title, page count) is read only for the tiles on the page
+//! and the keep card, and kept in a cache keyed by the file's mtime and size.
 
 use super::*;
 
-/// Cached library metadata, keyed by path relative to `books/`.
+use crate::covers;
+use crate::naming::{self, Kind as BookKind};
+use crate::scene::{Cover, HomeView, Tile};
+
+/// Cached book metadata, keyed by path relative to `books/`.
 #[derive(Debug, Clone)]
 pub(super) struct CachedMetadata {
     pub(super) meta: book::BookMetadata,
@@ -11,226 +19,170 @@ pub(super) struct CachedMetadata {
     pub(super) size: u64,
 }
 
-/// "Home", or the folder path with " › " between levels ("Fiction › Classics").
-fn folder_title(folder: &str) -> String {
-    if folder.is_empty() {
-        "Home".to_string()
-    } else {
-        format!("Home › {}", folder.replace('/', " › "))
-    }
+/// The deepest a folder may nest (`library::MAX_DEPTH`), in folders.
+fn max_depth() -> usize {
+    crate::library::MAX_DEPTH
 }
 
-/// Size for the meta line: "320 KB", "1.8 MB".
-fn human_size(bytes: u64) -> String {
-    if bytes < 1024 * 1024 {
-        format!("{} KB", (bytes / 1024).max(1))
-    } else {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    }
+/// The last part of a path ("Classics" for "Fiction/Classics").
+fn leaf(rel: &str) -> &str {
+    rel.rsplit('/').next().unwrap_or(rel)
 }
 
 impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
-    pub(super) fn page_count(&self) -> usize {
-        self.listing.len().div_ceil(self.geom().lib_rows()).max(1)
-    }
+    // ----- Drawing -----
 
-    /// Draws the library, then the modal (if any) over it.
-    pub(super) fn draw_library_screen(
-        &mut self,
-        c: &mut Canvas,
-        folder: &str,
-        page: usize,
-        selected: Option<&str>,
-        message: Option<&str>,
-        modal: Option<&Modal>,
-    ) {
+    /// Draws Home: the bar, the keep card, the tiles and the pager.
+    pub(super) fn draw_library(&mut self, c: &mut Canvas, s: &mut Scene) {
         let pages = self.page_count();
-        let page = page.min(pages - 1);
-        let rows_per_page = self.geom().lib_rows();
-        let start = page * rows_per_page;
-        let rows: Vec<LibraryRow> = self
+        self.lib_page = self.lib_page.min(pages - 1);
+        let first = self.lib_page * TILES_PER_PAGE;
+        let items: Vec<Item> = self
             .listing
             .iter()
-            .skip(start)
-            .take(rows_per_page)
-            .map(|item| self.library_row(item, selected))
+            .skip(first)
+            .take(TILES_PER_PAGE)
+            .cloned()
             .collect();
-        let title = folder_title(folder);
-        let actions = [
-            !folder.is_empty(),
-            true,
-            selected.is_some(),
-            selected.is_some(),
-        ];
-        let view = LibraryView {
+        let tiles: Vec<Tile> = items.iter().map(|it| self.tile_for(it)).collect();
+        let keep = self.keep_tile();
+        let root = self.folder.is_empty();
+        let title = if root {
+            "My Books".to_string()
+        } else {
+            leaf(&self.folder).to_string()
+        };
+        let status = self.status();
+        let view = HomeView {
             title: &title,
-            rows: &rows,
-            actions,
-            page,
+            root,
+            toast: self.toast.as_deref(),
+            status: &status,
+            keep: keep.as_ref(),
+            tiles: &tiles,
+            first,
+            page: self.lib_page,
             pages,
-            toast: message,
-            empty: self.listing.is_empty(),
+            pick: self.pick,
+            kids: self.kids,
         };
-        ui::draw_library(&mut self.fonts, c, &view);
-
-        match modal {
-            None => {}
-            Some(Modal::Delete { rel }) => {
-                let body = self.delete_question(rel);
-                ui::draw_delete_confirm(&mut self.fonts, c, &body);
-            }
-            Some(Modal::Move { rel, page }) => {
-                let dests = self.move_targets(folder, rel);
-                let per_page = self.geom().move_rows();
-                let mpages = dests.len().div_ceil(per_page).max(1);
-                let mpage = (*page).min(mpages - 1);
-                let labels: Vec<String> = dests
-                    .iter()
-                    .skip(mpage * per_page)
-                    .take(per_page)
-                    .map(|d| folder_title(d))
-                    .collect();
-                ui::draw_move_picker(&mut self.fonts, c, &labels, mpage, mpages);
-            }
-            Some(Modal::NewFolder {
-                name,
-                numeric,
-                error,
-                ..
-            }) => {
-                ui::draw_new_folder(&mut self.fonts, c, name, *numeric, error.as_deref());
-            }
-        }
+        views::home::draw(&mut self.fonts, c, s, &view);
     }
 
-    /// One row for the library list.
-    fn library_row(&self, item: &Item, selected: Option<&str>) -> LibraryRow {
-        let is_selected = selected == Some(item.rel());
+    /// The tile for one listing item: a folder's count and first covers, or a book's cover and progress.
+    fn tile_for(&mut self, item: &Item) -> Tile {
         match item {
-            Item::Folder { name, rel } => {
-                let n = crate::library::direct_count(&self.paths.books, rel);
-                LibraryRow {
-                    name: name.clone(),
-                    meta: format!("Folder · {n} {}", if n == 1 { "item" } else { "items" }),
-                    is_folder: true,
-                    selected: is_selected,
-                }
-            }
-            Item::Book { rel, .. } => {
-                let meta = self.book_metadata(rel);
-                LibraryRow {
-                    name: meta.title.clone(),
-                    meta: self.book_meta_line(rel, &meta),
-                    is_folder: false,
-                    selected: is_selected,
-                }
-            }
+            Item::Folder { name, rel } => self.folder_tile(name, rel),
+            Item::Book { name, rel } => self.book_tile(name, rel),
         }
     }
 
-    /// "EPUB · 1.8 MB · 42%" for a book. "Not started" replaces the percentage
-    /// until the book is first opened.
-    fn book_meta_line(&self, rel: &str, meta: &book::BookMetadata) -> String {
+    fn folder_tile(&mut self, name: &str, rel: &str) -> Tile {
+        let count = crate::library::count_books(&self.paths.books, rel);
+        let minis: Vec<Cover> = crate::library::list_folder(&self.paths.books, rel)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|item| match item {
+                Item::Book { rel, .. } => Some(rel.clone()),
+                Item::Folder { .. } => None,
+            })
+            .take(2)
+            .map(|book_rel| self.cover_for(&book_rel))
+            .collect();
+        Tile {
+            title: name.to_string(),
+            cover: Cover::Folder { count, minis },
+            pct: 0,
+            finished: false,
+        }
+    }
+
+    fn book_tile(&mut self, name: &str, rel: &str) -> Tile {
+        let meta = self.book_metadata(rel);
         let path = self.paths.books.join(rel);
-        let lower = rel.to_ascii_lowercase();
-        let kind = if fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
-            "MD"
-        } else if lower.ends_with(".epub") {
-            "EPUB"
-        } else if lower.ends_with(".pdf") {
-            "PDF"
-        } else if lower.ends_with(".md") {
-            "MD"
-        } else {
-            "TXT"
+        let len = match fs::metadata(&path) {
+            Ok(m) if m.is_file() => m.len(),
+            _ => 0,
         };
-        let size = match fs::metadata(&path) {
-            Ok(m) if m.is_file() => Some(human_size(m.len())),
-            _ => None,
+        let kind = naming::kind_of(name).unwrap_or(BookKind::Md);
+        let units = match kind {
+            BookKind::Epub => meta.chapters,
+            BookKind::Pdf => meta.pages.unwrap_or(0),
+            _ => 0,
         };
-        let progress = match self.lib.books.get(rel).filter(|e| e.opened.is_some()) {
-            None => "Not started".to_string(),
-            Some(e) => {
-                let pct = if kind == "EPUB" || kind == "PDF" {
-                    let n = meta.chapters.max(1) as u64;
-                    (e.pos.spine as u64 * 100 / n).min(100)
-                } else {
-                    let len = fs::metadata(&path).map_or(0, |m| m.len());
-                    e.pos
-                        .byte
-                        .saturating_mul(100)
-                        .checked_div(len)
-                        .unwrap_or(0)
-                        .min(100)
-                };
-                format!("{pct}%")
-            }
+        let (pct, finished) = match self.lib.books.get(rel) {
+            Some(entry) => (
+                crate::library::progress_pct(entry, kind, units, len),
+                entry.finished,
+            ),
+            None => (0, false),
         };
-        match size {
-            Some(size) => format!("{kind} · {size} · {progress}"),
-            None => format!("{kind} · {progress}"),
+        Tile {
+            title: meta.title,
+            cover: self.cover_for(rel),
+            pct,
+            finished,
         }
     }
 
-    /// Question for the delete dialog.
-    fn delete_question(&self, rel: &str) -> String {
+    /// A real cover when one is made, else one of the four drawn covers.
+    fn cover_for(&mut self, rel: &str) -> Cover {
+        match self.covers.get(rel) {
+            Some(pic) => Cover::Image(pic),
+            None => Cover::Art(covers::art_for(rel)),
+        }
+    }
+
+    /// The keep-reading card: the book last opened, in the root folder or in
+    /// landscape, unless "move or delete" mode is on.
+    fn keep_tile(&mut self) -> Option<Tile> {
+        if self.pick || !(self.folder.is_empty() || self.landscape()) {
+            return None;
+        }
+        let rel = self.lib.last_opened()?.to_string();
+        if !self.paths.books.join(&rel).exists() || self.lib.books.get(&rel)?.finished {
+            return None;
+        }
+        let name = leaf(&rel).to_string();
+        Some(self.book_tile(&name, &rel))
+    }
+
+    // ----- Metadata -----
+
+    /// Drops cached metadata of books that are gone. Nothing is read: each
+    /// book is read when its tile is drawn.
+    pub(super) fn refresh_metadata(&mut self) {
+        let books = &self.lib.books;
+        self.metadata_cache.retain(|rel, _| books.contains_key(rel));
+    }
+
+    /// Title, author and page counts for `rel`, from the cache when the file
+    /// has not changed (same mtime and size), else read again. A failed read
+    /// is not cached, so it is retried the next time the tile is drawn.
+    pub(super) fn book_metadata(&mut self, rel: &str) -> book::BookMetadata {
         let path = self.paths.books.join(rel);
-        let name = rel.rsplit('/').next().unwrap_or(rel);
-        if fs::metadata(&path).is_ok_and(|m| m.is_dir()) && crate::library::is_plain_folder(&path) {
-            let n = crate::library::count_books(&self.paths.books, rel);
-            format!(
-                "Delete folder “{name}” and its {n} {}?",
-                if n == 1 { "book" } else { "books" }
-            )
-        } else {
-            let title = self.book_metadata(rel).title;
-            format!("Delete “{title}”?")
-        }
-    }
-
-    /// Folders a selected item can move to, Home first. Excludes the folder
-    /// the item is in, and for a folder, itself and everything inside it.
-    pub(super) fn move_targets(&self, folder: &str, rel: &str) -> Vec<String> {
-        let mut out = vec![String::new()];
-        let is_folder = crate::library::is_plain_folder(&self.paths.books.join(rel));
-        let height = if is_folder {
-            crate::library::subtree_height(&self.paths.books, rel)
-        } else {
-            0
-        };
-        for dir in crate::library::all_folders(&self.paths.books) {
-            if dir == folder || dir == rel || dir.starts_with(&format!("{rel}/")) {
-                continue;
+        let (modified, size) = Self::cache_key(&path);
+        if let Some(cached) = self.metadata_cache.get(rel) {
+            if cached.modified == modified && cached.size == size {
+                return cached.meta.clone();
             }
-            if is_folder && crate::library::depth_of(&dir) + 1 + height > crate::library::MAX_DEPTH
-            {
-                continue;
+        }
+        match book::metadata_checked(&self.paths.books, rel) {
+            Ok(meta) => {
+                self.metadata_cache.insert(
+                    rel.to_string(),
+                    CachedMetadata {
+                        meta: meta.clone(),
+                        modified,
+                        size,
+                    },
+                );
+                meta
             }
-            out.push(dir);
-        }
-        out.retain(|d| d != folder);
-        out
-    }
-
-    pub(super) fn save_library(&self) {
-        if !self.writes_allowed() {
-            return;
-        }
-        if let Err(e) = self.lib.save(&self.paths.library) {
-            self.log(&format!("save library: {e}"));
-        }
-    }
-
-    /// Reload the folder listing. Returns false if the folder is not there.
-    pub(super) fn refresh_listing(&mut self, folder: &str) -> bool {
-        match crate::library::list_folder(&self.paths.books, folder) {
-            Ok(items) => {
-                self.listing = items;
-                true
-            }
-            Err(_) => {
-                self.listing.clear();
-                false
+            Err(fallback) => {
+                // Not cached: the next draw tries the book again.
+                self.metadata_cache.remove(rel);
+                fallback
             }
         }
     }
@@ -266,405 +218,326 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         (newest, total)
     }
 
-    /// Metadata for `rel`, or `None` when the book cannot be opened, so a
-    /// failed read is never cached and is retried on the next refresh.
-    /// (Same fields as `book::metadata`, from the one open.)
-    fn try_metadata(books_dir: &Path, rel: &str) -> Option<book::BookMetadata> {
-        let b = book::Book::open(books_dir, rel).ok()?;
-        Some(book::BookMetadata {
-            pages: (b.format == Format::Pdf).then(|| b.spine_len()),
-            chapters: b.spine_len(),
-            title: b.title,
-            author: b.author,
-        })
+    // ----- Folders and paging -----
+
+    /// Opens a folder on Home: its first page, pick mode and the sheet off.
+    pub(super) fn enter_folder(&mut self, rel: String) {
+        self.refresh_listing(&rel);
+        self.folder = rel;
+        self.lib_page = 0;
+        self.pick = false;
+        self.sheet = None;
+        self.present();
     }
 
-    /// Rebuild the in-memory metadata cache from the current library.
-    /// Called after any scan/upload/delete that changes the set of books.
-    pub(super) fn refresh_metadata(&mut self) {
-        let books_dir = &self.paths.books;
-        let rels: Vec<String> = self.lib.books.keys().cloned().collect();
-        let books = &self.lib.books;
-        self.metadata_cache.retain(|rel, _| books.contains_key(rel));
-        for rel in rels {
-            let path = books_dir.join(&rel);
-            let (modified, size) = Self::cache_key(&path);
-            let unchanged = self
-                .metadata_cache
-                .get(&rel)
-                .is_some_and(|c| c.modified == modified && c.size == size);
-            if unchanged {
-                continue;
-            }
-            // A failed open is not cached: drop any stale entry and retry
-            // on the next refresh.
-            match Self::try_metadata(books_dir, &rel) {
-                Some(meta) => {
-                    self.metadata_cache.insert(
-                        rel,
-                        CachedMetadata {
-                            meta,
-                            modified,
-                            size,
-                        },
-                    );
-                }
-                None => {
-                    self.metadata_cache.remove(&rel);
-                }
-            }
-        }
-    }
-
-    /// Title/author/page-count for `rel`, preferring the cache and falling back
-    /// to a fresh read when the file has changed since the cache was built.
-    pub(super) fn book_metadata(&self, rel: &str) -> book::BookMetadata {
-        let path = self.paths.books.join(rel);
-        if let Some(cached) = self.metadata_cache.get(rel) {
-            let (modified, size) = Self::cache_key(&path);
-            if modified == cached.modified && size == cached.size {
-                return cached.meta.clone();
-            }
-        }
-        book::metadata(&self.paths.books, rel)
-    }
-
-    /// The folder on screen, or Home when another screen is shown.
-    pub(super) fn library_folder(&self) -> String {
-        match &self.screen {
-            Screen::Library { folder, .. } => folder.clone(),
-            _ => String::new(),
-        }
-    }
-
-    /// Clears the Library toast (and any pending upload toast, so a tap
-    /// cannot resurrect one). Returns true when a toast was visible. The
-    /// caller decides on a redraw: see `present_if_toast_cleared`.
-    pub(super) fn clear_library_toast(&mut self) -> bool {
-        self.pending_toast = None;
-        if let Screen::Library { message, .. } = &mut self.screen {
-            message.take().is_some()
+    /// Shows Home at `folder` and `page` with `toast` (no redraw here).
+    pub(super) fn set_home(&mut self, folder: String, page: usize, toast: Option<String>) {
+        // Building Home consumes the pending upload toast: an explicit message is
+        // newer and wins, otherwise the pending one is shown once.
+        let pending = self.pending_toast.take();
+        let toast = toast.or(pending);
+        let (folder, toast) = if self.refresh_listing(&folder) {
+            (folder, toast)
         } else {
-            false
+            self.refresh_listing("");
+            (
+                String::new(),
+                toast.or_else(|| Some("That folder is gone.".to_string())),
+            )
+        };
+        self.folder = folder;
+        self.screen = Screen::Home;
+        self.reader = None;
+        self.menu = false;
+        self.sheet = None;
+        self.pick = false;
+        self.bubble = None;
+        self.toast = toast;
+        self.lib_page = page.min(self.page_count() - 1);
+    }
+
+    /// The Books button of the reader's menu: back to the root, first page.
+    pub(super) fn go_home_root(&mut self) {
+        self.set_home(String::new(), 0, None);
+        self.present_full();
+    }
+
+    /// Up: the folder above the current one (page 0).
+    pub(super) fn up_folder(&mut self) {
+        if self.folder.is_empty() {
+            return;
+        }
+        let parent = self
+            .folder
+            .rsplit_once('/')
+            .map_or(String::new(), |(p, _)| p.to_string());
+        self.enter_folder(parent);
+    }
+
+    /// Previous (-1) or next (+1) library page.
+    pub(super) fn lib_page_by(&mut self, delta: i32) {
+        let pages = self.page_count() as i64;
+        let page = (self.lib_page as i64 + delta as i64).clamp(0, pages - 1) as usize;
+        self.lib_page = page;
+        self.present();
+    }
+
+    // ----- Taps on Home -----
+
+    /// A tile tap: in "move or delete" mode its sheet opens, else it opens
+    /// (a folder is entered, a book is read).
+    pub(super) fn tile_tap(&mut self, i: usize) {
+        let Some(item) = self.listing.get(i).cloned() else {
+            return;
+        };
+        if self.pick {
+            self.sheet = Some(Sheet::Item {
+                rel: item.rel().to_string(),
+            });
+            self.present();
+            return;
+        }
+        match item {
+            Item::Folder { rel, .. } => self.enter_folder(rel),
+            Item::Book { rel, .. } => self.open_book(&rel),
         }
     }
 
-    /// After a tap cleared a visible toast, redraws once only when nothing
-    /// in that tap redrew already. A tap that produced a new toast replaced
-    /// the cleared one through its own present, so it never lands here with
-    /// the old toast still counted as visible.
-    fn present_if_toast_cleared(&mut self, was_visible: bool, presents_before: u64) {
-        if was_visible && self.presents == presents_before {
+    /// The keep card: opens the book it shows.
+    pub(super) fn open_keep_reading(&mut self) {
+        if let Some(rel) = self.lib.last_opened().map(str::to_string) {
+            self.open_book(&rel);
+        }
+    }
+
+    pub(super) fn pick_on(&mut self) {
+        self.pick = true;
+        self.sheet = None;
+        self.toast = None;
+        self.present();
+    }
+
+    pub(super) fn pick_off(&mut self) {
+        self.pick = false;
+        self.present();
+    }
+
+    /// The Kids lock is confirmed: locked, with a toast.
+    pub(super) fn kids_on(&mut self) {
+        self.kids = true;
+        self.sheet = None;
+        self.toast = Some("✓ Locked".to_string());
+        self.present();
+    }
+
+    /// Opens the New folder sheet, or says why it cannot.
+    pub(super) fn open_new_folder(&mut self) {
+        if crate::library::depth_of(&self.folder) + 1 > max_depth() {
+            self.sheet = None;
+            self.toast = Some("No more levels".to_string());
+            self.present();
+            return;
+        }
+        self.sheet = Some(Sheet::NewFolder {
+            name: String::new(),
+            numeric: false,
+            upper: true,
+            error: None,
+        });
+        self.present();
+    }
+
+    /// Makes the folder named in the New folder sheet.
+    pub(super) fn make_folder(&mut self) {
+        let Some(Sheet::NewFolder { name, .. }) = self.sheet.clone() else {
+            return;
+        };
+        match storage::create_folder(&self.paths, &self.folder, &name) {
+            Ok(_rel) => {
+                self.sheet = None;
+                self.refresh_listing(&self.folder.clone());
+                self.toast = Some("✓ Made".to_string());
+            }
+            Err(e) => {
+                if let Some(Sheet::NewFolder { error, .. }) = &mut self.sheet {
+                    *error = Some(e.to_string());
+                }
+            }
+        }
+        self.present();
+    }
+
+    /// A key on the New folder sheet: types, switches case or the number page.
+    pub(super) fn press_key(&mut self, key: Key) {
+        match key {
+            Key::Create => return self.make_folder(),
+            Key::Cancel => return self.close_sheet(),
+            _ => {}
+        }
+        let Some(Sheet::NewFolder {
+            name,
+            numeric,
+            upper,
+            error,
+        }) = &mut self.sheet
+        else {
+            return;
+        };
+        match key {
+            Key::Toggle => {
+                *numeric = !*numeric;
+                *error = None;
+            }
+            other => {
+                *error = keyboard::press(name, upper, other)
+                    .err()
+                    .map(|e| e.to_string());
+            }
+        }
+        self.present();
+    }
+
+    // ----- The item sheet and its moves -----
+
+    /// Opens the item of the Item sheet: a folder is entered, a book is read.
+    pub(super) fn item_open(&mut self) {
+        let Some(Sheet::Item { rel }) = self.sheet.clone() else {
+            return;
+        };
+        self.sheet = None;
+        let is_folder = self
+            .listing
+            .iter()
+            .find(|i| i.rel() == rel)
+            .is_some_and(Item::is_folder)
+            || self.paths.books.join(&rel).is_dir()
+                && crate::library::is_plain_folder(&self.paths.books.join(&rel));
+        if is_folder {
+            self.enter_folder(rel);
+        } else {
+            self.open_book(&rel);
+        }
+    }
+
+    pub(super) fn item_move(&mut self) {
+        if let Some(Sheet::Item { rel }) = self.sheet.clone() {
+            self.sheet = Some(Sheet::Move { rel, page: 0 });
             self.present();
         }
     }
 
-    /// Show the library at `folder`, page `page`. Falls back to Home if the
-    /// folder has gone, and drops a selection that is no longer listed.
-    pub(super) fn go_library(
-        &mut self,
-        folder: String,
-        page: usize,
-        selected: Option<String>,
-        message: Option<String>,
-    ) {
-        // Building a Library screen always consumes the pending upload
-        // toast: an explicit message is newer and wins (the pending one is
-        // dropped), otherwise the pending toast is the one shown. It must
-        // never resurface on a later, unrelated visit.
-        let pending = self.pending_toast.take();
-        let message = message.or(pending);
-        let (folder, message) = if self.refresh_listing(&folder) {
-            (folder, message)
-        } else {
-            self.refresh_listing("");
-            // A failed listing does not discard the toast: it is shown at
-            // Home instead of the folder notice.
-            (
-                String::new(),
-                message.or_else(|| Some("That folder is gone.".to_string())),
-            )
-        };
-        let selected = selected.filter(|rel| self.listing.iter().any(|i| i.rel() == rel));
-        let page = page.min(self.page_count() - 1);
-        self.screen = Screen::Library {
-            folder,
-            page,
-            selected,
-            message,
-            modal: None,
-        };
-        self.present();
-    }
-
-    /// Replace the open modal on the library screen. Does nothing elsewhere.
-    fn set_modal(&mut self, modal: Option<Modal>) {
-        if let Screen::Library { modal: m, .. } = &mut self.screen {
-            *m = modal;
+    pub(super) fn item_delete(&mut self) {
+        if let Some(Sheet::Item { rel }) = self.sheet.clone() {
+            self.sheet = Some(Sheet::Delete { rel });
+            self.present();
         }
-        self.present();
     }
 
-    /// Stores the library after a change and rebuilds the metadata cache.
-    fn after_change(&mut self) {
-        self.save_library();
-        if let Err(e) = self.lib.scan(&self.paths.books) {
-            self.log(&format!("scan: {e}"));
-        }
-        self.refresh_metadata();
-    }
-
-    /// Delete the item at `rel` and its reading positions. Shows the result.
-    fn delete_item(&mut self, rel: &str, folder: &str, page: usize) {
-        let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
-        let message = match storage::delete_book(&self.paths, &mut self.lib, rel) {
-            Ok(()) => format!("Deleted “{name}”"),
+    /// Deletes the item of the Delete sheet and its reading positions.
+    pub(super) fn delete_confirmed(&mut self) {
+        let Some(Sheet::Delete { rel }) = self.sheet.clone() else {
+            return;
+        };
+        let toast = match storage::delete_book(&self.paths, &mut self.lib, &rel) {
+            Ok(()) => "✓ Deleted".to_string(),
             Err(e) => format!("Delete failed: {e}"),
         };
         self.after_change();
-        self.go_library(folder.to_string(), page, None, Some(message));
+        let folder = self.folder.clone();
+        let page = self.lib_page;
+        self.set_home(folder, page, Some(toast));
+        self.present();
     }
 
-    /// Move the item at `rel` into `dest` and show where it went.
-    pub(super) fn move_item(&mut self, rel: &str, dest: &str, folder: &str) {
-        let message = match storage::move_item(&self.paths, &mut self.lib, rel, dest) {
+    /// Moves the item of the Move sheet to destination `i` of the whole list.
+    pub(super) fn move_to(&mut self, i: usize) {
+        let Some(Sheet::Move { rel, .. }) = self.sheet.clone() else {
+            return;
+        };
+        let Some(dest) = self
+            .move_targets(&self.folder.clone(), &rel)
+            .get(i)
+            .cloned()
+        else {
+            return;
+        };
+        let toast = match storage::move_item(&self.paths, &mut self.lib, &rel, &dest) {
             Ok(_new_rel) => {
                 self.after_change();
-                let label = if dest.is_empty() {
-                    "Home".to_string()
-                } else {
-                    dest.rsplit('/').next().unwrap_or(dest).to_string()
-                };
-                format!("Moved to {label}")
+                "✓ Moved".to_string()
             }
             Err(e) => format!("Move failed: {e}"),
         };
-        self.go_library(folder.to_string(), 0, None, Some(message));
+        let folder = self.folder.clone();
+        self.set_home(folder, 0, Some(toast));
+        self.present();
     }
 
-    /// Adds any new files to the library, refreshes cached metadata and saves it.
-    pub(super) fn scan_books(&mut self) {
-        #[cfg(test)]
-        {
-            self.scan_count += 1;
-        }
-        if let Err(e) = self.lib.scan(&self.paths.books) {
-            self.log(&format!("scan: {e}"));
-        }
-        self.refresh_metadata();
-        self.scanned_upload_total = self.upload_total();
-        self.save_library();
-    }
-
-    // ----- Gesture dispatch per screen -----
-
-    pub(super) fn on_library(
-        &mut self,
-        x: i32,
-        y: i32,
-        long: bool,
-        folder: &str,
-        page: usize,
-        selected: Option<String>,
-    ) -> Outcome {
-        // Any tap on the Library clears its toast (owner decision: toasts
-        // stay until the next tap, no timers). A tap that produces a new
-        // toast replaces it through that path's own present.
-        let toast_visible = self.clear_library_toast();
-        let presents_before = self.presents;
-        let total = self.listing.len();
-        let page = page.min(self.page_count() - 1);
-        let g = self.geom();
-        let rows_per_page = g.lib_rows();
-        let start = page * rows_per_page;
-        let on_page = total.saturating_sub(start).min(rows_per_page);
-        let has_prev = page > 0;
-        let has_next = start + on_page < total;
-        let hit = zones::library_hit(g, x, y, on_page, has_prev, has_next);
-        let rel_at = |i: usize| self.listing.get(start + i).map(|it| it.rel().to_string());
-        match hit {
-            Hit::Sleep => self.do_sleep(),
-            Hit::Rotate => self.toggle_orientation(folder, page, selected),
-            Hit::BarButton(0) => self.enter_upload(),
-            Hit::BarButton(1) => {
-                self.shutdown();
-                return Outcome::Exit;
+    /// Previous (-1) or next (+1) page of the list sheet (move destinations or chapters).
+    pub(super) fn sheet_page_by(&mut self, delta: i32) {
+        let landscape = self.landscape();
+        let pages = match self.sheet.clone() {
+            Some(Sheet::Move { rel, .. }) => {
+                let n = self.move_targets(&self.folder.clone(), &rel).len();
+                crate::views::sheets::list_pages(n, landscape)
             }
-            Hit::LibAction(0) => {
-                if let Some((parent, _)) = folder.rsplit_once('/') {
-                    self.go_library(parent.to_string(), 0, None, None);
-                } else if !folder.is_empty() {
-                    self.go_library(String::new(), 0, None, None);
-                }
+            Some(Sheet::Toc { .. }) => {
+                let n = self.chapter_titles().len();
+                crate::views::sheets::list_pages(n, landscape)
             }
-            Hit::LibAction(1) => {
-                if crate::library::depth_of(folder) + 1 > crate::library::MAX_DEPTH {
-                    // No modal: the deepest folder says why.
-                    self.go_library(
-                        folder.to_string(),
-                        page,
-                        selected,
-                        Some("Folders nest 3 levels deep at most".to_string()),
-                    );
-                } else {
-                    self.set_modal(Some(Modal::NewFolder {
-                        name: String::new(),
-                        numeric: false,
-                        upper: true,
-                        error: None,
-                    }));
-                }
-            }
-            Hit::LibAction(2) => {
-                if let Some(rel) = selected {
-                    self.set_modal(Some(Modal::Move { rel, page: 0 }));
-                }
-            }
-            Hit::LibAction(3) => {
-                if let Some(rel) = selected {
-                    self.set_modal(Some(Modal::Delete { rel }));
-                }
-            }
-            Hit::LibSelect(i) => {
-                if let Some(rel) = rel_at(i) {
-                    self.toggle_selection(folder, page, selected, rel);
-                }
-            }
-            Hit::LibRowBody(i) => {
-                if let Some(rel) = rel_at(i) {
-                    if long {
-                        self.toggle_selection(folder, page, selected, rel);
-                    } else if self.listing.get(start + i).is_some_and(|it| it.is_folder()) {
-                        self.go_library(rel, 0, None, None);
-                    } else {
-                        self.open_book(&rel);
-                    }
-                }
-            }
-            Hit::LibraryPrevPage => self.go_library(folder.to_string(), page - 1, selected, None),
-            Hit::LibraryNextPage => self.go_library(folder.to_string(), page + 1, selected, None),
-            _ => {}
-        }
-        self.present_if_toast_cleared(toast_visible, presents_before);
-        Outcome::Continue
-    }
-
-    /// Select `rel`, or clear the selection if it was already selected.
-    fn toggle_selection(
-        &mut self,
-        folder: &str,
-        page: usize,
-        selected: Option<String>,
-        rel: String,
-    ) {
-        let next = if selected.as_deref() == Some(rel.as_str()) {
-            None
-        } else {
-            Some(rel)
+            _ => return,
         };
-        self.go_library(folder.to_string(), page, next, None);
-    }
-
-    /// Taps on a modal. A tap outside the dialog cancels it.
-    pub(super) fn on_modal(&mut self, x: i32, y: i32, modal: Modal) -> Outcome {
-        // A tap on the Library's modal is a Library tap: it clears the toast
-        // too, so the toast cannot reappear when the modal is cancelled.
-        // (Opening the modal already cleared it; this covers a toast that
-        // appeared while the modal was up.)
-        let toast_visible = self.clear_library_toast();
-        let presents_before = self.presents;
-        let g = self.geom();
-        let folder = self.library_folder();
-        let page = match &self.screen {
-            Screen::Library { page, .. } => *page,
-            _ => 0,
-        };
-        match modal {
-            Modal::Delete { rel } => {
-                // The dialog grows with its message, so the hit boxes need its line count.
-                let body = self.delete_question(&rel);
-                let lines = ui::delete_message_lines(&mut self.fonts, &body);
-                match zones::dialog_hit(g, x, y, lines) {
-                    Hit::DialogOk => self.delete_item(&rel, &folder, page),
-                    Hit::DialogCancel => self.set_modal(None),
-                    Hit::Sleep => self.do_sleep(),
-                    _ => {}
-                }
-            }
-            Modal::Move { rel, page: mpage } => {
-                let dests = self.move_targets(&folder, &rel);
-                let per_page = g.move_rows();
-                let mpages = dests.len().div_ceil(per_page).max(1);
-                let mpage = mpage.min(mpages - 1);
-                let start = mpage * per_page;
-                let on_page = dests.len().saturating_sub(start).min(per_page);
-                let has_prev = mpage > 0;
-                let has_next = mpage + 1 < mpages;
-                match zones::move_hit(g, x, y, on_page, has_prev, has_next) {
-                    Hit::MoveRow(i) => {
-                        if let Some(dest) = dests.get(start + i) {
-                            self.move_item(&rel, dest, &folder);
-                        }
-                    }
-                    Hit::MovePrev => self.set_move_page(rel, mpage - 1),
-                    Hit::MoveNext => self.set_move_page(rel, mpage + 1),
-                    Hit::DialogCancel => self.set_modal(None),
-                    Hit::Sleep => self.do_sleep(),
-                    _ => {}
-                }
-            }
-            Modal::NewFolder {
-                mut name,
-                mut numeric,
-                mut upper,
-                error: _,
-            } => match zones::newfolder_hit(g, x, y, numeric) {
-                Hit::Key(Key::Toggle) => {
-                    numeric = !numeric;
-                    self.set_modal(Some(Modal::NewFolder {
-                        name,
-                        numeric,
-                        upper,
-                        error: None,
-                    }));
-                }
-                Hit::Key(Key::Cancel) => self.set_modal(None),
-                Hit::Key(Key::Create) => {
-                    match storage::create_folder(&self.paths, &folder, &name) {
-                        Ok(rel) => {
-                            let leaf = rel.rsplit('/').next().unwrap_or(&rel).to_string();
-                            self.go_library(folder, page, None, Some(format!("Created “{leaf}”")));
-                        }
-                        Err(e) => self.set_modal(Some(Modal::NewFolder {
-                            name,
-                            numeric,
-                            upper,
-                            error: Some(e.to_string()),
-                        })),
-                    }
-                }
-                Hit::Key(key) => {
-                    let key_error = keyboard::press(&mut name, &mut upper, key).err();
-                    self.set_modal(Some(Modal::NewFolder {
-                        name,
-                        numeric,
-                        upper,
-                        error: key_error.map(|e| e.to_string()),
-                    }));
-                }
-                Hit::Sleep => self.do_sleep(),
-                _ => {}
-            },
-        }
-        self.present_if_toast_cleared(toast_visible, presents_before);
-        Outcome::Continue
-    }
-
-    /// Move-picker page change: the selected item and modal stay the same.
-    fn set_move_page(&mut self, rel: String, page: usize) {
-        if let Screen::Library { modal, .. } = &mut self.screen {
-            *modal = Some(Modal::Move { rel, page });
+        let step = |page: usize| (page as i64 + delta as i64).clamp(0, pages as i64 - 1) as usize;
+        match &mut self.sheet {
+            Some(Sheet::Move { page, .. }) | Some(Sheet::Toc { page }) => *page = step(*page),
+            _ => return,
         }
         self.present();
+    }
+
+    /// The name of an item for a sheet: the book's title, or a folder's name.
+    pub(super) fn item_title(&mut self, rel: &str) -> String {
+        let is_folder = self
+            .listing
+            .iter()
+            .find(|i| i.rel() == rel)
+            .is_some_and(Item::is_folder);
+        if is_folder {
+            leaf(rel).to_string()
+        } else {
+            self.book_metadata(rel).title
+        }
+    }
+
+    /// Books inside a folder, for the delete question (0 for a book).
+    pub(super) fn books_inside(&self, rel: &str) -> usize {
+        if crate::library::is_plain_folder(&self.paths.books.join(rel)) {
+            crate::library::count_books(&self.paths.books, rel)
+        } else {
+            0
+        }
+    }
+
+    /// Folders an item can move to, Home first. Excludes the folder the item
+    /// is in, and for a folder, itself and everything inside it.
+    pub(super) fn move_targets(&self, folder: &str, rel: &str) -> Vec<String> {
+        let mut out = vec![String::new()];
+        let is_folder = crate::library::is_plain_folder(&self.paths.books.join(rel));
+        let height = if is_folder {
+            crate::library::subtree_height(&self.paths.books, rel)
+        } else {
+            0
+        };
+        for dir in crate::library::all_folders(&self.paths.books) {
+            if dir == folder || dir == rel || dir.starts_with(&format!("{rel}/")) {
+                continue;
+            }
+            if is_folder && crate::library::depth_of(&dir) + 1 + height > max_depth() {
+                continue;
+            }
+            out.push(dir);
+        }
+        out.retain(|d| d != folder);
+        out
     }
 }

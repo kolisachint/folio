@@ -57,45 +57,40 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     }
 
     /// The read-back stopped confirming. Shows the toast at once on an awake
-    /// Library screen; otherwise keeps it pending until the Library is shown
+    /// Home screen; otherwise keeps it pending until Home is shown
     /// (never a redraw while soft-asleep or while the Mac has the drive).
     fn queue_keep_awake_toast(&mut self) {
         self.pending_keep_awake = true;
         if !self.shown || self.sleeping || self.usb_exported {
             return;
         }
-        if matches!(self.screen, Screen::Library { .. }) {
+        if matches!(self.screen, Screen::Home) {
             self.present();
         }
     }
 
-    /// The read-back confirmed again: drop the pending toast and a Library
+    /// The read-back confirmed again: drop the pending toast and a Home
     /// message that is still the keep-awake toast.
     fn clear_keep_awake_toast(&mut self) {
         self.pending_keep_awake = false;
-        let was_toast = if let Screen::Library { message, .. } = &mut self.screen {
-            if message.as_deref() == Some(KEEP_AWAKE_TOAST) {
-                *message = None;
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        };
+        let was_toast =
+            matches!(self.screen, Screen::Home) && self.toast.as_deref() == Some(KEEP_AWAKE_TOAST);
+        if was_toast {
+            self.toast = None;
+        }
         if was_toast && self.shown && !self.sleeping && !self.usb_exported {
             self.present();
         }
     }
 
-    /// Shows a pending keep-awake toast the first time the Library is drawn
+    /// Shows a pending keep-awake toast the first time Home is drawn
     /// awake. While asleep or exported it stays pending.
     pub(super) fn take_pending_keep_awake_toast(&mut self) {
         if !self.pending_keep_awake || self.sleeping || self.usb_exported {
             return;
         }
-        if let Screen::Library { message, .. } = &mut self.screen {
-            *message = Some(KEEP_AWAKE_TOAST.to_string());
+        if matches!(self.screen, Screen::Home) {
+            self.toast = Some(KEEP_AWAKE_TOAST.to_string());
             self.pending_keep_awake = false;
         }
     }
@@ -109,12 +104,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// Reads the battery level (on the same 60 s tick as keep-awake). Logs on
     /// a change of 5% bucket. At `BATTERY_LOW_PCT` or below it queues the
-    /// Library toast; at `BATTERY_CRITICAL_PCT` or below it requests exit to
+    /// Home toast; at `BATTERY_CRITICAL_PCT` or below it requests exit to
     /// the stock UI, like keep-awake lost twice. An unreadable level (for
     /// example an unverified fact) is logged once and ignored.
     fn check_battery(&mut self) {
+        self.charging = self.power.charging().unwrap_or(false);
         match self.power.battery_percent() {
             Ok(pct) => {
+                self.battery = Some(pct);
                 self.battery_error_logged = false;
                 let bucket = pct / 5;
                 if self.battery_bucket != Some(bucket) {
@@ -145,6 +142,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 }
             }
             Err(e) => {
+                self.battery = None;
                 self.battery_critical_readings = 0;
                 if !self.battery_error_logged {
                     self.battery_error_logged = true;
@@ -154,12 +152,12 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
     }
 
-    /// Queues the low-battery toast. Shows it at once on an awake Library;
+    /// Queues the low-battery toast. Shows it at once on an awake Home;
     /// otherwise it stays pending (never a redraw while soft-asleep or while
     /// the Mac has the drive), like the keep-awake toast.
     fn queue_battery_toast(&mut self, pct: u8) {
         let msg = format!("Battery low: {pct}%. Charge soon.");
-        let showing = matches!(&self.screen, Screen::Library { message: Some(m), .. } if m == &msg);
+        let showing = matches!(self.screen, Screen::Home) && self.toast.as_deref() == Some(&msg);
         if showing {
             self.pending_battery_toast = None;
             return;
@@ -170,7 +168,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         // Never replace the keep-awake toast (safety first): stay pending
         // behind it, shown or still waiting to be shown.
         let keep_awake_up = self.pending_keep_awake
-            || matches!(&self.screen, Screen::Library { message: Some(m), .. } if m == KEEP_AWAKE_TOAST);
+            || (matches!(self.screen, Screen::Home)
+                && self.toast.as_deref() == Some(KEEP_AWAKE_TOAST));
         self.pending_battery_toast = Some(msg);
         if keep_awake_up {
             return;
@@ -178,48 +177,41 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if !self.shown || self.sleeping || self.usb_exported {
             return;
         }
-        if matches!(self.screen, Screen::Library { .. }) {
+        if matches!(self.screen, Screen::Home) {
             self.present();
         }
     }
 
-    /// The battery recovered: drop the pending toast and a Library message
+    /// The battery recovered: drop the pending toast and a Home message
     /// that is still the low-battery toast.
     fn clear_battery_toast(&mut self) {
         self.pending_battery_toast = None;
-        let was_toast = if let Screen::Library { message, .. } = &mut self.screen {
-            if message
+        let was_toast = matches!(self.screen, Screen::Home)
+            && self
+                .toast
                 .as_deref()
-                .is_some_and(|m| m.starts_with("Battery low:"))
-            {
-                *message = None;
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        };
+                .is_some_and(|m| m.starts_with("Battery low:"));
+        if was_toast {
+            self.toast = None;
+        }
         if was_toast && self.shown && !self.sleeping && !self.usb_exported {
             self.present();
         }
     }
 
-    /// Shows a pending low-battery toast the first time the Library is drawn
+    /// Shows a pending low-battery toast the first time Home is drawn
     /// awake. While asleep or exported it stays pending.
     pub(super) fn take_pending_battery_toast(&mut self) {
-        if self.sleeping || self.usb_exported {
+        if self.sleeping || self.usb_exported || !matches!(self.screen, Screen::Home) {
             return;
         }
-        if let Screen::Library { message, .. } = &mut self.screen {
-            // `present` shows a pending keep-awake toast first; the battery
-            // toast must never overwrite it and stays pending behind it.
-            if message.as_deref() == Some(KEEP_AWAKE_TOAST) {
-                return;
-            }
-            if let Some(msg) = self.pending_battery_toast.take() {
-                *message = Some(msg);
-            }
+        // `present` shows a pending keep-awake toast first; the battery
+        // toast must never overwrite it and stays pending behind it.
+        if self.toast.as_deref() == Some(KEEP_AWAKE_TOAST) {
+            return;
+        }
+        if let Some(msg) = self.pending_battery_toast.take() {
+            self.toast = Some(msg);
         }
     }
 
@@ -254,6 +246,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         !self.usb_exported
     }
 
+    /// Reads the battery level and charging once, without logging or toasts.
+    /// Called at start so the status line has values before the first tick.
+    pub(super) fn read_power_status(&mut self) {
+        self.battery = self.power.battery_percent().ok();
+        self.charging = self.power.charging().unwrap_or(false);
+    }
+
     // ----- Sleep -----
 
     /// DESIGN §7.9 soft sleep: save, Wi-Fi off, show the sleep frame, then wait.
@@ -269,53 +268,37 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if self.usb_exported {
             return;
         }
-        let reading = matches!(self.screen, Screen::Reader { .. } | Screen::EndOfBook);
+        let reading = matches!(self.screen, Screen::Reader | Screen::EndOfBook);
         if reading {
             self.save_position();
         }
         self.stop_upload();
         self.save_library();
         if matches!(self.screen, Screen::Upload) {
-            // Wake up where Upload was opened from, not on a dead Upload
-            // screen. Building that Library consumes the pending upload
-            // toast, so it shows once on wake and never again; returning to
-            // the reader leaves the toast pending for the next Library visit.
+            // Wake up on Home, not on a dead Upload screen. Building Home
+            // consumes the pending upload toast, so it shows once on wake.
             self.scan_books();
             self.scanned_upload_total = 0;
-            match self.upload_from.clone() {
-                UploadFrom::Library { folder, page } => {
-                    let message = self.pending_toast.take();
-                    let (folder, message) = if self.refresh_listing(&folder) {
-                        (folder, message)
-                    } else {
-                        self.refresh_listing("");
-                        (
-                            String::new(),
-                            message.or_else(|| Some("That folder is gone.".to_string())),
-                        )
-                    };
-                    let page = page.min(self.page_count() - 1);
-                    self.screen = Screen::Library {
-                        folder,
-                        page,
-                        selected: None,
-                        message,
-                        modal: None,
-                    };
-                }
-                UploadFrom::Reader => {
-                    self.screen = Screen::Reader { bar: false };
-                }
-            }
+            let folder = self.folder.clone();
+            let page = self.lib_page;
+            self.set_home(folder, page, None);
         }
+        // A sleep leaves no sheet, menu or pick mode behind it (v6 `sleep`).
+        self.sheet = None;
+        self.menu = false;
+        self.pick = false;
+        self.bubble = None;
         self.sleeping = true;
         self.show_sleep_frame();
     }
 
+    /// Draws the soft-sleep frame and shows it with a full refresh.
     fn show_sleep_frame(&mut self) {
         let mut canvas = self.new_canvas();
-        ui::draw_sleep(&mut self.fonts, &mut canvas);
-        self.push(&canvas);
+        let mut scene = Scene::default();
+        views::screens::draw_sleep(&mut self.fonts, &mut canvas, &mut scene);
+        self.scene = scene;
+        self.push(&canvas, Kind::Full);
     }
 
     /// Leaves soft sleep. Redraws the screen that was up, with a full refresh.
@@ -324,17 +307,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.last_input = Instant::now();
         // Resume detection is not needed here: the redraw happens either way.
         self.clock_last = (self.clock_source)();
-        // Waking onto the Library is building a Library screen, so it
-        // consumes the pending upload toast like `go_library` does: it
+        // Waking onto Home is building a Home screen, so it
+        // consumes the pending upload toast like `set_home` does: it
         // fills an empty message slot and is dropped behind a newer one.
-        // On any other screen it stays pending for the next Library visit.
-        if let Screen::Library { message, .. } = &mut self.screen {
-            let pending = self.pending_toast.take();
-            if message.is_none() {
-                *message = pending;
-            }
+        // On any other screen it stays pending for the next Home visit.
+        if matches!(self.screen, Screen::Home) && self.toast.is_none() {
+            self.toast = self.pending_toast.take();
         }
-        self.present();
+        self.present_full();
     }
 
     /// One line from powerd's event listener. Diagnostics only (AGENTS.md): every
@@ -379,7 +359,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if self.sleeping {
             self.show_sleep_frame();
         } else {
-            self.present();
+            self.present_full();
         }
     }
 
@@ -438,20 +418,23 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     fn usb_connect(&mut self) {
         self.usb_exported = true;
         DRIVE_EXPORTED.store(true, Ordering::SeqCst);
+        self.covers.set_writes_allowed(false);
         // Logged after the flag is set, so the line is held, not written.
         self.log("USB: the Mac has the drive; writes stop until eject");
         self.reader = None;
         self.stop_upload();
         self.sleeping = false;
+        self.sheet = None;
         self.screen = Screen::Usb;
-        self.present();
+        self.present_full();
     }
 
     /// The Mac released the drive. Rescan books, re-read config, return to the
-    /// Library. The upload server stays off: it runs only on the Upload screen.
+    /// Home. The upload server stays off: it runs only on the Upload screen.
     fn usb_eject(&mut self) {
         self.usb_exported = false;
         DRIVE_EXPORTED.store(false, Ordering::SeqCst);
+        self.covers.set_writes_allowed(true);
         if let Err(e) = self.paths.prepare() {
             self.log(&format!("prepare: {e}"));
         }
@@ -464,11 +447,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.reload_config();
         self.last_input = Instant::now();
         self.scan_books();
-        self.go_library(
+        self.set_home(
             String::new(),
             0,
-            None,
             Some("USB ejected. Library updated.".to_string()),
         );
+        self.present_full();
     }
 }

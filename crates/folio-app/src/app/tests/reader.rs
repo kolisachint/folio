@@ -1,4 +1,4 @@
-//! Tests for reading a book: positions, page counts, font size, PDF and end of book.
+//! Tests for reading a book: positions, page counts, text size and end of book.
 
 use super::*;
 
@@ -6,9 +6,9 @@ use super::*;
 fn reading_saves_progress_and_turns_pages() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
-    let g = tap_row(&app, "long.txt");
-    app.on_gesture(g);
-    assert!(matches!(app.screen(), Screen::Reader { bar: false }));
+    tap_tile(&mut app, "long.txt");
+    assert!(matches!(app.screen(), Screen::Reader));
+    assert!(!app.menu);
 
     for _ in 0..3 {
         app.on_gesture(next());
@@ -30,13 +30,6 @@ fn epub_page_counts_fill_in_then_are_cached() {
     app.open_book("novel.epub");
     let r = app.reader.as_ref().unwrap();
     assert!(!r.counts.as_ref().unwrap().is_complete());
-    // Until every chapter is counted, the footer shows the chapter and the page in it.
-    let info = reader_info(r, app.font_step);
-    assert!(
-        info.footer_right.starts_with("Ch 1/3 · 1/"),
-        "{}",
-        info.footer_right
-    );
     for _ in 0..3 {
         app.on_tick();
     }
@@ -47,14 +40,6 @@ fn epub_page_counts_fill_in_then_are_cached() {
     assert!(
         cached.pages[0] < cached.pages[2],
         "later chapters are longer"
-    );
-    let total: u32 = cached.pages.iter().sum();
-    let info = reader_info(r, app.font_step);
-    assert_eq!(info.footer_right, format!("1 / {total}"));
-    assert!(
-        info.panel.starts_with(&format!("Page 1 of {total} · ")),
-        "{}",
-        info.panel
     );
     // Reopening at the same size uses the cached counts at once.
     app.reader = None;
@@ -70,17 +55,6 @@ fn epub_page_counts_fill_in_then_are_cached() {
 }
 
 #[test]
-fn footer_left_falls_back_to_the_book_title() {
-    // This EPUB has no TOC and no headings in its chapters.
-    let (_dir, mut app) = setup();
-    write_epub(&app.paths.books.join("novel.epub"), 2);
-    app.start().unwrap();
-    app.open_book("novel.epub");
-    let r = app.reader.as_ref().unwrap();
-    assert_eq!(reader_info(r, app.font_step).footer_left, "Novel");
-}
-
-#[test]
 fn epub_font_size_change_counts_again() {
     let (_dir, mut app) = setup();
     write_epub(&app.paths.books.join("novel.epub"), 2);
@@ -91,7 +65,7 @@ fn epub_font_size_change_counts_again() {
     }
     let before = app.reader.as_ref().unwrap().counts.as_ref().unwrap().key();
     let step = app.font_step;
-    app.set_font_step(if step > 0 { step - 1 } else { step + 1 });
+    app.resize_text(if step > 0 { step - 1 } else { step + 1 });
     let r = app.reader.as_ref().unwrap();
     assert!(
         !r.counts.as_ref().unwrap().is_complete(),
@@ -117,11 +91,10 @@ fn epub_font_size_change_counts_again() {
 }
 
 #[test]
-fn end_of_book_then_library() {
+fn end_of_book_then_books_goes_home() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
-    let g = tap_row(&app, "short.txt");
-    app.on_gesture(g);
+    tap_tile(&mut app, "short.txt");
     for _ in 0..200 {
         if *app.screen() == Screen::EndOfBook {
             break;
@@ -129,18 +102,54 @@ fn end_of_book_then_library() {
         app.on_gesture(next());
     }
     assert_eq!(*app.screen(), Screen::EndOfBook);
+    assert!(
+        app.lib.books["short.txt"].finished,
+        "reaching the end marks the book finished"
+    );
+    // A tap on the page of the end screen does nothing.
     app.on_gesture(next());
-    assert!(matches!(app.screen(), Screen::Library { .. }));
+    assert_eq!(*app.screen(), Screen::EndOfBook);
+    tap_action(&mut app, &Action::Books);
+    assert!(matches!(app.screen(), Screen::Home));
 }
 
 #[test]
-fn bar_shows_and_library_button_returns() {
+fn a_finished_book_opens_again_from_the_start() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
-    let g = tap_row(&app, "short.txt");
-    app.on_gesture(g);
-    app.on_gesture(Gesture::Tap { x: 300, y: 400 });
-    assert_eq!(*app.screen(), Screen::Reader { bar: true });
-    app.on_gesture(Gesture::Tap { x: 150, y: 40 });
-    assert!(matches!(app.screen(), Screen::Library { .. }));
+    tap_tile(&mut app, "short.txt");
+    for _ in 0..200 {
+        if *app.screen() == Screen::EndOfBook {
+            break;
+        }
+        app.on_gesture(next());
+    }
+    tap_action(&mut app, &Action::ReadAgain);
+    assert!(matches!(app.screen(), Screen::Reader));
+    assert_eq!(app.reader.as_ref().unwrap().page, 0);
+    assert!(!app.lib.books["short.txt"].finished);
+}
+
+#[test]
+fn the_menu_shows_on_a_top_tap_and_books_returns_home() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "short.txt");
+    open_menu(&mut app);
+    assert!(app.menu, "a tap on the top band opens the menu");
+    tap_action(&mut app, &Action::Books);
+    assert!(matches!(app.screen(), Screen::Home));
+    assert!(!app.menu, "Books closes the menu");
+}
+
+#[test]
+fn a_tap_on_the_page_closes_the_open_menu() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "short.txt");
+    open_menu(&mut app);
+    let page = app.reader.as_ref().unwrap().page;
+    app.on_gesture(next());
+    assert!(!app.menu, "a bare tap closes the menu");
+    assert_eq!(app.reader.as_ref().unwrap().page, page, "and turns no page");
 }

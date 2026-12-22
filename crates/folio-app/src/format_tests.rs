@@ -8,8 +8,10 @@
 //!
 //! This module is a child of `app`, so it can read the reader's state.
 
+use super::reader::ReaderState;
+use super::tests::*;
 use super::*;
-use crate::zones::{LIB_LIST_TOP, LIB_ROWS_PER_PAGE, LIB_ROW_H, PAD_CELL, PAD_X0, PAD_Y0};
+use crate::scene::Action;
 use folio_doc::Block;
 use folio_hal::mock::{MockDisplay, MockPower, MockUsb, MockWifi};
 use folio_layout::ImageSource;
@@ -46,13 +48,16 @@ fn fixture(name: &str) -> Vec<u8> {
 
 /// A new app on a books folder. Not started: call `start` (the library scan).
 fn fresh(dir: &TempDir) -> TestApp {
+    // The first-run tip would cover the page and take the taps.
+    let mut config = Config::default();
+    config.ui.tip_seen = true;
     App::new(
         MockDisplay::new(600, 800),
         MockPower::default(),
         MockWifi::default(),
         MockUsb::default(),
         Paths::new(dir.path()),
-        Config::default(),
+        config,
     )
 }
 
@@ -100,13 +105,14 @@ fn post_file(port: u16, name: &str, content: &[u8]) -> (String, String) {
 /// Sends one file through the Upload screen. Returns the status line, the
 /// response body, and the name the app saved it as (`None` if refused).
 fn upload(app: &mut TestApp, name: &str, bytes: &[u8]) -> (String, String, Option<String>) {
+    let _server = server_lock();
     app.upload_addr = "127.0.0.1:0".to_string();
     app.wifi_iface = "lo0".to_string();
     app.wifi.address = Some(Ipv4Addr::LOCALHOST);
-    app.on_gesture(Gesture::Tap { x: 450, y: 40 });
+    tap_action(app, &Action::Wifi);
     assert_eq!(*app.screen(), Screen::Upload);
-    let url = match &app.upload_view {
-        UploadView::Ready { url, .. } => url.clone(),
+    let url = match &app.upload_state {
+        UploadState::Ready { url, .. } => url.clone(),
         _ => panic!("upload server is not ready"),
     };
     let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
@@ -114,7 +120,7 @@ fn upload(app: &mut TestApp, name: &str, bytes: &[u8]) -> (String, String, Optio
     let mut saved = None;
     for _ in 0..300 {
         app.on_tick();
-        if let UploadView::Ready { received, .. } = &app.upload_view {
+        if let UploadState::Ready { received, .. } = &app.upload_state {
             if let Some(first) = received.first() {
                 saved = Some(first.clone());
                 break;
@@ -122,28 +128,18 @@ fn upload(app: &mut TestApp, name: &str, bytes: &[u8]) -> (String, String, Optio
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    app.on_gesture(Gesture::Tap { x: 450, y: 40 });
-    assert!(matches!(app.screen(), Screen::Library { .. }));
+    tap_action(app, &Action::Done);
+    assert!(matches!(app.screen(), Screen::Home));
     (status, body, saved)
 }
 
-/// Taps a book's row in the library. The books used here fit on one page.
+/// Taps a book's tile on Home. The books used here fit on one page.
 fn tap_book(app: &mut TestApp, rel: &str) {
-    let index = app
-        .listing
-        .iter()
-        .position(|i| i.rel() == rel)
-        .unwrap_or_else(|| panic!("{rel} is not in the library"));
-    assert!(index < LIB_ROWS_PER_PAGE, "{rel} is on a later page");
-    let y = LIB_LIST_TOP + index as i32 * LIB_ROW_H + 10;
-    app.on_gesture(Gesture::Tap { x: 300, y });
+    tap_tile(app, rel);
 }
 
 fn library_message(app: &TestApp) -> Option<String> {
-    match app.screen() {
-        Screen::Library { message, .. } => message.clone(),
-        _ => None,
-    }
+    app.toast.clone()
 }
 
 fn reader(app: &TestApp) -> &ReaderState {
@@ -156,10 +152,17 @@ fn at(app: &TestApp) -> (usize, usize) {
     (r.chapter_idx, r.page)
 }
 
-fn info(app: &TestApp) -> ReaderInfo {
-    reader_info(reader(app), app.font_step)
+/// The footer's place: the page within its chapter, "p / n".
+fn place(app: &TestApp) -> String {
+    app.place_text()
 }
 
+/// The open chapter's name, as the Chapters sheet shows it for the current chapter.
+fn chapter_label(app: &mut TestApp) -> String {
+    app.current_name()
+}
+
+/// A tap on the page at (x, y). With the menu closed this turns a page.
 fn tap(app: &mut TestApp, x: i32, y: i32) {
     app.on_gesture(Gesture::Tap { x, y });
 }
@@ -175,18 +178,18 @@ fn prev(app: &mut TestApp) {
 }
 
 fn bar_shown(app: &TestApp) -> bool {
-    matches!(app.screen(), Screen::Reader { bar: true })
+    app.menu
 }
 
-/// Shows the reader menu (the centre third, with the bar closed).
+/// Opens the reading menu (a tap on the top band of the page).
 fn show_bar(app: &mut TestApp) {
     if !bar_shown(app) {
-        tap(app, 300, 400);
+        open_menu(app);
     }
     assert!(bar_shown(app));
 }
 
-/// Closes the reader menu by tapping the page above the panel.
+/// Closes the reading menu by tapping the page.
 fn hide_bar(app: &mut TestApp) {
     if bar_shown(app) {
         tap(app, 300, 400);
@@ -194,30 +197,20 @@ fn hide_bar(app: &mut TestApp) {
     assert!(!bar_shown(app));
 }
 
-/// Menu bar: Back (x 0-300), Aa- (400-500), Aa+ (500-600), at y 40.
+/// The menu's Books button: back to Home.
 fn bar_back(app: &mut TestApp) {
     show_bar(app);
-    tap(app, 150, 40);
+    tap_action(app, &Action::Books);
 }
 
 fn bar_smaller(app: &mut TestApp) {
     show_bar(app);
-    tap(app, 450, 40);
+    tap_action(app, &Action::Smaller);
 }
 
 fn bar_larger(app: &mut TestApp) {
     show_bar(app);
-    tap(app, 550, 40);
-}
-
-/// A PDF zoom pad cell: `col` and `row` are 0 to 2, the centre (1, 1) is Fit.
-fn pad(app: &mut TestApp, col: i32, row: i32) {
-    show_bar(app);
-    tap(
-        app,
-        PAD_X0 + col * PAD_CELL + PAD_CELL / 2,
-        PAD_Y0 + row * PAD_CELL + PAD_CELL / 2,
-    );
+    tap_action(app, &Action::Bigger);
 }
 
 /// Pages through the rest of the book, up to a bound, and returns whether
@@ -286,7 +279,7 @@ fn check_reflowable(book: &str, fx: &str, epub: bool) {
 
     // Open, and the first page is shown.
     tap_book(&mut app, book);
-    assert_eq!(*app.screen(), Screen::Reader { bar: false });
+    assert_eq!(*app.screen(), Screen::Reader);
     assert_eq!(at(&app), (0, 0));
     assert!(!reader(&app).starts.is_empty());
 
@@ -342,7 +335,7 @@ fn check_reflowable(book: &str, fx: &str, epub: bool) {
 
     // Close to the library, then reopen in the same run and after a restart.
     bar_back(&mut app);
-    assert!(matches!(app.screen(), Screen::Library { .. }));
+    assert!(matches!(app.screen(), Screen::Home));
     tap_book(&mut app, book);
     assert_eq!(at(&app), here, "reopen in the same run");
     bar_back(&mut app);
@@ -354,54 +347,32 @@ fn check_reflowable(book: &str, fx: &str, epub: bool) {
     // Jump to the end.
     assert!(read_to_end(&mut app), "the end of the book is reached");
     assert_eq!(*app.screen(), Screen::EndOfBook);
-    // The end screen's right side returns to the library.
-    tap(&mut app, 550, 400);
-    assert!(matches!(app.screen(), Screen::Library { .. }));
+    // The end screen's Books button returns to the library.
+    tap_action(&mut app, &Action::Books);
+    assert!(matches!(app.screen(), Screen::Home));
     assert!(library_message(&app).is_none());
 }
 
-/// Footer and menu for a book with one chapter: "p / n" and "Page p of n".
+/// Footer for a book with one chapter: the page of the book, "p / n".
 fn check_single_label(app: &TestApp) {
     let r = reader(app);
-    let n = r.starts.len();
-    let p = r.page + 1;
-    let i = info(app);
-    assert_eq!(i.footer_right, format!("{p} / {n}"));
-    assert!(
-        i.panel.starts_with(&format!("Page {p} of {n} · ")),
-        "{}",
-        i.panel
-    );
+    assert_eq!(place(app), format!("{} / {}", r.page + 1, r.starts.len()));
 }
 
-/// EPUB labels: "Ch c/len · p/pages" until every chapter is counted, then the
-/// page number in the whole book, "p / total".
+/// EPUB labels: the page within its chapter, before and after every
+/// chapter is counted. The counts are cached once complete.
 fn check_epub_label(app: &mut TestApp) {
-    let before = info(app);
-    assert!(
-        before.footer_right.starts_with("Ch "),
-        "{}",
-        before.footer_right
-    );
+    let (_, page) = at(app);
+    let pages = reader(app).starts.len();
+    assert_eq!(place(app), format!("{} / {}", page + 1, pages));
     finish_counts(app);
     let book = reader(app).rel.clone();
-    // The finished counts are cached per book, one number per chapter.
     let cached = app.lib.books[&book]
         .pages
         .clone()
         .expect("finished counts are cached");
     assert_eq!(cached.pages.len(), reader(app).book.spine_len());
-    let total: u32 = cached.pages.iter().sum();
-    let (chapter, page) = at(app);
-    let before: u32 = cached.pages[..chapter].iter().sum();
-    let number = before + page as u32 + 1;
-    let i = info(app);
-    assert_eq!(i.footer_right, format!("{number} / {total}"));
-    assert!(
-        i.panel.starts_with(&format!("Page {number} of {total} · ")),
-        "{}",
-        i.panel
-    );
+    assert_eq!(place(app), format!("{} / {}", page + 1, pages));
 }
 
 #[test]
@@ -434,64 +405,31 @@ fn epub2_alice_imports_opens_and_reads_to_the_end() {
 }
 
 #[test]
-fn zoomed_pdf_shows_the_top_of_a_page_with_text_only_at_the_top() {
-    // The screenshot seed PDF has its only text near the top edge. Zooming in
-    // must show that text, not the empty middle of the page.
-    let dir = tempdir().unwrap();
-    let books = Paths::new(dir.path()).books;
-    fs::create_dir_all(&books).unwrap();
-    fs::write(
-        books.join("Manual.pdf"),
-        crate::book::sample_pdf("Manual", &["First page of the manual", "Second page"]),
-    )
-    .unwrap();
-    let mut app = fresh(&dir);
-    app.start().unwrap();
-    tap_book(&mut app, "Manual.pdf");
-    bar_larger(&mut app);
-    bar_larger(&mut app);
-    assert_eq!(reader(&app).zoom, 2, "Zoom+ twice from 100% is 150%");
-    hide_bar(&mut app);
-    // The one-line page trims to a box shorter than the view, so it is
-    // centred vertically; across, the view starts at the left.
-    assert_eq!(
-        reader(&app).pan.map(|p| p.0),
-        Some(0),
-        "view starts at the left"
-    );
-    let shown = content_ink(&app);
-    assert!(
-        shown > 200,
-        "zoomed page shows no ink ({shown} dark pixels)"
-    );
-}
-
-#[test]
-fn footer_left_names_the_chapter_or_section() {
+fn chapter_titles_name_the_chapter_or_section() {
     // EPUB 2: the NCX label of the spine item, and it follows a chapter step.
     let (_dir, mut app) = library_with(&[(EPUB2, EPUB2)]);
     tap_book(&mut app, EPUB2);
-    assert_eq!(info(&app).footer_left, "I. Down the Rabbit-Hole");
+    assert_eq!(chapter_label(&mut app), "I. Down the Rabbit-Hole");
     assert_eq!(
-        info(&app).title,
+        reader(&app).book.title,
         "Alice's Adventures in Wonderland (excerpt)",
         "the menu keeps the book title"
     );
     show_bar(&mut app);
-    tap(&mut app, 550, 740); // Next chapter
+    tap_action(&mut app, &Action::ChapterNext);
     hide_bar(&mut app);
     assert_eq!(at(&app).0, 1);
-    assert_eq!(info(&app).footer_left, "II. The Pool of Tears");
+    assert_eq!(chapter_label(&mut app), "II. The Pool of Tears");
 
     // EPUB 3: the nav label.
     let (_dir3, mut app3) = library_with(&[(EPUB3, EPUB3)]);
     tap_book(&mut app3, EPUB3);
-    assert_eq!(info(&app3).footer_left, "Loomings");
+    assert_eq!(chapter_label(&mut app3), "Loomings");
 
     // Markdown: the last heading before the page, else the book title.
     let (_dirm, mut appm) = library_with(&[(MD, MD)]);
     tap_book(&mut appm, MD);
-    assert_eq!(info(&appm).footer_left, "A Sample Book");
+    assert_eq!(chapter_label(&mut appm), "A Sample Book");
     let long_idx = reader(&appm)
         .chapter
         .blocks
@@ -505,114 +443,42 @@ fn footer_left_names_the_chapter_or_section() {
         next(&mut appm);
     }
     assert!(reader(&appm).starts[reader(&appm).page].0 as usize >= long_idx);
-    assert_eq!(info(&appm).footer_left, "Long reading");
+    assert_eq!(chapter_label(&mut appm), "Long reading");
 
     // TXT has no headings: the book title.
     let (_dirt, mut appt) = library_with(&[(TXT_UTF8, TXT_UTF8)]);
     tap_book(&mut appt, TXT_UTF8);
-    assert_eq!(info(&appt).footer_left, "utf8-long");
+    assert_eq!(chapter_label(&mut appt), "utf8-long");
 
     // PDF: unchanged, the book title.
     let (_dirp, mut appp) = library_with(&[(PDF3, PDF3)]);
     tap_book(&mut appp, PDF3);
-    assert_eq!(info(&appp).footer_left, reader(&appp).book.title);
+    assert_eq!(chapter_label(&mut appp), reader(&appp).book.title);
 }
 
 #[test]
-fn pdf_zoom_keeps_pan_proportional_and_page_turn_resets_it() {
-    let (_dir, mut app) = library_with(&[(PDF3, PDF3)]);
-    tap_book(&mut app, PDF3);
-    // From Fit the first zoom starts at the top-left.
+fn zoomed_pdf_page_still_shows_ink() {
+    // The screenshot seed PDF has its only text near the top edge. Zooming in
+    // must still draw that text.
+    let dir = tempdir().unwrap();
+    let books = Paths::new(dir.path()).books;
+    fs::create_dir_all(&books).unwrap();
+    fs::write(
+        books.join("Manual.pdf"),
+        crate::book::sample_pdf("Manual", &["First page of the manual", "Second page"]),
+    )
+    .unwrap();
+    let mut app = fresh(&dir);
+    app.start().unwrap();
+    tap_book(&mut app, "Manual.pdf");
     bar_larger(&mut app);
-    assert_eq!(reader(&app).zoom, 1);
-    assert_eq!(reader(&app).pan, Some((0, 0)));
-    // Up to 200%, then pan right off the top-left.
     bar_larger(&mut app);
-    bar_larger(&mut app);
-    assert_eq!(reader(&app).zoom, 3);
+    assert_eq!(reader(&app).zoom, 2, "Aa+ twice from Fit is 150%");
     hide_bar(&mut app);
-    pad(&mut app, 2, 1);
-    let panned = reader(&app).pan.expect("the pad pans the view");
-    assert_ne!(panned, (0, 0), "panned away from the top-left");
-    // Zoom+ to 300% scales the pan by 300/200 instead of resetting it.
-    let img = app
-        .reader
-        .as_mut()
-        .unwrap()
-        .book
-        .pdf_image(0)
-        .expect("page renders");
-    let f300 = pdf_view::fit(img.w, img.h, 600, 688, 300);
-    let want = pdf_view::zoomed_pan(f300, 600, 688, Some(panned), 200, 300);
-    bar_larger(&mut app);
-    assert_eq!(reader(&app).zoom, 4);
-    assert_eq!(reader(&app).pan, Some(want), "pan scaled with the zoom");
-    assert_ne!(reader(&app).pan, Some((0, 0)));
-    // Turning a page keeps the zoom but resets the pan to the top-left.
-    hide_bar(&mut app);
-    next(&mut app);
-    assert_eq!(at(&app), (1, 0));
-    assert_eq!(reader(&app).zoom, 4, "zoom kept across the turn");
-    assert_eq!(reader(&app).pan, Some((0, 0)), "pan reset across the turn");
-    // Pan away from the top-left on this second page first, so the
-    // reset across the turn back is actually observed, not assumed.
-    pad(&mut app, 2, 1);
-    let panned2 = reader(&app).pan.expect("the pad pans the view");
-    assert_ne!(panned2, (0, 0), "panned away from the top-left");
-    hide_bar(&mut app);
-    prev(&mut app);
-    assert_eq!(at(&app), (0, 0));
-    assert_eq!(reader(&app).zoom, 4, "zoom kept across the turn back");
-    assert_eq!(
-        reader(&app).pan,
-        Some((0, 0)),
-        "pan reset across the turn back"
-    );
-    // Zooming back down to Fit centres again (no pan).
-    for _ in 0..4 {
-        bar_smaller(&mut app);
-    }
-    assert_eq!(reader(&app).zoom, 0);
-    assert_eq!(reader(&app).pan, None);
-}
-
-#[test]
-fn menu_chapter_step_on_a_zoomed_pdf_resets_the_pan() {
-    // The menu's Prev/Next chapter buttons step a PDF by page; like a
-    // page turn they keep the zoom but reset the pan to the top-left.
-    // While zoomed the pad replaces those buttons (`reader_hit` with
-    // the pad shown has no chapter row), so drive `chapter_step` —
-    // the handler the buttons call — directly.
-    let (_dir, mut app) = library_with(&[(PDF3, PDF3)]);
-    tap_book(&mut app, PDF3);
-    bar_larger(&mut app);
-    bar_larger(&mut app);
-    bar_larger(&mut app);
-    assert_eq!(reader(&app).zoom, 3);
-    hide_bar(&mut app);
-    pad(&mut app, 2, 1);
-    let panned = reader(&app).pan.expect("the pad pans the view");
-    assert_ne!(panned, (0, 0), "panned away from the top-left");
-    // Next chapter.
-    app.chapter_step(1);
-    assert_eq!(at(&app), (1, 0));
-    assert_eq!(reader(&app).zoom, 3, "zoom kept across the chapter step");
-    assert_eq!(reader(&app).pan, Some((0, 0)), "pan reset by Next chapter");
-    // Pan away again on the new page, then step back.
-    pad(&mut app, 2, 1);
-    let panned = reader(&app).pan.expect("the pad pans the view");
-    assert_ne!(panned, (0, 0), "panned away from the top-left");
-    app.chapter_step(-1); // Previous chapter
-    assert_eq!(at(&app), (0, 0));
-    assert_eq!(
-        reader(&app).zoom,
-        3,
-        "zoom kept across the chapter step back"
-    );
-    assert_eq!(
-        reader(&app).pan,
-        Some((0, 0)),
-        "pan reset by Previous chapter"
+    let shown = content_ink(&app);
+    assert!(
+        shown > 200,
+        "zoomed page shows no ink ({shown} dark pixels)"
     );
 }
 
@@ -668,12 +534,12 @@ fn empty_or_missing_nav_falls_back_to_ncx_with_dotdot_hrefs() {
         let mut app = fresh(&dir);
         app.start().unwrap();
         tap_book(&mut app, name);
-        assert_eq!(info(&app).footer_left, "Alpha", "{name}");
+        assert_eq!(chapter_label(&mut app), "Alpha", "{name}");
         show_bar(&mut app);
-        tap(&mut app, 550, 740); // Next chapter
+        tap_action(&mut app, &Action::ChapterNext);
         hide_bar(&mut app);
         assert_eq!(at(&app).0, 1, "{name}");
-        assert_eq!(info(&app).footer_left, "Beta", "{name}");
+        assert_eq!(chapter_label(&mut app), "Beta", "{name}");
     }
 }
 
@@ -708,7 +574,7 @@ fn epub_position_in_a_later_chapter_survives_a_restart() {
     let (dir, mut app) = library_with(&[(EPUB3, EPUB3)]);
     tap_book(&mut app, EPUB3);
     show_bar(&mut app);
-    tap(&mut app, 550, 740); // Next chapter
+    tap_action(&mut app, &Action::ChapterNext);
     hide_bar(&mut app);
     assert_eq!(at(&app), (1, 0));
     next(&mut app);
@@ -720,7 +586,7 @@ fn epub_position_in_a_later_chapter_survives_a_restart() {
     tap_book(&mut app, EPUB3);
     assert_eq!(at(&app), here, "the saved chapter and page come back");
     show_bar(&mut app);
-    tap(&mut app, 150, 740); // Previous chapter
+    tap_action(&mut app, &Action::ChapterPrev);
     hide_bar(&mut app);
     assert_eq!(at(&app).0, 0);
 }
@@ -772,7 +638,7 @@ fn markdown_folder_zip_imports_and_its_image_loads() {
     assert_eq!(app.listing.len(), 1);
     assert!(!app.listing[0].is_folder(), "the folder shows as a book");
     tap_book(&mut app, "md-folder");
-    assert_eq!(*app.screen(), Screen::Reader { bar: false });
+    assert_eq!(*app.screen(), Screen::Reader);
     let chapter = &reader(&app).chapter;
     assert!(
         chapter
@@ -794,38 +660,31 @@ fn markdown_folder_zip_imports_and_its_image_loads() {
 }
 
 #[test]
-fn pdf_imports_opens_and_pages_zooms_pans_and_fits() {
+fn pdf_imports_opens_and_pages_zooms_and_fits() {
     let (dir, mut app) = import(PDF3, PDF3);
     assert_eq!(app.book_metadata(PDF3).pages, Some(3));
 
     tap_book(&mut app, PDF3);
-    assert_eq!(*app.screen(), Screen::Reader { bar: false });
+    assert_eq!(*app.screen(), Screen::Reader);
     assert_eq!(at(&app), (0, 0));
     assert_pages_have_ink(&mut app, 3);
-    let i = info(&app);
-    assert_eq!(i.footer_right, "1 / 3");
-    assert!(i.panel.starts_with("Page 1 of 3 · "), "{}", i.panel);
+    assert_eq!(place(&app), "1 / 3");
 
     // Pages forward and back; the last page reads "3 / 3".
     next(&mut app);
     next(&mut app);
     assert_eq!(at(&app), (2, 0));
-    assert_eq!(info(&app).footer_right, "3 / 3");
+    assert_eq!(place(&app), "3 / 3");
     prev(&mut app);
     assert_eq!(at(&app), (1, 0));
-    assert_eq!(info(&app).footer_right, "2 / 3");
+    assert_eq!(place(&app), "2 / 3");
     next(&mut app);
 
-    // Zoom in with Aa+, then the pad pans, and Fit (centre cell) goes back.
+    // Zoom in with Aa+, then Fit goes back to 100%.
     bar_larger(&mut app);
     assert_eq!(reader(&app).zoom, 1);
-    hide_bar(&mut app);
-    pad(&mut app, 0, 0);
-    let panned = reader(&app).pan;
-    assert!(panned.is_some(), "the pad pans the view");
-    pad(&mut app, 2, 2);
-    assert!(reader(&app).pan.is_some());
-    pad(&mut app, 1, 1);
+    show_bar(&mut app);
+    tap_action(&mut app, &Action::Fit);
     assert_eq!(reader(&app).zoom, 0, "Fit goes back to 100%");
     assert_eq!(reader(&app).pan, None);
     assert_eq!(at(&app), (2, 0), "zoom keeps the page");
@@ -848,7 +707,7 @@ fn epub_missing_spine_item_shows_a_note_and_the_book_goes_on() {
     // paging continues past it to the end.
     let (_dir, mut app) = library_with(&[(EPUB_MISSING, EPUB_MISSING)]);
     tap_book(&mut app, EPUB_MISSING);
-    assert_eq!(*app.screen(), Screen::Reader { bar: false });
+    assert_eq!(*app.screen(), Screen::Reader);
     assert_eq!(at(&app), (0, 0));
     // Page through the first chapter, which runs to several pages.
     for _ in 0..2000 {
@@ -882,7 +741,7 @@ fn damaged_zips_say_so_in_the_library() {
             msg.contains("Can't open") && msg.contains("damaged"),
             "{name}: {msg}"
         );
-        assert!(matches!(app.screen(), Screen::Library { .. }));
+        assert!(matches!(app.screen(), Screen::Home));
     }
 }
 
@@ -893,8 +752,8 @@ fn broken_pdf_xref_opens_and_reads_to_the_end() {
     // page has ink on it.
     let (_dir, mut app) = library_with(&[(PDF_XREF, PDF_XREF)]);
     tap_book(&mut app, PDF_XREF);
-    assert_eq!(*app.screen(), Screen::Reader { bar: false });
-    assert_eq!(info(&app).footer_right, "1 / 3");
+    assert_eq!(*app.screen(), Screen::Reader);
+    assert_eq!(place(&app), "1 / 3");
     assert_pages_have_ink(&mut app, 3);
     assert!(read_to_end(&mut app));
 }
@@ -949,7 +808,7 @@ fn size_limit_text_opens_and_one_byte_over_is_refused() {
     let mut app = fresh(&dir);
     app.start().unwrap();
     tap_book(&mut app, "at-limit.txt");
-    assert_eq!(*app.screen(), Screen::Reader { bar: false });
+    assert_eq!(*app.screen(), Screen::Reader);
     assert!(
         reader(&app).starts.len() > 1000,
         "a full-size book has many pages"

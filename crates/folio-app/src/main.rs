@@ -225,9 +225,15 @@ fn install_stop_signals() {
     }
 }
 
-/// Input wait while awake: 500 ms, for upload events and the idle check.
+/// Input wait while awake: 500 ms, for upload events, the idle check and the
+/// minute clock. Long presses and holds are timed by the input layer itself,
+/// so this does not delay them.
 #[cfg(any(target_os = "linux", test))]
 const AWAKE_POLL_MS: u32 = 500;
+
+/// Input wait while covers are being made: 300 ms, so a new picture shows soon.
+#[cfg(any(target_os = "linux", test))]
+const COVER_POLL_MS: u32 = 300;
 
 /// Input wait while soft-asleep. A tap still ends it at once. The wait is
 /// bounded so the loop can see the USB cable (DESIGN §7.9): a plug-in wakes
@@ -235,11 +241,14 @@ const AWAKE_POLL_MS: u32 = 500;
 #[cfg(any(target_os = "linux", test))]
 const SLEEP_POLL_MS: u32 = 2_000;
 
-/// How long the input wait may block: the sleep wait is bounded so USB is seen.
+/// How long the input wait may block: the sleep wait is bounded so USB is seen,
+/// and it is shorter while covers are being made.
 #[cfg(any(target_os = "linux", test))]
-fn poll_timeout_ms(asleep: bool) -> u32 {
+fn poll_timeout_ms(asleep: bool, covers_busy: bool) -> u32 {
     if asleep {
         SLEEP_POLL_MS
+    } else if covers_busy {
+        COVER_POLL_MS
     } else {
         AWAKE_POLL_MS
     }
@@ -273,7 +282,7 @@ fn run_loop(
                 app.on_powerd_line(&line);
             }
         }
-        let timeout = Some(poll_timeout_ms(app.is_sleeping()));
+        let timeout = Some(poll_timeout_ms(app.is_sleeping(), app.covers_busy()));
         match input.next_event(timeout) {
             Ok(Some(g)) => {
                 if app.on_gesture(g) == Outcome::Exit {
@@ -505,7 +514,9 @@ mod tests {
     #[test]
     fn sleep_wait_is_bounded_so_a_usb_plug_in_is_seen() {
         // A tap still ends the wait at once; the bound only lets USB be polled.
-        assert_eq!(poll_timeout_ms(true), 2_000);
-        assert_eq!(poll_timeout_ms(false), 500);
+        assert_eq!(poll_timeout_ms(true, false), 2_000);
+        assert_eq!(poll_timeout_ms(true, true), 2_000);
+        assert_eq!(poll_timeout_ms(false, false), 500);
+        assert_eq!(poll_timeout_ms(false, true), 300, "covers poll faster");
     }
 }

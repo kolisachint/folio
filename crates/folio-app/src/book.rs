@@ -1005,23 +1005,29 @@ pub struct BookMetadata {
 /// Title, author and PDF page count for the Library list.
 /// Falls back to the file name on any error.
 pub fn metadata(books_dir: &Path, rel: &str) -> BookMetadata {
+    metadata_checked(books_dir, rel).unwrap_or_else(|fallback| fallback)
+}
+
+/// As `metadata`, but says whether the book opened: `Err` carries the
+/// file-name fallback. The book is opened once either way.
+pub fn metadata_checked(books_dir: &Path, rel: &str) -> Result<BookMetadata, BookMetadata> {
     match Book::open(books_dir, rel) {
         Ok(b) => {
             let pages = (b.format == Format::Pdf).then(|| b.spine_len());
             let chapters = b.spine_len();
-            BookMetadata {
+            Ok(BookMetadata {
                 title: b.title,
                 author: b.author,
                 pages,
                 chapters,
-            }
+            })
         }
-        Err(_) => BookMetadata {
+        Err(_) => Err(BookMetadata {
             title: stem_or_name(rel),
             author: None,
             pages: None,
             chapters: 1,
-        },
+        }),
     }
 }
 

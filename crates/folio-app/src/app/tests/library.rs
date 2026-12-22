@@ -1,56 +1,86 @@
-//! Tests for the Library screen: folders, modals, selection, toasts and metadata.
+//! Tests for Home: tiles, folders, the item, move, delete and New folder sheets,
+//! toasts, and the metadata that is read per visible tile.
 
 use super::*;
+use crate::keyboard::Key;
+use crate::library::Position;
+
+/// Taps a keyboard key of the New folder sheet (lower-case letters, digits and signs).
+fn key_tap(app: &mut TestApp, key: Key) {
+    tap_action(app, &Action::Key(key));
+}
+
+/// Types `text` on the sheet's keys. Letters are the layout's lower-case keys:
+/// the app sets the case (capital only for the first letter).
+fn type_text(app: &mut TestApp, text: &str) {
+    for ch in text.chars() {
+        if ch == ' ' {
+            key_tap(app, Key::Space);
+        } else {
+            key_tap(app, Key::Char(ch.to_ascii_lowercase()));
+        }
+    }
+}
+
+fn folder_sheet_name(app: &TestApp) -> String {
+    match library_modal(app) {
+        Some(Sheet::NewFolder { name, .. }) => name,
+        other => panic!("expected New folder, got {other:?}"),
+    }
+}
+
+/// Opens the New folder sheet from the Menu sheet.
+fn open_new_folder(app: &mut TestApp) {
+    tap_action(app, &Action::Menu);
+    tap_action(app, &Action::NewFolder);
+}
 
 #[test]
-fn long_press_selects_then_delete_confirm_removes() {
+fn long_press_opens_the_item_sheet_then_delete_confirm_removes() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
 
-    let g = long_press_row(&app, "long.txt");
-    app.on_gesture(g);
-    assert_eq!(library_selected(&app).as_deref(), Some("long.txt"));
-    // Delete is enabled now; tap it, then confirm.
-    app.on_gesture(action(3));
+    long_press_tile(&mut app, "long.txt");
     assert_eq!(
         library_modal(&app),
-        Some(Modal::Delete {
+        Some(Sheet::Item {
             rel: "long.txt".into()
         })
     );
-    app.on_gesture(Gesture::Tap { x: 450, y: 470 });
-    assert!(!app.paths.books.join("long.txt").exists());
+    tap_action(&mut app, &Action::ItemDelete);
     assert_eq!(
-        library_message(&app).as_deref(),
-        Some("Deleted \u{201c}long.txt\u{201d}")
+        library_modal(&app),
+        Some(Sheet::Delete {
+            rel: "long.txt".into()
+        })
     );
+    tap_action(&mut app, &Action::DeleteOk);
+    assert!(!app.paths.books.join("long.txt").exists());
+    assert_eq!(library_message(&app).as_deref(), Some("✓ Deleted"));
 }
 
 #[test]
 fn delete_cancel_keeps_the_book() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
-    app.on_gesture(select_box(&app, "short.txt"));
-    app.on_gesture(action(3));
-    app.on_gesture(Gesture::Tap { x: 150, y: 470 });
+    long_press_tile(&mut app, "short.txt");
+    tap_action(&mut app, &Action::ItemDelete);
+    tap_action(&mut app, &Action::Close);
     assert_eq!(library_modal(&app), None);
     assert!(app.paths.books.join("short.txt").exists());
 }
 
 #[test]
-fn blank_tap_on_the_library_clears_the_toast_with_one_redraw() {
+fn a_blank_touch_on_home_clears_the_toast_with_one_redraw() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
-    app.go_library(
-        String::new(),
-        0,
-        None,
-        Some("Uploaded short.txt".to_string()),
-    );
+    app.set_home(String::new(), 0, Some("Uploaded short.txt".to_string()));
+    app.present_full();
     let presents = app.display.present_count();
 
-    // The middle of the nav row hits nothing, but it is still a tap.
-    app.on_gesture(Gesture::Tap { x: 300, y: 750 });
+    let (x, y) = blank_point(&app);
+    let g = app.tap_at(x, y);
+    app.on_gesture(g);
     assert_eq!(library_message(&app), None);
     assert_eq!(
         app.display.present_count(),
@@ -58,115 +88,67 @@ fn blank_tap_on_the_library_clears_the_toast_with_one_redraw() {
         "a toast-only clear redraws once to erase the toast"
     );
 
-    // With no toast showing, the same blank tap redraws nothing.
-    app.on_gesture(Gesture::Tap { x: 300, y: 750 });
+    // With no toast showing, the same blank touch redraws nothing.
+    let g = app.tap_at(x, y);
+    app.on_gesture(g);
     assert_eq!(app.display.present_count(), presents + 1);
 }
 
 #[test]
-fn disabled_action_tap_clears_the_toast() {
+fn a_long_press_clears_the_toast_and_closing_does_not_resurrect_it() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
-    app.go_library(
-        String::new(),
-        0,
-        None,
-        Some("Uploaded short.txt".to_string()),
-    );
+    app.set_home(String::new(), 0, Some("Uploaded short.txt".to_string()));
+    app.present_full();
     let presents = app.display.present_count();
 
-    // Move and Delete are disabled with nothing selected; the tap still
-    // clears the toast.
-    app.on_gesture(action(2));
-    assert_eq!(library_message(&app), None);
-    assert_eq!(library_modal(&app), None);
-    assert_eq!(app.display.present_count(), presents + 1);
-}
-
-#[test]
-fn opening_a_modal_clears_the_toast_and_cancel_does_not_resurrect_it() {
-    let (_dir, mut app) = setup();
-    app.start().unwrap();
-    app.on_gesture(select_box(&app, "short.txt"));
-    app.go_library(
-        String::new(),
-        0,
-        Some("short.txt".to_string()),
-        Some("Uploaded short.txt".to_string()),
-    );
-    let presents = app.display.present_count();
-
-    app.on_gesture(action(3)); // Delete: opens the confirm modal.
+    long_press_tile(&mut app, "short.txt");
     assert!(library_modal(&app).is_some());
     assert_eq!(library_message(&app), None);
     assert_eq!(
         app.display.present_count(),
         presents + 1,
-        "the modal's own redraw is the only one"
+        "the sheet's own redraw is the only one"
     );
 
-    app.on_gesture(Gesture::Tap { x: 150, y: 470 }); // Cancel
+    tap_action(&mut app, &Action::Close);
     assert_eq!(library_modal(&app), None);
     assert_eq!(library_message(&app), None, "the toast stays cleared");
-    assert_eq!(app.display.present_count(), presents + 2);
 }
 
 #[test]
-fn disabled_actions_do_nothing_without_selection() {
+fn pick_mode_turns_a_tile_tap_into_its_item_sheet() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
-    app.on_gesture(action(2));
-    app.on_gesture(action(3));
-    assert_eq!(library_modal(&app), None);
-    app.on_gesture(action(0));
-    assert_eq!(library_folder(&app), "");
-}
-
-/// Tap on a keyboard key, found from the layout (so the test follows the zones).
-fn key_tap(key: Key, numeric: bool) -> Gesture {
-    for (r, row) in zones::keyboard(Geom::PORTRAIT, numeric).iter().enumerate() {
-        if let Some(spec) = row.iter().find(|k| k.key == key) {
-            return Gesture::Tap {
-                x: spec.x + spec.w / 2,
-                y: zones::KB_TOP + r as i32 * zones::KB_ROW_H + 40,
-            };
-        }
-    }
-    panic!("no key {key:?}");
-}
-
-/// Types `text` on the letter page. Letters go in as the layout's lowercase
-/// keys, and the app sets the case (capital only for the first letter).
-fn type_text(app: &mut TestApp, text: &str) {
-    for ch in text.chars() {
-        let key = if ch == ' ' {
-            Key::Space
-        } else {
-            Key::Char(ch.to_ascii_lowercase())
-        };
-        app.on_gesture(key_tap(key, false));
-    }
-}
-
-fn folder_modal_name(app: &TestApp) -> String {
-    match library_modal(app) {
-        Some(Modal::NewFolder { name, .. }) => name,
-        other => panic!("expected New folder, got {other:?}"),
-    }
+    tap_action(&mut app, &Action::Menu);
+    tap_action(&mut app, &Action::PickOn);
+    assert!(app.pick);
+    assert_eq!(library_modal(&app), None, "Move or delete closes the menu");
+    tap_tile(&mut app, "long.txt");
+    assert_eq!(
+        library_modal(&app),
+        Some(Sheet::Item {
+            rel: "long.txt".into()
+        })
+    );
+    assert!(!on_screen(&app, &Action::Menu) || app.pick);
+    tap_action(&mut app, &Action::Close);
+    tap_action(&mut app, &Action::PickOff);
+    assert!(!app.pick);
 }
 
 #[test]
 fn new_folder_typed_on_keyboard_is_created() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
-    app.on_gesture(action(1));
-    assert_eq!(folder_modal_name(&app), "", "the field starts empty");
+    open_new_folder(&mut app);
+    assert_eq!(folder_sheet_name(&app), "", "the field starts empty");
     type_text(&mut app, "fiction");
-    assert_eq!(folder_modal_name(&app), "Fiction");
-    app.on_gesture(key_tap(Key::Create, false));
+    assert_eq!(folder_sheet_name(&app), "Fiction");
+    tap_action(&mut app, &Action::MakeFolder);
     assert_eq!(library_modal(&app), None);
     assert!(app.paths.books.join("Fiction").is_dir());
-    assert_eq!(library_message(&app).as_deref(), Some("Created “Fiction”"));
+    assert_eq!(library_message(&app).as_deref(), Some("✓ Made"));
     assert!(app
         .listing
         .iter()
@@ -178,19 +160,36 @@ fn new_folder_duplicate_gets_a_number_and_bad_name_is_refused() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
     fs::create_dir(app.paths.books.join("Notes")).unwrap();
-    app.go_library(String::new(), 0, None, None);
-    app.on_gesture(action(1));
+    show_home(&mut app);
+    open_new_folder(&mut app);
     for _ in 0.."New folder".len() {
-        app.on_gesture(key_tap(Key::Back, false));
+        key_tap(&mut app, Key::Back);
     }
-    app.on_gesture(key_tap(Key::Create, false));
+    // An empty name cannot be made: the Make key is greyed out.
+    assert!(
+        !on_screen(&app, &Action::MakeFolder),
+        "Make is disabled while the name is empty"
+    );
+    // A name the rules refuse (only dots) shows the reason and makes nothing.
+    assert!(keyboard::validate("...").is_err());
+    key_tap(&mut app, Key::Toggle); // the 123 page has the dot
+    for _ in 0..3 {
+        key_tap(&mut app, Key::Char('.'));
+    }
+    tap_action(&mut app, &Action::MakeFolder);
     assert!(matches!(
         library_modal(&app),
-        Some(Modal::NewFolder { error: Some(_), .. })
+        Some(Sheet::NewFolder { error: Some(_), .. })
     ));
+    assert!(!app.paths.books.join("...").exists());
+    // Back to the letters, a name that already exists gets a number.
+    for _ in 0..3 {
+        key_tap(&mut app, Key::Back);
+    }
+    key_tap(&mut app, Key::Toggle);
     type_text(&mut app, "notes");
-    assert_eq!(folder_modal_name(&app), "Notes");
-    app.on_gesture(key_tap(Key::Create, false));
+    assert_eq!(folder_sheet_name(&app), "Notes");
+    tap_action(&mut app, &Action::MakeFolder);
     assert!(app.paths.books.join("Notes 2").is_dir());
     assert!(app.paths.books.join("Notes").is_dir());
 }
@@ -199,49 +198,49 @@ fn new_folder_duplicate_gets_a_number_and_bad_name_is_refused() {
 fn new_folder_starts_empty_and_the_first_letter_is_a_capital() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
-    app.on_gesture(action(1));
-    assert_eq!(folder_modal_name(&app), "");
+    open_new_folder(&mut app);
+    assert_eq!(folder_sheet_name(&app), "");
     type_text(&mut app, "a");
-    assert_eq!(folder_modal_name(&app), "A", "first letter is a capital");
+    assert_eq!(folder_sheet_name(&app), "A", "first letter is a capital");
     type_text(&mut app, "bc");
-    assert_eq!(folder_modal_name(&app), "Abc");
+    assert_eq!(folder_sheet_name(&app), "Abc");
 
     // Backspace to empty makes the next letter a capital again.
     for _ in 0..3 {
-        app.on_gesture(key_tap(Key::Back, false));
+        key_tap(&mut app, Key::Back);
     }
-    assert_eq!(folder_modal_name(&app), "");
+    assert_eq!(folder_sheet_name(&app), "");
     type_text(&mut app, "z");
-    assert_eq!(folder_modal_name(&app), "Z");
+    assert_eq!(folder_sheet_name(&app), "Z");
 }
 
 #[test]
 fn new_folder_toggle_clears_the_error() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
-    app.on_gesture(action(1));
+    open_new_folder(&mut app);
     type_text(&mut app, &"x".repeat(41));
     assert!(matches!(
         library_modal(&app),
-        Some(Modal::NewFolder {
+        Some(Sheet::NewFolder {
             error: Some(_),
             numeric: false,
             ..
         })
     ));
-    app.on_gesture(key_tap(Key::Toggle, false));
+    key_tap(&mut app, Key::Toggle);
     assert!(matches!(
         library_modal(&app),
-        Some(Modal::NewFolder {
+        Some(Sheet::NewFolder {
             numeric: true,
             error: None,
             ..
         })
     ));
-    app.on_gesture(key_tap(Key::Toggle, true));
+    key_tap(&mut app, Key::Toggle);
     assert!(matches!(
         library_modal(&app),
-        Some(Modal::NewFolder {
+        Some(Sheet::NewFolder {
             numeric: false,
             error: None,
             ..
@@ -253,12 +252,12 @@ fn new_folder_toggle_clears_the_error() {
 fn new_folder_name_is_limited_to_30_characters() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
-    app.on_gesture(action(1));
+    open_new_folder(&mut app);
     type_text(&mut app, &"x".repeat(45));
-    assert_eq!(folder_modal_name(&app).chars().count(), 30);
+    assert_eq!(folder_sheet_name(&app).chars().count(), 30);
     assert!(matches!(
         library_modal(&app),
-        Some(Modal::NewFolder {
+        Some(Sheet::NewFolder {
             error: Some(ref e),
             ..
         }) if e == "That is long enough"
@@ -269,26 +268,18 @@ fn new_folder_name_is_limited_to_30_characters() {
 fn keyboard_only_types_safe_characters() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
-    app.on_gesture(action(1));
-    app.on_gesture(key_tap(Key::Toggle, false));
+    open_new_folder(&mut app);
+    key_tap(&mut app, Key::Toggle);
     assert!(matches!(
         library_modal(&app),
-        Some(Modal::NewFolder { numeric: true, .. })
+        Some(Sheet::NewFolder { numeric: true, .. })
     ));
-    // Neither page has a slash, backslash, colon, quote or question mark.
-    for numeric in [false, true] {
-        for row in zones::keyboard(Geom::PORTRAIT, numeric) {
-            for spec in row {
-                assert!(!matches!(spec.key, Key::Char('/' | '\\' | ':' | '"' | '?')));
-            }
-        }
-    }
     // The symbol page types its punctuation as-is.
     let typed = "-_.,!()@'&#+=;";
     for ch in typed.chars() {
-        app.on_gesture(key_tap(Key::Char(ch), true));
+        key_tap(&mut app, Key::Char(ch));
     }
-    assert_eq!(folder_modal_name(&app), typed);
+    assert_eq!(folder_sheet_name(&app), typed);
     assert_eq!(keyboard::validate(typed), Ok(typed.to_string()));
 }
 
@@ -296,60 +287,55 @@ fn keyboard_only_types_safe_characters() {
 fn new_folder_trims_trailing_dots_and_accepts_30_characters() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
-    app.on_gesture(action(1));
+    open_new_folder(&mut app);
     type_text(&mut app, "notes");
-    app.on_gesture(key_tap(Key::Toggle, false)); // the 123 page has the dot
+    key_tap(&mut app, Key::Toggle); // the 123 page has the dot
     for _ in 0..3 {
-        app.on_gesture(key_tap(Key::Char('.'), true));
+        key_tap(&mut app, Key::Char('.'));
     }
-    app.on_gesture(key_tap(Key::Create, true));
+    tap_action(&mut app, &Action::MakeFolder);
     assert!(app.paths.books.join("Notes").is_dir());
-    assert_eq!(
-        library_message(&app).as_deref(),
-        Some("Created \u{201c}Notes\u{201d}")
-    );
 
     let long: String = "A".to_string() + &"a".repeat(29);
-    app.on_gesture(action(1));
+    open_new_folder(&mut app);
     type_text(&mut app, &"a".repeat(41));
-    assert_eq!(folder_modal_name(&app).chars().count(), 30);
-    app.on_gesture(key_tap(Key::Create, false));
+    assert_eq!(folder_sheet_name(&app).chars().count(), 30);
+    tap_action(&mut app, &Action::MakeFolder);
     assert!(app.paths.books.join(&long).is_dir(), "{long}");
 }
 
 #[test]
-fn new_folder_at_max_depth_shows_a_toast_instead_of_the_modal() {
+fn new_folder_at_max_depth_shows_a_toast_instead_of_the_sheet() {
     let (_dir, mut app) = setup();
     fs::create_dir_all(app.paths.books.join("A/B/C")).unwrap();
     app.start().unwrap();
-    app.go_library("A/B".to_string(), 0, None, None);
-    app.on_gesture(action(1));
-    assert!(matches!(library_modal(&app), Some(Modal::NewFolder { .. })));
-    app.on_gesture(key_tap(Key::Cancel, false));
+    app.set_home("A/B".to_string(), 0, None);
+    app.present_full();
+    open_new_folder(&mut app);
+    assert!(matches!(library_modal(&app), Some(Sheet::NewFolder { .. })));
+    tap_action(&mut app, &Action::Close);
 
-    app.go_library("A/B/C".to_string(), 0, None, None);
-    app.on_gesture(action(1));
-    assert_eq!(library_modal(&app), None, "no modal at depth 3");
-    assert_eq!(
-        library_message(&app).as_deref(),
-        Some("Folders nest 3 levels deep at most")
-    );
+    app.set_home("A/B/C".to_string(), 0, None);
+    app.present_full();
+    open_new_folder(&mut app);
+    assert_eq!(library_modal(&app), None, "no sheet at depth 3");
+    assert_eq!(library_message(&app).as_deref(), Some("No more levels"));
     assert_eq!(library_folder(&app), "A/B/C", "still in the folder");
 }
 
 #[test]
-fn folder_opens_and_back_returns_to_parent() {
+fn folder_opens_and_up_returns_to_parent() {
     let (_dir, mut app) = setup();
     fs::create_dir_all(app.paths.books.join("Fiction/Classics")).unwrap();
     fs::write(app.paths.books.join("Fiction/Classics/Dune.txt"), words(5)).unwrap();
     app.start().unwrap();
-    app.on_gesture(tap_row(&app, "Fiction"));
+    tap_tile(&mut app, "Fiction");
     assert_eq!(library_folder(&app), "Fiction");
-    app.on_gesture(tap_row(&app, "Fiction/Classics"));
+    tap_tile(&mut app, "Fiction/Classics");
     assert_eq!(library_folder(&app), "Fiction/Classics");
-    app.on_gesture(action(0));
+    tap_action(&mut app, &Action::Up);
     assert_eq!(library_folder(&app), "Fiction");
-    app.on_gesture(action(0));
+    tap_action(&mut app, &Action::Up);
     assert_eq!(library_folder(&app), "");
 }
 
@@ -367,24 +353,21 @@ fn move_book_into_folder_keeps_its_position() {
             byte: 40,
         },
     );
-    app.on_gesture(select_box(&app, "short.txt"));
-    app.on_gesture(action(2));
+    long_press_tile(&mut app, "short.txt");
+    tap_action(&mut app, &Action::ItemMove);
     assert_eq!(
         library_modal(&app),
-        Some(Modal::Move {
+        Some(Sheet::Move {
             rel: "short.txt".into(),
             page: 0
         })
     );
     // Home is not offered (it is the current folder), so "Books" is row 0.
-    app.on_gesture(Gesture::Tap {
-        x: 300,
-        y: zones::move_geom(Geom::PORTRAIT, 1, false).rows_top + 40,
-    });
+    tap_action(&mut app, &Action::MoveTo(0));
     assert!(app.paths.books.join("Books/short.txt").is_file());
     assert_eq!(app.lib.books["Books/short.txt"].pos.block, 3);
     assert!(!app.lib.books.contains_key("short.txt"));
-    assert_eq!(library_message(&app).as_deref(), Some("Moved to Books"));
+    assert_eq!(library_message(&app).as_deref(), Some("✓ Moved"));
 }
 
 #[test]
@@ -394,26 +377,12 @@ fn moving_into_a_folder_with_the_same_name_numbers_the_item() {
     fs::write(app.paths.books.join("F/Moby.epub"), words(3)).unwrap();
     fs::write(app.paths.books.join("Moby.epub"), words(4)).unwrap();
     app.start().unwrap();
-    app.on_gesture(select_box(&app, "Moby.epub"));
-    app.on_gesture(action(2));
+    long_press_tile(&mut app, "Moby.epub");
+    tap_action(&mut app, &Action::ItemMove);
     // F is the only destination (Home is the current folder).
-    app.on_gesture(Gesture::Tap {
-        x: 300,
-        y: zones::move_geom(Geom::PORTRAIT, 1, false).rows_top + 40,
-    });
+    tap_action(&mut app, &Action::MoveTo(0));
     assert!(app.paths.books.join("F/Moby 2.epub").is_file());
     assert!(app.paths.books.join("F/Moby.epub").is_file());
-}
-
-#[test]
-fn move_toast_names_the_destination_folder_or_home() {
-    let (_dir, mut app) = setup();
-    fs::create_dir(app.paths.books.join("Fiction")).unwrap();
-    app.start().unwrap();
-    app.move_item("short.txt", "Fiction", "");
-    assert_eq!(library_message(&app).as_deref(), Some("Moved to Fiction"));
-    app.move_item("Fiction/short.txt", "", "Fiction");
-    assert_eq!(library_message(&app).as_deref(), Some("Moved to Home"));
 }
 
 #[test]
@@ -422,55 +391,76 @@ fn move_picker_never_offers_a_folder_into_itself() {
     fs::create_dir_all(app.paths.books.join("A/B")).unwrap();
     fs::create_dir(app.paths.books.join("C")).unwrap();
     app.start().unwrap();
-    app.on_gesture(select_box(&app, "A"));
-    app.on_gesture(action(2));
+    long_press_tile(&mut app, "A");
+    tap_action(&mut app, &Action::ItemMove);
     let dests = app.move_targets("", "A");
     assert_eq!(dests, vec!["C".to_string()]);
-    // Tapping the first picker row moves C, never A into itself.
-    app.on_gesture(Gesture::Tap {
-        x: 300,
-        y: zones::move_geom(Geom::PORTRAIT, 1, false).rows_top + 40,
-    });
+    // The first destination is C: A never moves into itself.
+    tap_action(&mut app, &Action::MoveTo(0));
     assert!(app.paths.books.join("C/A").is_dir());
 }
 
 #[test]
-fn long_press_body_toggles_selection() {
+fn a_long_press_on_a_tile_opens_its_sheet_and_close_shuts_it() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
-    app.on_gesture(long_press_row(&app, "short.txt"));
-    assert_eq!(library_selected(&app).as_deref(), Some("short.txt"));
-    app.on_gesture(long_press_row(&app, "short.txt"));
-    assert_eq!(library_selected(&app), None);
+    long_press_tile(&mut app, "short.txt");
+    assert_eq!(
+        library_modal(&app),
+        Some(Sheet::Item {
+            rel: "short.txt".into()
+        })
+    );
+    tap_action(&mut app, &Action::Close);
+    assert_eq!(library_modal(&app), None);
 }
 
 #[test]
-fn refresh_metadata_opens_only_new_or_changed_books_and_drops_removed() {
+fn a_book_is_read_only_for_the_visible_tiles() {
+    let (_dir, mut app) = setup();
+    for i in 0..8 {
+        fs::write(app.paths.books.join(format!("extra{i}.txt")), words(5)).unwrap();
+    }
+    book::reset_open_count();
+    app.start().unwrap();
+    assert!(
+        book::open_count() <= crate::scene::TILES_PER_PAGE,
+        "the start-up page reads at most its six tiles, read {}",
+        book::open_count()
+    );
+    assert!(book::open_count() > 0, "the visible tiles are read");
+    assert!(
+        app.metadata_cache.len() <= crate::scene::TILES_PER_PAGE,
+        "only the visible books are cached"
+    );
+}
+
+#[test]
+fn refresh_metadata_drops_removed_books_and_reads_nothing() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
-    assert_eq!(app.metadata_cache.len(), app.lib.books.len());
-
     book::reset_open_count();
     app.refresh_metadata();
-    assert_eq!(book::open_count(), 0, "unchanged books are not reopened");
+    assert_eq!(book::open_count(), 0, "refresh reads no book");
+
+    fs::remove_file(app.paths.books.join("long.txt")).unwrap();
+    app.scan_books();
+    assert!(!app.metadata_cache.contains_key("long.txt"));
+    assert!(!app.lib.books.contains_key("long.txt"));
+}
+
+#[test]
+fn a_changed_book_is_read_again_once_its_tile_is_drawn() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    assert_eq!(app.metadata_cache.len(), 2);
 
     fs::write(app.paths.books.join("short.txt"), words(25)).unwrap();
     book::reset_open_count();
-    app.refresh_metadata();
+    show_home(&mut app);
     assert_eq!(book::open_count(), 1, "only the changed book reopens");
-    assert_eq!(app.metadata_cache.len(), app.lib.books.len());
-
-    fs::remove_file(app.paths.books.join("long.txt")).unwrap();
-    book::reset_open_count();
-    app.scan_books();
-    assert_eq!(
-        book::open_count(),
-        0,
-        "the removed book is dropped, not read"
-    );
-    assert!(!app.metadata_cache.contains_key("long.txt"));
-    assert!(!app.lib.books.contains_key("long.txt"));
-    assert_eq!(app.metadata_cache.len(), app.lib.books.len());
+    show_home(&mut app);
+    assert_eq!(book::open_count(), 1, "and only once");
 }
 
 #[test]
@@ -499,7 +489,7 @@ fn folder_book_cache_key_uses_its_direct_files() {
     // but the key changes and the book reopens exactly once.
     fs::write(&md, "# My Book\n\nmany more words than before\n").unwrap();
     book::reset_open_count();
-    app.refresh_metadata();
+    show_home(&mut app);
     assert_eq!(book::open_count(), 1, "only the folder book reopens");
     let cached = app.metadata_cache.get("mybook").expect("cached");
     assert_eq!(
@@ -519,15 +509,15 @@ fn failed_book_metadata_is_not_cached_and_is_retried() {
         "a failed metadata read must not be cached"
     );
 
-    // Still bad: the next refresh retries the open (counted), still uncached.
+    // Still bad: the next draw retries the open (counted), still uncached.
     book::reset_open_count();
-    app.refresh_metadata();
+    show_home(&mut app);
     assert_eq!(book::open_count(), 1, "the failed book is retried");
     assert!(!app.metadata_cache.contains_key("bad.epub"));
 
     // Fixed: now it caches.
     write_epub(&app.paths.books.join("bad.epub"), 2);
-    app.refresh_metadata();
+    show_home(&mut app);
     let cached = app
         .metadata_cache
         .get("bad.epub")
@@ -540,7 +530,7 @@ fn a_failed_listing_keeps_the_pending_toast_at_home() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
     app.pending_toast = Some("Uploaded kept.txt".to_string());
-    app.go_library("no-such-folder".to_string(), 0, None, None);
+    app.set_home("no-such-folder".to_string(), 0, None);
     assert_eq!(library_folder(&app), "");
     assert_eq!(
         library_message(&app).as_deref(),

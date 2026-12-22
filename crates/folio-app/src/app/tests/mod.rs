@@ -8,19 +8,28 @@ mod reader;
 mod upload;
 
 use super::*;
-use crate::zones::Key;
-use crate::zones::{LIB_ACTION_W, LIB_LIST_TOP, LIB_ROW_H};
-use folio_hal::mock::{MockDisplay, MockInput, MockPower, MockUsb, MockWifi};
-use folio_hal::Input;
+use crate::scene::Action;
+use folio_hal::mock::{MockDisplay, MockPower, MockUsb, MockWifi};
+use folio_hal::RefreshMode;
 use std::cell::Cell;
 use std::fs;
 use std::rc::Rc;
 use tempfile::{tempdir, TempDir};
 
+/// Held by every test that starts an upload server. Two servers that bind at
+/// once could reuse a port freed by another test, so a test that checks its
+/// own server has stopped holds this lock for its whole length.
+static SERVER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Takes the server lock. A poisoned lock is still usable.
+pub(super) fn server_lock() -> std::sync::MutexGuard<'static, ()> {
+    SERVER_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 type TestApp = App<MockDisplay, MockPower, MockWifi, MockUsb>;
 
 /// A display that wraps `MockDisplay`. While `fail` is set, every present errors.
-struct FlakyDisplay {
+pub(super) struct FlakyDisplay {
     inner: MockDisplay,
     fail: Rc<Cell<bool>>,
 }
@@ -39,7 +48,7 @@ impl Display for FlakyDisplay {
 }
 
 /// A display that wraps `MockDisplay`. While `panic` is set, every present panics.
-struct PanicDisplay {
+pub(super) struct PanicDisplay {
     inner: MockDisplay,
     panic: Rc<Cell<bool>>,
 }
@@ -57,7 +66,9 @@ impl Display for PanicDisplay {
     }
 }
 
-fn panic_app(panic: Rc<Cell<bool>>) -> (TempDir, App<PanicDisplay, MockPower, MockWifi, MockUsb>) {
+pub(super) fn panic_app(
+    panic: Rc<Cell<bool>>,
+) -> (TempDir, App<PanicDisplay, MockPower, MockWifi, MockUsb>) {
     let dir = tempdir().unwrap();
     let paths = Paths::new(dir.path());
     fs::create_dir_all(&paths.books).unwrap();
@@ -77,7 +88,9 @@ fn panic_app(panic: Rc<Cell<bool>>) -> (TempDir, App<PanicDisplay, MockPower, Mo
     (dir, app)
 }
 
-fn flaky_app(fail: Rc<Cell<bool>>) -> (TempDir, App<FlakyDisplay, MockPower, MockWifi, MockUsb>) {
+pub(super) fn flaky_app(
+    fail: Rc<Cell<bool>>,
+) -> (TempDir, App<FlakyDisplay, MockPower, MockWifi, MockUsb>) {
     let dir = tempdir().unwrap();
     let paths = Paths::new(dir.path());
     fs::create_dir_all(&paths.books).unwrap();
@@ -97,7 +110,7 @@ fn flaky_app(fail: Rc<Cell<bool>>) -> (TempDir, App<FlakyDisplay, MockPower, Moc
 }
 
 /// Writes a small EPUB with `chapters` chapters, each longer than the last.
-fn write_epub(path: &std::path::Path, chapters: usize) {
+pub(super) fn write_epub(path: &std::path::Path, chapters: usize) {
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let o = zip::write::SimpleFileOptions::default();
     let mut put = |name: &str, data: String| {
@@ -137,7 +150,7 @@ fn write_epub(path: &std::path::Path, chapters: usize) {
     fs::write(path, bytes).unwrap();
 }
 
-fn words(n: usize) -> String {
+pub(super) fn words(n: usize) -> String {
     (0..n)
         .map(|i| {
             if i % 12 == 11 {
@@ -149,95 +162,169 @@ fn words(n: usize) -> String {
         .collect()
 }
 
-fn setup() -> (TempDir, TestApp) {
+pub(super) fn setup() -> (TempDir, TestApp) {
     let dir = tempdir().unwrap();
     let paths = Paths::new(dir.path());
     fs::create_dir_all(&paths.books).unwrap();
     fs::write(paths.books.join("long.txt"), words(3000)).unwrap();
     fs::write(paths.books.join("short.txt"), words(20)).unwrap();
+    // The first-run tip would cover the page and take the taps; tests that
+    // need it set `tip` themselves.
+    let mut config = Config::default();
+    config.ui.tip_seen = true;
     let app = App::new(
         MockDisplay::new(600, 800),
         MockPower::default(),
         MockWifi::default(),
         MockUsb::default(),
         paths,
-        Config::default(),
+        config,
     );
     (dir, app)
 }
 
-fn row_index(app: &TestApp, rel: &str) -> i32 {
-    app.listing.iter().position(|i| i.rel() == rel).unwrap() as i32
+/// Taps the centre of the enabled area of `action` on the frame on screen.
+pub(super) fn tap_action<D: Display, P: Power, W: Wifi, U: Usb>(
+    app: &mut App<D, P, W, U>,
+    action: &Action,
+) {
+    let g = app
+        .tap_action(action)
+        .unwrap_or_else(|| panic!("{action:?} is not on screen"));
+    app.on_gesture(g);
 }
 
-/// Centre of a row's body (x 300), a little below its top edge.
-fn row_y(app: &TestApp, rel: &str) -> i32 {
-    LIB_LIST_TOP + row_index(app, rel) * LIB_ROW_H + 10
+/// True when `action` is an enabled area on the frame on screen.
+pub(super) fn on_screen(app: &TestApp, action: &Action) -> bool {
+    app.find_hot(action).is_some()
 }
 
-fn tap_row(app: &TestApp, rel: &str) -> Gesture {
-    Gesture::Tap {
-        x: 300,
-        y: row_y(app, rel),
+/// Long-presses the centre of the enabled area of `action`.
+pub(super) fn long_press_action(app: &mut TestApp, action: &Action) {
+    let g = match app.tap_action(action) {
+        Some(Gesture::Tap { x, y }) => Gesture::LongPress { x, y },
+        _ => panic!("{action:?} is not on screen"),
+    };
+    app.on_gesture(g);
+}
+
+/// The listing index of the item `rel` on Home.
+pub(super) fn tile_index(app: &TestApp, rel: &str) -> usize {
+    app.listing.iter().position(|i| i.rel() == rel).unwrap()
+}
+
+/// Turns Home to the page that shows the tile at `index`.
+pub(super) fn go_to_tile_page(app: &mut TestApp, index: usize) {
+    let page = index / crate::scene::TILES_PER_PAGE;
+    while app.lib_page < page {
+        tap_action(app, &Action::LibNext);
     }
 }
 
-fn long_press_row(app: &TestApp, rel: &str) -> Gesture {
-    Gesture::LongPress {
-        x: 300,
-        y: row_y(app, rel),
-    }
+/// Taps the tile of the book or folder `rel` on the page that shows it.
+pub(super) fn tap_tile(app: &mut TestApp, rel: &str) {
+    let index = tile_index(app, rel);
+    go_to_tile_page(app, index);
+    tap_action(app, &Action::Tile(index));
 }
 
-fn select_box(app: &TestApp, rel: &str) -> Gesture {
-    Gesture::Tap {
-        x: 50,
-        y: row_y(app, rel),
-    }
+/// Long-presses the tile of `rel` (opens its item sheet).
+pub(super) fn long_press_tile(app: &mut TestApp, rel: &str) {
+    let index = tile_index(app, rel);
+    go_to_tile_page(app, index);
+    long_press_action(app, &Action::Tile(index));
 }
 
-fn next() -> Gesture {
+/// Opens the Menu sheet and taps Exit to Kindle.
+pub(super) fn exit_from_menu(app: &mut TestApp) -> Outcome {
+    tap_action(app, &Action::Menu);
+    let g = app
+        .tap_action(&Action::Exit)
+        .expect("Exit is on the Menu sheet");
+    app.on_gesture(g)
+}
+
+/// Taps the logical point (x, y) of the screen, in the panel's orientation.
+pub(super) fn tap_at(app: &mut TestApp, x: i32, y: i32) {
+    let g = app.tap_at(x, y);
+    app.on_gesture(g);
+}
+
+/// Opens the reading menu with a bare tap on the top band of the page.
+pub(super) fn open_menu(app: &mut TestApp) {
+    tap_at(app, 300, 40);
+}
+
+/// Shows Home at its root, first page, with no sheet (a full refresh).
+pub(super) fn show_home<D: Display, P: Power, W: Wifi, U: Usb>(app: &mut App<D, P, W, U>) {
+    app.set_home(String::new(), 0, None);
+    app.present_full();
+}
+
+/// A point of Home that no touch area covers (a blank touch).
+pub(super) fn blank_point(app: &TestApp) -> (i32, i32) {
+    for y in (0..800).step_by(10) {
+        for x in (0..600).step_by(10) {
+            let hit = app.scene().at(x, y).map(|h| h.action.clone());
+            if hit.is_none() || hit == Some(Action::Nothing) {
+                return (x, y);
+            }
+        }
+    }
+    panic!("no blank point on Home");
+}
+
+/// A blank touch on Home: hits nothing, but it still clears a toast.
+pub(super) fn touch_blank(app: &mut TestApp) {
+    let (x, y) = blank_point(app);
+    tap_at(app, x, y);
+}
+
+/// Clears the toast with a blank touch. Returns whether one was showing.
+pub(super) fn clear_library_toast(app: &mut TestApp) -> bool {
+    if app.toast.is_none() {
+        return false;
+    }
+    touch_blank(app);
+    true
+}
+
+/// Soft-sleeps the app through the idle timer. The Power button never sleeps.
+pub(super) fn soft_sleep(app: &mut TestApp) {
+    let late = app.last_input + Duration::from_secs(3600);
+    app.check_idle_at(late);
+    assert!(app.sleeping, "idle sleep");
+}
+
+/// Any tap wakes a sleeping app (and is consumed by the wake).
+pub(super) fn wake(app: &mut TestApp) {
+    app.on_gesture(next());
+}
+
+/// Leaves the reader for Home through the reading menu's Books button.
+pub(super) fn return_home(app: &mut TestApp) {
+    open_menu(app);
+    tap_action(app, &Action::Books);
+}
+
+pub(super) fn library_message(app: &TestApp) -> Option<String> {
+    app.toast.clone()
+}
+
+pub(super) fn library_modal(app: &TestApp) -> Option<Sheet> {
+    app.sheet.clone()
+}
+
+pub(super) fn library_folder(app: &TestApp) -> String {
+    app.folder.clone()
+}
+
+pub(super) fn next() -> Gesture {
     Gesture::Tap { x: 550, y: 400 }
 }
 
-fn prev() -> Gesture {
+pub(super) fn prev() -> Gesture {
     Gesture::Tap { x: 50, y: 400 }
-}
-
-/// Tap on the library action row: 0 Back, 1 + Folder, 2 Move, 3 Delete.
-fn action(i: i32) -> Gesture {
-    Gesture::Tap {
-        x: i * LIB_ACTION_W + 75,
-        y: 140,
-    }
-}
-
-fn library_message(app: &TestApp) -> Option<String> {
-    match app.screen() {
-        Screen::Library { message, .. } => message.clone(),
-        _ => None,
-    }
-}
-
-fn library_modal(app: &TestApp) -> Option<Modal> {
-    match app.screen() {
-        Screen::Library { modal, .. } => modal.clone(),
-        _ => None,
-    }
-}
-
-fn library_folder(app: &TestApp) -> String {
-    match app.screen() {
-        Screen::Library { folder, .. } => folder.clone(),
-        _ => panic!("not in the library"),
-    }
-}
-
-fn library_selected(app: &TestApp) -> Option<String> {
-    match app.screen() {
-        Screen::Library { selected, .. } => selected.clone(),
-        _ => None,
-    }
 }
 
 #[test]
@@ -253,10 +340,10 @@ fn repeated_present_failures_in_loop_make_check_fail() {
     app.start().unwrap();
 
     fail.set(true);
-    app.go_library(String::new(), 0, None, None);
-    app.go_library(String::new(), 0, None, None);
+    show_home(&mut app);
+    show_home(&mut app);
     assert!(app.check_display().is_ok(), "two failures are tolerated");
-    app.go_library(String::new(), 0, None, None);
+    show_home(&mut app);
     assert!(
         app.check_display().is_err(),
         "third failure in a row is fatal"
@@ -270,13 +357,13 @@ fn success_resets_present_failure_count() {
     app.start().unwrap();
 
     fail.set(true);
-    app.go_library(String::new(), 0, None, None);
-    app.go_library(String::new(), 0, None, None);
+    show_home(&mut app);
+    show_home(&mut app);
     fail.set(false);
-    app.go_library(String::new(), 0, None, None);
+    show_home(&mut app);
     fail.set(true);
-    app.go_library(String::new(), 0, None, None);
-    app.go_library(String::new(), 0, None, None);
+    show_home(&mut app);
+    show_home(&mut app);
     assert!(
         app.check_display().is_ok(),
         "count restarted after a success"
@@ -306,18 +393,19 @@ fn start_version_line_is_held_while_exported_and_written_on_eject() {
 fn start_shows_library() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
-    assert!(matches!(app.screen(), Screen::Library { .. }));
+    assert!(matches!(app.screen(), Screen::Home));
     assert!(app.display.present_count() >= 1);
 }
 
 #[test]
 fn shutdown_stops_upload_turns_wifi_off_and_saves_library() {
+    let _server = server_lock();
     let (_dir, mut app) = setup();
     app.upload_addr = "127.0.0.1:0".to_string();
     app.wifi_iface = "lo0".to_string();
     app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
     app.start().unwrap();
-    app.on_gesture(Gesture::Tap { x: 450, y: 40 });
+    tap_action(&mut app, &Action::Wifi);
     assert!(app.wifi.enabled);
     let _ = fs::remove_file(&app.paths.library);
 
@@ -329,15 +417,14 @@ fn shutdown_stops_upload_turns_wifi_off_and_saves_library() {
 
 #[test]
 fn shutdown_saves_and_stops_upload_even_if_the_exit_frame_panics() {
+    let _server = server_lock();
     let explode = Rc::new(Cell::new(false));
     let (_dir, mut app) = panic_app(explode.clone());
     app.upload_addr = "127.0.0.1:0".to_string();
     app.wifi_iface = "lo0".to_string();
     app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
     app.start().unwrap();
-    app.open_book("long.txt");
-    app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // menu
-    app.on_gesture(Gesture::Tap { x: 350, y: 40 }); // Wi-Fi Upload
+    tap_action(&mut app, &Action::Wifi);
     assert!(app.upload.is_some());
     assert!(app.wifi.enabled);
     let _ = fs::remove_file(&app.paths.library);
@@ -360,14 +447,14 @@ fn shutdown_saves_the_reading_position() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
     app.open_book("long.txt");
-    assert!(matches!(app.screen(), Screen::Reader { .. }));
+    assert!(matches!(app.screen(), Screen::Reader));
     let _ = fs::remove_file(&app.paths.library);
 
     app.shutdown();
     assert!(app.paths.library.exists());
 }
 
-fn log_text(app: &TestApp) -> String {
+pub(super) fn log_text(app: &TestApp) -> String {
     fs::read_to_string(&app.paths.log).unwrap_or_default()
 }
 
@@ -375,7 +462,7 @@ fn log_text(app: &TestApp) -> String {
 fn exit_button_quits() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
-    let outcome = app.on_gesture(Gesture::Tap { x: 550, y: 40 });
+    let outcome = exit_from_menu(&mut app);
     assert_eq!(outcome, Outcome::Exit);
 }
 
@@ -383,12 +470,13 @@ fn exit_button_quits() {
 fn exit_button_and_shutdown_show_the_exit_frame_once() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
+    tap_action(&mut app, &Action::Menu);
     let presents = app.display.present_count();
     // The Exit button's shutdown shows "Returning to Kindle…".
-    assert_eq!(
-        app.on_gesture(Gesture::Tap { x: 550, y: 40 }),
-        Outcome::Exit
-    );
+    let g = app
+        .tap_action(&Action::Exit)
+        .expect("Exit on the Menu sheet");
+    assert_eq!(app.on_gesture(g), Outcome::Exit);
     assert_eq!(app.display.present_count(), presents + 1);
     // The caller's second shutdown (main.rs) must not refresh it again.
     app.shutdown();
@@ -413,7 +501,7 @@ fn shutdown_draws_no_exit_frame_while_the_mac_has_the_drive() {
 }
 
 /// Sends one `.txt` file to the upload server as a multipart POST.
-fn post_txt(port: u16, name: &str, content: &str) {
+pub(super) fn post_txt(port: u16, name: &str, content: &str) {
     const B: &str = "folioTestBoundary";
     let body = format!(
         "--{B}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\
@@ -432,28 +520,28 @@ fn post_txt(port: u16, name: &str, content: &str) {
     let _ = std::io::Read::read_to_end(&mut s, &mut out);
 }
 
-fn upload_received(app: &TestApp) -> Vec<String> {
-    match &app.upload_view {
-        UploadView::Ready { received, .. } => received.clone(),
+pub(super) fn upload_received(app: &TestApp) -> Vec<String> {
+    match &app.upload_state {
+        UploadState::Ready { received, .. } => received.clone(),
         _ => Vec::new(),
     }
 }
 
 /// Opens the Upload screen on the loopback server and returns its port.
-fn open_upload(app: &mut TestApp) -> u16 {
+pub(super) fn open_upload(app: &mut TestApp) -> u16 {
     app.upload_addr = "127.0.0.1:0".to_string();
     app.wifi_iface = "lo0".to_string();
     app.wifi.address = Some(std::net::Ipv4Addr::LOCALHOST);
-    app.on_gesture(Gesture::Tap { x: 450, y: 40 });
-    let url = match &app.upload_view {
-        UploadView::Ready { url, .. } => url.clone(),
+    tap_action(app, &Action::Wifi);
+    let url = match &app.upload_state {
+        UploadState::Ready { url, .. } => url.clone(),
         _ => panic!("expected Ready"),
     };
     url.rsplit(':').next().unwrap().parse().unwrap()
 }
 
 /// Ticks until an upload received on the server leaves its pending toast.
-fn tick_until_upload_toast(app: &mut TestApp) {
+pub(super) fn tick_until_upload_toast(app: &mut TestApp) {
     for _ in 0..100 {
         app.on_tick();
         if app.pending_toast.is_some() {
@@ -467,17 +555,17 @@ fn tick_until_upload_toast(app: &mut TestApp) {
 // ----- USB drive mode (DESIGN §7.9) -----
 
 /// The Mac mounts the drive: the gadget reports CONFIGURED.
-fn plug_in(app: &mut TestApp) {
+pub(super) fn plug_in(app: &mut TestApp) {
     app.usb.state = UsbState::Configured;
     app.on_tick();
 }
 
 /// The Mac ejects the drive: the gadget leaves CONFIGURED.
-fn unplug(app: &mut TestApp) {
+pub(super) fn unplug(app: &mut TestApp) {
     app.usb.state = UsbState::Disconnected;
     app.on_tick();
 }
 
-fn file_bytes(path: &Path) -> Option<Vec<u8>> {
+pub(super) fn file_bytes(path: &Path) -> Option<Vec<u8>> {
     fs::read(path).ok()
 }

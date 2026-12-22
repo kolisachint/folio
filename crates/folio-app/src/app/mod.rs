@@ -1,13 +1,18 @@
-//! Screen state machine: Library, Reader, EndOfBook, Upload, sleep and exit.
+//! Screen state machine: Home (the library), the reader, Upload, the end of a
+//! book, USB drive mode, soft sleep and exit.
 //!
-//! `App` owns the state and drives the run loop's entry points: `new`, `start`, `on_gesture`,
-//! `on_tick` and `shutdown`. It draws the current screen and presents it. The screens and
-//! features live in the submodules: `library`, `reader`, `upload`, and `power` (keep-awake,
-//! battery, soft sleep and USB drive mode). The tests are in `tests`.
+//! `App` owns the state and drives the run loop's entry points: `new`, `start`,
+//! `on_gesture`, `on_tick` and `shutdown`. Every frame is drawn with the v6
+//! views in `crate::views`, and the touch areas it records (`scene`) are the
+//! only thing a touch is looked up in, so the picture and the touches agree.
+//! The features live in the submodules: `library` (Home), `reader`, `upload`,
+//! `power` (keep-awake, battery, soft sleep and USB drive mode) and `refresh`
+//! (which panel refresh a frame gets). The tests are in `tests`.
 
 mod library;
 mod power;
 mod reader;
+mod refresh;
 mod upload;
 
 #[cfg(test)]
@@ -21,31 +26,27 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use folio_doc::Chapter;
 use folio_hal::usb::UsbState;
-use folio_hal::{Display, Gesture, HalError, Power, RefreshMode, Rotation, Usb, Wifi};
-use folio_layout::layout::{
-    draw_footer, first_line_top_below, page_index_for, page_starts, paginate_from, render, Pos,
-    Settings,
-};
+use folio_hal::{Display, Gesture, HalError, Power, Rotation, Usb, Wifi};
+use folio_layout::layout::{page_index_for, page_starts, paginate_from, render, Pos, Settings};
 use folio_layout::{Canvas, Fonts};
 
-use crate::book::{self, Book, Format};
-use crate::config::{Config, Orientation};
-use crate::keyboard;
-use crate::library::{Item, Library, Position};
-use crate::pagecount::{self, Counts};
-use crate::pdf_view;
+use crate::book::{self, Book};
+use crate::clock;
+use crate::config::{Config, FontFamily, Orientation, Spacing};
+use crate::covers::CoverStore;
+use crate::keyboard::{self, Key};
+use crate::library::{Item, Library};
 use crate::resume::{self, ClockSample};
+use crate::scene::{Action, Hot, Scene, SheetView, Status, WifiView, TILES_PER_PAGE};
 use crate::storage::{self, Paths};
-use crate::ui::{self, LibraryRow, LibraryView, UploadView};
 use crate::upload::{UploadEvent, UploadServer};
-use crate::zones::{self, Geom, Hit, Key};
+use crate::views;
 
 use self::library::CachedMetadata;
-use self::reader::{count_key, nearest_step};
-#[cfg(test)]
-use self::reader::{reader_info, ReaderInfo};
+use self::reader::nearest_step;
+use self::refresh::{Kind, Refresh};
+use self::upload::UploadState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -53,87 +54,60 @@ pub enum Outcome {
     Exit,
 }
 
+/// The screen under the sheets and the reading menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
-    Library {
-        /// Folder shown, relative to `books/`. `""` is Home.
-        folder: String,
-        page: usize,
-        /// The selected item's path, if any. Only one item is selected.
-        selected: Option<String>,
-        /// A transient message, shown in place of the page label.
-        message: Option<String>,
-        modal: Option<Modal>,
-    },
-    Reader {
-        bar: bool,
-    },
+    /// The library. The folder and page are on `App`.
+    Home,
+    /// A book's page, with the reading menu when `App::menu` is set.
+    Reader,
+    /// "Get books": Wi-Fi upload, opened from Home only.
     Upload,
+    /// "The End" after the last page of a book.
     EndOfBook,
     /// USB drive mode: the Mac has `/mnt/us`. Taps only redraw this screen.
     Usb,
 }
 
-/// A dialog drawn over the library.
+/// A sheet over Home or the reader (`S.sheet` in the prototype).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Modal {
-    /// Confirm delete of the item at `rel`.
-    Delete { rel: String },
-    /// Pick a destination for the item at `rel`. `page` is the picker page.
+pub enum Sheet {
+    /// The Home menu: New folder, Move or delete, Kids lock, Sleep, Exit.
+    Menu,
+    /// What to do with the item at `rel` (picked by a long press or in pick mode).
+    Item { rel: String },
+    /// Where to move the item at `rel`. `page` is the destination page.
     Move { rel: String, page: usize },
-    /// Type a name for a new folder.
+    /// Confirm the delete of the item at `rel`.
+    Delete { rel: String },
+    /// Confirm the Kids lock.
+    Kids,
+    /// The chapter list of a book. `page` is the list page.
+    Toc { page: usize },
+    /// Text size and line spacing for the reader.
+    Letters,
+    /// Name a new folder. `numeric` is the 123 page; `upper` the next letter's case.
     NewFolder {
         name: String,
-        /// The 123 page is shown.
         numeric: bool,
-        /// The next letter is a capital (see `keyboard::press`).
         upper: bool,
         error: Option<String>,
     },
 }
 
-/// Where the Upload screen was opened from. Done goes back there.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum UploadFrom {
-    /// The library, in `folder` on `page`.
-    Library { folder: String, page: usize },
-    /// The reader, on the open book's page. The menu is hidden on return.
-    Reader,
-}
-
-/// Default name in the New folder field.
-/// Font sizes the reader's Aa buttons step through, in pixels (spec).
-pub const FONT_STEPS: [f32; 8] = [18.0, 20.0, 23.0, 26.0, 30.0, 34.0, 40.0, 48.0];
+/// Font sizes the reader's Aa buttons step through, in pixels (v6 `SIZES`).
+pub const FONT_STEPS: [f32; 8] = [20.0, 23.0, 26.0, 30.0, 34.0, 40.0, 48.0, 56.0];
 /// Default font step: 26 px.
-const DEFAULT_FONT_STEP: usize = 3;
+const DEFAULT_FONT_STEP: usize = 2;
 /// Reader view for a PDF page: the content area between the margins, full
 /// width, from `PDF_VIEW_TOP` down to the footer band (600 x 770 in
 /// portrait, 800 x 570 in landscape). The page is trimmed to its content,
 /// so the view keeps almost no chrome of its own.
 const PDF_VIEW_TOP: u32 = 4;
 const PDF_VIEW_BOTTOM: u32 = folio_layout::FOOTER_PX;
-/// Landscape PDF scroll: a forward tap moves the page up by the view height
-/// less this overlap, so the line at the fold shows on both screens.
-const PDF_SCROLL_OVERLAP: i32 = 48;
 /// A pan far below any page: `pdf_view::offset` clamps it to the page's
 /// bottom edge. Used to open the previous page at its bottom.
 const PDF_PAN_BOTTOM: i32 = -1_000_000;
-
-struct ReaderState {
-    /// Library-relative path of the open book.
-    rel: String,
-    book: Book,
-    chapter_idx: usize,
-    chapter: Chapter,
-    starts: Vec<Pos>,
-    page: usize,
-    /// PDF only: index into `pdf_view::ZOOMS`. 0 is Fit (100%).
-    zoom: usize,
-    /// PDF only: where the page's top-left corner sits in the view. `None` is centred.
-    pan: Option<(i32, i32)>,
-    /// EPUB only: pages per chapter, counted one chapter per tick. See `pagecount`.
-    counts: Option<Counts>,
-}
 
 /// Consecutive failed presents the event loop tolerates before `folio run` gives up.
 /// One failure is logged and the next frame retries. This many in a row means the
@@ -148,13 +122,16 @@ const LOG_HELD_LINES: usize = 200;
 /// to `/mnt/us`.
 const KEEP_AWAKE_EVERY: Duration = Duration::from_secs(60);
 
-/// The Library message shown at start when the powerd read-back is not `true`.
+/// The Home toast shown at start when the powerd read-back is not `true`.
 const KEEP_AWAKE_TOAST: &str = "Keep-awake not confirmed. Tap Exit.";
 
-/// At or below this percent the Library warns about the battery.
+/// At or below this percent Home warns about the battery.
 const BATTERY_LOW_PCT: u8 = 15;
 /// At or below this percent Folio leaves for the stock UI, like keep-awake lost.
 const BATTERY_CRITICAL_PCT: u8 = 8;
+
+/// The toast for the Kids lock hold (v6 `kidsB`).
+const TOAST_HOLD: &str = "Hold 3 seconds";
 
 /// True while the Mac has `/mnt/us` exported. Read by the panic hook, which
 /// must not write to the drive then (DESIGN §7.9, USB drive mode).
@@ -177,7 +154,34 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     fonts: Fonts,
     settings: Settings,
     screen: Screen,
-    reader: Option<ReaderState>,
+    reader: Option<reader::ReaderState>,
+    /// Folder shown on Home, relative to `books/`. `""` is the root.
+    folder: String,
+    /// Library page shown on Home.
+    lib_page: usize,
+    /// "Move or delete" mode: a tap on a tile opens its sheet.
+    pick: bool,
+    /// Kids lock: hides Wi-Fi, Menu and the long-press sheets. Not saved.
+    kids: bool,
+    /// The sheet over Home or the reader, if any.
+    sheet: Option<Sheet>,
+    /// The reading menu is open over the page.
+    menu: bool,
+    /// Shown in place of the Home title until the next touch.
+    toast: Option<String>,
+    /// The name bubble while a finger holds an icon.
+    bubble: Option<String>,
+    /// The first-run tip over the first book opened.
+    tip: bool,
+    /// The touch areas of the frame on screen.
+    scene: Scene,
+    /// Battery level and charging, read by the 60 s poll (`None` hides it).
+    battery: Option<u8>,
+    charging: bool,
+    /// The minute on the last frame, so the clock redraws once a minute.
+    last_minute: Option<u64>,
+    /// True while a finger is held (from a long press until its release).
+    finger_down: bool,
     /// Soft sleep (DESIGN §7.9): the sleep frame is up and the loop only waits for input.
     sleeping: bool,
     /// When touch or upload activity last happened. Drives the idle soft sleep.
@@ -188,15 +192,18 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     clock_last: Option<ClockSample>,
     /// Items in the folder on screen, in listing order.
     listing: Vec<Item>,
+    /// Title, author and page counts per book, read when a tile needs them.
     metadata_cache: BTreeMap<String, CachedMetadata>,
+    /// Cover pictures for the tiles (read on a worker thread).
+    covers: CoverStore,
+    /// Which panel refresh each frame gets.
+    refresh: Refresh,
     upload: Option<UploadServer>,
-    upload_view: UploadView,
+    upload_state: UploadState,
     upload_since: Option<Instant>,
     /// Uploads received in the current Upload session at the last scan.
     scanned_upload_total: usize,
-    /// Where the Upload screen was opened from, for Done.
-    upload_from: UploadFrom,
-    /// "Uploaded X" from a received upload, shown on the next Library screen.
+    /// "Uploaded X" from a received upload, shown on the next Home screen.
     pending_toast: Option<String>,
     /// Address the upload server binds to.
     pub upload_addr: String,
@@ -247,7 +254,7 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// critically low battery). The run loop checks it after `on_tick` and
     /// returns, so `shutdown` runs and the launcher restores the stock UI.
     exit_requested: bool,
-    /// "Battery low" toast waiting for the Library, under the same pending
+    /// "Battery low" toast waiting for Home, under the same pending
     /// rules as the keep-awake toast.
     pending_battery_toast: Option<String>,
     /// Last logged battery bucket (percent / 5), so the log gains a line only
@@ -287,6 +294,20 @@ fn rotation_of(o: Orientation) -> Rotation {
     }
 }
 
+/// A flick: mostly sideways and long enough to be meant (v6 `flick`).
+pub(super) fn is_flick(dx: i32, dy: i32) -> bool {
+    dx.abs() > 50 && (dx.abs() as f32) > 1.3 * dy.abs() as f32
+}
+
+/// The font family the reader's settings use for `[reader] font`.
+fn family_of(f: FontFamily) -> folio_layout::fonts::Family {
+    match f {
+        FontFamily::Book => folio_layout::fonts::Family::Book,
+        FontFamily::Clear => folio_layout::fonts::Family::Clear,
+        FontFamily::Kids => folio_layout::fonts::Family::Kids,
+    }
+}
+
 impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     pub fn new(display: D, power: P, wifi: W, usb: U, paths: Paths, config: Config) -> Self {
         let font_step = nearest_step(config.reader.size);
@@ -298,8 +319,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             margin_px: config.reader.margins,
             width,
             height,
+            family: family_of(config.reader.font),
+            roomy: config.reader.spacing == Spacing::Wide,
             ..Default::default()
         };
+        let covers = CoverStore::new(paths.covers.clone(), paths.books.clone(), book::cover_image);
+        let refresh = Refresh::new(config.display.full_every);
+        let tip = !config.ui.tip_seen;
         App {
             display,
             power,
@@ -310,28 +336,34 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             lib: Library::default(),
             fonts: Fonts::new(),
             settings,
-            screen: Screen::Library {
-                folder: String::new(),
-                page: 0,
-                selected: None,
-                message: None,
-                modal: None,
-            },
+            screen: Screen::Home,
             reader: None,
+            folder: String::new(),
+            lib_page: 0,
+            pick: false,
+            kids: false,
+            sheet: None,
+            menu: false,
+            toast: None,
+            bubble: None,
+            tip,
+            scene: Scene::default(),
+            battery: None,
+            charging: false,
+            last_minute: None,
+            finger_down: false,
             sleeping: false,
             last_input: Instant::now(),
             clock_source: resume::sample,
             clock_last: None,
             listing: Vec::new(),
             metadata_cache: BTreeMap::new(),
+            covers,
+            refresh,
             upload: None,
-            upload_view: UploadView::TurningOn,
+            upload_state: UploadState::TurningOn,
             upload_since: None,
             scanned_upload_total: 0,
-            upload_from: UploadFrom::Library {
-                folder: String::new(),
-                page: 0,
-            },
             pending_toast: None,
             upload_addr: "0.0.0.0:8080".to_string(),
             wifi_iface: "wlan0".to_string(),
@@ -399,86 +431,230 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if self.battery_at.is_none() {
             self.battery_at = self.keep_awake_at;
         }
+        self.read_power_status();
         if let Err(e) = self.wifi.set_enabled(false) {
             self.log(&format!("wifi off: {e:?}"));
         }
         self.clock_last = (self.clock_source)();
         self.refresh_listing("");
         // A read-back that is not `true` must be visible without SSH: the owner
-        // sees it on the Library, not only in log.txt.
+        // sees it on Home, not only in log.txt.
         if self.config.power.keep_awake && self.keep_awake_ok != Some(true) {
-            if let Screen::Library { message, .. } = &mut self.screen {
-                *message = Some(KEEP_AWAKE_TOAST.to_string());
-            }
+            self.toast = Some(KEEP_AWAKE_TOAST.to_string());
         }
         // The USB screen is already up if the Mac had the drive at start.
         if !self.usb_exported {
             match self.config.debug.open.clone() {
                 Some(rel) => self.open_book(&rel),
-                None => self.present(),
+                None => self.present_full(),
             }
         }
         self.check_display()
     }
 
-    /// Handles one gesture. While asleep, any gesture (tap or power press) wakes.
-    /// The power button is broken on this device, so a press while awake soft-sleeps
-    /// (AGENTS.md). It never exits.
+    /// Handles one gesture. While asleep, a tap, long press or swipe wakes;
+    /// the power button never does (AGENTS.md).
     pub fn on_gesture(&mut self, g: Gesture) -> Outcome {
+        // The power button is broken on this device: it is logged and nothing else.
+        if let Gesture::Power = g {
+            self.log("power button pressed: logged only (AGENTS.md)");
+            return Outcome::Continue;
+        }
         if self.sleeping {
-            self.wake();
+            if matches!(
+                g,
+                Gesture::Tap { .. } | Gesture::LongPress { .. } | Gesture::Swipe { .. }
+            ) {
+                self.wake();
+            }
             return Outcome::Continue;
         }
         self.last_input = Instant::now();
-        let (x, y, long) = match g {
-            Gesture::Power => {
-                self.do_sleep();
-                return Outcome::Continue;
+        // Any touch but a release ends a toast (it shows until the next touch).
+        let touch = !matches!(
+            g,
+            Gesture::Release | Gesture::PinchMove { .. } | Gesture::PinchEnd { .. }
+        );
+        let toast_visible = touch && self.toast.take().is_some();
+        let presents_before = self.presents;
+        let outcome = match g {
+            Gesture::Tap { x, y } => {
+                let (x, y) = self.touch_to_logical(x, y);
+                self.on_tap(x, y)
             }
-            Gesture::Tap { x, y } => (x, y, false),
-            Gesture::LongPress { x, y } => (x, y, true),
-            Gesture::Swipe { .. }
-            | Gesture::LongHold { .. }
-            | Gesture::Release
-            | Gesture::PinchMove { .. }
-            | Gesture::PinchEnd { .. } => return Outcome::Continue,
-        };
-        // The one place touches are turned to match the picture (landscape).
-        let (x, y) = self.touch_to_logical(x, y);
-        let g = self.geom();
-        match self.screen.clone() {
-            Screen::Library {
-                folder,
-                page,
-                selected,
-                modal,
-                ..
-            } => match modal {
-                Some(m) => self.on_modal(x, y, m),
-                None => self.on_library(x, y, long, &folder, page, selected),
-            },
-            Screen::Reader { bar } => self.on_reader(x, y, bar),
-            Screen::Upload => {
-                let retry = matches!(self.upload_view, UploadView::NoWifi | UploadView::Error(_));
-                match zones::upload_hit(g, x, y, retry) {
-                    Hit::BarButton(0) => self.leave_upload(),
-                    Hit::UploadRetry => self.enter_upload(),
-                    Hit::Sleep => self.do_sleep(),
-                    _ => {}
+            Gesture::LongPress { x, y } => {
+                let (x, y) = self.touch_to_logical(x, y);
+                self.on_long_press(x, y);
+                Outcome::Continue
+            }
+            Gesture::LongHold { x, y } => {
+                let (x, y) = self.touch_to_logical(x, y);
+                self.on_long_hold(x, y);
+                Outcome::Continue
+            }
+            Gesture::Release => {
+                self.finger_down = false;
+                if self.bubble.take().is_some() {
+                    self.present();
                 }
                 Outcome::Continue
             }
-            Screen::EndOfBook => self.on_end_of_book(x, y),
-            // The drive belongs to the Mac: taps only redraw this screen.
-            Screen::Usb => {
-                self.present();
+            Gesture::Swipe { x, y, dx, dy } => {
+                let (x, y) = self.touch_to_logical(x, y);
+                let (dx, dy) = self.delta_to_logical(dx, dy);
+                self.on_swipe(x, y, dx, dy);
                 Outcome::Continue
             }
+            Gesture::PinchMove { ratio, cx, cy } | Gesture::PinchEnd { ratio, cx, cy } => {
+                let end = matches!(g, Gesture::PinchEnd { .. });
+                let (cx, cy) = self.touch_to_logical(cx, cy);
+                if self.reader_free() {
+                    self.on_read_pinch(ratio as f32 / 1000.0, cx, cy, end);
+                }
+                Outcome::Continue
+            }
+            Gesture::Power => Outcome::Continue,
+        };
+        if toast_visible && self.presents == presents_before {
+            self.present();
         }
+        outcome
+    }
+
+    /// A tap: the hot area under it, else the bare page of the reader.
+    fn on_tap(&mut self, x: i32, y: i32) -> Outcome {
+        let Some(hot) = self.scene.at(x, y).cloned() else {
+            if matches!(self.screen, Screen::Reader) {
+                self.on_read_touch(x, y);
+            }
+            return Outcome::Continue;
+        };
+        if !hot.enabled {
+            return Outcome::Continue;
+        }
+        self.on_action(hot.action, hot.rect, x, y)
+    }
+
+    /// A long press: a tile opens its sheet (not in Kids mode), a labelled
+    /// icon shows its name in a bubble until the finger lifts.
+    fn on_long_press(&mut self, x: i32, y: i32) {
+        self.finger_down = true;
+        let Some(hot) = self.scene.at(x, y).cloned() else {
+            return;
+        };
+        if let Action::Tile(i) = hot.action {
+            if self.kids || !matches!(self.screen, Screen::Home) {
+                return;
+            }
+            if let Some(item) = self.listing.get(i) {
+                self.sheet = Some(Sheet::Item {
+                    rel: item.rel().to_string(),
+                });
+                self.present();
+            }
+            return;
+        }
+        if hot.action == Action::Lock || !hot.enabled {
+            return;
+        }
+        if let Some(label) = hot.label {
+            self.bubble = Some(label);
+            self.present();
+        }
+    }
+
+    /// A long hold on the Kids lock unlocks (v6 `lockOff`).
+    fn on_long_hold(&mut self, x: i32, y: i32) {
+        let is_lock = self
+            .scene
+            .at(x, y)
+            .is_some_and(|h| h.action == Action::Lock && h.enabled);
+        if is_lock && self.kids {
+            self.kids = false;
+            self.toast = Some("✓ Unlocked".to_string());
+            self.present();
+        }
+    }
+
+    /// A swipe: turns the reader's page, or Home's page.
+    fn on_swipe(&mut self, x: i32, y: i32, dx: i32, dy: i32) {
+        match self.screen {
+            Screen::Reader => self.on_read_swipe(x, y, dx, dy),
+            Screen::Home if self.sheet.is_none() && is_flick(dx, dy) => {
+                let pages = self.page_count();
+                let page = if dx < 0 {
+                    (self.lib_page + 1).min(pages - 1)
+                } else {
+                    self.lib_page.saturating_sub(1)
+                };
+                if page != self.lib_page {
+                    self.lib_page = page;
+                    self.present();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// True when a bare reader page takes touches: no sheet, no tip.
+    fn reader_free(&self) -> bool {
+        matches!(self.screen, Screen::Reader) && self.sheet.is_none() && !self.tip
     }
 
     pub fn screen(&self) -> &Screen {
         &self.screen
+    }
+
+    /// The touch areas of the frame on screen.
+    pub fn scene(&self) -> &Scene {
+        &self.scene
+    }
+
+    /// The hot area of `action` on the frame on screen, if it is enabled.
+    pub fn find_hot(&self, action: &Action) -> Option<Hot> {
+        self.scene.find(action).cloned()
+    }
+
+    /// The tap that touches the centre of the enabled hot area of `action`,
+    /// as the panel reports it (so it works in both orientations). `None`
+    /// when the frame on screen has no such area. Tests and the screenshot
+    /// driver feed it to `on_gesture`.
+    pub fn tap_action(&self, action: &Action) -> Option<Gesture> {
+        // A area can sit under one drawn over it (a sheet's scrim under its
+        // keys), so take the first whose centre the touch really reaches.
+        let centre = |h: &Hot| {
+            (
+                h.rect.x + h.rect.w as i32 / 2,
+                h.rect.y + h.rect.h as i32 / 2,
+            )
+        };
+        let reached = self
+            .scene
+            .hots
+            .iter()
+            .filter(|h| h.enabled && h.action == *action)
+            .find(|h| {
+                let (x, y) = centre(h);
+                self.scene.at(x, y).is_some_and(|t| t.action == *action)
+            });
+        let (x, y) = centre(reached.or(self.find_hot(action).as_ref())?);
+        Some(self.tap_at(x, y))
+    }
+
+    /// The tap that touches logical point (x, y): the inverse of `touch_to_logical`.
+    pub fn tap_at(&self, x: i32, y: i32) -> Gesture {
+        let (pw, ph) = self.display.size();
+        let _ = pw;
+        let (px, py) = match self.rotation() {
+            Rotation::None => (x, y),
+            Rotation::Clockwise => (y, ph as i32 - 1 - x),
+        };
+        Gesture::Tap { x: px, y: py }
+    }
+
+    /// True while a cover is being made, so the loop polls faster for it.
+    pub fn covers_busy(&self) -> bool {
+        self.covers.busy()
     }
 
     // ----- Drawing -----
@@ -499,10 +675,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.rotation().logical_size(pw, ph)
     }
 
-    /// Screen geometry for hit tests and layout.
-    fn geom(&self) -> Geom {
-        let (w, h) = self.screen_size();
-        Geom::new(w, h)
+    /// True in landscape.
+    pub(super) fn landscape(&self) -> bool {
+        self.orientation == Orientation::Landscape
     }
 
     /// A blank canvas of the logical screen size.
@@ -517,15 +692,20 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.rotation().touch_to_logical(x, y, pw, ph)
     }
 
+    /// Maps a movement on the panel to the logical screen.
+    fn delta_to_logical(&self, dx: i32, dy: i32) -> (i32, i32) {
+        self.rotation().delta_to_logical(dx, dy)
+    }
+
     /// The last frame in logical layout, from a panel frame (for screenshots).
     pub fn logical_frame(&self, panel: &[u8]) -> Option<Vec<u8>> {
         let (pw, ph) = self.display.size();
         self.rotation().from_panel(panel, pw, ph)
     }
 
-    /// Shows a logical canvas: turned for the panel in landscape, always a
-    /// full GC16 refresh.
-    fn push(&mut self, canvas: &Canvas) {
+    /// Shows a logical canvas: turned for the panel in landscape. The refresh
+    /// is chosen by `kind` (see `refresh`).
+    fn push(&mut self, canvas: &Canvas, kind: Kind) {
         self.presents += 1;
         let (pw, ph) = self.display.size();
         let rotation = self.rotation();
@@ -534,7 +714,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             _ => rotation.to_panel(&canvas.pixels, pw, ph),
         };
         let frame = rotated.as_deref().unwrap_or(&canvas.pixels);
-        match self.display.present(frame, RefreshMode::Gc16Full) {
+        let mode = self.refresh.next(kind);
+        match self.display.present(frame, mode) {
             Ok(()) => {
                 self.present_failures = 0;
                 self.shown = true;
@@ -559,43 +740,145 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
     }
 
+    /// Redraws the current screen with a partial refresh (menus, sheets, toasts, paging).
     fn present(&mut self) {
+        self.present_kind(Kind::Partial);
+    }
+
+    /// Redraws after a screen change, sleep, wake or rotation: a full refresh.
+    fn present_full(&mut self) {
+        self.present_kind(Kind::Full);
+    }
+
+    /// Redraws after a page turn: partial, with a full one every `full_every` turns.
+    fn present_turn(&mut self) {
+        self.present_kind(Kind::Turn);
+    }
+
+    fn present_kind(&mut self, kind: Kind) {
         self.take_pending_keep_awake_toast();
         self.take_pending_battery_toast();
         let mut canvas = self.new_canvas();
-        let screen = self.screen.clone();
-        self.draw_screen(&screen, &mut canvas);
-        // Reader text has an invisible sleep corner; the moon is in the menu bar.
-        if !matches!(screen, Screen::Reader { bar: false }) {
-            ui::draw_sleep_mark(&mut self.fonts, &mut canvas);
-        }
-        self.push(&canvas);
+        let mut scene = Scene::default();
+        self.draw_screen(&mut canvas, &mut scene);
+        self.scene = scene;
+        self.last_minute = clock::minute();
+        self.push(&canvas, kind);
     }
 
-    fn draw_screen(&mut self, screen: &Screen, c: &mut Canvas) {
-        match screen {
-            Screen::Library {
-                folder,
-                page,
-                selected,
-                message,
-                modal,
-            } => self.draw_library_screen(
-                c,
-                folder,
-                *page,
-                selected.as_deref(),
-                message.as_deref(),
-                modal.as_ref(),
-            ),
-            Screen::Reader { bar } => self.draw_reader(c, *bar),
+    /// The status line's values: clock, battery (cached), Wi-Fi when the server is up.
+    fn status(&self) -> Status {
+        Status {
+            clock: clock::now_label(),
+            battery: self.battery,
+            charging: self.charging,
+            wifi: self.upload.is_some(),
+        }
+    }
+
+    /// Draws the current screen (and the sheet or the reader's layers over it).
+    fn draw_screen(&mut self, c: &mut Canvas, s: &mut Scene) {
+        match self.screen.clone() {
+            Screen::Home => self.draw_home(c, s),
+            Screen::Reader => self.draw_reader(c, s),
+            Screen::Upload => {
+                let status = self.status();
+                let names = self.upload_names();
+                let view = match &self.upload_state {
+                    UploadState::TurningOn => WifiView::TurningOn,
+                    UploadState::NoWifi => WifiView::NoWifi,
+                    UploadState::Error(msg) => WifiView::Failed(msg),
+                    UploadState::Ready { url, total, .. } => WifiView::Ready {
+                        url,
+                        count: *total,
+                        names: &names,
+                    },
+                };
+                views::screens::draw_wifi(&mut self.fonts, c, s, &status, &view);
+            }
             Screen::EndOfBook => {
                 let title = self.reader_title();
-                ui::draw_end_of_book(&mut self.fonts, c, &title);
+                let status = self.status();
+                views::screens::draw_end(&mut self.fonts, c, s, &status, &title);
             }
-            Screen::Upload => ui::draw_upload(&mut self.fonts, c, &self.upload_view),
-            Screen::Usb => ui::draw_message(&mut self.fonts, c, ui::USB_CONNECTED_TEXT),
+            Screen::Usb => views::screens::draw_message(
+                &mut self.fonts,
+                c,
+                "USB connected",
+                "Eject on the Mac to continue.",
+            ),
         }
+        if let Some(text) = self.bubble.clone() {
+            crate::kit::widgets::bubble(&mut self.fonts, c, &text, 30.0);
+        }
+    }
+
+    /// The sheet over Home or the reader, drawn at the top of the layers.
+    fn draw_sheet(&mut self, c: &mut Canvas, s: &mut Scene) {
+        let Some(sheet) = self.sheet.clone() else {
+            return;
+        };
+        let title = match &sheet {
+            Sheet::Item { rel } | Sheet::Delete { rel } => self.item_title(rel),
+            _ => String::new(),
+        };
+        let inside = match &sheet {
+            Sheet::Delete { rel } => self.books_inside(rel),
+            _ => 0,
+        };
+        let targets = match &sheet {
+            Sheet::Move { rel, .. } => self.move_targets(&self.folder.clone(), rel),
+            _ => Vec::new(),
+        };
+        let chapters: Vec<String> = match &sheet {
+            Sheet::Toc { .. } => self.chapter_titles(),
+            _ => Vec::new(),
+        };
+        let current = self.current_chapter();
+        let (font, roomy) = (
+            self.letters_font(),
+            self.config.reader.spacing == Spacing::Wide,
+        );
+        let name_str;
+        let view = match &sheet {
+            Sheet::Menu => SheetView::Menu,
+            Sheet::Item { .. } => SheetView::Item { title: &title },
+            Sheet::Move { page, .. } => SheetView::Move {
+                targets: &targets,
+                page: *page,
+            },
+            Sheet::Delete { .. } => SheetView::Delete {
+                title: &title,
+                inside,
+            },
+            Sheet::Kids => SheetView::Kids,
+            Sheet::Toc { page } => SheetView::Toc {
+                chapters: &chapters,
+                current,
+                page: *page,
+            },
+            Sheet::Letters => SheetView::Letters { font, roomy },
+            Sheet::NewFolder {
+                name,
+                numeric,
+                upper,
+                error,
+            } => {
+                name_str = name.clone();
+                SheetView::NewFolder {
+                    name: &name_str,
+                    numeric: *numeric,
+                    upper: *upper,
+                    error: error.as_deref(),
+                }
+            }
+        };
+        views::sheets::draw(&mut self.fonts, c, s, &view);
+    }
+
+    /// The font index the Letters sheet shows: 0 book, 1 clear, 2 kids.
+    fn letters_font(&self) -> usize {
+        self.config.reader.font.index() as usize
     }
 
     // ----- Library state helpers -----
@@ -645,10 +928,41 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.count_next_chapter();
         if matches!(self.screen, Screen::Upload)
             && self.upload.is_none()
-            && matches!(self.upload_view, UploadView::TurningOn)
+            && matches!(self.upload_state, UploadState::TurningOn)
         {
             self.try_ready();
         }
+        self.drain_uploads();
+        // Covers that arrived since the last poll redraw the tiles once.
+        if self.covers.poll() && matches!(self.screen, Screen::Home) && self.sheet.is_none() {
+            self.present();
+        }
+        self.clock_tick();
+    }
+
+    /// Redraws once a minute while a screen with the clock is up: Home,
+    /// Upload, the end of a book, or the reader with its menu open. Never
+    /// while asleep, while the Mac has the drive, or with a finger down.
+    fn clock_tick(&mut self) {
+        if self.sleeping || self.usb_exported || self.finger_down {
+            return;
+        }
+        let shows_clock = match self.screen {
+            Screen::Home | Screen::Upload | Screen::EndOfBook => true,
+            Screen::Reader => self.menu,
+            Screen::Usb => false,
+        };
+        if !shows_clock {
+            return;
+        }
+        let now = clock::minute();
+        if now.is_some() && now != self.last_minute {
+            self.present();
+        }
+    }
+
+    /// Takes the upload server's events: logs, the state, a rescan and a toast.
+    fn drain_uploads(&mut self) {
         let mut names = Vec::new();
         if let Some(server) = &self.upload {
             for event in server.events().try_iter() {
@@ -664,9 +978,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.last_input = Instant::now();
         for name in &names {
             self.log(&format!("uploaded: {name}"));
-            if let UploadView::Ready {
+            if let UploadState::Ready {
                 received, total, ..
-            } = &mut self.upload_view
+            } = &mut self.upload_state
             {
                 *total += 1;
                 received.push(name.clone());
@@ -696,12 +1010,15 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.font_step = nearest_step(self.config.reader.size);
         self.settings.size_px = FONT_STEPS[self.font_step];
         self.settings.margin_px = self.config.reader.margins;
+        self.settings.family = family_of(self.config.reader.font);
+        self.settings.roomy = self.config.reader.spacing == Spacing::Wide;
         // The Mac may have changed `[display] orientation`. No book is open
-        // here (USB drops it), and the caller redraws the Library.
+        // here (USB drops it), and the caller redraws Home.
         if self.config.display.orientation != self.orientation {
             self.orientation = self.config.display.orientation;
             self.apply_screen_size();
         }
+        self.refresh.set_full_every(self.config.display.full_every);
         self.migrate_margins_file();
         // Keep-awake is only ever set to 1 (AGENTS.md), so re-assert it.
         self.assert_keep_awake("config reload");
@@ -736,8 +1053,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
         self.exit_frame_drawn = true;
         let mut canvas = self.new_canvas();
-        ui::draw_exit(&mut self.fonts, &mut canvas);
-        self.push(&canvas);
+        views::screens::draw_message(&mut self.fonts, &mut canvas, "Returning to Kindle…", "");
+        self.push(&canvas, Kind::Full);
     }
 
     /// Saves the reading position and the library, stops the upload server,
@@ -746,7 +1063,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// or battery exit, a display or input error, and a panic (§7.9). The
     /// saves are skipped while the Mac has the drive (`writes_allowed`).
     pub fn shutdown(&mut self) {
-        if matches!(self.screen, Screen::Reader { .. } | Screen::EndOfBook) {
+        if matches!(self.screen, Screen::Reader | Screen::EndOfBook) {
             self.save_position();
         }
         self.save_library();
@@ -758,11 +1075,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }));
     }
 
-    /// The Library's rotate button: switch portrait and landscape, save it
-    /// to config.toml, and redraw the Library (full GC16) on the page that
-    /// holds the same first row.
-    fn toggle_orientation(&mut self, folder: &str, page: usize, selected: Option<String>) {
-        let first = page * self.geom().lib_rows();
+    /// The Turn button: switch portrait and landscape, save it to
+    /// config.toml, and redraw the same screen at the new size.
+    fn toggle_orientation(&mut self) {
         self.orientation = self.orientation.flipped();
         self.config.display.orientation = self.orientation;
         if self.writes_allowed() {
@@ -772,8 +1087,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
         self.log(&format!("orientation: {}", self.orientation.as_str()));
         self.apply_screen_size();
-        let page = first / self.geom().lib_rows();
-        self.go_library(folder.to_string(), page, selected, None);
+        self.present_full();
     }
 
     /// Lays the reader out again at the current orientation's size. The
@@ -783,7 +1097,12 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let (w, h) = self.screen_size();
         self.settings.width = w;
         self.settings.height = h;
-        let Some(mut r) = self.reader.take() else {
+        self.relayout_reader();
+    }
+
+    /// Lays the reader's chapter out again with the current settings, keeping the place.
+    fn relayout_reader(&mut self) {
+        let Some(r) = self.reader.as_mut() else {
             return;
         };
         let old = r.starts[r.page.min(r.starts.len() - 1)];
@@ -799,21 +1118,186 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         r.page = page_index_for(&starts, old).min(starts.len() - 1);
         r.starts = starts;
         r.pan = None;
-        if r.counts.is_some() {
-            let key = count_key(&self.settings, &r.book, &self.config.reader);
-            let cached = self
-                .lib
-                .books
-                .get(&r.rel)
-                .and_then(|e| e.pages.as_ref())
-                .and_then(|c| Counts::from_cache(c, key));
-            r.counts = Some(cached.unwrap_or_else(|| {
-                let mut counts = Counts::new(key);
-                counts.set(r.chapter_idx, r.starts.len() as u32);
-                counts
-            }));
+    }
+
+    // ----- Actions -----
+
+    /// Runs the action of a touched hot area. `rect` is that area, `x`, `y`
+    /// the touch in logical pixels. Returns `Exit` for the Exit button.
+    pub fn on_action(&mut self, a: Action, rect: folio_hal::Rect, x: i32, _y: i32) -> Outcome {
+        match a {
+            Action::Nothing => {}
+            // Home (library.rs)
+            Action::Tile(i) => self.tile_tap(i),
+            Action::KeepReading => self.open_keep_reading(),
+            Action::Up => self.up_folder(),
+            Action::LibPrev => self.lib_page_by(-1),
+            Action::LibNext => self.lib_page_by(1),
+            Action::PickOn => self.pick_on(),
+            Action::PickOff => self.pick_off(),
+            Action::Menu => self.open_sheet(Sheet::Menu),
+            Action::KidsOn => self.open_sheet(Sheet::Kids),
+            Action::KidsOk => self.kids_on(),
+            Action::NewFolder => self.open_new_folder(),
+            Action::MakeFolder => self.make_folder(),
+            Action::Key(k) => self.press_key(k),
+            Action::ItemOpen => self.item_open(),
+            Action::ItemMove => self.item_move(),
+            Action::ItemDelete => self.item_delete(),
+            Action::DeleteOk => self.delete_confirmed(),
+            Action::MoveTo(i) => self.move_to(i),
+            Action::SheetPrev => self.sheet_page_by(-1),
+            Action::SheetNext => self.sheet_page_by(1),
+            Action::Close => self.close_sheet(),
+            Action::Turn => self.toggle_orientation(),
+            Action::Lock => {
+                self.toast = Some(TOAST_HOLD.to_string());
+                self.present();
+            }
+            Action::Wifi => self.enter_upload(),
+            // Everywhere (power.rs)
+            Action::Sleep => self.do_sleep(),
+            Action::Wake => self.wake(),
+            Action::Exit => {
+                self.shutdown();
+                return Outcome::Exit;
+            }
+            // Upload (upload.rs)
+            Action::Done => self.leave_upload(),
+            Action::Retry => self.enter_upload(),
+            // The end of a book and the reader (reader.rs)
+            Action::ReadAgain => self.read_again(),
+            Action::Books => self.go_home_root(),
+            Action::Font(i) => self.set_font(i),
+            Action::Roomy(wide) => self.set_roomy(wide),
+            Action::Goto(i) => self.goto_chapter(i),
+            Action::ChapterPrev
+            | Action::ChapterNext
+            | Action::ReadPrev
+            | Action::ReadNext
+            | Action::Slide
+            | Action::Smaller
+            | Action::Bigger
+            | Action::JumpBack
+            | Action::Fit
+            | Action::Letters
+            | Action::Toc
+            | Action::Map
+            | Action::TipOff => self.on_read_action(a, rect, x),
         }
-        self.reader = Some(r);
+        Outcome::Continue
+    }
+
+    /// Opens the sheet `sheet` over the current screen.
+    fn open_sheet(&mut self, sheet: Sheet) {
+        self.sheet = Some(sheet);
+        self.present();
+    }
+
+    /// Closes the sheet (Close, or a tap beside it).
+    fn close_sheet(&mut self) {
+        if self.sheet.take().is_some() {
+            self.present();
+        }
+    }
+
+    // ----- Library state helpers -----
+
+    /// Stores the library after a change and rebuilds the metadata cache.
+    fn after_change(&mut self) {
+        self.save_library();
+        if let Err(e) = self.lib.scan(&self.paths.books) {
+            self.log(&format!("scan: {e}"));
+        }
+        self.refresh_metadata();
+    }
+
+    /// Adds any new files to the library, refreshes cached metadata and saves it.
+    pub(super) fn scan_books(&mut self) {
+        #[cfg(test)]
+        {
+            self.scan_count += 1;
+        }
+        if let Err(e) = self.lib.scan(&self.paths.books) {
+            self.log(&format!("scan: {e}"));
+        }
+        self.refresh_metadata();
+        self.scanned_upload_total = self.upload_total();
+        self.save_library();
+    }
+
+    /// The reader's title, for the end of a book.
+    pub(super) fn reader_title(&mut self) -> String {
+        let rel = match self.reader.as_ref() {
+            Some(r) => r.rel.clone(),
+            None => return String::new(),
+        };
+        self.book_metadata(&rel).title
+    }
+
+    /// Writes the reading position into the library and saves it. Skipped while the drive is out.
+    pub(super) fn save_library(&self) {
+        if !self.writes_allowed() {
+            return;
+        }
+        if let Err(e) = self.lib.save(&self.paths.library) {
+            self.log(&format!("save library: {e}"));
+        }
+    }
+
+    /// Reload the folder listing. Returns false if the folder is not there.
+    pub(super) fn refresh_listing(&mut self, folder: &str) -> bool {
+        match crate::library::list_folder(&self.paths.books, folder) {
+            Ok(items) => {
+                self.listing = items;
+                true
+            }
+            Err(_) => {
+                self.listing.clear();
+                false
+            }
+        }
+    }
+
+    /// Set the text size from its step and save it (reader Aa buttons).
+    pub(super) fn set_font_step(&mut self, step: usize) {
+        self.font_step = step;
+        self.settings.size_px = FONT_STEPS[step];
+        self.config.reader.size = FONT_STEPS[step];
+        if self.writes_allowed() {
+            if let Err(e) = Config::save_reader_size(&self.paths.config, FONT_STEPS[step]) {
+                self.log(&format!("save font size: {e}"));
+            }
+        }
+    }
+
+    // ----- Helpers used by the views -----
+
+    /// Pages of the current folder's listing (at least one).
+    pub(super) fn page_count(&self) -> usize {
+        self.listing.len().div_ceil(TILES_PER_PAGE).max(1)
+    }
+
+    /// The names of the newest uploads (at most two), newest first.
+    fn upload_names(&self) -> Vec<String> {
+        match &self.upload_state {
+            UploadState::Ready { received, .. } => received.iter().rev().take(2).cloned().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The number of uploads received in the current Upload session.
+    pub(super) fn upload_total(&self) -> usize {
+        match &self.upload_state {
+            UploadState::Ready { total, .. } => *total,
+            _ => 0,
+        }
+    }
+
+    /// Draws Home. The layers over it (the sheet) are drawn after.
+    fn draw_home(&mut self, c: &mut Canvas, s: &mut Scene) {
+        self.draw_library(c, s);
+        self.draw_sheet(c, s);
     }
 }
 

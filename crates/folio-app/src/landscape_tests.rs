@@ -4,14 +4,15 @@
 //!
 //! This module is a child of `app`, so it can read the reader's state.
 
+use super::reader::PDF_SCROLL_OVERLAP;
+use super::tests::*;
 use super::*;
-use crate::zones::{LIB_LIST_TOP, LIB_ROW_H};
+use crate::scene::Action;
 use folio_hal::mock::{MockDisplay, MockPower, MockUsb, MockWifi};
+use folio_hal::RefreshMode;
 use tempfile::{tempdir, TempDir};
 
 type TestApp = App<MockDisplay, MockPower, MockWifi, MockUsb>;
-
-const L: Geom = Geom::LANDSCAPE;
 
 fn words(n: usize) -> String {
     (0..n)
@@ -40,7 +41,12 @@ fn setup(config_text: &str) -> (TempDir, TestApp) {
         paths.books.join("manual.pdf"),
     )
     .unwrap();
-    fs::write(&paths.config, config_text).unwrap();
+    // The first-run tip would cover the page and take the taps.
+    fs::write(
+        &paths.config,
+        format!("{config_text}\n[ui]\ntip_seen = true\n"),
+    )
+    .unwrap();
     let (config, err) = Config::load(&paths.config);
     assert!(err.is_none(), "{err:?}");
     let app = App::new(
@@ -64,6 +70,11 @@ fn ltap(x: i32, y: i32) -> Gesture {
     Gesture::Tap { x: px, y: py }
 }
 
+/// Opens the Menu sheet from Home.
+fn open_menu_sheet(app: &mut TestApp) {
+    tap_action(app, &Action::Menu);
+}
+
 /// The last frame as the reader sees it.
 fn logical(app: &TestApp) -> Vec<u8> {
     app.logical_frame(app.display.last_frame()).unwrap()
@@ -73,12 +84,10 @@ fn px(frame: &[u8], w: u32, x: i32, y: i32) -> u8 {
     frame[(y as u32 * w + x as u32) as usize]
 }
 
-/// Opens `rel` from Home on the landscape Library (it must be on page 1).
+/// Opens `rel` from Home by its tile, in the current orientation.
 fn open_landscape(app: &mut TestApp, rel: &str) {
-    let i = app.listing.iter().position(|it| it.rel() == rel).unwrap() as i32;
-    assert!((i as usize) < L.lib_rows(), "{rel} is on a later page");
-    app.on_gesture(ltap(400, L.lib_list_top() + i * L.lib_row_h() + 50));
-    assert!(matches!(app.screen(), Screen::Reader { bar: false }));
+    tap_tile(app, rel);
+    assert!(matches!(app.screen(), Screen::Reader));
 }
 
 fn config_orientation(app: &TestApp) -> Orientation {
@@ -90,8 +99,7 @@ fn rotate_button_toggles_saves_and_is_restored_at_start() {
     let (_dir, mut app) = setup("[reader]\nsize = 30\n");
     app.start().unwrap();
     assert_eq!(app.screen_size(), (600, 800));
-    // Portrait: the rotate button is left of Wi-Fi, x 300..400.
-    app.on_gesture(Gesture::Tap { x: 350, y: 50 });
+    tap_action(&mut app, &Action::Turn);
     assert_eq!(app.orientation(), Orientation::Landscape);
     assert_eq!(app.screen_size(), (800, 600));
     assert_eq!(config_orientation(&app), Orientation::Landscape);
@@ -101,7 +109,7 @@ fn rotate_button_toggles_saves_and_is_restored_at_start() {
         "other keys kept"
     );
     assert_eq!(app.display.last_mode(), Some(RefreshMode::Gc16Full));
-    assert!(matches!(app.screen(), Screen::Library { .. }));
+    assert!(matches!(app.screen(), Screen::Home));
 
     // A fresh start reads it back.
     let config = Config::load(&app.paths.config).0;
@@ -116,8 +124,8 @@ fn rotate_button_toggles_saves_and_is_restored_at_start() {
     again.start().unwrap();
     assert_eq!(again.screen_size(), (800, 600));
 
-    // Landscape: the rotate button is at logical x 500..600. Back to portrait.
-    app.on_gesture(ltap(550, 50));
+    // Landscape: the same Turn button turns back to portrait.
+    tap_action(&mut app, &Action::Turn);
     assert_eq!(app.orientation(), Orientation::Portrait);
     assert_eq!(app.screen_size(), (600, 800));
     assert_eq!(config_orientation(&app), Orientation::Portrait);
@@ -152,18 +160,15 @@ fn landscape_frame_is_turned_clockwise_for_the_panel() {
 fn landscape_touches_are_turned_back_before_the_hit_test() {
     let (_dir, mut app) = landscape();
     app.start().unwrap();
-    // The panel's top-left is the logical top-right: the Exit button.
-    assert_eq!(app.on_gesture(Gesture::Tap { x: 5, y: 5 }), Outcome::Exit);
-
-    let (_dir, mut app) = landscape();
-    app.start().unwrap();
-    // The panel's bottom-left is the logical top-left: the sleep corner.
-    app.on_gesture(Gesture::Tap { x: 10, y: 790 });
-    assert!(app.is_sleeping());
+    // The Turn button is found in logical coordinates and tapped at the panel's point.
+    tap_action(&mut app, &Action::Turn);
+    assert_eq!(app.orientation(), Orientation::Portrait);
+    tap_action(&mut app, &Action::Turn);
+    assert_eq!(app.orientation(), Orientation::Landscape);
 }
 
 #[test]
-fn landscape_library_fills_800_by_600_without_overflow() {
+fn landscape_home_has_a_touch_area_for_every_tile_on_its_page() {
     let (_dir, mut app) = landscape();
     for i in 0..4 {
         fs::write(app.paths.books.join(format!("extra{i}.txt")), words(50)).unwrap();
@@ -171,30 +176,17 @@ fn landscape_library_fills_800_by_600_without_overflow() {
     app.start().unwrap();
     let f = logical(&app);
     assert_eq!(f.len(), 800 * 600);
-    let at = |x, y| px(&f, 800, x, y);
-    // The Next button's right edge and the nav row's bottom edge are on screen.
-    assert_eq!(at(798, 550), 0, "Next right edge");
-    assert_eq!(at(700, 598), 0, "nav bottom edge");
-    assert_eq!(at(400, L.lib_nav_top() - 2), 0, "rule above the nav row");
-    // Rotate, Wi-Fi and Exit frames sit at the right of the top bar.
-    assert_eq!(at(509, 30), 0, "rotate button frame");
-    assert_eq!(at(609, 30), 0, "Wi-Fi button frame");
-    assert_eq!(at(790, 30), 0, "Exit button frame");
-    // Row text never reaches the right edge: only the row rules are there.
-    for y in L.lib_list_top()..L.lib_list_bottom() {
-        let in_rule = (y - L.lib_list_top()) % L.lib_row_h() >= L.lib_row_h() - 4;
-        if in_rule {
-            continue;
-        }
-        for x in 780..800 {
-            assert_eq!(at(x, y), 255, "ink at {x},{y}");
-        }
+    let shown = app.listing.len().min(crate::scene::TILES_PER_PAGE);
+    for i in 0..shown {
+        let hot = app
+            .find_hot(&Action::Tile(i))
+            .unwrap_or_else(|| panic!("tile {i} has no touch area"));
+        let r = hot.rect;
+        assert!(r.x >= 0 && r.y >= 0, "tile {i} starts on screen");
+        assert!(r.x + r.w as i32 <= 800, "tile {i} fits the width");
+        assert!(r.y + r.h as i32 <= 600, "tile {i} fits the height");
     }
-    // Five rows a page, as in portrait.
-    assert_eq!(L.lib_rows(), 5);
-    assert_eq!(app.page_count(), app.listing.len().div_ceil(5));
 }
-
 #[test]
 fn landscape_reader_text_stays_inside_the_margins() {
     let (_dir, mut app) = landscape();
@@ -217,11 +209,9 @@ fn landscape_reader_text_stays_inside_the_margins() {
         assert!(ink > 1000, "the page has text");
         app.on_gesture(ltap(750, 300));
     }
-    // The page is laid out at 800 x 600, and the footer's progress bar is
-    // on screen at the top of its band.
+    // The page is laid out at 800 x 600. The footer is drawn by the views
+    // and has its own layout tests.
     assert_eq!((app.settings.width, app.settings.height), (800, 600));
-    let f = logical(&app);
-    assert!(px(&f, 800, 2, 570) < 200, "progress bar at y 570");
 }
 
 /// The text offset of the page on screen.
@@ -242,15 +232,7 @@ fn page_shows(app: &TestApp, pos: Pos) -> bool {
 fn reader_keeps_its_position_across_a_turn() {
     let (_dir, mut app) = setup("");
     app.start().unwrap();
-    let i = app
-        .listing
-        .iter()
-        .position(|it| it.rel() == "long.txt")
-        .unwrap() as i32;
-    app.on_gesture(Gesture::Tap {
-        x: 300,
-        y: LIB_LIST_TOP + i * LIB_ROW_H + 50,
-    });
+    tap_tile(&mut app, "long.txt");
     for _ in 0..6 {
         app.on_gesture(Gesture::Tap { x: 550, y: 400 });
     }
@@ -269,34 +251,24 @@ fn reader_keeps_its_position_across_a_turn() {
     app.apply_screen_size();
     assert!(page_shows(&app, pos), "and back");
 }
-
 #[test]
 fn reopened_book_keeps_its_place_after_the_library_turn() {
     let (_dir, mut app) = setup("");
     app.start().unwrap();
-    let i = app
-        .listing
-        .iter()
-        .position(|it| it.rel() == "long.txt")
-        .unwrap() as i32;
-    app.on_gesture(Gesture::Tap {
-        x: 300,
-        y: LIB_LIST_TOP + i * LIB_ROW_H + 50,
-    });
+    tap_tile(&mut app, "long.txt");
     for _ in 0..5 {
         app.on_gesture(Gesture::Tap { x: 550, y: 400 });
     }
     let pos = page_start(&app);
-    app.on_gesture(Gesture::Tap { x: 300, y: 400 }); // menu
-    app.on_gesture(Gesture::Tap { x: 150, y: 40 }); // Library
-    app.on_gesture(Gesture::Tap { x: 350, y: 50 }); // rotate
+    open_menu(&mut app);
+    tap_action(&mut app, &Action::Books);
+    tap_action(&mut app, &Action::Turn);
     assert_eq!(app.orientation(), Orientation::Landscape);
-    // Back to Home page 1 to find the book.
-    app.go_library(String::new(), 0, None, None);
+    // Home is back at its first page: find the book and open it.
+    show_home(&mut app);
     open_landscape(&mut app, "long.txt");
     assert!(page_shows(&app, pos), "same text on screen in landscape");
 }
-
 /// The landscape PDF's chapter (page) and top offset in the view.
 fn pdf_place(app: &mut TestApp) -> (usize, i32, i32) {
     let (y, lo, _) = app.pdf_scroll_state().expect("landscape PDF at Fit");
@@ -363,15 +335,7 @@ fn landscape_pdf_scrolls_a_screen_then_turns_the_page() {
 fn portrait_pdf_still_turns_a_whole_page_per_tap() {
     let (_dir, mut app) = setup("");
     app.start().unwrap();
-    let i = app
-        .listing
-        .iter()
-        .position(|it| it.rel() == "manual.pdf")
-        .unwrap() as i32;
-    app.on_gesture(Gesture::Tap {
-        x: 300,
-        y: LIB_LIST_TOP + i * LIB_ROW_H + 50,
-    });
+    tap_tile(&mut app, "manual.pdf");
     assert!(app.pdf_scroll_state().is_none());
     app.on_gesture(Gesture::Tap { x: 550, y: 400 });
     assert_eq!(app.reader.as_ref().unwrap().chapter_idx, 1);
@@ -383,30 +347,24 @@ fn landscape_screens_draw_at_800_by_600() {
     let (_dir, mut app) = landscape();
     app.start().unwrap();
     // Sleep frame, wake, the exit frame: all logical 800 x 600.
-    app.on_gesture(ltap(10, 10));
+    soft_sleep(&mut app);
     assert!(app.is_sleeping());
     let f = logical(&app);
     assert!(f.iter().any(|&p| p < 128));
-    app.on_gesture(ltap(400, 300));
+    wake(&mut app);
     assert!(!app.is_sleeping());
-    // New folder keyboard: Cancel on row 4 (x 480..640 at 80 px keys).
-    app.on_gesture(ltap(L.lib_action_w() + 75, 90));
-    assert!(matches!(
-        app.screen(),
-        Screen::Library {
-            modal: Some(Modal::NewFolder { .. }),
-            ..
-        }
-    ));
-    app.on_gesture(ltap(560, L.kb_top() + 3 * L.kb_row_h() + 10));
-    assert!(matches!(app.screen(), Screen::Library { modal: None, .. }));
+    // The New folder sheet: Cancel closes it.
+    open_menu_sheet(&mut app);
+    tap_action(&mut app, &Action::NewFolder);
+    assert!(matches!(app.sheet, Some(Sheet::NewFolder { .. })));
+    tap_action(&mut app, &Action::Close);
+    assert_eq!(app.sheet, None);
     let before = app.display.present_count();
     app.shutdown();
     assert_eq!(app.display.present_count(), before + 1, "exit frame drawn");
     let f = logical(&app);
     assert!(f.iter().any(|&p| p < 128));
 }
-
 #[test]
 fn old_default_margins_are_migrated_at_start() {
     let (_dir, mut app) = setup("[reader]\nsize = 30\nmargins = 40\n");
