@@ -383,15 +383,26 @@ fn background_work_stays_off_while_a_finger_is_down() {
 }
 
 #[test]
-fn a_big_chapter_counts_across_ticks_and_matches_a_fresh_count() {
+fn counting_slice_ends_mid_chapter_and_resumes_to_the_fresh_count() {
     let (_dir, mut app) = setup();
-    // The last chapter of a 12-chapter EPUB is long enough that counting
-    // it takes more than one tick slice on most machines; either way the
-    // resumed count must land on the fresh-layout numbers.
-    write_epub(&app.paths.books.join("big.epub"), 12);
+    write_epub(&app.paths.books.join("novel.epub"), 3);
     app.start().unwrap();
-    app.open_book("big.epub");
-    let mut ticks = 0;
+    app.open_book("novel.epub");
+    // A zero budget ends every slice after the first page laid out, so
+    // the partial state must exist after one tick, mid-chapter.
+    app.count_budget = Duration::ZERO;
+    app.on_tick();
+    let r = app.reader.as_ref().unwrap();
+    assert!(
+        r.counting.is_some(),
+        "a slice really ended mid-chapter: partial count kept"
+    );
+    assert!(
+        !r.counts.as_ref().unwrap().is_complete(),
+        "not complete after one zero-budget tick"
+    );
+    // Resumed slices finish the book, landing on the one-go numbers.
+    let mut ticks = 1;
     while !app
         .reader
         .as_ref()
@@ -405,12 +416,17 @@ fn a_big_chapter_counts_across_ticks_and_matches_a_fresh_count() {
         ticks += 1;
         assert!(ticks < 1000, "counting never finishes");
     }
+    assert!(ticks > 1, "resume took several slices");
+    assert!(
+        app.reader.as_ref().unwrap().counting.is_none(),
+        "no partial count left behind"
+    );
     let fresh = fresh_chapter_counts(&mut app);
     let counts = app.reader.as_ref().unwrap().counts.as_ref().unwrap();
     let got: Vec<u32> = (0..fresh.len())
         .map(|i| counts.chapter_len(i).unwrap())
         .collect();
-    assert_eq!(got, fresh);
+    assert_eq!(got, fresh, "resumed count equals the one-go count");
 }
 
 #[test]

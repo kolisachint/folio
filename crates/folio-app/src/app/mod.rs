@@ -320,6 +320,9 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// all: a drag reports nothing until it lifts, so its waits look
     /// like timeouts and must not be treated as idle.
     touch_down: bool,
+    /// Time slice for page counting per tick. Tests set it to zero to
+    /// force a slice to end mid-chapter deterministically.
+    count_budget: Duration,
 }
 
 /// One measured action: total wall time and its stages, in milliseconds.
@@ -513,6 +516,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             perf: PerfStats::default(),
             last_wait_idle: false,
             touch_down: false,
+            count_budget: reader::COUNT_BUDGET,
         }
     }
 

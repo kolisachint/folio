@@ -44,7 +44,7 @@ const MENU_TEXT_DY: i32 = 60;
 
 /// Time slice for page counting per tick. A chapter layout is resumed
 /// across ticks, so input waits at most about this long for counting.
-const COUNT_BUDGET: Duration = Duration::from_millis(30);
+pub(super) const COUNT_BUDGET: Duration = Duration::from_millis(30);
 
 /// Work the reader does, counted on each thread so that a test can pin what a
 /// step costs. Reading them costs nothing the screen can see.
@@ -1221,7 +1221,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             let r = self.reader.as_mut().expect("reader checked");
             r.counting.take().expect("counting started above")
         };
-        let deadline = Instant::now() + COUNT_BUDGET;
+        let deadline = Instant::now() + self.count_budget;
         let (fonts, settings) = (&mut self.fonts, &self.settings);
         loop {
             let r = self.reader.as_mut().expect("reader checked");
