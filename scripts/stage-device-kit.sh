@@ -115,6 +115,11 @@ for f in "$REPO"/launchers/scriptlets/*.sh; do
     cp "$f" "$DEST/documents/"
     chmod 755 "$DEST/documents/$(basename "$f")"
 done
+# The wake check probe is staged with the rest; fail loudly if it is missing.
+if [ ! -f "$DEST/documents/folio-wake-check.sh" ]; then
+    echo "error: folio-wake-check.sh was not staged from launchers/scriptlets/" >&2
+    exit 1
+fi
 
 FIXTURES="$REPO/crates/folio-app/tests/fixtures"
 for f in "$FIXTURES"/*.epub "$FIXTURES"/*.pdf "$FIXTURES"/*.txt "$FIXTURES"/*.md; do

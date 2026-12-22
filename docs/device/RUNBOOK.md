@@ -47,7 +47,7 @@ How this session works:
 
    It builds `folio-app` for `armv7-unknown-linux-musleabihf` through `cargo-locked.sh` (locked), checks the binary is static ARM EABI5 hard-float, and stages `~/kindle-stage/latest` (a symlink to `~/kindle-stage/<UTC date>-<short sha>/`) with `folio/folio.new`, `folio/folio.new.sha256`, `documents/` (the scriptlets from `launchers/scriptlets/`), `folio/books/` (the reading fixtures) and `MANIFEST.txt` (sha256 of every staged file).
 
-   Pass: the script ends by printing `staged: ...`, `latest: ...`, `9 scriptlets` and `15 fixtures`. If-fail: read the first error. The script refuses a dirty tree (commit, or pass `--allow-dirty`) and refuses a binary that is not static hard-float ARM. Do not switch back to `musleabi`; the launchers refuse to run this build unless `/proc/cpuinfo` lists `vfpv3` and `neon` or `vfpd32`. STOP: no staged kit, no device step.
+   Pass: the script ends by printing `staged: ...`, `latest: ...`, `10 scriptlets` and `15 fixtures`. If-fail: read the first error. The script refuses a dirty tree (commit, or pass `--allow-dirty`) and refuses a binary that is not static hard-float ARM. Do not switch back to `musleabi`; the launchers refuse to run this build unless `/proc/cpuinfo` lists `vfpv3` and `neon` or `vfpd32`. STOP: no staged kit, no device step.
 
    A draft GitHub release kit ([RELEASE.md](RELEASE.md)) is an alternative source for the same contents.
 
@@ -93,7 +93,7 @@ How this session works:
    scripts/copy-to-kindle.sh
    ```
 
-   It copies `documents/*.sh` (9 scriptlets) to `KINDLE/documents/`, `folio.new` and `folio.new.sha256` to `KINDLE/folio/`, and the fixtures (15 books) to `KINDLE/folio/books/` (existing books are kept). It checks every copied file against `MANIFEST.txt`. It never writes `KINDLE/folio/folio`: the "Folio install" scriptlet owns that file.
+   It copies `documents/*.sh` (10 scriptlets) to `KINDLE/documents/`, `folio.new` and `folio.new.sha256` to `KINDLE/folio/`, and the fixtures (15 books) to `KINDLE/folio/books/` (existing books are kept). It checks every copied file against `MANIFEST.txt`. It never writes `KINDLE/folio/folio`: the "Folio install" scriptlet owns that file.
 
    Pass: the last lines say `verified ... copied files against MANIFEST.txt` and `Now eject: diskutil eject /Volumes/KINDLE`. If-fail: read the error (space, checksum mismatch) and run the script once more. STOP: it fails again; do not copy files by hand.
 
@@ -928,6 +928,49 @@ The file has the Folio binary hash, `/proc/bus/input/devices`, powerd's lipc pro
 **Hall magnet test (optional, part of the same probe):** the probe runs a 15 s read-only capture of `/dev/input` and lipc events. When the console prompts, slide a weak fridge magnet slowly along the right and bottom bezel. Captures go to `/mnt/us/folio/hall-probe/`. Copy that folder to the Mac with `power-probe.txt`. The probe reads only, so it never suspends the device.
 
 If the screen goes to sleep during the magnet test, take the magnet away. If it stays asleep, plug the Kindle into the Mac (§7.5 step 2). Record the result in the session notes: whether it slept, when, and whether the magnet was near the bezel.
+
+### 7.3.1 Wake source check (verify)
+
+Run it on the stock UI with Folio not running. It is read-only except the
+keep-awake assert (`preventScreenSaver = 1`): it never suspends, never writes
+sysfs, `wakealarm` or `power/wakeup`, never mounts, and never stops or starts
+the stock UI. It takes about 2 minutes, and returns 1 to keep-awake on every
+exit path. (verify the on-screen prompts and that the log appears.)
+
+1. Copy `launchers/scriptlets/folio-wake-check.sh` to `documents/` with the
+   other scriptlets (the kit script stages it). Eject.
+2. Tap **Folio wake check** in the library. If Folio is running it refuses.
+   Confirm the screen says keep-awake was confirmed; if it says
+   `WAKE CHECK STOPPED: keep-awake not confirmed`, do not continue.
+3. For the ~60 s magnet stage, move a weak fridge magnet slowly around all
+   four edges and across the front. The result is shown as
+   `MAGNET: found`, `no reaction` or `no sensor`.
+4. For the ~60 s USB stage, unplug any cable, then plug in a **wall charger or
+   power bank**, never a computer (a computer can take `/mnt/us` away). The
+   result is shown as `USB: event seen` or `no event`. If a computer is seen,
+   the script stops cleanly and says so.
+5. Photograph the final screen:
+   `WAKE CHECK DONE`, `MAGNET: ...`, `USB: ...`, `TIMER: present|missing`,
+   `KEEP-AWAKE: 1`. Then plug in USB and copy `/mnt/us/folio/wake-check.txt`
+   (or `/tmp/folio-wake-check.txt` if `/mnt/us` was not mounted at the end)
+   to the Mac.
+
+What the results mean (see the log's "proves / does not prove" lines):
+
+- `MAGNET: found` proves the magnet changed `heisenberg_hall*/hall_detect`
+  and/or the hall interrupt count while awake. It does **not** prove a magnet
+  wakes from a real suspend. The GPL kernel driver reads one GPIO (1 = magnet
+  / cover closed, 0 = open), requests both edges and calls `enable_irq_wake`;
+  an absent/unwired sensor still creates `hall_detect` after a successful
+  probe and can read a constant value, so `no reaction` does not prove the
+  sensor is absent either. `no sensor` only means no `hall_detect` node.
+- `USB: event seen` proves the charger event changed charging state,
+  PMIC/USB `wakeup_count` or interrupt counts while awake; it does **not**
+  prove USB wakes from suspend.
+- `TIMER: present` means an RTC `wakealarm` node exists; it does not prove
+  the RTC alarm IRQ is wake-enabled or wakes from suspend.
+- The script never tests a real suspend: the power button is broken, so a
+  failed wake could strand the device. Record the log with the results.
 
 ### 7.4 On-device acceptance test
 
