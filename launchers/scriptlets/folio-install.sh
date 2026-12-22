@@ -221,33 +221,47 @@ elf_is_hard_float() {
 # Without these the binary would die with SIGILL.
 # cpu_feature_problem: succeeds when the Features line of /proc/cpuinfo lists
 # everything required; otherwise prints a reason and returns 1. An unreadable
-# or missing cpuinfo fails closed. PROC_ROOT is overridable for the host
-# tests, like the other /proc reads.
+# or missing cpuinfo fails closed. Parsed with a POSIX sh read loop (tabs,
+# spaces and a last line without a newline), no awk character classes.
+# PROC_ROOT is overridable for the host tests, like the other /proc reads.
 cpu_feature_problem() {
     cfp_file=$PROC_ROOT/cpuinfo
-    cfp_features=
+    cfp_found=0
+    cfp_vfpv3=0
+    cfp_d32=0
     if [ -r "$cfp_file" ]; then
-        cfp_features=$(awk '
-            /^Features[[:space:]]*:/ {
-                sub(/^[^:]*:/, "")
-                gsub(/[[:space:]]+/, " ")
-                print
-                exit
-            }' "$cfp_file" 2>/dev/null)
+        while IFS= read -r cfp_line || [ -n "$cfp_line" ]; do
+            cfp_key=${cfp_line%%:*}
+            while :; do
+                case "$cfp_key" in
+                    *' '|*'	') cfp_key=${cfp_key%?} ;;
+                    *) break ;;
+                esac
+            done
+            [ "$cfp_key" = "Features" ] || continue
+            cfp_rest=${cfp_line#*:}
+            # shellcheck disable=SC2086 # default IFS splits tabs and spaces
+            for cfp_word in $cfp_rest; do
+                case "$cfp_word" in
+                    vfpv3) cfp_vfpv3=1 ;;
+                    neon|vfpd32) cfp_d32=1 ;;
+                esac
+            done
+            cfp_found=1
+            break
+        done < "$cfp_file"
     fi
-    if [ -z "$cfp_features" ]; then
+    if [ "$cfp_found" -ne 1 ]; then
         echo "cannot read CPU features from $cfp_file (need vfpv3 and neon or vfpd32)"
         return 1
     fi
     cfp_missing=
-    case " $cfp_features " in
-        *" vfpv3 "*) ;;
-        *) cfp_missing=vfpv3 ;;
-    esac
-    case " $cfp_features " in
-        *" neon "*|*" vfpd32 "*) ;;
-        *) cfp_missing="${cfp_missing:+$cfp_missing and }neon or vfpd32" ;;
-    esac
+    if [ "$cfp_vfpv3" -ne 1 ]; then
+        cfp_missing=vfpv3
+    fi
+    if [ "$cfp_d32" -ne 1 ]; then
+        cfp_missing="${cfp_missing:+$cfp_missing and }neon or vfpd32"
+    fi
     if [ -n "$cfp_missing" ]; then
         echo "CPU or kernel lacks $cfp_missing (need vfpv3 and neon or vfpd32; this build uses d16-d31)"
         return 1

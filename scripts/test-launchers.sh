@@ -1385,6 +1385,23 @@ run_script folio-launcher.sh
 check "launcher: vfpv3+vfpd32 without neon exits 0" [ "$CODE" -eq 0 ]
 check "launcher: vfpv3+vfpd32 without neon runs folio" log_has '^folio run$'
 
+# Tabs, spaces around the colon, and a last line with no newline all parse.
+new_scenario launcher-cpu-features-tabs-no-newline
+printf 'Processor\t: ARMv7\nModel\t: test\nFeatures   :\tswp\thalf\tthumb\tfastmult\tvfp\tedsp\tneon\tvfpv3\ttls\tvfpd32' > "$PROC_ROOT/cpuinfo"
+run_script folio-launcher.sh
+check "launcher: tabs/spaces/no-newline cpuinfo exits 0" [ "$CODE" -eq 0 ]
+check "launcher: tabs/spaces/no-newline cpuinfo runs folio" log_has '^folio run$'
+check "launcher: tabs/spaces/no-newline cpuinfo restores the UI" log_has '^start lab126_gui$'
+
+# A cpuinfo with no Features line fails closed.
+new_scenario launcher-cpuinfo-no-features-line
+printf 'Processor\t: ARMv7\nHardware\t: unknown\n' > "$PROC_ROOT/cpuinfo"
+run_script folio-launcher.sh
+check "launcher: cpuinfo without Features exits 7" [ "$CODE" -eq 7 ]
+check "launcher: cpuinfo without Features message" \
+    out_has 'Folio NOT started: cannot read CPU features'
+check "launcher: cpuinfo without Features never stops the UI" log_lacks '^stop'
+
 new_scenario launcher-cpuinfo-unreadable
 rm -f "$PROC_ROOT/cpuinfo"
 run_script folio-launcher.sh
