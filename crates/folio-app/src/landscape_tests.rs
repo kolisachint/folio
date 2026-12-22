@@ -244,8 +244,8 @@ fn reader_keeps_its_position_across_a_turn() {
     assert!(page_shows(&app, pos), "landscape page shows the old text");
     let landscape_pages = app.reader.as_ref().unwrap().starts.len();
     assert_ne!(portrait_pages, landscape_pages, "laid out again");
-    // Back again: the page shows the text the landscape page started with.
-    let pos = page_start(&app);
+    // Back again: the reading place is kept, so the portrait page is the one
+    // it was on before the turn.
     app.orientation = Orientation::Portrait;
     app.apply_screen_size();
     assert!(page_shows(&app, pos), "and back");

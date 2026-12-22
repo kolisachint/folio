@@ -3,20 +3,29 @@
 //! slider, the Back button, the contents list, page counting, and the reader's
 //! taps, swipes, pinches and drawing.
 //!
-//! A text place is a chapter and a page start ([`Pos`]); a PDF place is a page,
-//! which is the "chapter" here, with the view kept in [`PdfGeom`]. Places that
-//! are remembered (the Back button, the contents) are [`Spot`]s: they do not
-//! depend on the layout, so they still mean the same words after a size change.
+//! A text chapter has one layout: where each page starts at the full screen
+//! width with the current typography ([`ReaderState::starts`]). It is always
+//! complete and contiguous. The reading place is an anchor word
+//! ([`ReaderState::anchor`]), and the page shown is the one that holds it. Only
+//! navigation moves the anchor (a page turn, a jump, the slider, a chapter).
+//! A change of size, face, spacing or rotation lays the chapter out again
+//! around the same word, so ten changes and back show the same page.
 //!
-//! Landscape with the menu or a side sheet open lays the text out narrower, so
-//! no line runs under the panel. The page keeps its first word, and closing the
-//! panel lays it out at full width from that word again: the page does not drift.
+//! Landscape with the menu or a side sheet open draws the one page again,
+//! narrower, from its first word, so no line runs under the panel. Nothing else
+//! is narrowed: the page numbers, the slider and the page counts always use the
+//! full width.
+//!
+//! A PDF place is a page, which is the "chapter" here, with the view kept in
+//! [`PdfGeom`]. Places that are remembered (the Back button, the contents) are
+//! [`Spot`]s: they do not depend on the layout, so they still mean the same
+//! words after a size change.
 
 use super::*;
 
 use folio_doc::Chapter;
 use folio_layout::layout::{
-    page_index_for, page_starts, paginate_from, render_clipped, ImageSource,
+    page_index_for, page_starts, paginate_cached, render_clipped, ImageSource, PageCache,
 };
 
 use crate::book::{Format, TocEntry};
@@ -36,6 +45,19 @@ const PDF_RASTER_MAX_W: u32 = 2400;
 /// The portrait menu moves the text down this far, from the top margin to
 /// just under the top bar (`.pan` at y 66).
 const MENU_TEXT_DY: i32 = 60;
+
+/// Work the reader does, counted on each thread so that a test can pin what a
+/// step costs. Reading them costs nothing the screen can see.
+pub(super) mod work {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Pages laid out by the reader. A whole chapter counts all its pages.
+        pub static PAGES: Cell<usize> = const { Cell::new(0) };
+        /// Chapters read from the book only to find a contents entry's place.
+        pub static CHAPTERS: Cell<usize> = const { Cell::new(0) };
+    }
+}
 
 /// A place that does not depend on the layout: (chapter, (block, char)). A PDF
 /// place is (page, (0, 0)).
@@ -64,8 +86,12 @@ pub(super) struct ReaderState {
     /// Text: the chapter. PDF: the page.
     pub(super) chapter_idx: usize,
     pub(super) chapter: Chapter,
-    /// Text: where each page of the chapter starts, at the current width.
+    /// Text: where each page of the chapter starts, at the full screen width
+    /// with the current typography. Never narrowed, never partial.
     pub(super) starts: Vec<Pos>,
+    /// Text: the reading place, a word of the chapter. Saved as the position.
+    pub(super) anchor: Pos,
+    /// Text: the page of `starts` that holds `anchor`.
     pub(super) page: usize,
     /// PDF only: zoom, pan and where the page sits on the screen.
     pub(super) geom: PdfGeom,
@@ -75,9 +101,33 @@ pub(super) struct ReaderState {
     pub(super) back: JumpBack<Mark>,
     /// EPUB only: pages per chapter, counted one chapter per tick. See `pagecount`.
     pub(super) counts: Option<Counts>,
+    /// Text: the block lines of the chapter for the page draw at the full width.
+    /// Cleared with the chapter; a long paragraph is laid out once, not per draw.
+    pub(super) cache: PageCache,
+    /// Text: the same for the narrow page beside an open landscape panel.
+    pub(super) narrow_cache: PageCache,
 }
 
-/// The contents of the open book, as the menu and the Contents sheet need them.
+impl ReaderState {
+    /// The first word of the page shown.
+    fn page_start(&self) -> Pos {
+        self.starts[self.page.min(self.starts.len() - 1)]
+    }
+
+    /// Puts the reading place at the word `at` and shows the page that holds it.
+    fn seat(&mut self, at: Pos) {
+        self.anchor = at;
+        self.page = page_index_for(&self.starts, at);
+    }
+
+    /// Shows page `i` of the chapter: the reading place becomes its first word.
+    fn show_page(&mut self, i: usize) {
+        self.page = i.min(self.starts.len() - 1);
+        self.anchor = self.starts[self.page];
+    }
+}
+
+/// The contents of the open book, as the Contents sheet needs them.
 struct TocState {
     /// Number of entries (the book has a list when there is more than one).
     len: usize,
@@ -85,23 +135,13 @@ struct TocState {
     current: Option<usize>,
 }
 
-/// Lays `ch` out from `from` on, `from` first. Each page starts where the one
-/// before it ends, as `page_starts` does.
-fn starts_from(
-    fonts: &mut Fonts,
-    s: &Settings,
-    ch: &Chapter,
-    from: Pos,
-    images: &mut dyn ImageSource,
-) -> Vec<Pos> {
-    let mut starts = vec![from];
-    loop {
-        let p = paginate_from(fonts, s, ch, *starts.last().unwrap_or(&from), images);
-        if p.at_chapter_end || p.end <= p.start {
-            return starts;
-        }
-        starts.push(p.end);
-    }
+/// What the reading menu shows of the contents. Read only while the menu is
+/// open, so a closed reader never reads another chapter for it.
+struct MenuContents {
+    /// The book has a list to open (more than one entry).
+    many: bool,
+    chapter_prev: bool,
+    chapter_next: bool,
 }
 
 /// The page-count cache key for `book` laid out with `settings`.
@@ -124,18 +164,41 @@ pub(super) fn count_key(
     )
 }
 
-/// Lay out chapter `idx` into `r`. Returns false if the chapter cannot be read.
+/// Lays out a chapter's pages at `settings`: where each page starts. Always at
+/// least one page, as `page_starts` begins at the chapter's first word.
+fn layout_chapter(
+    fonts: &mut Fonts,
+    settings: &Settings,
+    ch: &Chapter,
+    images: &mut dyn ImageSource,
+) -> Vec<Pos> {
+    let starts = page_starts(fonts, settings, ch, images);
+    work::PAGES.with(|c| c.set(c.get() + starts.len()));
+    starts
+}
+
+/// The settings for the page beside an open panel: the same type at a
+/// narrower width, with ragged right edges, as the lines are short.
+fn narrow_settings(s: &Settings, width: u32) -> Settings {
+    Settings {
+        width,
+        justify: false,
+        ..s.clone()
+    }
+}
+
+/// Loads chapter `idx` into `r`, laid out at `settings`, and puts the reading
+/// place at its first word. Returns false if the chapter cannot be read.
 fn load_chapter(fonts: &mut Fonts, settings: &Settings, r: &mut ReaderState, idx: usize) -> bool {
     let Ok(ch) = r.book.chapter(idx) else {
         return false;
     };
-    let mut starts = page_starts(fonts, settings, &ch, &mut r.book.images());
-    if starts.is_empty() {
-        starts.push((0, 0));
-    }
-    r.starts = starts;
+    r.starts = layout_chapter(fonts, settings, &ch, &mut r.book.images());
     r.chapter = ch;
     r.chapter_idx = idx;
+    r.cache.clear();
+    r.narrow_cache.clear();
+    r.seat((0, 0));
     true
 }
 
@@ -152,6 +215,22 @@ fn enter_pdf_page(r: &mut ReaderState, idx: usize, from_end: bool) {
     r.geom.enter_page(from_end);
 }
 
+/// The block where the next contents entry of this chapter's file starts,
+/// after `from`. `None` when no later entry is in the same file, so the
+/// minutes left run to the end of the file.
+fn next_entry_block(r: &mut ReaderState, from: Pos) -> Option<usize> {
+    let idx = r.chapter_idx;
+    let here = from.0 as usize;
+    let chapter = &r.chapter;
+    r.book
+        .toc()
+        .iter()
+        .filter(|e| e.spine == idx)
+        .map(|e| Book::toc_block(chapter, e))
+        .filter(|&block| block > here)
+        .min()
+}
+
 impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     // ----- Drawing -----
 
@@ -162,7 +241,6 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if self.reader.is_none() {
             return;
         }
-        self.fit_text_width();
         let panel = self.reader_panel();
         let land = self.landscape();
         let pdf = self.is_pdf();
@@ -186,21 +264,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let status = self.status();
         let place = self.place_text();
         let (fraction, minutes) = self.progress();
-        let toc = self.toc_state();
         let back = self.back_label();
         let pdf = self.is_pdf();
-        // The previous-chapter button is off at the start of the list. In a text
-        // it is on inside the first entry, once the page is past its start.
-        let chapter_prev_ok = match toc.current {
-            Some(c) if c > 0 => true,
-            Some(_) if !pdf => matches!(
-                (self.mark_here(), self.toc_spot(0)),
-                (Some((here, _)), Some(first)) if here > first
-            ),
-            _ => false,
-        };
         // The menu's panel is hidden under the letters sheet, as in the prototype.
         let menu_up = self.menu && !matches!(self.sheet, Some(Sheet::Letters));
+        let contents = menu_up.then(|| self.menu_contents());
         let Some(r) = self.reader.as_mut() else {
             return;
         };
@@ -210,7 +278,6 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         } else {
             r.page > 0 || r.chapter_idx > 0
         };
-        let chapter_next_ok = toc.current.map_or(0, |c| c + 1) < toc.len;
         let thumb = if pdf {
             r.book.pdf_thumb(page).cloned()
         } else {
@@ -221,7 +288,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             let (mx, my) = r.geom.lim();
             mx > 0.0 || my > 0.0
         };
-        if menu_up {
+        if let Some(contents) = contents {
             let map = thumb.as_ref().map(|page| MapView {
                 page,
                 view: view_rect,
@@ -230,9 +297,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 status: &status,
                 place: &place,
                 fraction,
-                many: toc.len > 1,
-                chapter_prev: chapter_prev_ok,
-                chapter_next: chapter_next_ok,
+                many: contents.many,
+                chapter_prev: contents.chapter_prev,
+                chapter_next: contents.chapter_next,
                 page_prev: page_prev_ok,
                 pdf,
                 smaller: if pdf {
@@ -322,27 +389,33 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     }
 
     /// Fraction read of the book (for the menu's bar) and the minutes left in
-    /// the chapter. The minutes are `None` for a PDF and for a page with no
-    /// words, so the footer never says "0 min".
-    pub(super) fn progress(&self) -> (f32, Option<u32>) {
-        let Some(r) = self.reader.as_ref() else {
+    /// the page's chapter, up to the next contents entry of the same file. The
+    /// minutes are `None` for a PDF and for a page with no words, so the footer
+    /// never says "0 min".
+    pub(super) fn progress(&mut self) -> (f32, Option<u32>) {
+        if self.reader.is_none() {
             return (0.0, None);
-        };
+        }
         let (known, chapter, chapters, page, pages) = self.place_numbers();
         // The same numbers as the label, so the bar and the label agree.
         let fraction = pagecount::fraction(known, chapter, chapters, page, pages);
+        let Some(r) = self.reader.as_mut() else {
+            return (fraction, None);
+        };
         if r.book.format == Format::Pdf {
             return (fraction, None);
         }
-        let start = r.starts[r.page.min(r.starts.len() - 1)];
-        let words = Book::words_after(&r.chapter, start.0 as usize, start.1 as usize, None);
+        let start = r.page_start();
+        let until = next_entry_block(r, start);
+        let words = Book::words_after(&r.chapter, start.0 as usize, start.1 as usize, until);
         let minutes = (words > 0).then(|| place::minutes(u32::try_from(words).unwrap_or(u32::MAX)));
         (fraction, minutes)
     }
 
-    /// Draws the text page: the page's own start, laid out at the width the
-    /// open panel leaves. In portrait with the menu up, the page moves below
-    /// the top bar, and whole lines only are drawn above the panel or sheet.
+    /// Draws the text page: the page the reading place is on. In landscape with
+    /// a panel open, the same first word is laid out once more, narrower. In
+    /// portrait with the menu up, the page moves below the top bar, and whole
+    /// lines only are drawn above the panel or sheet.
     fn draw_text_page(&mut self, c: &mut Canvas) {
         let (w, h) = (c.width, c.height);
         let menu_up = self.menu && !matches!(self.sheet, Some(Sheet::Letters));
@@ -357,17 +430,25 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             });
             (if menu_up { MENU_TEXT_DY } else { 0 }, limit)
         };
+        let width = self.text_width();
+        let narrow = (width != self.settings.width).then(|| narrow_settings(&self.settings, width));
         let Some(r) = self.reader.as_mut() else {
             return;
         };
-        let start = r.starts[r.page.min(r.starts.len() - 1)];
-        let page = paginate_from(
+        let start = r.page_start();
+        let (settings, cache) = match narrow.as_ref() {
+            Some(n) => (n, &mut r.narrow_cache),
+            None => (&self.settings, &mut r.cache),
+        };
+        let page = paginate_cached(
             &mut self.fonts,
-            &self.settings,
+            settings,
             &r.chapter,
             start,
             &mut r.book.images(),
+            cache,
         );
+        work::PAGES.with(|c| c.set(c.get() + 1));
         render_clipped(&mut self.fonts, &page, c, dy, max_y);
     }
 
@@ -417,7 +498,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
     }
 
-    /// The width text is laid out at: the screen's, or narrower in landscape
+    /// The width the text is drawn at: the screen's, or narrower in landscape
     /// while the menu (or a side sheet) takes the right of the screen.
     fn text_width(&self) -> u32 {
         let (w, _) = self.screen_size();
@@ -427,22 +508,6 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             _ => 0,
         };
         w.saturating_sub(side)
-    }
-
-    /// True when the text is laid out at the full screen width (no side panel),
-    /// so its page counts are the book's counts.
-    fn full_width(&self) -> bool {
-        self.text_width() == self.screen_size().0
-    }
-
-    /// Lays the text out at the width the open panel leaves, keeping the page's
-    /// first word. A no-op for a PDF and when the width is already right.
-    fn fit_text_width(&mut self) {
-        let want = self.text_width();
-        if self.settings.width != want {
-            self.settings.width = want;
-            self.relayout_reader();
-        }
     }
 
     /// The PDF page at the current zoom and pan, in the view.
@@ -475,8 +540,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             let block = if r.book.format == Format::Pdf {
                 0
             } else {
-                let start = r.starts[r.page.min(r.starts.len() - 1)];
-                start.0 as usize
+                r.page_start().0 as usize
             };
             r.book.toc_index(r.chapter_idx, &r.chapter, block)
         };
@@ -496,6 +560,28 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         r.book.toc().iter().map(|e| e.title.clone()).collect()
     }
 
+    /// What the reading menu shows of the contents: whether there is a list,
+    /// and whether the previous and next chapter buttons are on. The
+    /// previous-chapter button is off at the start of the list. In a text it is
+    /// on inside the first entry, once the place is past its start.
+    fn menu_contents(&mut self) -> MenuContents {
+        let state = self.toc_state();
+        let pdf = self.is_pdf();
+        let chapter_prev = match state.current {
+            Some(c) if c > 0 => true,
+            Some(_) if !pdf => matches!(
+                (self.mark_here(), self.toc_spot(0)),
+                (Some((here, _)), Some(first)) if here > first
+            ),
+            _ => false,
+        };
+        MenuContents {
+            many: state.len > 1,
+            chapter_prev,
+            chapter_next: state.current.map_or(0, |c| c + 1) < state.len,
+        }
+    }
+
     /// The place the reader is at, as a spot, with its page number as the
     /// label shows it (the whole book's page once it is counted). The number
     /// is fixed when the Back target is set.
@@ -506,8 +592,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if r.book.format == Format::Pdf {
             return Some(((r.chapter_idx, (0, 0)), number));
         }
-        let page = r.page.min(r.starts.len() - 1);
-        Some(((r.chapter_idx, r.starts[page]), number))
+        Some(((r.chapter_idx, r.anchor), number))
     }
 
     /// The spot a contents entry starts at. `None` for an entry that cannot be read.
@@ -520,6 +605,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let block = if e.spine == r.chapter_idx {
             Book::toc_block(&r.chapter, &e)
         } else {
+            work::CHAPTERS.with(|c| c.set(c.get() + 1));
             let ch = r.book.chapter(e.spine).ok()?;
             Book::toc_block(&ch, &e)
         };
@@ -543,7 +629,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if spot.0 != r.chapter_idx && !load_chapter(fonts, settings, r, spot.0) {
             return false;
         }
-        r.page = page_index_for(&r.starts, spot.1);
+        r.seat(spot.1);
         true
     }
 
@@ -680,10 +766,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
         if let Some(r) = self.reader.as_mut() {
             let n = r.starts.len().max(1);
-            r.page = match page {
+            let i = match page {
                 Some(p) => p.min(n - 1),
                 None => ((share.clamp(0.0, 1.0) * n as f32).floor() as usize).min(n - 1),
             };
+            r.show_page(i);
         }
         if let Some(to) = self.mark_here() {
             if let Some(r) = self.reader.as_mut() {
@@ -697,15 +784,17 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     // ----- Opening and leaving books -----
 
     /// Opens `rel` at its saved place, or from the start if it was finished.
+    /// A finished book's mark is cleared only once the book has loaded.
     pub(super) fn open_book(&mut self, rel: &str) {
         let mut canvas = self.new_canvas();
         views::screens::draw_message(&mut self.fonts, &mut canvas, "Opening…", "");
         self.push(&canvas, Kind::Full);
-        if self.lib.books.get(rel).is_some_and(|e| e.finished) {
-            self.lib.restart(rel);
-        }
-        match self.load_book(rel) {
+        let finished = self.lib.books.get(rel).is_some_and(|e| e.finished);
+        match self.load_book(rel, finished) {
             Ok(r) => {
+                if finished {
+                    self.lib.restart(rel);
+                }
                 self.reader = Some(r);
                 self.screen = Screen::Reader;
                 self.sheet = None;
@@ -725,25 +814,29 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
     }
 
-    fn load_book(&mut self, rel: &str) -> Result<ReaderState, String> {
+    /// Reads `rel` at its saved place, or at its start when `from_start`.
+    fn load_book(&mut self, rel: &str, from_start: bool) -> Result<ReaderState, String> {
         let mut book = Book::open(&self.paths.books, rel).map_err(|e| e.to_string())?;
         self.lib.record_open(rel);
-        let Some(pos) = self.lib.books.get(rel).map(|e| e.pos) else {
+        let Some(saved) = self.lib.books.get(rel).map(|e| e.pos) else {
             return Err("Book not in library".to_string());
+        };
+        let pos = if from_start {
+            Position::default()
+        } else {
+            saved
         };
         let spine_len = book.spine_len().max(1);
         let idx = (pos.spine as usize).min(spine_len - 1);
         let chapter = book.chapter(idx).map_err(|e| e.to_string())?;
-        let mut starts = page_starts(
+        let starts = layout_chapter(
             &mut self.fonts,
             &self.settings,
             &chapter,
             &mut book.images(),
         );
-        if starts.is_empty() {
-            starts.push((0, 0));
-        }
-        let page = page_index_for(&starts, (pos.block, pos.char));
+        let anchor = (pos.block, pos.char);
+        let page = page_index_for(&starts, anchor);
         let landscape = self.landscape();
         let counts = (book.format == Format::Epub).then(|| {
             let key = count_key(&self.settings, &book, &self.config.reader, landscape);
@@ -764,11 +857,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             chapter_idx: idx,
             chapter,
             starts,
+            anchor,
             page,
             geom: PdfGeom::new(),
             map_big: false,
             back: JumpBack::default(),
             counts,
+            cache: PageCache::new(),
+            narrow_cache: PageCache::new(),
         };
         if r.book.format == Format::Pdf {
             enter_pdf_page(&mut r, idx, false);
@@ -783,7 +879,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if !self.writes_allowed() {
             return;
         }
-        let (block, ch) = r.starts[r.page.min(r.starts.len() - 1)];
+        let (block, ch) = r.anchor;
         let pos = Position {
             spine: r.chapter_idx as u32,
             block,
@@ -810,10 +906,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     // ----- Page turns -----
 
-    /// A whole page forward (`true`) or back: the menu's arrows, and a tap past
-    /// the edge of a zoomed PDF. A PDF keeps its zoom; the pan goes to the
-    /// top-left, or to the bottom-right going back. The last page ends the book.
-    fn page_turn(&mut self, forward: bool) {
+    /// A whole page forward (`true`) or back. A PDF keeps its zoom, and its pan
+    /// goes to the top-left, or, going back with `tail` set, to the bottom-right.
+    /// The menu's arrows do not set `tail` (as the prototype's `page(d)`); a tap
+    /// or flick on the page does (its `step`). The last page ends the book.
+    fn page_turn(&mut self, forward: bool, tail: bool) {
         let menu = self.menu;
         let outcome = {
             let (fonts, settings) = (&mut self.fonts, &self.settings);
@@ -829,19 +926,18 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                         PageTurn::Finished
                     }
                 } else if r.chapter_idx > 0 {
-                    enter_pdf_page(r, r.chapter_idx - 1, true);
+                    enter_pdf_page(r, r.chapter_idx - 1, tail);
                     PageTurn::Moved
                 } else {
                     PageTurn::None
                 }
             } else if forward {
                 if r.page + 1 < r.starts.len() {
-                    r.page += 1;
+                    r.show_page(r.page + 1);
                     PageTurn::Moved
                 } else if r.chapter_idx + 1 < r.book.spine_len() {
                     let next = r.chapter_idx + 1;
                     if load_chapter(fonts, settings, r, next) {
-                        r.page = 0;
                         PageTurn::Moved
                     } else {
                         PageTurn::None
@@ -850,12 +946,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     PageTurn::Finished
                 }
             } else if r.page > 0 {
-                r.page -= 1;
+                r.show_page(r.page - 1);
                 PageTurn::Moved
             } else if r.chapter_idx > 0 {
                 let prev = r.chapter_idx - 1;
                 if load_chapter(fonts, settings, r, prev) {
-                    r.page = r.starts.len() - 1;
+                    let last = r.starts.len() - 1;
+                    r.show_page(last);
                     PageTurn::Moved
                 } else {
                     PageTurn::None
@@ -901,15 +998,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 }
             }
         }
-        self.page_turn(forward);
+        self.page_turn(forward, !forward);
     }
 
     /// Lays one more EPUB chapter out to count its pages (spec: Reader footer).
     /// One chapter per tick keeps input responsive. When the whole book is
-    /// counted, the counts are cached in `library.json`. Not while a side panel
-    /// narrows the lines: those counts are not the book's.
+    /// counted, the counts are cached in `library.json`.
     pub(super) fn count_next_chapter(&mut self) {
-        if !matches!(self.screen, Screen::Reader | Screen::EndOfBook) || !self.full_width() {
+        if !matches!(self.screen, Screen::Reader | Screen::EndOfBook) {
             return;
         }
         let Some(r) = self.reader.as_mut() else {
@@ -923,7 +1019,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         };
         let (pages, failed) = match r.book.chapter(idx) {
             Ok(ch) => (
-                page_starts(&mut self.fonts, &self.settings, &ch, &mut r.book.images()).len()
+                layout_chapter(&mut self.fonts, &self.settings, &ch, &mut r.book.images()).len()
                     as u32,
                 false,
             ),
@@ -965,25 +1061,34 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.tap_page(x * 100 >= width * READ_LEFT_PCT);
     }
 
-    /// A swipe on a bare page. On a PDF with room to pan, the page follows the
-    /// finger; a flick with no sideways room turns the page. Text turns on a flick.
-    /// A swipe that starts on the corner map moves the view to that point.
+    /// A swipe on a bare page. A drag that starts on a control, the bar, the
+    /// panel or the rail never turns the page: on the slider it goes to where
+    /// the drag ends, on the map it moves the view there, and on anything else
+    /// it does nothing. On a PDF with room to pan, the page follows the finger;
+    /// a flick with no sideways room turns the page. Text turns on a flick.
     pub fn on_read_swipe(&mut self, x: i32, y: i32, dx: i32, dy: i32) {
         if !self.reader_free() {
+            return;
+        }
+        if let Some(hot) = self.scene.at(x, y).cloned() {
+            if hot.enabled {
+                match hot.action {
+                    Action::Slide => self.slide(hot.rect, x + dx),
+                    // A drag on the map moves the view to where the finger lifts.
+                    Action::Map => {
+                        self.map_to_point(self.map_picture().unwrap_or(hot.rect), x + dx, y + dy)
+                    }
+                    _ => {}
+                }
+            }
             return;
         }
         let flick = is_flick(dx, dy);
         if !self.is_pdf() {
             if flick {
-                self.page_turn(dx < 0);
+                self.page_turn(dx < 0, dx >= 0);
             }
             return;
-        }
-        if let Some(hot) = self.scene.at(x, y).cloned() {
-            if hot.action == Action::Map && hot.enabled {
-                self.map_to_point(hot.rect, x, y);
-                return;
-            }
         }
         let Some(r) = self.reader.as_mut() else {
             return;
@@ -1003,13 +1108,30 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
     }
 
-    /// A tap or drag on the corner or menu map at (x, y): the view moves to that
-    /// point of the page.
+    /// The picture of the map in the frame on screen: the last map area drawn,
+    /// which sits inside the box around it (see `views::reader::draw_corner_map`).
+    /// A touch on the box's padding maps against the picture, not the box.
+    fn map_picture(&self) -> Option<folio_hal::Rect> {
+        self.scene
+            .hots
+            .iter()
+            .rev()
+            .find(|h| h.action == Action::Map)
+            .map(|h| h.rect)
+    }
+
+    /// A tap or drag on the map at (x, y). On the menu's map, or on a corner map
+    /// that is already big, the view moves to that point of the page. On a small
+    /// corner map a touch only makes it big (as the prototype's `map`). `rect` is
+    /// the map's picture.
     fn map_to_point(&mut self, rect: folio_hal::Rect, x: i32, y: i32) {
         let fx = (x - rect.x) as f32 / rect.w.max(1) as f32;
         let fy = (y - rect.y) as f32 / rect.h.max(1) as f32;
+        let menu = self.menu;
         if let Some(r) = self.reader.as_mut() {
-            r.geom.map_to(fx.clamp(0.0, 1.0), fy.clamp(0.0, 1.0));
+            if menu || r.map_big {
+                r.geom.map_to(fx.clamp(0.0, 1.0), fy.clamp(0.0, 1.0));
+            }
             r.map_big = true;
         }
         self.present();
@@ -1073,8 +1195,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         match a {
             Action::ChapterPrev => self.chapter_prev(),
             Action::ChapterNext => self.chapter_next(),
-            Action::ReadPrev => self.page_turn(false),
-            Action::ReadNext => self.page_turn(true),
+            Action::ReadPrev => self.page_turn(false, false),
+            Action::ReadNext => self.page_turn(true, false),
             Action::Smaller => self.reader_smaller(),
             Action::Bigger => self.reader_larger(),
             Action::Fit => self.pdf_fit(),
@@ -1088,7 +1210,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             Action::TipOff => self.tip_off(),
             Action::Slide => self.slide(rect, x),
             Action::JumpBack => self.jump_back(),
-            Action::Map => self.map_to_point(rect, x, y),
+            Action::Map => self.map_to_point(self.map_picture().unwrap_or(rect), x, y),
             _ => {}
         }
     }
@@ -1135,35 +1257,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             .is_some_and(|r| r.book.format == Format::Pdf)
     }
 
-    /// Changes the text size to `step`: lays the chapter out again so the same
-    /// text stays on screen, drops the page counts, and saves the size.
+    /// Changes the text size to `step`, keeping the reading place, and saves it.
     pub(super) fn resize_text(&mut self, step: usize) {
         if step == self.font_step {
             return;
         }
         self.set_font_step(step);
-        self.relayout_reader();
-        let full = self.full_width();
-        let key = self.reader.as_ref().map(|r| {
-            count_key(
-                &self.settings,
-                &r.book,
-                &self.config.reader,
-                self.landscape(),
-            )
-        });
-        if let (Some(r), Some(key)) = (self.reader.as_mut(), key) {
-            if r.counts.is_some() {
-                let mut counts = Counts::new(key);
-                if full {
-                    counts.set(r.chapter_idx, r.starts.len() as u32);
-                }
-                r.counts = Some(counts);
-                if let Some(entry) = self.lib.books.get_mut(&r.rel) {
-                    entry.pages = None;
-                }
-            }
-        }
+        self.layout_changed();
         self.save_position();
         self.present();
     }
@@ -1178,7 +1278,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.config.reader.font = font;
         self.settings.family = family_of(font);
         self.save_typography();
-        self.relayout_reader();
+        self.layout_changed();
         self.present();
     }
 
@@ -1187,7 +1287,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.config.reader.spacing = if wide { Spacing::Wide } else { Spacing::Close };
         self.settings.roomy = wide;
         self.save_typography();
-        self.relayout_reader();
+        self.layout_changed();
         self.present();
     }
 
@@ -1204,9 +1304,18 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
     }
 
-    /// The text is laid out again with the current settings and width, from the
-    /// page's first word (see the module docs). A PDF has nothing to lay out.
-    pub(super) fn relayout_reader(&mut self) {
+    /// Every change of the text's layout (size, face, spacing, rotation) goes
+    /// through here: the chapter is laid out again at the full width from the
+    /// same reading place, and the page counts start again under the new key.
+    /// The caller saves and redraws.
+    pub(super) fn layout_changed(&mut self) {
+        self.relayout_reader();
+        self.restart_counts();
+    }
+
+    /// Lays the open text chapter out again at the current settings, keeping
+    /// the reading place. A PDF has nothing to lay out.
+    fn relayout_reader(&mut self) {
         let (fonts, settings) = (&mut self.fonts, &self.settings);
         let Some(r) = self.reader.as_mut() else {
             return;
@@ -1214,19 +1323,30 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if r.book.format == Format::Pdf {
             return;
         }
-        let old = r.starts[r.page.min(r.starts.len() - 1)];
-        let all = page_starts(fonts, settings, &r.chapter, &mut r.book.images());
-        let head = page_index_for(&all, old);
-        let mut starts: Vec<Pos> = all[..head].to_vec();
-        starts.extend(starts_from(
-            fonts,
-            settings,
-            &r.chapter,
-            old,
-            &mut r.book.images(),
-        ));
-        r.starts = starts;
-        r.page = head;
+        r.starts = layout_chapter(fonts, settings, &r.chapter, &mut r.book.images());
+        let at = r.anchor;
+        r.seat(at);
+    }
+
+    /// Starts the page counts of the open EPUB again under the current layout's
+    /// key: the counts hold only the chapter on screen until the ticks count
+    /// the rest, and the cached counts of the book are dropped. A count made
+    /// before this call is never kept under the new key.
+    fn restart_counts(&mut self) {
+        let landscape = self.landscape();
+        let Some(r) = self.reader.as_mut() else {
+            return;
+        };
+        if r.counts.is_none() {
+            return;
+        }
+        let key = count_key(&self.settings, &r.book, &self.config.reader, landscape);
+        let mut counts = Counts::new(key);
+        counts.set(r.chapter_idx, r.starts.len() as u32);
+        r.counts = Some(counts);
+        if let Some(entry) = self.lib.books.get_mut(&r.rel) {
+            entry.pages = None;
+        }
     }
 
     /// Zooms a PDF one step in or out, about the middle of the view.
@@ -1255,4 +1375,25 @@ enum PageTurn {
     Moved,
     Finished,
     None,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_narrow_page_is_ragged_and_keeps_the_rest_of_the_type() {
+        let full = Settings {
+            width: 800,
+            ..Settings::default()
+        };
+        assert!(full.justify, "the full page is justified");
+        let narrow = narrow_settings(&full, 536);
+        assert_eq!(narrow.width, 536);
+        assert!(!narrow.justify, "the narrow page is ragged right");
+        assert_eq!(narrow.size_px, full.size_px);
+        assert_eq!(narrow.margin_px, full.margin_px);
+        assert_eq!(narrow.family, full.family);
+        assert_eq!(narrow.roomy, full.roomy);
+    }
 }

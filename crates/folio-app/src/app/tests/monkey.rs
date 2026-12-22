@@ -181,6 +181,42 @@ fn check(app: &TestApp, seed: u64, step: usize) {
     assert!(frame.iter().any(|&p| p < 250), "{at}: the panel is blank");
 }
 
+/// The invariant after a gesture: a sleeping device is woken by a tap, and then
+/// one tap on a random enabled control makes the app react (it presents a
+/// frame). A dead control, or a touch left open for ever, fails here.
+fn check_a_tap_reacts(app: &mut TestApp, rng: &mut Lcg, seed: u64, step: usize) {
+    let at = format!("seed {seed} gesture {step}");
+    if app.sleeping {
+        app.on_gesture(Gesture::Tap { x: 0, y: 0 });
+        assert!(!app.sleeping, "{at}: a tap wakes the device");
+    }
+    // A control is one a tap reaches: the topmost hot at its centre is it (a
+    // tile under an open sheet is not).
+    let controls: Vec<(Action, i32, i32)> = app
+        .scene()
+        .hots
+        .iter()
+        .filter(|h| h.enabled && !matches!(h.action, Action::Exit | Action::Nothing))
+        .filter_map(|h| {
+            let x = h.rect.x + h.rect.w as i32 / 2;
+            let y = h.rect.y + h.rect.h as i32 / 2;
+            let top = app.scene().at(x, y)?;
+            (top.enabled && top.action == h.action).then(|| (h.action.clone(), x, y))
+        })
+        .collect();
+    if controls.is_empty() {
+        return;
+    }
+    let (action, x, y) = controls[rng.below(controls.len())].clone();
+    let g = app.tap_at(x, y);
+    let before = app.presents;
+    app.on_gesture(g);
+    assert!(
+        app.presents > before,
+        "{at}: a tap on {action:?} makes the app react"
+    );
+}
+
 /// Runs `gestures` pseudo-random gestures for `seed` and checks each one.
 fn run(seed: u64, gestures: usize) -> usize {
     let _server = server_lock();
@@ -198,6 +234,7 @@ fn run(seed: u64, gestures: usize) -> usize {
             "seed {seed} gesture {step}: Exit is not part of the test"
         );
         check(&app, seed, step);
+        check_a_tap_reacts(&mut app, &mut rng, seed, step);
         sent += 1;
     }
     sent

@@ -131,6 +131,8 @@ const LOCK_TAPS: u32 = 10;
 const LOCK_TAP_COUNT_FROM: u32 = 5;
 /// The longest wait between two taps of the run.
 const LOCK_TAP_GAP: Duration = Duration::from_secs(2);
+/// How long the rest of a touch that woke the device is ignored (see `woken_touch`).
+const WOKEN_TOUCH_TIME: Duration = Duration::from_secs(5);
 
 /// True while the Mac has `/mnt/us` exported. Read by the panic hook, which
 /// must not write to the drive then (DESIGN §7.9, USB drive mode).
@@ -188,6 +190,10 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     finger_down: bool,
     /// Soft sleep (DESIGN §7.9): the sleep frame is up and the loop only waits for input.
     sleeping: bool,
+    /// When a touch woke the device with a gesture that goes on (a pinch, a long
+    /// press). The rest of that touch is ignored until its end, for at most
+    /// `WOKEN_TOUCH_TIME`. Cleared by a tap, a long press, sleep and USB.
+    woken_touch: Option<Instant>,
     /// When touch or upload activity last happened. Drives the idle soft sleep.
     last_input: Instant,
     /// Where the clocks are read from. Tests replace it to simulate a suspend.
@@ -359,6 +365,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             last_minute: None,
             finger_down: false,
             sleeping: false,
+            woken_touch: None,
             last_input: Instant::now(),
             clock_source: resume::sample,
             clock_last: None,
@@ -476,8 +483,35 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 self.drop_finger();
             } else {
                 self.wake();
+                // A gesture that goes on (a pinch, a long press) carries on in the
+                // same touch: the rest of it is ignored, not acted on.
+                self.woken_touch =
+                    matches!(g, Gesture::PinchMove { .. } | Gesture::LongPress { .. })
+                        .then(Instant::now);
             }
             return Outcome::Continue;
+        }
+        if let Some(since) = self.woken_touch {
+            // A tap or a long press is always a new touch, and so is any touch
+            // older than WOKEN_TOUCH_TIME: the rest of the waking touch is not
+            // waited for, so a lost end cannot block the device.
+            if matches!(g, Gesture::Tap { .. } | Gesture::LongPress { .. })
+                || since.elapsed() > WOKEN_TOUCH_TIME
+            {
+                self.woken_touch = None;
+            } else {
+                self.last_input = Instant::now();
+                if let Gesture::Release = g {
+                    self.drop_finger();
+                }
+                if matches!(
+                    g,
+                    Gesture::Swipe { .. } | Gesture::Release | Gesture::PinchEnd { .. }
+                ) {
+                    self.woken_touch = None;
+                }
+                return Outcome::Continue;
+            }
         }
         self.last_input = Instant::now();
         // Any touch but a release ends a toast (it shows until the next touch).
@@ -1140,14 +1174,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.present_full();
     }
 
-    /// Lays the reader out again at the current orientation's size. The
-    /// open book keeps its place by text offset; a PDF goes back to the top
-    /// of its page at Fit-width.
+    /// Lays the reader out again at the current orientation's size. The text
+    /// keeps its reading place and the page counts start again (see
+    /// `layout_changed`); a PDF keeps its page and its zoom.
     fn apply_screen_size(&mut self) {
         let (w, h) = self.screen_size();
         self.settings.width = w;
         self.settings.height = h;
-        self.relayout_reader();
+        self.layout_changed();
     }
 
     // ----- Actions -----

@@ -172,20 +172,6 @@ pub fn footer_text(
     }
 }
 
-/// Menu panel, before the percentage: "Page 12 of 240", else "Ch 3/12 · 2/18".
-pub fn panel_text(
-    known: Option<(u64, u64)>,
-    chapter: usize,
-    chapters: usize,
-    page: usize,
-    pages: usize,
-) -> String {
-    match known {
-        Some((p, n)) => format!("Page {p} of {n}"),
-        None => within_chapter(chapter, chapters, page, pages),
-    }
-}
-
 /// Progress through the book, 0 to 1. Uses the book's page when known, else the chapter.
 pub fn fraction(
     known: Option<(u64, u64)>,
@@ -331,12 +317,6 @@ mod tests {
     fn footer_shows_book_page_or_chapter_fallback() {
         assert_eq!(footer_text(Some((12, 240)), 2, 12, 3, 18), "12 / 240");
         assert_eq!(footer_text(None, 2, 12, 1, 18), "Ch 3/12 · 2/18");
-    }
-
-    #[test]
-    fn menu_panel_shows_book_page_or_chapter_fallback() {
-        assert_eq!(panel_text(Some((12, 240)), 2, 12, 3, 18), "Page 12 of 240");
-        assert_eq!(panel_text(None, 2, 12, 1, 18), "Ch 3/12 · 2/18");
     }
 
     #[test]

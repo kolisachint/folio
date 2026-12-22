@@ -298,6 +298,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.bubble = None;
         self.finger_down = false;
         self.sleeping = true;
+        self.woken_touch = None;
         self.show_sleep_frame();
     }
 
@@ -430,6 +431,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// and show the USB screen. Nothing is written from here until eject.
     fn usb_connect(&mut self) {
         self.usb_exported = true;
+        self.woken_touch = None;
         DRIVE_EXPORTED.store(true, Ordering::SeqCst);
         self.covers.set_writes_allowed(false);
         // Logged after the flag is set, so the line is held, not written.

@@ -241,3 +241,734 @@ fn first_run_tip_shows_on_the_first_book_and_its_off_button_saves_it() {
         "and it is saved, so it does not come back"
     );
 }
+
+// ----- One layout, an anchor word, and exact counts -----
+
+use super::audit::{lock_kids, open_pdf, pinch, swipe, write_epub_with};
+use crate::app::reader::{count_key, work};
+use crate::book::Book;
+use crate::place;
+use folio_layout::layout::{page_starts, Pos};
+
+/// Three chapters of 300, 600 and 900 words, as `rel` in the library.
+fn three_chapters(app: &TestApp, rel: &str) {
+    let chapters: Vec<String> = (1..=3)
+        .map(|n| format!("<p>{}</p>", words(300 * n)))
+        .collect();
+    write_epub_with(&app.paths.books.join(rel), "Three", &chapters);
+}
+
+/// Opens the reading menu unless it is open, taps `action`, and closes the menu.
+fn menu_action(app: &mut TestApp, action: &Action) {
+    if !app.menu {
+        open_menu(app);
+    }
+    tap_action(app, action);
+    close_menu(app);
+}
+
+/// Closes the reading menu, if it is open, with a tap on the page.
+fn close_menu(app: &mut TestApp) {
+    if app.menu {
+        tap_at(app, 300, 300);
+    }
+}
+
+/// The Letters sheet, its `action` (a face or a spacing), and the sheet closed.
+fn letters(app: &mut TestApp, action: Action) {
+    if !app.menu {
+        open_menu(app);
+    }
+    tap_action(app, &Action::Letters);
+    tap_action(app, &action);
+    tap_action(app, &Action::Close);
+    close_menu(app);
+}
+
+/// Where each page of the open text chapter starts, laid out fresh at the full
+/// width with the current typography.
+fn fresh_starts(app: &mut TestApp) -> Vec<Pos> {
+    let mut s = app.settings.clone();
+    s.width = app.screen_size().0;
+    let r = app.reader.as_mut().expect("a book is open");
+    let ch = r.book.chapter(r.chapter_idx).unwrap();
+    page_starts(&mut app.fonts, &s, &ch, &mut r.book.images())
+}
+
+/// A page turn by a tap at the left (`forward` false) or right edge of the
+/// logical screen, so it works in both orientations.
+fn turn_page(app: &mut TestApp, forward: bool) {
+    let w = app.screen_size().0 as i32;
+    let x = if forward { w - 20 } else { 20 };
+    tap_at(app, x, 300);
+}
+
+/// Where each page of the open text chapter starts, read by turning back to
+/// the first page and then forward to the last: every page is on the walk.
+fn walked_starts(app: &mut TestApp) -> Vec<Pos> {
+    close_menu(app);
+    for _ in 0..2000 {
+        let r = app.reader.as_ref().unwrap();
+        if r.page == 0 && r.chapter_idx == 0 {
+            break;
+        }
+        turn_page(app, false);
+    }
+    let mut seen = Vec::new();
+    loop {
+        let r = app.reader.as_ref().unwrap();
+        seen.push(r.starts[r.page]);
+        if r.page + 1 >= r.starts.len() {
+            break;
+        }
+        turn_page(app, true);
+    }
+    seen
+}
+
+/// Each chapter of the open EPUB, laid out fresh at the full width.
+fn fresh_chapter_counts(app: &mut TestApp) -> Vec<u32> {
+    let mut s = app.settings.clone();
+    s.width = app.screen_size().0;
+    let r = app.reader.as_mut().expect("a book is open");
+    (0..r.book.spine_len())
+        .map(|i| {
+            let ch = r.book.chapter(i).unwrap();
+            page_starts(&mut app.fonts, &s, &ch, &mut r.book.images()).len() as u32
+        })
+        .collect()
+}
+
+/// Runs the counting ticks, then checks the counts of the open EPUB against a
+/// fresh count under the current key, and the cache once it is stored.
+fn assert_counts_are_fresh(app: &mut TestApp, what: &str) {
+    for _ in 0..12 {
+        app.on_tick();
+    }
+    let fresh = fresh_chapter_counts(app);
+    let landscape = app.landscape();
+    let r = app.reader.as_ref().expect("a book is open");
+    let key = count_key(&app.settings, &r.book, &app.config.reader, landscape);
+    let counts = r.counts.as_ref().expect("an EPUB has counts");
+    assert_eq!(counts.key(), key, "{what}: counted under the current key");
+    let got: Vec<u32> = (0..fresh.len())
+        .map(|i| counts.chapter_len(i).unwrap_or(0))
+        .collect();
+    assert_eq!(got, fresh, "{what}: the counts are a fresh count");
+    let rel = r.rel.clone();
+    if let Some(cached) = app.lib.books.get(&rel).and_then(|e| e.pages.as_ref()) {
+        assert_eq!(
+            cached.key, key,
+            "{what}: the cache is under the current key"
+        );
+        assert_eq!(cached.pages, fresh, "{what}: the cache is a fresh count");
+    }
+}
+
+#[test]
+fn every_character_is_on_a_page_after_each_layout_change() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    for _ in 0..3 {
+        app.on_gesture(next());
+    }
+    assert_eq!(
+        walked_starts(&mut app),
+        fresh_starts(&mut app),
+        "at the start"
+    );
+    menu_action(&mut app, &Action::Bigger);
+    assert_eq!(walked_starts(&mut app), fresh_starts(&mut app), "bigger");
+    menu_action(&mut app, &Action::Smaller);
+    menu_action(&mut app, &Action::Smaller);
+    assert_eq!(
+        walked_starts(&mut app),
+        fresh_starts(&mut app),
+        "smaller twice"
+    );
+    letters(&mut app, Action::Roomy(true));
+    assert_eq!(walked_starts(&mut app), fresh_starts(&mut app), "roomy");
+    letters(&mut app, Action::Font(1));
+    assert_eq!(
+        walked_starts(&mut app),
+        fresh_starts(&mut app),
+        "clear face"
+    );
+    menu_action(&mut app, &Action::Turn);
+    assert_eq!(walked_starts(&mut app), fresh_starts(&mut app), "landscape");
+    open_menu(&mut app);
+    close_menu(&mut app);
+    assert_eq!(
+        walked_starts(&mut app),
+        fresh_starts(&mut app),
+        "landscape, menu closed again"
+    );
+    menu_action(&mut app, &Action::Turn);
+    assert_eq!(
+        walked_starts(&mut app),
+        fresh_starts(&mut app),
+        "portrait again"
+    );
+}
+
+#[test]
+fn ten_changes_and_back_show_the_same_page() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    for _ in 0..3 {
+        app.on_gesture(next());
+    }
+    let here = {
+        let r = app.reader.as_ref().unwrap();
+        (r.chapter_idx, r.starts[r.page])
+    };
+    let steps = [
+        Action::Bigger,
+        Action::Smaller,
+        Action::Smaller,
+        Action::Bigger,
+        Action::Bigger,
+        Action::Smaller,
+    ];
+    for step in &steps {
+        menu_action(&mut app, step);
+    }
+    letters(&mut app, Action::Roomy(true));
+    letters(&mut app, Action::Roomy(false));
+    menu_action(&mut app, &Action::Turn);
+    menu_action(&mut app, &Action::Turn);
+    let back = {
+        let r = app.reader.as_ref().unwrap();
+        (r.chapter_idx, r.starts[r.page])
+    };
+    assert_eq!(back, here, "the same page after the changes and back");
+}
+
+#[test]
+fn page_counts_are_fresh_after_every_kind_of_setting_change() {
+    let (_dir, mut app) = setup();
+    three_chapters(&app, "three.epub");
+    app.start().unwrap();
+    tap_tile(&mut app, "three.epub");
+    assert_counts_are_fresh(&mut app, "opened");
+    menu_action(&mut app, &Action::Bigger);
+    assert_counts_are_fresh(&mut app, "bigger");
+    menu_action(&mut app, &Action::Smaller);
+    assert_counts_are_fresh(&mut app, "smaller");
+    letters(&mut app, Action::Roomy(true));
+    assert_counts_are_fresh(&mut app, "roomy");
+    letters(&mut app, Action::Roomy(false));
+    assert_counts_are_fresh(&mut app, "close again");
+    letters(&mut app, Action::Font(1));
+    assert_counts_are_fresh(&mut app, "clear face");
+    letters(&mut app, Action::Font(2));
+    assert_counts_are_fresh(&mut app, "kids face");
+    letters(&mut app, Action::Font(0));
+    assert_counts_are_fresh(&mut app, "book face");
+    menu_action(&mut app, &Action::Turn);
+    assert_counts_are_fresh(&mut app, "landscape");
+    // Left from the landscape menu, then opened again.
+    open_menu(&mut app);
+    tap_action(&mut app, &Action::Books);
+    tap_tile(&mut app, "three.epub");
+    assert_counts_are_fresh(&mut app, "reopened from the landscape menu");
+}
+
+#[test]
+fn resizing_keeps_every_chapter_count_exact() {
+    let (_dir, mut app) = setup();
+    three_chapters(&app, "three.epub");
+    app.start().unwrap();
+    tap_tile(&mut app, "three.epub");
+    for n in 1..6 {
+        for _ in 0..n {
+            app.on_gesture(next());
+        }
+        let step = if n % 2 == 0 {
+            Action::Smaller
+        } else {
+            Action::Bigger
+        };
+        menu_action(&mut app, &step);
+        assert_counts_are_fresh(&mut app, &format!("resize {n}"));
+    }
+}
+
+#[test]
+fn the_narrow_panel_never_changes_the_width_the_book_is_laid_out_at() {
+    let (_dir, mut app) = setup();
+    three_chapters(&app, "three.epub");
+    app.start().unwrap();
+    tap_tile(&mut app, "three.epub");
+    menu_action(&mut app, &Action::Turn);
+    let full = app.screen_size().0;
+    open_menu(&mut app);
+    assert_eq!(app.settings.width, full, "with the landscape menu open");
+    tap_action(&mut app, &Action::Books);
+    assert_eq!(app.settings.width, full, "at Home");
+    tap_tile(&mut app, "three.epub");
+    for _ in 0..400 {
+        if *app.screen() == Screen::EndOfBook {
+            break;
+        }
+        app.on_gesture(next());
+    }
+    assert_eq!(*app.screen(), Screen::EndOfBook);
+    assert_eq!(app.settings.width, full, "at The End");
+    tap_action(&mut app, &Action::Books);
+    tap_tile(&mut app, "long.txt");
+    assert_eq!(app.settings.width, full, "in another book");
+}
+
+#[test]
+fn landscape_menu_labels_and_slider_agree_with_the_closed_page() {
+    let (_dir, mut app) = setup();
+    three_chapters(&app, "three.epub");
+    app.start().unwrap();
+    tap_tile(&mut app, "three.epub");
+    menu_action(&mut app, &Action::Turn);
+    for _ in 0..12 {
+        app.on_tick();
+    }
+    let total = place::total_pages(app.reader.as_ref().unwrap().counts.as_ref().unwrap())
+        .expect("every chapter is counted");
+    for fraction in [0.3f32, 0.5, 0.9] {
+        open_menu(&mut app);
+        let h = app.find_hot(&Action::Slide).expect("slider").rect;
+        let x = h.x + (h.w as f32 * fraction) as i32;
+        tap_at(&mut app, x, h.y + h.h as i32 / 2);
+        let with_menu = app.place_text();
+        let want_fraction = (x - h.x) as f32 / h.w as f32;
+        let want_page = place::slider_index(want_fraction, total) + 1;
+        assert_eq!(
+            with_menu,
+            format!("{want_page} / {total}"),
+            "menu open, at {fraction}"
+        );
+        close_menu(&mut app);
+        assert_eq!(app.place_text(), with_menu, "closed, at {fraction}");
+    }
+}
+
+#[test]
+fn a_drag_that_starts_on_the_slider_seeks_and_one_on_the_bar_does_nothing() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    open_menu(&mut app);
+    let h = app.find_hot(&Action::Slide).expect("slider").rect;
+    let y = h.y + h.h as i32 / 2;
+    let x0 = h.x + h.w as i32 / 10;
+    let x1 = h.x + h.w as i32 * 8 / 10;
+    swipe(&mut app, x0, y, x1 - x0, 0);
+    let pages = app.reader.as_ref().unwrap().starts.len();
+    let want_fraction = (x1 - h.x) as f32 / h.w as f32;
+    let want = place::slider_index(want_fraction, pages as u64) as usize;
+    assert_eq!(
+        app.reader.as_ref().unwrap().page,
+        want,
+        "the drag seeks to where it ends"
+    );
+    let page = app.reader.as_ref().unwrap().page;
+    // A drag that starts on the top bar turns nothing.
+    swipe(&mut app, 300, 30, -200, 0);
+    assert_eq!(
+        app.reader.as_ref().unwrap().page,
+        page,
+        "the bar turns no page"
+    );
+}
+
+#[test]
+fn minutes_left_stop_at_the_next_contents_entry_in_the_same_file() {
+    let (_dir, mut app) = setup();
+    let text = format!(
+        "# Part one\n\n{}\n\n## Part two\n\n{}",
+        words(800),
+        words(3000)
+    );
+    fs::write(app.paths.books.join("notes.md"), text).unwrap();
+    app.start().unwrap();
+    tap_tile(&mut app, "notes.md");
+    let mut book = Book::open(&app.paths.books, "notes.md").unwrap();
+    let ch = book.chapter(0).unwrap();
+    let toc = book.toc().to_vec();
+    assert_eq!(toc.len(), 2, "the two headings are the contents");
+    let next_block = Book::toc_block(&ch, &toc[1]);
+    let to_next = Book::words_after(&ch, 0, 0, Some(next_block));
+    let to_end = Book::words_after(&ch, 0, 0, None);
+    assert_ne!(
+        place::minutes(to_next as u32),
+        place::minutes(to_end as u32),
+        "the two targets must differ for the test to tell them apart"
+    );
+    assert_eq!(
+        app.progress().1,
+        Some(place::minutes(to_next as u32)),
+        "the minutes run to the next heading"
+    );
+}
+
+#[test]
+fn a_finished_book_keeps_its_mark_when_it_does_not_open() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    app.lib.mark_finished("short.txt");
+    fs::remove_file(app.paths.books.join("short.txt")).unwrap();
+    app.open_book("short.txt");
+    assert!(
+        app.lib.books["short.txt"].finished,
+        "the mark goes only once the book has opened"
+    );
+    assert!(matches!(app.screen(), Screen::Home));
+}
+
+#[test]
+fn a_closed_menu_reads_no_other_contents_chapter() {
+    let (_dir, mut app) = setup();
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/alice-epub2.epub"),
+        app.paths.books.join("alice.epub"),
+    )
+    .unwrap();
+    app.start().unwrap();
+    app.open_book("alice.epub");
+    open_menu(&mut app);
+    tap_action(&mut app, &Action::Toc);
+    tap_action(&mut app, &Action::Goto(1));
+    close_menu(&mut app);
+    let before = work::CHAPTERS.with(|c| c.get());
+    for _ in 0..5 {
+        app.present();
+    }
+    assert_eq!(
+        work::CHAPTERS.with(|c| c.get()) - before,
+        0,
+        "the closed reader draws without reading the first contents chapter"
+    );
+}
+
+#[test]
+fn opening_the_landscape_menu_lays_out_one_page_of_a_big_text() {
+    let (_dir, mut app) = setup();
+    fs::write(
+        app.paths.books.join("big.txt"),
+        "lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(6_000),
+    )
+    .unwrap();
+    app.start().unwrap();
+    tap_tile(&mut app, "big.txt");
+    menu_action(&mut app, &Action::Turn);
+    let before = work::PAGES.with(|c| c.get());
+    open_menu(&mut app);
+    let laid = work::PAGES.with(|c| c.get()) - before;
+    assert!(
+        laid <= 2,
+        "opening the landscape menu laid out {laid} pages; one page is wanted"
+    );
+}
+
+#[test]
+fn the_pinch_that_wakes_the_device_changes_nothing_else() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    for _ in 0..5 {
+        app.on_gesture(next());
+    }
+    soft_sleep(&mut app);
+    let step = app.font_step;
+    let anchor = app.reader.as_ref().unwrap().anchor;
+    // The move wakes the device; the end of the same pinch must do nothing.
+    pinch(&mut app, 2000, false, 300, 400);
+    pinch(&mut app, 2000, true, 300, 400);
+    assert!(!app.sleeping, "the pinch woke the device");
+    assert_eq!(
+        app.font_step, step,
+        "the rest of that pinch does not change the size"
+    );
+    assert!(app.bubble.is_none(), "and shows no bubble");
+    assert_eq!(
+        app.reader.as_ref().unwrap().anchor,
+        anchor,
+        "nor moves the page"
+    );
+    // A pinch made after the wake is a pinch again.
+    pinch(&mut app, 2000, false, 300, 400);
+    pinch(&mut app, 2000, true, 300, 400);
+    assert_ne!(app.font_step, step, "a new pinch changes the size");
+}
+
+/// The logical point at the centre of the hot area of `action`, as a touch.
+fn touch_of(app: &mut TestApp, action: &Action) -> (i32, i32) {
+    match app.tap_action(action) {
+        Some(Gesture::Tap { x, y }) => (x, y),
+        _ => panic!("{action:?} is not on screen"),
+    }
+}
+
+#[test]
+fn the_long_hold_after_a_long_press_that_woke_the_device_does_nothing() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    lock_kids(&mut app);
+    let (x, y) = touch_of(&mut app, &Action::Lock);
+    soft_sleep(&mut app);
+    // The press wakes the device; the hold of that same touch must not unlock.
+    app.on_gesture(Gesture::LongPress { x, y });
+    app.on_gesture(Gesture::LongHold { x, y });
+    app.on_gesture(Gesture::Release);
+    assert!(!app.sleeping, "the press woke the device");
+    assert!(app.kids, "the rest of that touch leaves the lock on");
+    // A hold made after the wake unlocks, as usual.
+    app.on_gesture(Gesture::LongPress { x, y });
+    app.on_gesture(Gesture::LongHold { x, y });
+    app.on_gesture(Gesture::Release);
+    assert!(!app.kids, "a new hold on the lock unlocks");
+}
+
+/// The menu's Previous lands at the top-left of the page before, as the
+/// prototype's `page(-1)` does, and a tap back lands at its bottom-right. The
+/// check needs a pan that is not at the origin, so it runs zoomed and turned.
+fn previous_lands_top_left_and_tap_back_bottom_right(app: &mut TestApp) {
+    // Page 1 -> page 3 with the menu's Next; the zoom and turn are kept.
+    for _ in 0..2 {
+        open_menu(app);
+        tap_action(app, &Action::ReadNext);
+        close_menu(app);
+    }
+    assert_eq!(app.reader.as_ref().unwrap().chapter_idx, 2);
+    open_menu(app);
+    tap_action(app, &Action::ReadPrev);
+    close_menu(app);
+    let r = app.reader.as_ref().unwrap();
+    assert_eq!(r.chapter_idx, 1, "the menu's Previous goes back a page");
+    let (mx, my) = r.geom.lim();
+    assert!(
+        mx > 0.0 || my > 0.0,
+        "the pan has room, or the test shows nothing"
+    );
+    assert_eq!(
+        (r.geom.px, r.geom.py),
+        (0.0, 0.0),
+        "the menu's Previous lands at the top-left"
+    );
+    // A tap on the left edge, which is a tap back, lands at the bottom-right.
+    tap_at(app, 5, 300);
+    let r = app.reader.as_ref().unwrap();
+    assert_eq!(r.chapter_idx, 0);
+    assert_eq!(
+        (r.geom.px, r.geom.py),
+        r.geom.lim(),
+        "a tap back lands at the bottom-right"
+    );
+}
+
+#[test]
+fn the_pdf_menu_previous_does_the_same_in_landscape() {
+    let (_dir, mut app) = open_pdf(&[(600, 800); 3]);
+    menu_action(&mut app, &Action::Turn);
+    previous_lands_top_left_and_tap_back_bottom_right(&mut app);
+}
+
+#[test]
+fn the_pdf_menu_previous_does_the_same_when_zoomed() {
+    let (_dir, mut app) = open_pdf(&[(600, 800); 3]);
+    pinch(&mut app, 2000, false, 300, 400);
+    pinch(&mut app, 2000, true, 300, 400);
+    assert!(app.reader.as_ref().unwrap().geom.zoomed(), "zoomed");
+    previous_lands_top_left_and_tap_back_bottom_right(&mut app);
+}
+
+/// The corner map's picture, drawn big, as the scene has it.
+fn map_picture(app: &TestApp) -> (folio_hal::Rect, folio_hal::Rect) {
+    let hots = &app.scene().hots;
+    let outer = hots.iter().find(|h| h.action == Action::Map).unwrap().rect;
+    let picture = hots
+        .iter()
+        .rev()
+        .find(|h| h.action == Action::Map)
+        .unwrap()
+        .rect;
+    (outer, picture)
+}
+
+/// The view's centre, as a fraction of the page.
+fn view_centre(app: &TestApp) -> f32 {
+    let (_, vy, _, vh) = app.reader.as_ref().unwrap().geom.map_view();
+    vy + vh / 2.0
+}
+
+/// An open PDF zoomed in, so that its corner map is small and at rest.
+fn zoomed_pdf_with_small_map() -> (TempDir, TestApp) {
+    let (dir, mut app) = open_pdf(&[(600, 800); 3]);
+    open_menu(&mut app);
+    for _ in 0..3 {
+        tap_action(&mut app, &Action::Bigger);
+    }
+    tap_at(&mut app, 300, 300);
+    app.on_gesture(next());
+    assert!(
+        !app.reader.as_ref().unwrap().map_big,
+        "the map is small at rest"
+    );
+    (dir, app)
+}
+
+#[test]
+fn a_tap_on_the_small_map_only_makes_it_big() {
+    let (_dir, mut app) = zoomed_pdf_with_small_map();
+    let (_, picture) = map_picture(&app);
+    let before = app.reader.as_ref().unwrap().geom.map_view();
+    tap_at(
+        &mut app,
+        picture.x + picture.w as i32 / 2,
+        picture.y + picture.h as i32 / 2,
+    );
+    assert!(app.reader.as_ref().unwrap().map_big, "the map is big now");
+    assert_eq!(
+        app.reader.as_ref().unwrap().geom.map_view(),
+        before,
+        "and the view has not moved yet"
+    );
+}
+
+#[test]
+fn a_touch_on_the_padding_of_the_big_map_maps_to_the_picture() {
+    let (_dir, mut app) = zoomed_pdf_with_small_map();
+    let (_, picture) = map_picture(&app);
+    tap_at(
+        &mut app,
+        picture.x + picture.w as i32 / 2,
+        picture.y + picture.h as i32 / 2,
+    );
+    // The big map has its own box and picture: take them from the scene now.
+    let (outer, picture) = map_picture(&app);
+    assert_ne!(outer, picture, "the map has a box around its picture");
+    // Left of the picture, in its box, level with its middle.
+    let x = outer.x + 4;
+    let y = picture.y + picture.h as i32 / 2;
+    assert!(x < picture.x, "the touch is on the padding");
+    tap_at(&mut app, x, y);
+    let centre = view_centre(&app);
+    assert!(
+        (centre - 0.5).abs() < 0.02,
+        "the view moves to the picture's middle, not the box's ({centre})"
+    );
+}
+
+#[test]
+fn a_drag_on_the_big_map_ends_where_the_finger_lifts() {
+    let (_dir, mut app) = zoomed_pdf_with_small_map();
+    let (_, picture) = map_picture(&app);
+    tap_at(
+        &mut app,
+        picture.x + picture.w as i32 / 2,
+        picture.y + picture.h as i32 / 2,
+    );
+    let (_, picture) = map_picture(&app);
+    let x = picture.x + picture.w as i32 / 2;
+    let y = picture.y + picture.h as i32 / 2;
+    let dx = picture.w as i32 / 4;
+    swipe(&mut app, x, y, dx, 0);
+    // The drag is sideways, so the view's horizontal centre is the one to read.
+    let end = (x + dx - picture.x) as f32 / picture.w as f32;
+    let (vx, _, vw, _) = app.reader.as_ref().unwrap().geom.map_view();
+    let centre = vx + vw / 2.0;
+    assert!(
+        (centre - end).abs() < 0.03,
+        "the view is where the drag ends ({centre}), not where it began (0.5), wanted {end}"
+    );
+}
+
+#[test]
+fn a_drag_that_starts_on_the_small_map_only_makes_it_big() {
+    let (_dir, mut app) = zoomed_pdf_with_small_map();
+    let (_, picture) = map_picture(&app);
+    let before = app.reader.as_ref().unwrap().geom.map_view();
+    let x = picture.x + picture.w as i32 / 2;
+    let y = picture.y + picture.h as i32 / 2;
+    swipe(&mut app, x, y, picture.w as i32 / 4, 0);
+    assert!(app.reader.as_ref().unwrap().map_big, "the map is big now");
+    assert_eq!(
+        app.reader.as_ref().unwrap().geom.map_view(),
+        before,
+        "the drag does not move the view"
+    );
+}
+
+#[test]
+fn a_pinch_that_woke_the_device_does_not_eat_the_next_tap() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    soft_sleep(&mut app);
+    // The move wakes the device and no end comes for it.
+    pinch(&mut app, 2000, false, 300, 400);
+    open_menu(&mut app);
+    assert!(app.menu, "a tap works at once after a wake by a pinch move");
+}
+
+#[test]
+fn a_long_press_that_woke_the_device_does_not_eat_the_next_touches() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    let index = tile_index(&app, "long.txt");
+    go_to_tile_page(&mut app, index);
+    let (x, y) = touch_of(&mut app, &Action::Tile(index));
+    soft_sleep(&mut app);
+    // The press wakes the device and no release comes for it.
+    app.on_gesture(Gesture::LongPress { x, y });
+    long_press_action(&mut app, &Action::Tile(index));
+    assert!(
+        app.sheet.is_some(),
+        "a long press works at once after a wake by a long press"
+    );
+}
+
+#[test]
+fn a_tap_that_follows_a_long_press_wake_without_release_works() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    let index = tile_index(&app, "long.txt");
+    go_to_tile_page(&mut app, index);
+    let (x, y) = touch_of(&mut app, &Action::Tile(index));
+    soft_sleep(&mut app);
+    app.on_gesture(Gesture::LongPress { x, y });
+    tap_action(&mut app, &Action::Tile(index));
+    assert!(
+        matches!(app.screen(), Screen::Reader),
+        "a tap opens the book at once"
+    );
+}
+
+#[test]
+fn a_wake_that_is_not_followed_by_its_end_stops_eating_touches_after_five_seconds() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    soft_sleep(&mut app);
+    pinch(&mut app, 2000, false, 300, 400);
+    // Ten seconds on, the stale end of that touch is an ordinary pinch end.
+    app.woken_touch = Some(std::time::Instant::now() - std::time::Duration::from_secs(10));
+    let step = app.font_step;
+    pinch(&mut app, 2000, true, 300, 400);
+    assert_ne!(
+        app.font_step, step,
+        "the stale pinch end is handled, not swallowed"
+    );
+}
+
+#[test]
+fn going_to_sleep_clears_the_touch_that_woke_the_device() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    soft_sleep(&mut app);
+    pinch(&mut app, 2000, false, 300, 400);
+    assert!(app.woken_touch.is_some(), "the wake is remembered");
+    soft_sleep(&mut app);
+    assert!(app.woken_touch.is_none(), "and forgotten at the next sleep");
+}

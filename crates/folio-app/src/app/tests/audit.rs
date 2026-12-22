@@ -40,7 +40,7 @@ fn panel_point(app: &TestApp, x: i32, y: i32) -> (i32, i32) {
 }
 
 /// A pinch whose fingers are at logical point (x, y).
-fn pinch(app: &mut TestApp, ratio: u32, end: bool, x: i32, y: i32) {
+pub(super) fn pinch(app: &mut TestApp, ratio: u32, end: bool, x: i32, y: i32) {
     let (cx, cy) = panel_point(app, x, y);
     let g = if end {
         Gesture::PinchEnd { ratio, cx, cy }
@@ -52,7 +52,7 @@ fn pinch(app: &mut TestApp, ratio: u32, end: bool, x: i32, y: i32) {
 
 /// A swipe that starts at logical point (x, y) and moves (dx, dy) on the
 /// logical screen. The panel reports the movement turned for landscape.
-fn swipe(app: &mut TestApp, x: i32, y: i32, dx: i32, dy: i32) {
+pub(super) fn swipe(app: &mut TestApp, x: i32, y: i32, dx: i32, dy: i32) {
     let (px, py) = panel_point(app, x, y);
     let (dx, dy) = match app.orientation() {
         crate::config::Orientation::Landscape => (dy, -dx),
@@ -681,7 +681,7 @@ fn jump_back_is_not_offered_in_a_new_reading_after_closing() {
 // ----- 7. Kids lock -----
 
 /// Locks the Kids mode from the Home menu.
-fn lock_kids(app: &mut TestApp) {
+pub(super) fn lock_kids(app: &mut TestApp) {
     tap_action(app, &Action::Menu);
     tap_action(app, &Action::KidsOn);
     tap_action(app, &Action::KidsOk);
@@ -877,7 +877,7 @@ pub(super) fn pdf_sized(sizes: &[(u32, u32)]) -> Vec<u8> {
 }
 
 /// An app with `name` (a PDF of the given page sizes) opened from Home.
-fn open_pdf(sizes: &[(u32, u32)]) -> (TempDir, TestApp) {
+pub(super) fn open_pdf(sizes: &[(u32, u32)]) -> (TempDir, TestApp) {
     let (dir, mut app) = setup();
     fs::write(app.paths.books.join("sized.pdf"), pdf_sized(sizes)).unwrap();
     app.start().unwrap();
@@ -1096,10 +1096,11 @@ fn pdf_zoom_is_kept_on_a_page_turn_and_the_view_starts_at_the_top_left() {
     tap_action(&mut app, &Action::ReadPrev);
     let g = &app.reader.as_ref().unwrap().geom;
     assert_eq!(app.reader.as_ref().unwrap().chapter_idx, 0);
-    let (mx, my) = g.lim();
+    // The menu's arrow lands at the top-left, as the prototype's page(-1) does;
+    // a tap back lands at the bottom-right (see reader.rs, page_turn).
     assert!(
-        (g.px - mx).abs() < 1.0 && (g.py - my).abs() < 1.0,
-        "back goes to the bottom-right"
+        g.px.abs() < 1.0 && g.py.abs() < 1.0,
+        "the menu's Previous goes to the top-left"
     );
 }
 

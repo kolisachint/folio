@@ -147,22 +147,12 @@ impl PdfGeom {
         };
     }
 
-    /// The panel on screen changes (menu or sheet opened or closed), and with
-    /// it the view. Keeps the same part of the page in view (see
-    /// [`PdfGeom::sync`]). Use [`PdfGeom::rotate`] for a turn of the device.
+    /// The screen changes: the device turns (`land`), or the panel opens or
+    /// closes, and with it the view. Keeps the same part of the page in view
+    /// (see [`PdfGeom::sync`]). Called on every redraw.
     pub fn set_screen(&mut self, land: bool, panel: Panel) {
         self.land = land;
         self.panel = panel;
-        self.sync();
-    }
-
-    /// The device turns to `land`; the panel stays. The pan is first kept
-    /// within the new view's limits, then moved as in [`PdfGeom::sync`]. The
-    /// order is the prototype's `turn`: a pan past the old edge is clamped
-    /// before it is scaled, so the result is not the same as `set_screen`.
-    pub fn rotate(&mut self, land: bool) {
-        self.land = land;
-        self.fix();
         self.sync();
     }
 
@@ -316,19 +306,7 @@ impl PdfGeom {
         self.zoom_centre(z);
     }
 
-    /// A drag of the page: the pan at the start of the drag moved by the
-    /// finger's total movement since then (`finger` is `(dx, dy)`). Using the
-    /// start pan keeps the page where the finger is, even after it has been
-    /// held past an edge.
-    pub fn pan_drag(&mut self, start: (f32, f32), finger: (f32, f32)) {
-        let (mx, my) = self.lim();
-        self.px = clamp(start.0 - finger.0, 0.0, mx);
-        self.py = clamp(start.1 - finger.1, 0.0, my);
-    }
-
     /// Moves the pan by a finger movement `(dx, dy)`, clamped to the page.
-    /// For a drag that must match the prototype past an edge, use
-    /// [`PdfGeom::pan_drag`] instead.
     pub fn pan_by(&mut self, dx: f32, dy: f32) {
         self.px -= dx;
         self.py -= dy;
@@ -852,25 +830,10 @@ mod tests {
     #[test]
     fn pan_is_clamped_to_the_page_edges() {
         let mut g = at_zoom(600.0, 800.0, false, Panel::None, 2.0);
-        g.pan_drag((0.0, 0.0), (-10_000.0, -10_000.0));
+        g.pan_by(-10_000.0, -10_000.0);
         assert_eq!((g.px, g.py), g.lim(), "far edge stays on screen");
-        g.pan_drag((0.0, 0.0), (10_000.0, 10_000.0));
+        g.pan_by(10_000.0, 10_000.0);
         assert_eq!((g.px, g.py), (0.0, 0.0));
-    }
-
-    #[test]
-    fn drag_follows_the_finger_from_where_it_started() {
-        let mut g = at_zoom(600.0, 800.0, false, Panel::None, 2.0);
-        g.pan_drag((100.0, 200.0), (-30.0, 0.0));
-        assert_eq!(
-            (g.px, g.py),
-            (130.0, 200.0),
-            "finger left: page moves right"
-        );
-        // Past the edge the pan stops at the edge, and a return is not lost.
-        g.pan_drag((100.0, 200.0), (-10_000.0, 0.0));
-        g.pan_drag((100.0, 200.0), (0.0, 0.0));
-        assert_eq!(g.px, 100.0);
     }
 
     #[test]
@@ -1061,45 +1024,6 @@ mod tests {
         assert_eq!((g.px, g.py), (0.0, 0.0));
     }
 
-    /// Prototype turns: a portrait page at a zoom, panned to a fraction of its
-    /// limits, turned to landscape (`after`) and back (`back`). Columns: page
-    /// w, page h, zoom, fraction x, fraction y, zoom after, pan x after,
-    /// pan y after, pan x back, pan y back.
-    #[allow(clippy::type_complexity)]
-    #[rustfmt::skip]
-    const PROTOTYPE_ROTATE: &[(f32, f32, f32, f32, f32, f32, f32, f32, f32, f32)] = &[
-        (1000.0, 600.0, 1.5, 0.3, 0.8, 1.5, 120.0, 0.0, 90.0, 0.0),
-        (1000.0, 600.0, 1.5, 1.0, 0.5, 1.5, 400.0, 0.0, 225.0, 0.0),
-        (1000.0, 600.0, 2.5, 0.3, 0.8, 2.5, 360.0, 106.667, 270.0, 75.0),
-        (1000.0, 600.0, 2.5, 1.0, 0.5, 2.5, 1200.0, 66.667, 675.0, 50.0),
-        (600.0, 1131.0, 1.5, 0.3, 0.8, 1.5, 20.924, 603.2, 11.1, 212.202),
-        (600.0, 1131.0, 1.5, 1.0, 0.5, 1.5, 69.745, 377.0, 19.629, 200.0),
-        (600.0, 1131.0, 2.5, 0.3, 0.8, 2.5, 260.695, 1809.6, 138.3, 636.605),
-        (600.0, 1131.0, 2.5, 1.0, 0.5, 2.5, 868.985, 1131.0, 244.562, 600.0),
-        (600.0, 1800.0, 1.5, 0.3, 0.8, 1.5, 0.0, 960.0, 0.0, 133.333),
-        (600.0, 1800.0, 1.5, 1.0, 0.5, 1.5, 0.0, 600.0, 0.0, 133.333),
-        (600.0, 1800.0, 2.5, 0.3, 0.8, 2.5, 60.3, 2880.0, 20.1, 400.0),
-        (600.0, 1800.0, 2.5, 1.0, 0.5, 2.5, 201.0, 1800.0, 22.333, 400.0),
-    ];
-
-    #[test]
-    fn rotation_keeps_the_same_part_in_view() {
-        for &(w, h, z, fx, fy, zoom, px, py, back_x, back_y) in PROTOTYPE_ROTATE {
-            let mut g = at_zoom(w, h, false, Panel::None, z);
-            let (mx, my) = g.lim();
-            g.px = fx * mx;
-            g.py = fy * my;
-            g.sync();
-            g.rotate(true);
-            near(g.zoom, zoom);
-            near(g.px, px);
-            near(g.py, py);
-            g.rotate(false);
-            near(g.px, back_x);
-            near(g.py, back_y);
-        }
-    }
-
     #[test]
     fn portrait_scale_does_not_change_when_the_menu_opens() {
         let mut g = at_zoom(600.0, 800.0, false, Panel::None, 2.0);
@@ -1120,7 +1044,7 @@ mod tests {
         let mut g = geom(600.0, 800.0, true, Panel::None);
         g.zoom_to(g.lo(), 400.0, 300.0);
         assert!(g.all);
-        g.rotate(false);
+        g.set_screen(false, Panel::None);
         assert_eq!(g.zoom, 1.0, "portrait lo is 1");
     }
 
