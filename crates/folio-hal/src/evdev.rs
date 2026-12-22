@@ -152,6 +152,7 @@ pub fn decode_power_event(ev: &RawEvent) -> Option<Gesture> {
 /// Adds `g` to the end of `queue`. A `PinchMove` that directly follows another
 /// `PinchMove` replaces it, so only the newest move of a run is kept. No other
 /// gesture is ever dropped.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // Only the Linux reader calls it.
 pub(crate) fn push_coalesced(queue: &mut VecDeque<Gesture>, g: Gesture) {
     let is_pinch_move = matches!(g, Gesture::PinchMove { .. });
     if let Some(back) = queue.back_mut() {
@@ -322,6 +323,7 @@ const READY_READS_MAX: usize = 16;
 
 /// The longest age an input stamp may have, in µs, before it is judged
 /// impossible and the read time is used instead.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const MAX_STAMP_AGE_US: i64 = 60_000_000;
 
 /// The time to use for one input event, in µs on the monotonic clock.
@@ -332,6 +334,7 @@ const MAX_STAMP_AGE_US: i64 = 60_000_000;
 /// `MAX_STAMP_AGE_US` before it, and not before `last_us` (time must not go
 /// backwards). Otherwise the read time is used. The read time is never before
 /// `last_us`, because the reader only moves forward.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // Only the Linux reader calls it.
 pub(crate) fn choose_event_time(stamp_us: i64, now_us: i64, last_us: i64) -> i64 {
     let possible =
         stamp_us <= now_us && stamp_us >= now_us - MAX_STAMP_AGE_US && stamp_us >= last_us;
