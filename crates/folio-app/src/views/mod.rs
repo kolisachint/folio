@@ -6,3 +6,6 @@ pub mod home;
 pub mod reader;
 pub mod screens;
 pub mod sheets;
+
+#[cfg(test)]
+mod sheet_shots;
