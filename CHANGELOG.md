@@ -49,18 +49,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   Saved as `[display] orientation` in `config.toml`. `folio render --landscape DIR`
   writes the landscape screens. Host-tested; the on-device check is RUNBOOK
   §7.4 test 15 (verify).
-- **Real sleep (guarded, off by default).** With `[power] real_sleep = true`,
-  soft sleep escalates after 30 minutes idle to a real suspend: every guard
-  (no external power, PMIC charger wake enabled, keep-awake reads 1, `mem`
-  listed, nothing uploading, drive home, no finger down) must confirm
-  immediately before one `mem` write to `/sys/power/state`, after saving the
-  position and library, showing "Plug in the charger to wake", settling the
-  panel, Wi-Fi off and sync. Plugging in a charger wakes Folio fully (full
-  refresh, place kept); an unexpected wake gets a 60 s tap window, and 3 in
-  an hour stay in soft sleep. The switch defaults to false until the
-  one-off device test passes (RUNBOOK §7.4 tests 29-32, verify). The lipc
-  suspend stays unused and `preventScreenSaver` 1 always, including after
-  exit.
+- **Real sleep (guarded by the charger-wake pass note).** Soft sleep
+  escalates after 30 minutes idle to a real suspend when `[power]
+  real_sleep` is on (default true; false or malformed means off) and a
+  valid `state/charger-wake-ok` note from the one-off device test is
+  present (`v1 usb <5..=284> <running kernel> <date>`; missing,
+  unreadable, malformed or mismatched locks Folio to soft sleep, logged
+  once). Every guard (valid note, no external power, PMIC charger wake
+  enabled, keep-awake reads 1, `mem` listed, nothing uploading, drive
+  home, no finger down) must confirm immediately before one `mem` write
+  to `/sys/power/state`, after saving the position and library, showing
+  "Plug in the charger to wake", settling the panel, Wi-Fi off and
+  sync. On resume, external power is polled for up to 5 s (the PMIC
+  interrupt precedes `bd7181x_ac/online` by ~1 s); a charger then, or
+  appearing later while the sleep screen is up, wakes Folio fully
+  (full refresh, place kept) and is not counted unexpected. An
+  unexpected wake gets a 60 s tap window; 3 in an hour stay in soft
+  sleep. RUNBOOK §7.4 tests 34-38 (verify). The lipc suspend stays
+  unused and `preventScreenSaver` 1 always, including after exit.
 - **Keep-awake read-back and guardian.** Folio sets powerd's
   `preventScreenSaver` to 1 at start, reads it back, and re-asserts it every
   60 s. Soft sleep only (sleep frame, Wi-Fi off, upload server stopped, bounded

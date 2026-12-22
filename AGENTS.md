@@ -28,11 +28,18 @@ Therefore:
   (default 10 min idle, `[power] sleep_after_minutes`) is unchanged.
 - Real sleep is the guarded escalation from soft sleep, and nothing
   else may suspend the device:
-  - `[power] real_sleep` must be on. It defaults to **false** and stays
-    false until the separate one-off device test has passed (RUNBOOK
-    §7.4); flipping it is the owner's call, in config only.
+  - `[power] real_sleep` must be on (it defaults to true; `false` in the
+    config, or a malformed value, turns it off). Real sleep also needs a
+    valid charger-wake pass note: `state/charger-wake-ok`, written only
+    by the separate one-off device test (a wall charger really woke the
+    device), one line `v1 usb <elapsed 5..=284> <kernel release> <date>`
+    with the kernel release equal to the running one. A missing,
+    unreadable, malformed or mismatched note means locked: soft sleep
+    only. The note is re-read at every due attempt, logged once per
+    state, and Folio never creates, changes or deletes it.
   - Checked just before the write, every one must hold: 30 minutes
-    since the last input; already soft-asleep; no external power; the
+    since the last input; already soft-asleep; a valid pass note (see
+    above); no external power; the
     PMIC wakeup gate reads `enabled`
     (`/sys/bus/i2c/devices/0-004b/power/wakeup`, so a charger interrupt
     can wake the device); keep-awake reads `1`; `mem` is listed in
@@ -49,8 +56,12 @@ Therefore:
   - Wake is by charging cable only: no timer wake, no "sleep now"
     button, no wake from the power button or touch (touch has no power
     in suspend). After a resume, keep-awake is re-asserted and
-    confirmed first; with external power present Folio wakes fully
-    (full refresh, idle timer reset). A resume with no external power
+    confirmed first, then external power is polled for up to 5 s (the
+    PMIC interrupt precedes `bd7181x_ac/online` by about a second);
+    present within the window wakes fully (full refresh, idle timer
+    reset), as does a charger appearing at any later time while the
+    sleep screen is up, and neither counts as unexpected. A resume
+    with no external power after the window
     is unexpected: the sleep screen stays, a tap within 60 s wakes it,
     then it sleeps again; after 3 unexpected wakes within an hour it
     stays in soft sleep until the next input or charger.
