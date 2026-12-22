@@ -538,9 +538,7 @@ fn paging<'a>(page: usize, pages: usize) -> Vec<Cell<'a>> {
     ]
 }
 
-/// The three font samples of the Letters sheet. Kids uses Andika in the
-/// prototype; the layout has no Andika face yet, so it is drawn in Sans Bold.
-// TODO: draw the Kids sample in Andika once folio-layout has that face.
+/// The three font samples of the Letters sheet, each in its own font.
 fn letter_cells<'a>(font: usize) -> Vec<Cell<'a>> {
     vec![
         Cell::Aa {
@@ -556,7 +554,7 @@ fn letter_cells<'a>(font: usize) -> Vec<Cell<'a>> {
             hold: LABEL_CLEAR,
         },
         Cell::Aa {
-            face: Face::SansBold,
+            face: Face::AndikaBold,
             on: font == 2,
             action: Action::Font(2),
             hold: LABEL_KIDS,
