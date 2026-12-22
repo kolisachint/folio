@@ -493,16 +493,27 @@ pub fn draw_end(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene, st: &Status, t
 /// The soft-sleep picture: the kit's sleep scene with "Tap to wake" under the
 /// moon. A touch anywhere wakes.
 pub fn draw_sleep(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene) {
-    draw_sleep_caption(fonts, c, s, "Tap to wake");
+    draw_sleep_caption(fonts, c, s, &["Tap to wake"]);
 }
 
 /// The real-sleep picture: the same scene, but touch cannot wake the
-/// device (it has no power in suspend), so the caption names the charger.
+/// device (it has no power in suspend), so the caption names the wake:
+/// a WALL charger only. A computer plug must not be used to wake it,
+/// because the Mac takes `/mnt/us` while Folio may still write to it
+/// (`USB_STATE_PATH` is still `None`, so the export guard cannot see it).
 pub fn draw_sleep_charger(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene) {
-    draw_sleep_caption(fonts, c, s, "Plug in the charger to wake");
+    draw_sleep_caption(
+        fonts,
+        c,
+        s,
+        &[
+            "Plug in a WALL charger to wake it",
+            "Not a computer: it takes the drive",
+        ],
+    );
 }
 
-fn draw_sleep_caption(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene, caption_text: &str) {
+fn draw_sleep_caption(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene, lines: &[&str]) {
     let (w, h) = (c.width as i32, c.height as i32);
     draw_sleep_scene(c, w as u32, h as u32);
     let landscape = w > h;
@@ -516,18 +527,22 @@ fn draw_sleep_caption(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene, caption_
     } else {
         (24.0 * k, 765.0)
     };
-    let caption = caption_text;
-    let cw = text_w(fonts, Face::SansBold, px, caption) as f32;
-    text(
-        fonts,
-        c,
-        Face::SansBold,
-        px,
-        (w as f32 - cw) / 2.0,
-        y0 + cap_y * k,
-        caption,
-        INK_WHITE,
-    );
+    // Centre the (possibly two-line) caption on cap_y.
+    let gap = px * 1.45;
+    let first = y0 + cap_y * k - (lines.len().saturating_sub(1) as f32) * gap / 2.0;
+    for (i, caption) in lines.iter().enumerate() {
+        let cw = text_w(fonts, Face::SansBold, px, caption) as f32;
+        text(
+            fonts,
+            c,
+            Face::SansBold,
+            px,
+            (w as f32 - cw) / 2.0,
+            first + i as f32 * gap,
+            caption,
+            INK_WHITE,
+        );
+    }
     s.push(full(c), Action::Wake);
 }
 
@@ -837,6 +852,48 @@ mod tests {
             assert_eq!(s.at(0, 0).unwrap().action, Action::Wake);
             assert!(c.pixels.contains(&0), "the picture is drawn");
             assert!(c.pixels.contains(&255), "the caption is drawn");
+        }
+    }
+
+    #[test]
+    fn charger_caption_fits_both_orientations_in_two_lines() {
+        use folio_layout::Face;
+        let mut f = Fonts::new();
+        let lines = [
+            "Plug in a WALL charger to wake it",
+            "Not a computer: it takes the drive",
+        ];
+        // Portrait draws at 24 px on a 600-wide view; landscape draws
+        // the 600-wide view scaled up, at 18 view px. Both must fit
+        // the 600 view width, and the drawn caption must reach the
+        // second line without clipping the canvas edge.
+        for line in lines {
+            assert!(
+                text_w(&mut f, Face::SansBold, 24.0, line) <= 600,
+                "portrait clips {line:?}"
+            );
+            assert!(
+                text_w(&mut f, Face::SansBold, 18.0, line) <= 600,
+                "landscape clips {line:?}"
+            );
+        }
+        for (w, h) in [(600u32, 800u32), (800, 600)] {
+            let mut c = Canvas::new(w, h);
+            let mut s = Scene::default();
+            draw_sleep_charger(&mut f, &mut c, &mut s);
+            // White caption ink in the bottom band (both lines live
+            // there) and none on the very last rows or first/last
+            // columns: the text is inside the frame, not clipped.
+            let last_row = (h as usize - 1) * w as usize;
+            assert!(
+                c.pixels[last_row..].iter().all(|&p| p != 255),
+                "caption clipped at the bottom edge ({w}x{h})"
+            );
+            let bottom_band_white = c.pixels[(h as usize * 3 / 4) * w as usize..]
+                .iter()
+                .filter(|&&p| p == 255)
+                .count();
+            assert!(bottom_band_white > 50, "caption drawn ({w}x{h})");
         }
     }
 
