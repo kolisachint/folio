@@ -150,7 +150,7 @@ pub fn parse_wakeup_enabled(text: &str) -> Result<bool, HalError> {
 pub fn parse_pmic_interrupt_count(text: &str) -> Result<u64, HalError> {
     for line in text.lines() {
         let tokens: Vec<&str> = line.split_whitespace().collect();
-        if !tokens.iter().any(|tok| *tok == "bd7181x") {
+        if !tokens.contains(&"bd7181x") {
             continue;
         }
         // The first token is the irq number (`276:`); every all-digit

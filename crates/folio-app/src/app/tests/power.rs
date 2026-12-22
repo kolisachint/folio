@@ -1567,11 +1567,14 @@ use std::rc::Rc;
 
 /// A `MockSuspend` behind shared ownership, so a test can script and
 /// inspect it while the app owns the trait object.
+/// (sync counter, its value when `suspend_mem` was called).
+type SyncProbe = (Rc<Cell<u32>>, Rc<Cell<i64>>);
+
 struct SharedSuspend(
     Rc<std::cell::RefCell<MockSuspend>>,
     /// (sync counter, value it held when `suspend_mem` was called):
     /// the order test's proof that the sync landed before the write.
-    Option<(Rc<Cell<u32>>, Rc<Cell<i64>>)>,
+    Option<SyncProbe>,
 );
 
 type SharedMock = Rc<std::cell::RefCell<MockSuspend>>;
