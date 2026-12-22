@@ -430,6 +430,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// The Mac has the drive. Wake, drop the open book, stop the upload server
     /// and show the USB screen. Nothing is written from here until eject.
     fn usb_connect(&mut self) {
+        // Last write before the drive is the Mac's: flush a deferred reading
+        // position now, while writes are still allowed. After the flag is
+        // set nothing is written until eject (the reader is dropped below).
+        self.flush_position();
         self.usb_exported = true;
         self.woken_touch = None;
         DRIVE_EXPORTED.store(true, Ordering::SeqCst);

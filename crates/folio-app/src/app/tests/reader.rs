@@ -1,6 +1,7 @@
 //! Tests for reading a book: positions, page counts, text size and end of book.
 
 use super::*;
+use crate::library::Position;
 
 #[test]
 fn reading_saves_progress_and_turns_pages() {
@@ -13,13 +14,98 @@ fn reading_saves_progress_and_turns_pages() {
     for _ in 0..3 {
         app.on_gesture(next());
     }
+    // The turn shows at once; the position is applied in memory and only
+    // written by the deferred flush, so the file still has the old place.
+    let entry = app.lib.books["long.txt"].clone();
+    assert!(entry.pos.block > 0 || entry.pos.char > 0, "in memory");
+    assert!(app.pos_dirty, "write deferred");
+    let (lib, _) = Library::load(&app.paths.library);
+    assert_eq!(
+        lib.books["long.txt"].pos,
+        Position::default(),
+        "not yet on disk"
+    );
+    // A tick once the flush is due writes it.
+    app.pos_dirty_at = Some(Instant::now() - Duration::from_secs(10));
+    app.on_tick();
     let (lib, _) = Library::load(&app.paths.library);
     let entry = lib.books["long.txt"].clone();
-    assert!(entry.pos.block > 0 || entry.pos.char > 0);
+    assert!(entry.pos.block > 0 || entry.pos.char > 0, "flushed on tick");
+    assert!(!app.pos_dirty);
 
     let before = app.reader.as_ref().unwrap().page;
     app.on_gesture(prev());
     assert_eq!(app.reader.as_ref().unwrap().page, before - 1);
+}
+
+fn disk_pos(app: &TestApp, rel: &str) -> Position {
+    let (lib, _) = Library::load(&app.paths.library);
+    lib.books[rel].pos
+}
+
+#[test]
+fn deferred_position_flushes_on_shutdown_sleep_close_and_usb() {
+    // Shutdown.
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    app.on_gesture(next());
+    assert!(app.pos_dirty);
+    app.shutdown();
+    assert!(!app.pos_dirty);
+    assert!(
+        disk_pos(&app, "long.txt").block > 0 || disk_pos(&app, "long.txt").char > 0,
+        "shutdown flushes"
+    );
+
+    // Soft sleep.
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    app.on_gesture(next());
+    app.do_sleep();
+    assert!(!app.pos_dirty);
+    assert!(
+        disk_pos(&app, "long.txt").block > 0 || disk_pos(&app, "long.txt").char > 0,
+        "sleep flushes"
+    );
+
+    // Book close (the Books button goes Home).
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    app.on_gesture(next());
+    return_home(&mut app);
+    assert!(!app.pos_dirty);
+    assert!(
+        disk_pos(&app, "long.txt").block > 0 || disk_pos(&app, "long.txt").char > 0,
+        "close flushes"
+    );
+
+    // USB export: the flush lands before the drive becomes the Mac's.
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    tap_tile(&mut app, "long.txt");
+    app.on_gesture(next());
+    assert!(app.pos_dirty);
+    plug_in(&mut app);
+    assert!(!app.pos_dirty, "export flushed");
+    assert!(
+        disk_pos(&app, "long.txt").block > 0 || disk_pos(&app, "long.txt").char > 0,
+        "export flushes"
+    );
+    // While exported, a forced dirty flag is never written.
+    app.pos_dirty = true;
+    let before = file_bytes(&app.paths.library);
+    app.flush_position();
+    assert_eq!(
+        file_bytes(&app.paths.library),
+        before,
+        "writes_allowed respected"
+    );
+    assert!(app.pos_dirty, "still dirty while exported");
+    unplug(&mut app);
+    assert!(!app.pos_dirty, "eject flushes");
 }
 
 #[test]

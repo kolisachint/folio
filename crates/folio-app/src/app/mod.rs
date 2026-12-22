@@ -108,6 +108,12 @@ const MAX_PRESENT_FAILURES: u32 = 3;
 /// Log lines kept in memory while the Mac has the drive. The oldest go first.
 const LOG_HELD_LINES: usize = 200;
 
+/// How long a deferred reading-position save may wait before a tick flushes
+/// it to `library.json`. Page turns apply the position in memory at once and
+/// present the page; the flash write (serialise the whole library, fsync,
+/// rename) happens here instead of on the turn path.
+const POSITION_FLUSH_AFTER: Duration = Duration::from_secs(3);
+
 /// How often keep-awake is re-asserted while Folio runs. powerd can be told
 /// again while soft-asleep or while the Mac has the drive: lipc writes nothing
 /// to `/mnt/us`.
@@ -289,6 +295,12 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// Version line to log at the start of `start`, after the first USB poll
     /// (so it is held, not written, while the Mac has the drive).
     start_note: Option<String>,
+    /// The reading position has been applied to the in-memory library but
+    /// not written to `library.json` yet (see `defer_position`).
+    pos_dirty: bool,
+    /// When the position last changed while dirty. The deferred save is
+    /// flushed on a tick once it is [`POSITION_FLUSH_AFTER`] old.
+    pos_dirty_at: Option<Instant>,
 }
 
 fn log_line(path: &Path, msg: &str) {
@@ -406,6 +418,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             battery_error_logged: false,
             exit_frame_drawn: false,
             start_note: None,
+            pos_dirty: false,
+            pos_dirty_at: None,
         }
     }
 
@@ -1048,6 +1062,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if self.usb_exported || self.sleeping {
             return;
         }
+        // A deferred reading position is written between turns, a few
+        // seconds after the last one, never on the turn path itself.
+        self.flush_position_if_due();
         self.check_idle_at(Instant::now());
         if self.sleeping {
             return;
@@ -1169,6 +1186,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if matches!(self.screen, Screen::Reader | Screen::EndOfBook) {
             self.save_position();
         }
+        self.flush_position();
         self.save_library();
         self.stop_upload();
         // Last, and guarded: a render panic here must not skip the saves
@@ -1319,13 +1337,18 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.book_metadata(&rel).title
     }
 
-    /// Writes the reading position into the library and saves it. Skipped while the drive is out.
-    pub(super) fn save_library(&self) {
+    /// Writes the whole library and saves it. Skipped while the drive is out.
+    /// A successful write also persists any deferred reading position.
+    pub(super) fn save_library(&mut self) {
         if !self.writes_allowed() {
             return;
         }
-        if let Err(e) = self.lib.save(&self.paths.library) {
-            self.log(&format!("save library: {e}"));
+        match self.lib.save(&self.paths.library) {
+            Ok(()) => {
+                self.pos_dirty = false;
+                self.pos_dirty_at = None;
+            }
+            Err(e) => self.log(&format!("save library: {e}")),
         }
     }
 

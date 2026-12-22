@@ -645,7 +645,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     r.back.jump(from, to);
                 }
             }
-            self.save_position();
+            self.defer_position();
         }
         self.present();
     }
@@ -665,7 +665,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         };
         if let Some((spot, _)) = r.back.take() {
             self.go_spot(spot);
-            self.save_position();
+            self.defer_position();
         }
         self.present();
     }
@@ -777,7 +777,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 r.back.jump(from, to);
             }
         }
-        self.save_position();
+        self.defer_position();
         self.present();
     }
 
@@ -872,12 +872,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         Ok(r)
     }
 
-    pub(super) fn save_position(&mut self) {
+    /// Applies the reading place to the in-memory library. False when no
+    /// book is open or writes are not allowed (the Mac has the drive).
+    fn apply_position(&mut self) -> bool {
         let Some(r) = self.reader.as_ref() else {
-            return;
+            return false;
         };
         if !self.writes_allowed() {
-            return;
+            return false;
         }
         let (block, ch) = r.anchor;
         let pos = Position {
@@ -888,8 +890,67 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         };
         let rel = r.rel.clone();
         self.lib.set_position(&rel, pos);
-        if let Err(e) = self.lib.save(&self.paths.library) {
-            log_line(&self.paths.log, &format!("save library: {e}"));
+        true
+    }
+
+    /// Writes the library now (serialise, fsync, rename). True on success;
+    /// a failure is logged and the position stays dirty for a later retry.
+    fn write_library(&mut self) -> bool {
+        if !self.writes_allowed() {
+            return false;
+        }
+        match self.lib.save(&self.paths.library) {
+            Ok(()) => {
+                self.pos_dirty = false;
+                self.pos_dirty_at = None;
+                true
+            }
+            Err(e) => {
+                log_line(&self.paths.log, &format!("save library: {e}"));
+                false
+            }
+        }
+    }
+
+    /// Saves the reading position to `library.json` now. For the once-per-
+    /// book moments (open, finish, sleep, exit); page turns use
+    /// [`Self::defer_position`] so the flash write never delays the page.
+    pub(super) fn save_position(&mut self) {
+        if self.apply_position() {
+            self.write_library();
+        }
+    }
+
+    /// Applies the reading position in memory and marks it for a deferred
+    /// write. The write is flushed by the next tick once
+    /// `POSITION_FLUSH_AFTER` has passed, and at once on soft sleep, exit,
+    /// book close and USB export (see `flush_position`), so a place is
+    /// never more than a few seconds from disk.
+    pub(super) fn defer_position(&mut self) {
+        if self.apply_position() {
+            self.pos_dirty = true;
+            self.pos_dirty_at = Some(Instant::now());
+        }
+    }
+
+    /// Writes a deferred position now, if any. No-op while the Mac has the
+    /// drive (`writes_allowed`); the in-memory place is kept and written on
+    /// the next allowed flush.
+    pub(super) fn flush_position(&mut self) {
+        if self.pos_dirty {
+            self.write_library();
+        }
+    }
+
+    /// A deferred position at least `POSITION_FLUSH_AFTER` old is flushed.
+    /// Called from `on_tick` while awake, so the write lands between page
+    /// turns instead of delaying one.
+    pub(super) fn flush_position_if_due(&mut self) {
+        let due = self
+            .pos_dirty_at
+            .is_some_and(|at| at.elapsed() >= POSITION_FLUSH_AFTER);
+        if due {
+            self.flush_position();
         }
     }
 
@@ -966,8 +1027,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 if let Some(r) = self.reader.as_mut() {
                     r.back.page_turn(menu);
                 }
-                self.save_position();
+                // The page is shown first; the position is only applied in
+                // memory here and written by a tick flush a few seconds
+                // later, so the library serialise + fsync never delays it.
                 self.present_turn();
+                self.defer_position();
             }
             PageTurn::Finished => self.finish_book(),
             PageTurn::None => {}
@@ -1264,7 +1328,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
         self.set_font_step(step);
         self.layout_changed();
-        self.save_position();
+        self.defer_position();
         self.present();
     }
 
@@ -1279,6 +1343,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.settings.family = family_of(font);
         self.save_typography();
         self.layout_changed();
+        // A face change is rare and already writes config: land the place
+        // on disk with it, so a reload always sees the same page.
+        self.flush_position();
         self.present();
     }
 
@@ -1288,6 +1355,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.settings.roomy = wide;
         self.save_typography();
         self.layout_changed();
+        self.flush_position();
         self.present();
     }
 
