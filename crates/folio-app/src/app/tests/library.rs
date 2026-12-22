@@ -631,15 +631,19 @@ fn padlock_toast_says_hold_first_then_counts_the_taps_left() {
 }
 
 #[test]
-fn padlock_taps_must_come_within_two_seconds_of_each_other() {
+fn padlock_taps_must_come_within_three_seconds_of_each_other() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
     lock_here(&mut app);
     for _ in 0..3 {
         lock_tap(&mut app);
     }
-    // The next tap comes 3 s after the last one: the run starts again.
-    app.lock_tap_at = Some(Instant::now() - Duration::from_secs(3));
+    // A slow tap, 2.5 s after the last one, is still in the run.
+    app.lock_tap_at = Some(Instant::now() - Duration::from_millis(2500));
+    lock_tap(&mut app);
+    assert_eq!(app.lock_taps, 4, "2.5 s is within the gap");
+    // The next tap comes 4 s after the last one: the run starts again.
+    app.lock_tap_at = Some(Instant::now() - Duration::from_secs(4));
     lock_tap(&mut app);
     assert_eq!(app.lock_taps, 1, "a late tap starts a new run");
     assert!(app.kids);
@@ -667,17 +671,75 @@ fn any_other_touch_ends_the_padlock_run() {
 }
 
 #[test]
-fn a_long_press_on_a_padlock_or_elsewhere_ends_the_run() {
+fn a_long_press_on_the_padlock_is_one_touch_of_the_run() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    lock_here(&mut app);
+    for _ in 0..4 {
+        lock_tap(&mut app);
+    }
+    long_press_action(&mut app, &Action::Lock);
+    app.on_gesture(Gesture::Release);
+    assert_eq!(app.lock_taps, 5, "the long press counts as a touch");
+    assert_eq!(
+        app.toast.as_deref(),
+        Some("5 more taps"),
+        "and the toast counts it"
+    );
+    assert!(app.kids);
+    for _ in 0..4 {
+        lock_tap(&mut app);
+    }
+    assert!(app.kids, "nine touches are not ten");
+    lock_tap(&mut app);
+    assert!(!app.kids, "the tenth touch unlocks");
+}
+
+#[test]
+fn a_slow_mix_of_taps_and_long_presses_on_the_padlock_unlocks() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    lock_here(&mut app);
+    // Every touch of the run is slow: the press is a long press, not a tap.
+    for n in 0..10 {
+        if n % 2 == 0 {
+            long_press_action(&mut app, &Action::Lock);
+            app.on_gesture(Gesture::Release);
+        } else {
+            lock_tap(&mut app);
+        }
+    }
+    assert!(!app.kids, "ten touches of either kind unlock");
+}
+
+#[test]
+fn a_long_press_elsewhere_ends_the_padlock_run() {
     let (_dir, mut app) = setup();
     app.start().unwrap();
     lock_here(&mut app);
     for _ in 0..9 {
         lock_tap(&mut app);
     }
-    long_press_action(&mut app, &Action::Lock);
+    let (x, y) = blank_point(&app);
+    app.on_gesture(Gesture::LongPress { x, y });
     app.on_gesture(Gesture::Release);
-    assert_eq!(app.lock_taps, 0);
-    assert!(app.kids);
+    assert_eq!(app.lock_taps, 0, "a long press elsewhere ends the run");
+    lock_tap(&mut app);
+    assert!(app.kids, "the next tap starts a new run");
+}
+
+#[test]
+fn the_three_second_hold_unlocks_after_a_long_press_on_the_padlock() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    lock_here(&mut app);
+    let g = match app.tap_action(&Action::Lock) {
+        Some(Gesture::Tap { x, y }) => (x, y),
+        _ => panic!("the padlock is not on screen"),
+    };
+    app.on_gesture(Gesture::LongPress { x: g.0, y: g.1 });
+    app.on_gesture(Gesture::LongHold { x: g.0, y: g.1 });
+    assert!(!app.kids, "the hold unlocks");
 }
 
 #[test]

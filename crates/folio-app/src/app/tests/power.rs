@@ -1,5 +1,6 @@
 //! Tests for soft sleep, wake, idle, keep-awake, battery, resume detection and USB drive mode.
 
+use super::audit::pinch;
 use super::*;
 
 #[test]
@@ -975,6 +976,19 @@ fn wake_onto_the_library_consumes_the_pending_upload_toast() {
     assert!(!app.sleeping);
     assert_eq!(library_message(&app).as_deref(), Some("Uploaded woke.txt"));
     assert_eq!(app.pending_toast, None);
+}
+
+#[test]
+fn usb_connect_clears_the_touch_that_woke_the_device() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    soft_sleep(&mut app);
+    // A pinch wakes the device and leaves its rest of the touch to be ignored.
+    pinch(&mut app, 2000, false, 300, 400);
+    assert!(app.woken_touch.is_some(), "the wake is remembered");
+    plug_in(&mut app);
+    assert_eq!(*app.screen(), Screen::Usb);
+    assert!(app.woken_touch.is_none(), "the Mac's connect forgets it");
 }
 
 #[test]

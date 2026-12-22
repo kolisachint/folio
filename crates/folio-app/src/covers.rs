@@ -59,6 +59,10 @@ const HOLD_POLL: Duration = Duration::from_millis(200);
 const REDRAW_GAP: Duration = Duration::from_secs(3);
 /// How long one book may take before the worker is given up on (a hung decoder).
 const GIVE_UP: Duration = Duration::from_secs(60);
+/// Workers replaced after a hang in one session. After the next hang no
+/// worker is started again: the store makes no more covers until the
+/// session ends, so hung decoders cannot pile up threads (also while asleep).
+const MAX_REPLACEMENTS: u32 = 3;
 
 /// The times that govern redraws and the worker. Tests shorten them.
 #[derive(Debug, Clone, Copy)]
@@ -426,6 +430,10 @@ pub struct CoverStore {
     gained_at: Option<Instant>,
     /// When the last redraw was asked for.
     last_redraw: Option<Instant>,
+    /// Workers started again after a hang (at most [`MAX_REPLACEMENTS`]).
+    replacements: u32,
+    /// Set when the store retires, until [`take_retired_notice`](Self::take_retired_notice).
+    retired_news: bool,
     timing: Timing,
 }
 
@@ -435,6 +443,9 @@ struct Slot {
     used: u64,
     key: FileKey,
     pic: Option<Arc<GrayImage>>,
+    /// Set when the worker was given up on this book. The next scan drops
+    /// such a slot, so the book is tried again.
+    gave_up: bool,
 }
 
 impl CoverStore {
@@ -458,6 +469,8 @@ impl CoverStore {
             done: None,
             gained_at: None,
             last_redraw: None,
+            replacements: 0,
+            retired_news: false,
             timing: Timing::default(),
         };
         store.start_worker();
@@ -480,6 +493,7 @@ impl CoverStore {
     pub fn get(&mut self, rel: &str) -> Option<Arc<GrayImage>> {
         self.tick += 1;
         let now = self.tick;
+        self.collect();
         self.expire();
         if !self.on_page.contains(rel) {
             self.on_page.insert(rel.to_string());
@@ -518,19 +532,16 @@ impl CoverStore {
     /// [`REDRAW_GAP`] after the first new one, and at least a gap after the
     /// last redraw.
     pub fn poll(&mut self) -> bool {
+        self.collect();
         self.expire();
-        while let Some(rx) = self.done.as_ref() {
-            match rx.try_recv() {
-                Ok(done) => self.finish(done),
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    self.worker_gone();
-                    break;
-                }
-            }
-        }
         self.pump();
         self.redraw_due()
+    }
+
+    /// True once after the store has stopped making covers for the session
+    /// (see [`MAX_REPLACEMENTS`]), so the caller can log it once.
+    pub fn take_retired_notice(&mut self) -> bool {
+        std::mem::take(&mut self.retired_news)
     }
 
     /// True while work is queued or being made, or a redraw is still owed.
@@ -598,7 +609,9 @@ impl CoverStore {
         let keep: HashSet<&str> = present.iter().map(String::as_str).collect();
         let books = &self.books_dir;
         self.memory.retain(|rel, slot| {
-            keep.contains(rel.as_str()) && FileKey::of(&books.join(rel)) == Some(slot.key)
+            keep.contains(rel.as_str())
+                && !slot.gave_up
+                && FileKey::of(&books.join(rel)) == Some(slot.key)
         });
         // The gate is held while files are removed, as for a write.
         let allowed = lock(&self.writes);
@@ -624,6 +637,22 @@ impl CoverStore {
 
     fn writes_allowed(&self) -> bool {
         *lock(&self.writes)
+    }
+
+    /// Stores every result the worker has finished. Called before
+    /// [`expire`](Self::expire), so a cover that finished while nobody was
+    /// asking (the device asleep) is kept, not given up as hung.
+    fn collect(&mut self) {
+        while let Some(rx) = self.done.as_ref() {
+            match rx.try_recv() {
+                Ok(done) => self.finish(done),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.worker_gone();
+                    break;
+                }
+            }
+        }
     }
 
     /// Queues `rel` for the worker, unless it is already queued or there is no worker.
@@ -664,6 +693,7 @@ impl CoverStore {
     /// Gives up on a book that has taken longer than the give-up time, a hung
     /// decoder. It shows "no picture" until the next scan. The worker is
     /// replaced, so the books behind it go on; the old thread is left to end.
+    /// After [`MAX_REPLACEMENTS`] replacements the store retires instead.
     fn expire(&mut self) {
         let Some((rel, since)) = self.in_flight.as_ref() else {
             return;
@@ -676,9 +706,25 @@ impl CoverStore {
         self.pending.remove(&rel);
         if let Some(key) = FileKey::of(&self.books_dir.join(&rel)) {
             self.remember(&rel, key, None);
+            if let Some(slot) = self.memory.get_mut(&rel) {
+                slot.gave_up = true;
+            }
         }
+        if self.replacements >= MAX_REPLACEMENTS {
+            self.retire();
+            return;
+        }
+        self.replacements += 1;
         self.start_worker();
         self.pump();
+    }
+
+    /// Stops making covers for the rest of the session: the worker is let go
+    /// and the queue dropped. Covers already known still show, and nothing is
+    /// queued, so the store is not busy.
+    fn retire(&mut self) {
+        self.worker_gone();
+        self.retired_news = true;
     }
 
     /// Starts a worker thread with fresh channels. If it cannot start, covers
@@ -758,7 +804,15 @@ impl CoverStore {
     fn remember(&mut self, rel: &str, key: FileKey, pic: Option<Arc<GrayImage>>) {
         self.tick += 1;
         let used = self.tick;
-        self.memory.insert(rel.to_string(), Slot { used, key, pic });
+        self.memory.insert(
+            rel.to_string(),
+            Slot {
+                used,
+                key,
+                pic,
+                gave_up: false,
+            },
+        );
         while self.memory.len() > MEMORY_CAP {
             let oldest = self
                 .memory
@@ -1066,6 +1120,105 @@ mod tests {
         s.poll();
         assert!(s.get("ok.epub").is_some(), "the queue went on");
         assert!(s.get("hang.epub").is_none(), "given up: no picture");
+        assert!(!s.busy());
+    }
+
+    /// Hangs on its first call only; later calls give a picture.
+    static HANG_ONCE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    fn hang_first_then_picture(_: &Path, _: &str, _: u32, _: u32) -> Option<GrayImage> {
+        if HANG_ONCE_CALLS.fetch_add(1, AtomicOrdering::SeqCst) == 0 {
+            thread::sleep(Duration::from_secs(3600));
+        }
+        Some(small_pic())
+    }
+
+    /// Hangs on every book whose name starts with `h`; other books are quick.
+    fn hang_names_starting_with_h(_: &Path, rel: &str, _: u32, _: u32) -> Option<GrayImage> {
+        if rel.starts_with('h') {
+            thread::sleep(Duration::from_secs(3600));
+        }
+        Some(small_pic())
+    }
+
+    #[test]
+    fn a_cover_that_finished_while_asleep_is_kept_not_given_up() {
+        let (_d, books, cache) = setup(&[("a.epub", "x")]);
+        let mut s = store(&books, &cache, picture_loader);
+        s.timing.give_up = Duration::from_millis(100);
+        assert!(s.get("a.epub").is_none());
+        // Nobody asks for a while, as when the device sleeps. The cover is
+        // finished by the time of the next ask, and that time is past the give-up time.
+        thread::sleep(Duration::from_millis(300));
+        assert!(s.get("a.epub").is_some(), "the finished cover is kept");
+        assert_eq!(s.replacements, 0, "no worker was given up");
+    }
+
+    #[test]
+    fn poll_also_keeps_a_cover_that_finished_while_asleep() {
+        let (_d, books, cache) = setup(&[("a.epub", "x")]);
+        let mut s = store(&books, &cache, picture_loader);
+        s.timing.give_up = Duration::from_millis(100);
+        assert!(s.get("a.epub").is_none());
+        thread::sleep(Duration::from_millis(300));
+        assert!(s.poll(), "the redraw for it is asked for");
+        assert!(s.get("a.epub").is_some());
+    }
+
+    #[test]
+    fn a_given_up_book_is_tried_again_after_a_scan() {
+        let (_d, books, cache) = setup(&[("hang.epub", "x")]);
+        let mut s = store(&books, &cache, hang_first_then_picture);
+        s.timing.give_up = Duration::from_millis(100);
+        assert!(s.get("hang.epub").is_none());
+        thread::sleep(Duration::from_millis(200));
+        assert!(s.get("hang.epub").is_none(), "given up: no picture yet");
+        s.forget_missing(&["hang.epub".to_string()]);
+        assert!(s.get("hang.epub").is_none(), "queued again");
+        s.wait();
+        s.poll();
+        assert!(s.get("hang.epub").is_some(), "the scan made it try again");
+    }
+
+    #[test]
+    fn hung_workers_are_replaced_three_times_then_no_more_covers_this_session() {
+        let (_d, books, cache) = setup(&[
+            ("done.epub", "d"),
+            ("h1.epub", "1"),
+            ("h2.epub", "2"),
+            ("h3.epub", "3"),
+            ("h4.epub", "4"),
+            ("ok.epub", "o"),
+        ]);
+        let mut s = store(&books, &cache, hang_names_starting_with_h);
+        s.timing.give_up = Duration::from_millis(100);
+        // A cover that works is made before the hangs.
+        assert!(s.get("done.epub").is_none());
+        s.wait();
+        assert!(s.poll());
+        assert!(s.get("done.epub").is_some());
+
+        for rel in ["h1.epub", "h2.epub", "h3.epub", "h4.epub"] {
+            assert!(s.get(rel).is_none());
+            thread::sleep(Duration::from_millis(200));
+            s.poll();
+        }
+        assert_eq!(
+            s.replacements, MAX_REPLACEMENTS,
+            "three replacements, then the store stops"
+        );
+        assert!(s.take_retired_notice(), "the stop is reported");
+        assert!(!s.take_retired_notice(), "and only once");
+        assert!(!s.busy(), "nothing is queued any more");
+
+        assert!(s.get("ok.epub").is_none());
+        s.wait();
+        s.poll();
+        assert!(s.get("ok.epub").is_none(), "no new cover is made");
+        assert!(
+            s.get("done.epub").is_some(),
+            "a cover already known still shows"
+        );
         assert!(!s.busy());
     }
 

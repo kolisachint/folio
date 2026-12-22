@@ -972,3 +972,44 @@ fn going_to_sleep_clears_the_touch_that_woke_the_device() {
     soft_sleep(&mut app);
     assert!(app.woken_touch.is_none(), "and forgotten at the next sleep");
 }
+
+/// RUNBOOK §7.5 names one tap per screen that shows Folio works. Each must
+/// change the screen, with the Kids lock on and off.
+#[test]
+fn the_runbook_recovery_taps_each_change_the_screen() {
+    for locked in [false, true] {
+        let (_dir, mut app) = setup();
+        write_epub(&app.paths.books.join("novel.epub"), 2);
+        app.start().unwrap();
+        app.config.ui.tip_seen = false;
+        if locked {
+            lock_kids(&mut app);
+        }
+        // Home: Turn turns the screen.
+        let landscape = app.landscape();
+        tap_action(&mut app, &Action::Turn);
+        assert_ne!(app.landscape(), landscape, "Turn (locked: {locked})");
+        tap_action(&mut app, &Action::Turn);
+        // The first book opens with the tip: its OK button.
+        tap_tile(&mut app, "novel.epub");
+        assert!(app.tip, "the tip shows (locked: {locked})");
+        tap_action(&mut app, &Action::TipOff);
+        assert!(!app.tip, "the tip's OK (locked: {locked})");
+        // The top band opens the reading menu; a tap on the page closes it.
+        open_menu(&mut app);
+        assert!(app.menu, "the top band (locked: {locked})");
+        app.on_gesture(next());
+        assert!(!app.menu, "the page closes the menu (locked: {locked})");
+        // A sheet from the reading menu closes with its Close button.
+        open_menu(&mut app);
+        tap_action(&mut app, &Action::Letters);
+        assert!(app.sheet.is_some(), "Letters opens (locked: {locked})");
+        tap_action(&mut app, &Action::Close);
+        assert!(app.sheet.is_none(), "the sheet's Close (locked: {locked})");
+        // The sleep picture wakes on a tap.
+        soft_sleep(&mut app);
+        wake(&mut app);
+        assert!(!app.sleeping, "the sleep picture (locked: {locked})");
+        assert_eq!(app.kids, locked, "the lock is as it was");
+    }
+}

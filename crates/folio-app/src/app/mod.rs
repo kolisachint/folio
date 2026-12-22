@@ -129,8 +129,9 @@ const TOAST_HOLD: &str = "Hold 3 seconds";
 const LOCK_TAPS: u32 = 10;
 /// From this tap on the toast says how many taps are left.
 const LOCK_TAP_COUNT_FROM: u32 = 5;
-/// The longest wait between two taps of the run.
-const LOCK_TAP_GAP: Duration = Duration::from_secs(2);
+/// The longest wait between two touches of the run. Long: each toast redraw
+/// can block for about a second, so a slow tap must still count.
+const LOCK_TAP_GAP: Duration = Duration::from_secs(3);
 /// How long the rest of a touch that woke the device is ignored (see `woken_touch`).
 const WOKEN_TOUCH_TIME: Duration = Duration::from_secs(5);
 
@@ -473,15 +474,21 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             self.log("power button pressed: logged only (AGENTS.md)");
             return Outcome::Continue;
         }
-        // Any touch but a release or a tap ends a run of Kids lock taps. A tap
-        // ends it too, unless it is on the lock (`on_tap`).
-        if !matches!(g, Gesture::Release | Gesture::Tap { .. }) {
+        // Any touch but a release, a tap or a long press ends a run of Kids lock
+        // taps. A tap ends it too, unless it is on the lock (`on_tap`), and so
+        // does a long press (`on_long_press`), which on the lock is one touch.
+        if !matches!(
+            g,
+            Gesture::Release | Gesture::Tap { .. } | Gesture::LongPress { .. }
+        ) {
             self.lock_taps = 0;
         }
         if self.sleeping {
             if let Gesture::Release = g {
                 self.drop_finger();
             } else {
+                // The sleep frame is no padlock: a touch that wakes the device ends the run.
+                self.lock_taps = 0;
                 self.wake();
                 // A gesture that goes on (a pinch, a long press) carries on in the
                 // same touch: the rest of it is ignored, not acted on.
@@ -604,7 +611,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// One tap on the Kids lock button. The first taps say "Hold 3 seconds";
     /// from `LOCK_TAP_COUNT_FROM` on the toast counts the taps left. The
-    /// `LOCK_TAPS`th tap in a run unlocks. Each tap must come within
+    /// `LOCK_TAPS`th touch in a run unlocks. Each touch must come within
     /// `LOCK_TAP_GAP` of the one before.
     fn lock_tap(&mut self, now: Instant) {
         let in_time = self
@@ -644,8 +651,17 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     fn on_long_press(&mut self, x: i32, y: i32) {
         self.finger_down = true;
         let Some(hot) = self.scene.at(x, y).cloned() else {
+            self.lock_taps = 0;
             return;
         };
+        // On the padlock a long press is one touch of the unlock run, like a
+        // tap (the toast counts it). The 3 s hold then unlocks (`on_long_hold`).
+        if hot.action == Action::Lock && hot.enabled {
+            self.lock_tap(Instant::now());
+            return;
+        }
+        // Anywhere else it ends the run.
+        self.lock_taps = 0;
         if let Action::Tile(i) = hot.action {
             if !matches!(self.screen, Screen::Home) {
                 return;
@@ -662,7 +678,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             }
             return;
         }
-        if hot.action == Action::Lock || !hot.enabled {
+        if !hot.enabled {
             return;
         }
         if let Some(label) = hot.label {
@@ -1048,6 +1064,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         // Covers that arrived since the last poll redraw the tiles once.
         if self.covers.poll() && matches!(self.screen, Screen::Home) && self.sheet.is_none() {
             self.present();
+        }
+        if self.covers.take_retired_notice() {
+            self.log("covers: hung decoders replaced 3 times; no more covers this session");
         }
         self.clock_tick();
     }
