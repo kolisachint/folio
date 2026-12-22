@@ -317,6 +317,19 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
     };
 
     let space_w = fonts.measure_text(body, size, " ");
+    // Counted chars before each byte, so a line's position costs O(1) however
+    // long the paragraph is (a per-line scan made long paragraphs quadratic).
+    let mut counted_before = Vec::with_capacity(text.len() + 1);
+    let mut run = 0u32;
+    for &(sa, sb, _, counted) in &spans {
+        for i in sa..sb {
+            counted_before.push(run);
+            if counted && text.is_char_boundary(i) {
+                run += 1;
+            }
+        }
+    }
+    counted_before.push(run);
     let last = ranges.len().saturating_sub(1);
     let mut out = Vec::with_capacity(ranges.len());
     for (i, r) in ranges.iter().enumerate() {
@@ -340,7 +353,12 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
         let line_end = if extra.is_some() { tend } else { r.end };
         let mut ops = Vec::new();
         let mut pen = x;
-        for &(sa, sb, face, _) in &spans {
+        // Spans end in order, so a line starts at the first span it reaches.
+        let first_span = spans.partition_point(|s| s.1 <= r.start);
+        for &(sa, sb, face, _) in &spans[first_span..] {
+            if sa >= line_end {
+                break;
+            }
             let (lo, hi) = (sa.max(r.start), sb.min(line_end));
             if lo >= hi {
                 continue;
@@ -383,12 +401,7 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
                 }
             }
         }
-        let pos = char_base
-            + spans
-                .iter()
-                .filter(|s| s.3 && s.0 < r.start)
-                .map(|&(sa, sb, _, _)| text[sa..sb.min(r.start)].chars().count() as u32)
-                .sum::<u32>();
+        let pos = char_base + counted_before[r.start];
         out.push(Line {
             pos,
             height: lh,
@@ -750,6 +763,10 @@ fn block_lines(ctx: &mut Ctx, block: &Block, indent_first: bool) -> Vec<Line> {
     lines
 }
 
+/// The lines of one block, kept while the pages of a chapter are laid out.
+/// The block index says which block they are.
+type BlockMemo = Option<(usize, Vec<Line>)>;
+
 /// Lay out one page starting at `start`.
 pub fn paginate_from(
     fonts: &mut Fonts,
@@ -757,6 +774,55 @@ pub fn paginate_from(
     ch: &Chapter,
     start: Pos,
     images: &mut dyn ImageSource,
+) -> Page {
+    paginate_with(fonts, s, ch, start, images, &mut None)
+}
+
+/// Lays out a page like [`paginate_from`], reusing the block lines in `cache`.
+/// Use one cache per chapter: call [`PageCache::clear`] when the chapter
+/// changes. The cache follows `s` itself and starts over when it changes.
+pub fn paginate_cached(
+    fonts: &mut Fonts,
+    s: &Settings,
+    ch: &Chapter,
+    start: Pos,
+    images: &mut dyn ImageSource,
+    cache: &mut PageCache,
+) -> Page {
+    if cache.settings.as_ref() != Some(s) {
+        cache.settings = Some(s.clone());
+        cache.block = None;
+    }
+    paginate_with(fonts, s, ch, start, images, &mut cache.block)
+}
+
+/// Block lines for [`paginate_cached`]. A long block is laid out once, not
+/// once per page of it.
+#[derive(Debug, Default)]
+pub struct PageCache {
+    settings: Option<Settings>,
+    block: BlockMemo,
+}
+
+impl PageCache {
+    /// An empty cache.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Forgets the lines, for a new chapter.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+fn paginate_with(
+    fonts: &mut Fonts,
+    s: &Settings,
+    ch: &Chapter,
+    start: Pos,
+    images: &mut dyn ImageSource,
+    memo: &mut BlockMemo,
 ) -> Page {
     let mut ctx = Ctx::new(fonts, images, s);
     let content_h = ctx.content_h;
@@ -767,12 +833,17 @@ pub fn paginate_from(
     let origin = (0.0, s.top_px as f32);
     let mut b = start.0 as usize;
     while b < ch.blocks.len() {
-        let indent_first = b > 0
-            && !matches!(
-                ch.blocks[b - 1],
-                Block::Heading { .. } | Block::Image { .. } | Block::Rule
-            );
-        let lines = block_lines(&mut ctx, &ch.blocks[b], indent_first);
+        if !matches!(memo, Some((m, _)) if *m == b) {
+            let indent_first = b > 0
+                && !matches!(
+                    ch.blocks[b - 1],
+                    Block::Heading { .. } | Block::Image { .. } | Block::Rule
+                );
+            *memo = Some((b, block_lines(&mut ctx, &ch.blocks[b], indent_first)));
+        }
+        let Some((_, lines)) = memo.as_ref() else {
+            break;
+        };
         let skip = if b == start.0 as usize {
             lines
                 .iter()
@@ -781,7 +852,7 @@ pub fn paginate_from(
         } else {
             0
         };
-        for (i, line) in lines.into_iter().enumerate().skip(skip) {
+        for (i, line) in lines.iter().enumerate().skip(skip) {
             // A page starts with no top margin.
             let sb = if placed.is_empty() {
                 0.0
@@ -804,7 +875,7 @@ pub fn paginate_from(
             y += sb;
             let h = line.height;
             prev_after = line.gap_after;
-            placed.push((y, line));
+            placed.push((y, line.clone()));
             y += h;
         }
         b += 1;
@@ -882,8 +953,10 @@ pub fn page_starts(
     images: &mut dyn ImageSource,
 ) -> Vec<Pos> {
     let mut starts = vec![(0, 0)];
+    // Each block is laid out once for the whole chapter, not once per page.
+    let mut memo: BlockMemo = None;
     loop {
-        let p = paginate_from(fonts, s, ch, *starts.last().unwrap(), images);
+        let p = paginate_with(fonts, s, ch, *starts.last().unwrap(), images, &mut memo);
         if p.at_chapter_end || p.end <= p.start {
             return starts;
         }

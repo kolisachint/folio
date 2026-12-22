@@ -64,8 +64,9 @@ mod renders {
 const PDF_LAYOUT_W: u32 = 600;
 /// Most pixels in one rasterised PDF page (8-bit gray, so also bytes).
 /// Past this the page renders at the largest scale that fits and the view
-/// enlarges it. 16 MP is a 300% view of a large page; the KT3 has 512 MB.
-const PDF_MAX_RASTER_PX: u64 = 16_000_000;
+/// enlarges it. 8.2 MP is an A4 page at 2400 px wide (`PDF_RASTER_MAX_W` in
+/// the reader), so such a page is never shrunk; the KT3 has 512 MB.
+const PDF_MAX_RASTER_PX: u64 = 8_200_000;
 /// Pages kept around the current one for the width renders (`pdf_page_at`):
 /// a page this far from the last one is dropped.
 const PDF_CACHE_RADIUS: usize = 2;
@@ -90,6 +91,8 @@ const PDF_GAMMA: f32 = 1.6;
 /// Width-fitted page rasters (`Book::pdf_page_at`) kept: at most
 /// `PDF_WIDTH_CACHE_ENTRIES` and `PDF_WIDTH_CACHE_BYTES` (the newest is
 /// always kept), and only for pages within `PDF_CACHE_RADIUS` of the last one.
+/// A new raster is drawn only after the ones held are dropped, so two never
+/// live at once.
 const PDF_WIDTH_CACHE_ENTRIES: usize = 6;
 const PDF_WIDTH_CACHE_BYTES: usize = 24_000_000;
 /// Width of the small whole-page copy for the map (`Book::pdf_thumb`), and how
@@ -549,6 +552,9 @@ impl Book {
             ((bw * scale).round() as u32).max(1),
             ((bh * scale).round() as u32).max(1),
         );
+        // Drop the rasters held before drawing this one, so two never live at
+        // once: a page turn or a zoom costs one raster's worth of memory at most.
+        by_width.clear();
         #[cfg(test)]
         renders::bump();
         let gray = doc
@@ -1403,23 +1409,44 @@ mod tests {
         // Again (a pan, a redraw): no render.
         b.pdf_page_at(0, 200).unwrap();
         assert_eq!(renders::get() - start, first);
-        // Turn forward and back at the same width: one new render.
+        // Turn forward: one new render. The raster of page 0 was dropped for it,
+        // so turning back renders page 0 again (deliberate: one raster at a time).
         b.pdf_page_at(1, 200).unwrap();
         assert_eq!(renders::get() - start, first + 1);
         b.pdf_page_at(0, 200).unwrap();
-        assert_eq!(renders::get() - start, first + 1);
+        assert_eq!(renders::get() - start, first + 2);
         // The layout's `pdf:` image is 600 wide: one more render.
         b.images().load("pdf:0").unwrap();
-        assert_eq!(renders::get() - start, first + 2);
+        assert_eq!(renders::get() - start, first + 3);
         // Another width renders again.
         b.pdf_page_at(0, 300).unwrap();
-        assert_eq!(renders::get() - start, first + 3);
+        assert_eq!(renders::get() - start, first + 4);
         let Store::Pdf { by_width, .. } = &b.store else {
             unreachable!()
         };
         assert!(by_width.len() <= PDF_WIDTH_CACHE_ENTRIES);
         let bytes: usize = by_width.iter().map(|(_, _, i)| i.pixels.len()).sum();
         assert!(bytes <= PDF_WIDTH_CACHE_BYTES);
+    }
+
+    #[test]
+    fn pdf_one_raster_is_held_and_a_new_one_drops_it() {
+        let (_d, mut b) = fixture_pdf();
+        b.pdf_page_at(0, 200).unwrap();
+        b.pdf_page_at(1, 200).unwrap();
+        let Store::Pdf { by_width, .. } = &b.store else {
+            unreachable!()
+        };
+        assert_eq!(by_width.len(), 1, "the page-0 raster is gone");
+        assert_eq!(by_width[0].0, 1);
+    }
+
+    #[test]
+    fn an_a4_page_at_the_reader_width_is_not_shrunk() {
+        // A4 is 595 x 842 points; the reader draws pages up to 2400 px wide.
+        let s = pdf_scale_width(595.0, 842.0, 2400, PDF_MAX_RASTER_PX);
+        assert!((595.0 * f64::from(s) - 2400.0).abs() < 1.0, "scale {s}");
+        assert!(2400.0 * (842.0 * f64::from(s)) <= PDF_MAX_RASTER_PX as f64);
     }
 
     #[test]

@@ -683,12 +683,16 @@ mod tests {
         }
     }
 
-    /// Sends head, then body in 7-byte writes, then reads until close.
+    /// Sends head, then body in 7-byte writes, then reads until close. A body
+    /// over 64 KB goes in 64 KB writes: 7-byte writes of a 32 MB body are four
+    /// million system calls, and the size checks read the header alone, so the
+    /// chunking does not change what they see.
     fn raw(port: u16, head: &str, body: &[u8]) -> String {
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         s.write_all(head.as_bytes()).unwrap();
-        for c in body.chunks(7) {
+        let step = if body.len() > 64 << 10 { 64 << 10 } else { 7 };
+        for c in body.chunks(step) {
             if s.write_all(c).is_err() {
                 break;
             }

@@ -117,17 +117,13 @@ fn upload(app: &mut TestApp, name: &str, bytes: &[u8]) -> (String, String, Optio
     };
     let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
     let (status, body) = post_file(port, name, bytes);
-    let mut saved = None;
-    for _ in 0..300 {
-        app.on_tick();
-        if let UploadState::Ready { received, .. } = &app.upload_state {
-            if let Some(first) = received.first() {
-                saved = Some(first.clone());
-                break;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    // The server queues an accepted file before it answers, so one tick after
+    // the reply sees it. A refused file queues nothing, so there is nothing to wait for.
+    app.on_tick();
+    let saved = match &app.upload_state {
+        UploadState::Ready { received, .. } => received.first().cloned(),
+        _ => None,
+    };
     tap_action(app, &Action::Done);
     assert!(matches!(app.screen(), Screen::Home));
     (status, body, saved)
