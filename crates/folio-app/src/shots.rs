@@ -23,8 +23,9 @@ use crate::storage::Paths;
 type MockApp = App<MockDisplay, MockPower, MockWifi, MockUsb>;
 
 /// Books for the format shots: `(file in tests/fixtures, tag for its PNGs)`.
-const FORMAT_BOOKS: [(&str, &str); 7] = [
+const FORMAT_BOOKS: [(&str, &str); 8] = [
     ("alice-epub2.epub", "epub2"),
+    ("hindi-epub3.epub", "hindi"),
     ("moby-epub3.epub", "epub3"),
     ("three-page.pdf", "pdf"),
     ("utf8-long.txt", "txt"),

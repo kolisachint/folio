@@ -1,4 +1,4 @@
-//! Which panel refresh a frame gets (DESIGN §7.9, the v6 refresh rules).
+//! Which panel refresh a frame gets (DESIGN §7.4, the v6 refresh rules).
 //!
 //! A full GC16 refresh flashes the whole panel and clears ghosts. A partial
 //! one is quick but leaves a faint trace. So most frames are partial, and a

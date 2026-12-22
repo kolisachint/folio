@@ -152,7 +152,7 @@ fn at(app: &TestApp) -> (usize, usize) {
     (r.chapter_idx, r.page)
 }
 
-/// The footer's place: the page within its chapter, "p / n".
+/// The footer's place label (see `place_text`).
 fn place(app: &TestApp) -> String {
     app.place_text()
 }
@@ -367,12 +367,18 @@ fn check_single_label(app: &TestApp) {
     assert_eq!(place(app), format!("{} / {}", r.page + 1, r.starts.len()));
 }
 
-/// EPUB labels: the page within its chapter, before and after every
-/// chapter is counted. The counts are cached once complete.
+/// EPUB labels: "Ch 1/3 · 2/14" while the chapters are being counted, then
+/// the book's page, "p / n", once every chapter is counted (the counts are
+/// cached then). The bar and the label are the same whole-book place.
 fn check_epub_label(app: &mut TestApp) {
-    let (_, page) = at(app);
+    let (chapter, page) = at(app);
     let pages = reader(app).starts.len();
-    assert_eq!(place(app), format!("{} / {}", page + 1, pages));
+    let chapters = reader(app).book.spine_len();
+    assert_eq!(
+        place(app),
+        format!("Ch {}/{chapters} · {}/{pages}", chapter + 1, page + 1),
+        "before counting"
+    );
     finish_counts(app);
     let book = reader(app).rel.clone();
     let cached = app.lib.books[&book]
@@ -380,7 +386,13 @@ fn check_epub_label(app: &mut TestApp) {
         .clone()
         .expect("finished counts are cached");
     assert_eq!(cached.pages.len(), reader(app).book.spine_len());
-    assert_eq!(place(app), format!("{} / {}", page + 1, pages));
+    let (p, n) = reader(app)
+        .counts
+        .as_ref()
+        .and_then(|c| c.position(chapter, page))
+        .expect("every chapter is counted");
+    assert_eq!(place(app), format!("{p} / {n}"), "after counting");
+    assert_eq!(n, cached.pages.iter().map(|&k| u64::from(k)).sum::<u64>());
 }
 
 #[test]

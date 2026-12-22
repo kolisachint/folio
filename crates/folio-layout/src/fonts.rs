@@ -339,6 +339,16 @@ impl Fonts {
         out
     }
 
+    /// How many glyphs of `text` are the font's missing-glyph box (`.notdef`,
+    /// id 0) in `face`. Zero means every character has a glyph. Used by tests
+    /// and checks; the screen never asks.
+    pub fn missing_glyphs(&mut self, face: Face, size_px: f32, text: &str) -> usize {
+        self.shaped(face, size_px, text)
+            .iter()
+            .filter(|g| g.id == 0)
+            .count()
+    }
+
     /// Shape a Latin run with swash. `base` is the run's byte offset.
     fn shape_latin(
         &mut self,

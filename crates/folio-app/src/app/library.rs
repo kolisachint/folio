@@ -311,6 +311,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     }
 
     pub(super) fn pick_on(&mut self) {
+        if self.kids {
+            return;
+        }
         self.pick = true;
         self.sheet = None;
         self.toast = None;
@@ -325,6 +328,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// The Kids lock is confirmed: locked, with a toast.
     pub(super) fn kids_on(&mut self) {
         self.kids = true;
+        // Move or delete mode would still open its sheet on a tap: it ends here.
+        self.pick = false;
         self.sheet = None;
         self.toast = Some("✓ Locked".to_string());
         self.present();

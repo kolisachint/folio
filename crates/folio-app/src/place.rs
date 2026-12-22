@@ -96,9 +96,11 @@ pub fn slider_target(
     Some(SliderTarget::Share { chapter, share })
 }
 
-/// The label on the right of the footer and in the menu: "12 / 240" when the
-/// book's pages are known, else "Ch 3/12 · 2/18" (see `pagecount::footer_text`).
-/// Chapter and page are 0-based.
+/// The label on the right of the footer and in the menu: the place in the
+/// whole book, "12 / 240", when the pages are known; else, while an EPUB's
+/// chapters are still being counted, "Ch 3/12 · 2/18" (chapter of the book,
+/// then page of the chapter; see `pagecount::footer_text`). Chapter and page
+/// are 0-based.
 pub fn place_label(
     known: Option<(u64, u64)>,
     chapter: usize,

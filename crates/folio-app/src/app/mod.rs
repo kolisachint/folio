@@ -264,7 +264,7 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// True once an unreadable battery level has been logged, so it is logged once.
     battery_error_logged: bool,
     /// True once the "Returning to Kindle…" frame has been shown, so the
-    /// second `shutdown` (Exit button, then the caller) does not redraw it.
+    /// second `shutdown` (Exit to Kindle, then the caller) does not redraw it.
     exit_frame_drawn: bool,
     /// Version line to log at the start of `start`, after the first USB poll
     /// (so it is held, not written, while the Mac has the drive).
@@ -1036,7 +1036,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     }
 
     /// Shows the "Returning to Kindle…" frame, unless the Mac has the drive.
-    /// Runs once: `folio run` calls `shutdown` again after the Exit button's
+    /// Runs once: `folio run` calls `shutdown` again after Exit to Kindle's
     /// own shutdown, and the frame must not refresh twice.
     fn show_exit_frame(&mut self) {
         if self.usb_exported || self.exit_frame_drawn {
@@ -1050,7 +1050,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// Saves the reading position and the library, stops the upload server,
     /// turns Wi-Fi off, and only then shows the exit frame. `folio run`
-    /// calls this on every exit: the Exit button, a stop signal, keep-awake
+    /// calls this on every exit: Exit to Kindle, a stop signal, keep-awake
     /// or battery exit, a display or input error, and a panic (§7.9). The
     /// saves are skipped while the Mac has the drive (`writes_allowed`).
     pub fn shutdown(&mut self) {
@@ -1094,7 +1094,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     // ----- Actions -----
 
     /// Runs the action of a touched hot area. `rect` is that area, `x`, `y`
-    /// the touch in logical pixels. Returns `Exit` for the Exit button.
+    /// the touch in logical pixels. Returns `Exit` for Exit to Kindle (in the Menu sheet).
     pub fn on_action(&mut self, a: Action, rect: folio_hal::Rect, x: i32, y: i32) -> Outcome {
         match a {
             Action::Nothing => {}

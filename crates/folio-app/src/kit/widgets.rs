@@ -57,10 +57,6 @@ const ROW_RIGHT_ICON: u32 = 30;
 const ROW_TEXT_PX: f32 = 24.0;
 const ROW_LINE_H: u32 = 31;
 const ROW_LINES: usize = 2;
-/// How much of a long text is examined when it is cut or wrapped. A line
-/// never holds this many characters on any screen.
-const WINDOW: usize = 512;
-
 /// Clamps a font size to what the text helpers draw.
 fn px_of(px: f32) -> f32 {
     if px.is_finite() {
@@ -120,37 +116,16 @@ pub fn centred(
 }
 
 /// `s` cut to at most `max_w` pixels, with "…" at the end when it is cut.
+/// The cut is made between clusters (`folio_layout::fit`), so a Devanagari
+/// vowel sign or virama is never separated from its consonant.
 pub fn fit_text(fonts: &mut Fonts, face: Face, px: f32, s: &str, max_w: f32) -> String {
-    let px = px_of(px);
-    if fonts.measure_text(face, px, s) <= max_w {
-        return s.to_string();
-    }
-    let ends: Vec<usize> = s
-        .char_indices()
-        .map(|(i, ch)| i + ch.len_utf8())
-        .take(WINDOW)
-        .collect();
-    // Widths grow with the kept prefix, so binary-search the longest one that fits.
-    let (mut lo, mut hi) = (0, ends.len());
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        let cand = format!("{}…", s[..ends[mid - 1]].trim_end());
-        if fonts.measure_text(face, px, &cand) <= max_w {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    if lo == 0 {
-        return "…".to_string();
-    }
-    format!("{}…", s[..ends[lo - 1]].trim_end())
+    folio_layout::fit(fonts, face, px_of(px), s, max_w)
 }
 
 /// `s` broken into lines of at most `max_w` pixels, at most `max_lines` of
 /// them. Lines break at spaces where they can, and a word longer than a line
-/// is broken inside. When text is left over, the last line ends with "…".
-/// Never returns an empty line.
+/// is broken at a cluster boundary (`folio_layout::wrap_lines`). When text is
+/// left over, the last line ends with "…". Never returns an empty line.
 pub fn wrap(
     fonts: &mut Fonts,
     face: Face,
@@ -159,49 +134,10 @@ pub fn wrap(
     max_w: f32,
     max_lines: usize,
 ) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut rest = s.trim();
-    while !rest.is_empty() && lines.len() < max_lines {
-        if lines.len() + 1 == max_lines {
-            lines.push(fit_text(fonts, face, px, rest, max_w));
-            break;
-        }
-        let end = break_at(fonts, face, px, rest, max_w);
-        lines.push(rest[..end].trim_end().to_string());
-        rest = rest[end..].trim_start();
+    if s.trim().is_empty() {
+        return Vec::new();
     }
-    lines
-}
-
-/// Byte index where the first line of `s` ends (`s` does not start with a space).
-fn break_at(fonts: &mut Fonts, face: Face, px: f32, s: &str, max_w: f32) -> usize {
-    let px = px_of(px);
-    if fonts.measure_text(face, px, s) <= max_w {
-        return s.len();
-    }
-    let ends: Vec<usize> = s
-        .char_indices()
-        .map(|(i, ch)| i + ch.len_utf8())
-        .take(WINDOW)
-        .collect();
-    let (mut lo, mut hi) = (0, ends.len());
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        if fonts.measure_text(face, px, &s[..ends[mid - 1]]) <= max_w {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    // At least one character, so the caller always makes progress.
-    let e = ends[lo.max(1) - 1];
-    if s[e..].starts_with(char::is_whitespace) {
-        return e;
-    }
-    match s[..e].rfind(char::is_whitespace) {
-        Some(ws) if ws > 0 => ws,
-        _ => e,
-    }
+    folio_layout::wrap_lines(fonts, face, px_of(px), s.trim(), max_w, max_lines)
 }
 
 /// Which corner of the status line is fixed.

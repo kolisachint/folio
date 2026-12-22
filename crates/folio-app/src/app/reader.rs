@@ -277,13 +277,42 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
     }
 
-    /// "Page 12 of 240" style place: the page within the chapter.
+    /// The place of the open book, for the footer, the menu and the slider:
+    /// `(known, chapter, chapters, page, pages)`. `known` is the position in the
+    /// whole book (`Counts::position`) once every chapter of an EPUB is counted.
+    /// A PDF is its pages; a TXT or Markdown file is one chapter of pages.
+    /// Without a book, the place is the first page of nothing.
+    fn place_numbers(&self) -> (Option<(u64, u64)>, usize, usize, usize, usize) {
+        let Some(r) = self.reader.as_ref() else {
+            return (None, 0, 1, 0, 1);
+        };
+        let chapters = r.book.spine_len().max(1);
+        if r.book.format == Format::Pdf {
+            let known = Some(((r.chapter_idx + 1) as u64, chapters as u64));
+            return (known, r.chapter_idx, chapters, 0, 1);
+        }
+        let pages = r.starts.len().max(1);
+        let page = r.page.min(pages - 1);
+        let known = match r.book.format {
+            Format::Epub => r
+                .counts
+                .as_ref()
+                .and_then(|c| c.position(r.chapter_idx, page)),
+            _ => Some(((page + 1) as u64, pages as u64)),
+        };
+        (known, r.chapter_idx, chapters, page, pages)
+    }
+
+    /// The place label: "12 / 240" for the whole book, or "Ch 3/12 · 2/18"
+    /// while an EPUB's chapters are still being counted.
     pub(super) fn place_text(&self) -> String {
-        let (page, pages) = self.page_and_pages();
-        format!("{} / {}", page + 1, pages)
+        let (known, chapter, chapters, page, pages) = self.place_numbers();
+        place::place_label(known, chapter, chapters, page, pages)
     }
 
     /// The page index and page count of the open chapter (PDF: its page).
+    /// Tests read it; the screen shows `place_text` instead.
+    #[cfg(test)]
     pub(super) fn page_and_pages(&self) -> (usize, usize) {
         match self.reader.as_ref() {
             Some(r) if r.book.format == Format::Pdf => (r.chapter_idx, r.book.spine_len().max(1)),
@@ -295,14 +324,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// Fraction read of the book (for the menu's bar) and the minutes left in
     /// the chapter. The minutes are `None` for a PDF and for a page with no
     /// words, so the footer never says "0 min".
-    fn progress(&self) -> (f32, Option<u32>) {
+    pub(super) fn progress(&self) -> (f32, Option<u32>) {
         let Some(r) = self.reader.as_ref() else {
             return (0.0, None);
         };
-        let spine = r.book.spine_len().max(1) as f32;
-        let (page, pages) = self.page_and_pages();
-        let within = (page as f32 + 1.0) / pages.max(1) as f32;
-        let fraction = ((r.chapter_idx as f32 + within) / spine).clamp(0.0, 1.0);
+        let (known, chapter, chapters, page, pages) = self.place_numbers();
+        // The same numbers as the label, so the bar and the label agree.
+        let fraction = pagecount::fraction(known, chapter, chapters, page, pages);
         if r.book.format == Format::Pdf {
             return (fraction, None);
         }
@@ -468,14 +496,18 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         r.book.toc().iter().map(|e| e.title.clone()).collect()
     }
 
-    /// The place the reader is at, as a spot, with its page number.
+    /// The place the reader is at, as a spot, with its page number as the
+    /// label shows it (the whole book's page once it is counted). The number
+    /// is fixed when the Back target is set.
     fn mark_here(&self) -> Option<Mark> {
         let r = self.reader.as_ref()?;
+        let (known, _, _, page, _) = self.place_numbers();
+        let number = known.map_or(page + 1, |(p, _)| p as usize);
         if r.book.format == Format::Pdf {
-            return Some(((r.chapter_idx, (0, 0)), r.chapter_idx + 1));
+            return Some(((r.chapter_idx, (0, 0)), number));
         }
         let page = r.page.min(r.starts.len() - 1);
-        Some(((r.chapter_idx, r.starts[page]), page + 1))
+        Some(((r.chapter_idx, r.starts[page]), number))
     }
 
     /// The spot a contents entry starts at. `None` for an entry that cannot be read.
@@ -532,7 +564,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.present();
     }
 
-    /// The Back button's label, "Back to page 12", while there is a place to go back to.
+    /// The Back button's label, "Back to page 12" (the book's page), while there is a place to go back to.
     fn back_label(&self) -> Option<String> {
         let r = self.reader.as_ref()?;
         r.back
@@ -1014,8 +1046,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let step = (self.font_step as i64 + (ratio.ln() / 1.22f32.ln()).round() as i64)
             .clamp(0, FONT_STEPS.len() as i64 - 1) as usize;
         if end {
-            self.bubble = None;
-            self.resize_text(step);
+            // A step that does not change (the ends, or a pinch that rounds to
+            // the same size) still has to redraw, or the bubble stays on the panel.
+            let shown = self.bubble.take().is_some();
+            if step != self.font_step {
+                self.resize_text(step);
+            } else if shown {
+                self.present();
+            }
             return;
         }
         self.pinch_bubble(format!("Aa {} / {}", step + 1, FONT_STEPS.len()));

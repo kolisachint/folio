@@ -85,8 +85,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   An old `margins = 40` in `config.toml` without `margins_v2 = true` is read
   as 12 and written back with the marker.
 - **Reader footer.** The minutes left in the chapter (at 150 words a minute)
-  on the left, and the page within the chapter ("1 / 2") on the right. The
-  chapter title is gone. A PDF has no footer.
+  on the left, and the place in the whole book ("12 / 240") on the right. The
+  chapter title is gone. A PDF has no footer. While an EPUB's chapters are
+  still being counted, the place reads "Ch 3/12 · 2/18".
 - **Get books.** Step 3 names the reading formats EPUB, PDF, MD and TXT.
 - **Upload limits.** EPUB and `.zip` up to 50 MB, PDF up to 32 MB, `.md` and
   `.txt` up to 10 MB.

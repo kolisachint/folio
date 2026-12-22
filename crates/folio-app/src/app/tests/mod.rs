@@ -2,7 +2,10 @@
 //! tests for start, present failures, shutdown and the exit button. The other files hold the
 //! tests for their area: `power`, `library`, `reader` and `upload`.
 
+mod audit;
+mod hindi;
 mod library;
+mod monkey;
 mod power;
 mod reader;
 mod upload;

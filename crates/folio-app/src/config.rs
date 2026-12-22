@@ -10,14 +10,17 @@ use std::path::Path;
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Optional fallback Wi-Fi network, used only if the saved one fails.
+    /// The `[wifi]` table. Parsed, but nothing connects to it: Wi-Fi is switched
+    /// on by the Wi-Fi button (the upload page) and uses the network the Kindle
+    /// already has.
     pub wifi: Option<Wifi>,
     pub reader: Reader,
     pub power: PowerConfig,
     pub display: DisplayConfig,
     pub ui: Ui,
     pub debug: Debug,
-    /// Touch key mapping. Kept as raw TOML; keys are decided in M2.
+    /// The `[touch]` table, kept as raw TOML. Parsed but not read: the touch
+    /// areas are the screen's own, not configurable.
     pub touch: toml::Table,
 }
 
@@ -180,7 +183,8 @@ impl Default for DisplayConfig {
     }
 }
 
-/// The `[debug]` table. Development only (M3–M4).
+/// The `[debug]` table. For development: `open` is a book (relative to
+/// `books/`) that opens at start.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Debug {

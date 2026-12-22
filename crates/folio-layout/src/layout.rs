@@ -38,13 +38,15 @@ const JUSTIFY_MAX_EXTRA: f32 = 3.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
-    /// Body font size in pixels (spec: steps of 18 to 48 px, default 26).
+    /// Body font size in pixels: one of the reader's Aa steps (20 to 56 px in
+    /// the app, default 26).
     pub size_px: f32,
     /// Left and right margin in pixels.
     pub margin_px: u32,
     /// Top margin in pixels.
     pub top_px: u32,
-    /// Band at the bottom for the footer, in pixels (`FOOTER_PX`).
+    /// Band at the bottom of the page left for the footer, in pixels (`FOOTER_PX`).
+    /// The app's own footer is drawn over it in `views::reader`.
     pub bottom_px: u32,
     pub width: u32,
     pub height: u32,
@@ -56,8 +58,9 @@ pub struct Settings {
     pub justify: bool,
 }
 
-/// Height of the footer band at the bottom of a reader page: a 2 px
-/// progress bar, a small gap and one line of 17 px labels.
+/// Height of the band at the bottom of a reader page that text does not
+/// enter (the page's footer is drawn there by the app). `fit`/`wrap` use it
+/// only to know where the text ends; the bar at its top edge is 2 px.
 pub const FOOTER_PX: u32 = 30;
 
 impl Default for Settings {
