@@ -221,8 +221,11 @@ irq_action_total() {
                 rest = substr(rest, length(f[1]) + 1)
             }
             sub(/^[[:space:]]+/, "", rest)
-            # Drop the chip column; what remains is the action name.
-            sub(/^[^[:space:]]+[[:space:]]*/, "", rest)
+            # Drop the chip column when an action follows it; some fixtures
+            # have only the action name after the CPU columns.
+            if (rest ~ /[[:space:]]/) {
+                sub(/^[^[:space:]]+[[:space:]]*/, "", rest)
+            }
             sub(/[[:space:]]+$/, "", rest)
             if (rest != action) next
             total += s

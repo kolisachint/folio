@@ -97,6 +97,15 @@ case "$2" in
     preventScreenSaver)
         # No READBACK file means lipc-get-prop failed: exit 1, no output.
         [ -f "$READBACK" ] || exit 1
+        # Sleep-test scenario: simulate keep-awake lost right after resume.
+        if [ -f "$EVENTS_DIR/resume_keep_awake_0" ] &&
+           [ ! -f "$EVENTS_DIR/resume_keep_awake_0_hit" ] &&
+           [ -f "$SYS_ROOT/power/state" ] &&
+           [ "$(tr -d ' \r\n' < "$SYS_ROOT/power/state" 2>/dev/null)" = "mem" ]; then
+            : > "$EVENTS_DIR/resume_keep_awake_0_hit"
+            echo 0
+            exit 0
+        fi
         cat "$READBACK"
         ;;
     battLevel)
@@ -216,6 +225,22 @@ if [ -f "$EVENTS_DIR/advance_uptime" ] && [ -f "$PROC_ROOT/uptime" ]; then
             ;;
     esac
 fi
+# Sleep-test refusal check reads the snvs RTC since_epoch across sleep 2.
+# Only advance it before suspend (the state file is not exactly mem yet).
+if [ -f "$EVENTS_DIR/advance_rtc" ] && [ -f "$SYS_ROOT/class/rtc/rtc1/since_epoch" ]; then
+    case "$1" in
+        ''|*[!0-9.]*) ;;
+        *)
+            if [ "$(tr -d ' \r\n' < "$SYS_ROOT/power/state" 2>/dev/null)" != "mem" ]; then
+                awk -v a="$1" 'NR == 1 { printf "%d\n", $1 + a; exit }' \
+                    "$SYS_ROOT/class/rtc/rtc1/since_epoch" \
+                    > "$SYS_ROOT/class/rtc/rtc1/since_epoch.new.$$" 2>/dev/null &&
+                    mv "$SYS_ROOT/class/rtc/rtc1/since_epoch.new.$$" \
+                        "$SYS_ROOT/class/rtc/rtc1/since_epoch"
+            fi
+            ;;
+    esac
+fi
 # TERM-during-restore test: after the first start has failed, make the retry
 # sleep 2 long enough for the harness to signal the launcher during it.
 if [ "$1" = 2 ] && [ -f "$EVENTS_DIR/sleep_slow_retry" ] &&
@@ -229,6 +254,13 @@ fi
 # during short scenarios and raced restore_ui, flipping CALL_LOG order.
 if [ "$1" = 30 ]; then
     /bin/sleep 0.5
+    exit 0
+fi
+# Sleep-test helper window: after the suspend write, give the helper that
+# updates the fake resume state 0.2 s on the first settle sleep.
+if [ -f "$EVENTS_DIR/sleep_slow_resume" ] && [ "$1" = 1 ] &&
+   [ "$(tr -d ' \r\n' < "$SYS_ROOT/power/state" 2>/dev/null)" = "mem" ]; then
+    /bin/sleep 0.2
     exit 0
 fi
 # reassert_slow: hold the post-start re-assert loop open so the launcher's
@@ -490,7 +522,10 @@ write_wake_sysfs() {
     ws_s=$SYS_ROOT
     rm -rf "$ws_s"
     mkdir -p "$ws_s/power" "$ws_s/class/power_supply/ac" \
+        "$ws_s/class/power_supply/bd7181x_ac" \
+        "$ws_s/class/power_supply/imx6_usb_charger" \
         "$ws_s/class/power_supply/bat" "$ws_s/class/rtc/rtc0" \
+        "$ws_s/class/rtc/rtc1" \
         "$ws_s/devices/platform" "$ws_s/devices/virtual/android_usb/android0" \
         "$ws_s/bus/i2c/devices" "$ws_s/class/udc" "$ws_s/kernel/debug"
     printf 'mem freeze\n' > "$ws_s/power/state"
@@ -510,11 +545,22 @@ write_wake_sysfs() {
     : > "$ws_s/class/rtc/rtc0/wakealarm"
     ln -s "$ws_s/devices/platform/bd7181x-rtc.0" "$ws_s/class/rtc/rtc0/device"
 
+    # snvs RTC: the sleep test finds it by this name, never by rtc number.
+    write_wake_device "$ws_s/devices/platform/20cc034.snvs-rtc-lp" enabled
+    printf '20cc034.snvs-rtc-lp\n' > "$ws_s/class/rtc/rtc1/name"
+    printf '1000000\n' > "$ws_s/class/rtc/rtc1/since_epoch"
+    : > "$ws_s/class/rtc/rtc1/wakealarm"
+    ln -s "$ws_s/devices/platform/20cc034.snvs-rtc-lp" "$ws_s/class/rtc/rtc1/device"
+
     write_wake_device "$ws_s/devices/platform/usb-otg" enabled
     printf 'DISCONNECTED\n' > "$ws_s/devices/virtual/android_usb/android0/state"
 
     printf 'Mains\n' > "$ws_s/class/power_supply/ac/type"
     printf '0\n' > "$ws_s/class/power_supply/ac/online"
+    printf 'Mains\n' > "$ws_s/class/power_supply/bd7181x_ac/type"
+    printf '0\n' > "$ws_s/class/power_supply/bd7181x_ac/online"
+    printf 'Mains\n' > "$ws_s/class/power_supply/imx6_usb_charger/type"
+    printf '0\n' > "$ws_s/class/power_supply/imx6_usb_charger/online"
     printf 'Battery\n' > "$ws_s/class/power_supply/bat/type"
     printf '0\n' > "$ws_s/class/power_supply/bat/online"
     printf 'Discharging\n' > "$ws_s/class/power_supply/bat/status"
@@ -525,6 +571,7 @@ write_wake_sysfs() {
     cat > "$PROC_ROOT/interrupts" <<'EIF'
             CPU0
  45:        10          0          0          0   heisenberg_hall
+ 51:         0          0          0   GIC  rtc alarm
  60:        20          0          0          0   bd7181x
  70:         5          0          0          0   usb-otg
  80:         2          0          0          0   bd7181x-rtc
@@ -558,15 +605,72 @@ write_atomic() { # <path> <value>
     mv "$1.new" "$1"
 }
 
-set_interrupts() { # <hall> <pmic> <usb> <rtc>
+set_interrupts() { # <hall> <pmic> <usb> <rtc> [rtc alarm]
     cat > "$PROC_ROOT/interrupts.new" <<EIF
             CPU0
  45:        $1          0          0          0   heisenberg_hall
+ 51:        ${5:-0}          0          0   GIC  rtc alarm
  60:        $2          0          0          0   bd7181x
  70:        $3          0          0          0   usb-otg
  80:        $4          0          0          0   bd7181x-rtc
 EIF
     mv "$PROC_ROOT/interrupts.new" "$PROC_ROOT/interrupts"
+}
+
+# Fake charger presence for the sleep tests (ac is enough for the script's
+# external_power_present; update all three so the log reads like the device).
+set_charger_present() {
+    write_atomic "$SYS_ROOT/class/power_supply/ac/online" 1
+    write_atomic "$SYS_ROOT/class/power_supply/bd7181x_ac/online" 1
+    write_atomic "$SYS_ROOT/class/power_supply/imx6_usb_charger/online" 1
+    write_atomic "$SYS_ROOT/class/power_supply/bat/status" Charging
+}
+
+set_charger_absent() {
+    write_atomic "$SYS_ROOT/class/power_supply/ac/online" 0
+    write_atomic "$SYS_ROOT/class/power_supply/bd7181x_ac/online" 0
+    write_atomic "$SYS_ROOT/class/power_supply/imx6_usb_charger/online" 0
+    write_atomic "$SYS_ROOT/class/power_supply/bat/status" Discharging
+}
+
+# Simulate one real suspend on the host: wait for the script's single write of
+# mem to the fake power/state, then update the fake resume state (RTC clock,
+# interrupt counts, charger last). The script polls the charger state for up
+# to 5 s before reading these, and the fake sleep marker slows the first poll
+# so the helper always wins.
+sleep_resume_helper() { # <elapsed> <usb|timer|timer-charger|unknown|short>
+    srh_elapsed=$1
+    srh_mode=$2
+    (
+        srh_i=0
+        while [ "$(tr -d ' \r\n' < "$SYS_ROOT/power/state" 2>/dev/null)" != "mem" ]; do
+            /bin/sleep 0.005
+            srh_i=$((srh_i + 1))
+            [ "$srh_i" -lt 2000 ] || exit 1
+        done
+        rm -f "$EVENTS_DIR/advance_rtc" 2>/dev/null || :
+        srh_cur=$(tr -d ' \r\n' < "$SYS_ROOT/class/rtc/rtc1/since_epoch" 2>/dev/null)
+        srh_new=$((srh_cur + srh_elapsed))
+        write_atomic "$SYS_ROOT/class/rtc/rtc1/since_epoch" "$srh_new"
+        case "$srh_mode" in
+            usb)
+                set_interrupts 10 22 6 2 1
+                set_charger_present
+                ;;
+            timer)
+                set_interrupts 10 20 5 2 1
+                ;;
+            timer-charger)
+                set_interrupts 10 22 5 2 1
+                set_charger_present
+                ;;
+            unknown|short)
+                set_interrupts 10 20 5 2 1
+                ;;
+        esac
+        rm -f "$EVENTS_DIR/sleep_slow_resume" 2>/dev/null || :
+    ) &
+    SLEEP_HELPER_PID=$!
 }
 
 # A runnable old binary, so folio-install.sh's --version check treats the
@@ -659,7 +763,14 @@ new_scenario() { # new_scenario <name>: isolated root, lock, tmp, events, log
             printf '1000.00 0.00\n' > "$PROC_ROOT/uptime"
             : > "$EVENTS_DIR/advance_uptime"
             ;;
+        sleep-*)
+            printf '1000.00 0.00\n' > "$PROC_ROOT/uptime"
+            : > "$EVENTS_DIR/advance_rtc"
+            printf '1000000\n' > "$SYS_ROOT/class/rtc/rtc1/since_epoch"
+            ;;
     esac
+    FOLIO_SLEEP_TEST_COUNTDOWN=0
+    export FOLIO_SLEEP_TEST_COUNTDOWN
     write_folio
     FOLIO_TEST_MODE=exit0
     export FOLIO_TEST_MODE
@@ -714,6 +825,21 @@ out_has() { printf '%s\n' "$OUT" | grep -q -F "$1"; }
 out_lacks() { ! printf '%s\n' "$OUT" | grep -q -F "$1"; }
 file_has() { grep -q -F "$2" "$1"; }
 file_lacks() { ! grep -q -F "$2" "$1"; }
+
+# Sleep-test predicates.
+power_state_is_mem() {
+    [ "$(tr -d ' \r\n' < "$SYS_ROOT/power/state" 2>/dev/null)" = "mem" ]
+}
+power_state_not_mem() { ! power_state_is_mem; }
+note_absent() { [ ! -e "$ROOT/folio/state/charger-wake-ok" ]; }
+note_present() { [ -f "$ROOT/folio/state/charger-wake-ok" ]; }
+alarm_empty() {
+    [ -z "$(tr -d ' \r\n' < "$SYS_ROOT/class/rtc/rtc1/wakealarm" 2>/dev/null)" ]
+}
+alarm_cleared() {
+    [ "$(tr -d ' \r\n' < "$SYS_ROOT/class/rtc/rtc1/wakealarm" 2>/dev/null)" = "0" ]
+}
+sleep_log_has() { grep -q -E "$1" "$ROOT/folio/sleep-test.txt"; }
 
 # line_of <fixed text>: last matching line number in the call log, or 0
 line_of() {
@@ -2430,7 +2556,8 @@ check "wake slow lipc: script modified no fake sysfs" \
     sysfs_equals "$WORK/sys.before"
 
 new_scenario wake-missing-rtc
-rm -rf "$SYS_ROOT/class/rtc/rtc0" "$SYS_ROOT/devices/platform/bd7181x-rtc.0"
+rm -rf "$SYS_ROOT/class/rtc/rtc0" "$SYS_ROOT/devices/platform/bd7181x-rtc.0" \
+    "$SYS_ROOT/class/rtc/rtc1" "$SYS_ROOT/devices/platform/20cc034.snvs-rtc-lp"
 sysfs_manifest > "$WORK/sys.before"
 run_script folio-wake-check.sh
 check "wake missing rtc: exits 0" [ "$CODE" -eq 0 ]
@@ -2504,6 +2631,222 @@ check "wake /mnt/us gone: copies nothing to the missing root" \
     [ ! -e "$ROOT/folio/wake-check.txt" ]
 check "wake /mnt/us gone: script modified no fake sysfs" \
     sysfs_equals "$WORK/sys.before"
+
+# ===== folio-sleep-test.sh =====
+new_scenario sleep-refuse-folio
+: > "$EVENTS_DIR/folio_running"
+run_script folio-sleep-test.sh
+check "sleep refuse folio: exits non-zero" [ "$CODE" -ne 0 ]
+check "sleep refuse folio: message" out_has 'SLEEP TEST STOPPED: Folio is running'
+check "sleep refuse folio: no suspend write" power_state_not_mem
+check "sleep refuse folio: no note" note_absent
+check "sleep refuse folio: no alarm" alarm_empty
+check "sleep refuse folio: never stops/starts the UI" log_lacks '^(start|stop) '
+
+new_scenario sleep-refuse-keep-awake
+echo 0 > "$READBACK"
+run_script folio-sleep-test.sh
+check "sleep refuse keep-awake: exits non-zero" [ "$CODE" -ne 0 ]
+check "sleep refuse keep-awake: message" out_has 'keep-awake not confirmed'
+check "sleep refuse keep-awake: no suspend write" power_state_not_mem
+check "sleep refuse keep-awake: no note" note_absent
+check "sleep refuse keep-awake: no alarm" alarm_empty
+
+new_scenario sleep-refuse-charger
+set_charger_present
+run_script folio-sleep-test.sh
+check "sleep refuse charger: exits non-zero" [ "$CODE" -ne 0 ]
+check "sleep refuse charger: message" out_has 'external power present'
+check "sleep refuse charger: no suspend write" power_state_not_mem
+check "sleep refuse charger: no note" note_absent
+check "sleep refuse charger: no alarm" alarm_empty
+
+new_scenario sleep-refuse-battery
+echo 15 > "$EVENTS_DIR/batt_level"
+run_script folio-sleep-test.sh
+check "sleep refuse battery: exits non-zero" [ "$CODE" -ne 0 ]
+check "sleep refuse battery: message" out_has 'battery 15% (need 20% or more)'
+check "sleep refuse battery: no suspend write" power_state_not_mem
+check "sleep refuse battery: no note" note_absent
+check "sleep refuse battery: no alarm" alarm_empty
+
+new_scenario sleep-refuse-state
+printf 'freeze standby\n' > "$SYS_ROOT/power/state"
+run_script folio-sleep-test.sh
+check "sleep refuse state: exits non-zero" [ "$CODE" -ne 0 ]
+check "sleep refuse state: message" out_has 'power state does not list mem'
+check "sleep refuse state: no suspend write" power_state_not_mem
+check "sleep refuse state: no note" note_absent
+check "sleep refuse state: no alarm" alarm_empty
+
+new_scenario sleep-refuse-pmic
+printf 'disabled\n' > "$SYS_ROOT/devices/platform/i2c-0/0-004b/power/wakeup"
+run_script folio-sleep-test.sh
+check "sleep refuse pmic: exits non-zero" [ "$CODE" -ne 0 ]
+check "sleep refuse pmic: message" out_has 'PMIC wakeup is not enabled'
+check "sleep refuse pmic: no suspend write" power_state_not_mem
+check "sleep refuse pmic: no note" note_absent
+check "sleep refuse pmic: no alarm" alarm_empty
+
+new_scenario sleep-refuse-rtc-missing
+rm -rf "$SYS_ROOT/class/rtc/rtc1"
+run_script folio-sleep-test.sh
+check "sleep refuse rtc missing: exits non-zero" [ "$CODE" -ne 0 ]
+check "sleep refuse rtc missing: message" out_has 'no snvs RTC found'
+check "sleep refuse rtc missing: no suspend write" power_state_not_mem
+check "sleep refuse rtc missing: no note" note_absent
+check "sleep refuse rtc missing: no alarm" alarm_empty
+
+new_scenario sleep-refuse-rtc-wakeup
+printf 'disabled\n' > "$SYS_ROOT/devices/platform/20cc034.snvs-rtc-lp/power/wakeup"
+run_script folio-sleep-test.sh
+check "sleep refuse rtc wakeup: exits non-zero" [ "$CODE" -ne 0 ]
+check "sleep refuse rtc wakeup: message" out_has 'snvs RTC wakeup is not enabled'
+check "sleep refuse rtc wakeup: no suspend write" power_state_not_mem
+check "sleep refuse rtc wakeup: no note" note_absent
+check "sleep refuse rtc wakeup: no alarm" alarm_empty
+
+new_scenario sleep-refuse-rtc-stuck
+rm -f "$EVENTS_DIR/advance_rtc"
+run_script folio-sleep-test.sh
+check "sleep refuse rtc stuck: exits non-zero" [ "$CODE" -ne 0 ]
+check "sleep refuse rtc stuck: message" out_has 'snvs RTC since_epoch did not advance'
+check "sleep refuse rtc stuck: no suspend write" power_state_not_mem
+check "sleep refuse rtc stuck: no note" note_absent
+check "sleep refuse rtc stuck: no alarm" alarm_empty
+
+new_scenario sleep-alarm-empty
+rm -f "$SYS_ROOT/class/rtc/rtc1/wakealarm"
+mkdir "$SYS_ROOT/class/rtc/rtc1/wakealarm"
+run_script folio-sleep-test.sh
+check "sleep alarm empty: exits non-zero" [ "$CODE" -ne 0 ]
+check "sleep alarm empty: message" out_has 'alarm readback failed'
+check "sleep alarm empty: no suspend write" power_state_not_mem
+check "sleep alarm empty: no note" note_absent
+
+new_scenario sleep-alarm-wrong
+rm -f "$SYS_ROOT/class/rtc/rtc1/wakealarm"
+printf '12345\n' > "$SYS_ROOT/class/rtc/rtc1/wakealarm"
+chmod 444 "$SYS_ROOT/class/rtc/rtc1/wakealarm"
+run_script folio-sleep-test.sh
+check "sleep alarm wrong: exits non-zero" [ "$CODE" -ne 0 ]
+check "sleep alarm wrong: message" out_has 'alarm readback failed'
+check "sleep alarm wrong: no suspend write" power_state_not_mem
+check "sleep alarm wrong: no note" note_absent
+
+new_scenario sleep-suspend-error
+chmod 444 "$SYS_ROOT/power/state"
+run_script folio-sleep-test.sh
+check "sleep suspend error: exits 0" [ "$CODE" -eq 0 ]
+check "sleep suspend error: did not sleep" out_has 'did not sleep'
+check "sleep suspend error: final WOKE BY" out_has 'WOKE BY: did not sleep'
+check "sleep suspend error: SLEPT 0 s" out_has 'SLEPT: 0 s'
+check "sleep suspend error: KEEP-AWAKE 1" out_has 'KEEP-AWAKE: 1'
+check "sleep suspend error: state unwritten" power_state_not_mem
+check "sleep suspend error: no note" note_absent
+check "sleep suspend error: alarm cleared" alarm_cleared
+check "sleep suspend error: log notes failure" sleep_log_has 'did not sleep'
+
+new_scenario sleep-wake-usb
+: > "$EVENTS_DIR/sleep_slow_resume"
+sleep_resume_helper 30 usb
+run_script folio-sleep-test.sh
+wait "$SLEEP_HELPER_PID" 2>/dev/null || :
+check "sleep usb: exits 0" [ "$CODE" -eq 0 ]
+check "sleep usb: final screen" out_has 'SLEEP TEST DONE'
+check "sleep usb: SLEPT 30 s" out_has 'SLEPT: 30 s'
+check "sleep usb: WOKE BY USB" out_has 'WOKE BY: USB'
+check "sleep usb: KEEP-AWAKE 1" out_has 'KEEP-AWAKE: 1'
+check "sleep usb: log path line" out_has "Log: $ROOT/folio/sleep-test.txt"
+check "sleep usb: pass note written" note_present
+check "sleep usb: note format" sh -c 'grep -q "^v1 usb 30 $(uname -r) [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$" "$1"' _ "$ROOT/folio/state/charger-wake-ok"
+check "sleep usb: no temp note left" sh -c '! ls "$1"/charger-wake-ok.tmp.* >/dev/null 2>&1' _ "$ROOT/folio/state"
+check "sleep usb: suspend write happened" power_state_is_mem
+check "sleep usb: alarm cleared" alarm_cleared
+check "sleep usb: log last line on device" [ -f "$ROOT/folio/sleep-test.txt" ]
+check "sleep usb: log RTC elapsed" sleep_log_has 'RTC elapsed: 30s'
+check "sleep usb: log PMIC irq before/after" sleep_log_has 'PMIC interrupt count \(bd7181x\): 20 -> 22 rose=1'
+check "sleep usb: log RTC irq before/after" sleep_log_has 'RTC interrupt count \(rtc alarm\): 0 -> 1'
+check "sleep usb: log charger state" sleep_log_has 'charger state: external_power=1'
+check "sleep usb: log wakeup_sources" sleep_log_has 'wakeup_sources:'
+check "sleep usb: log battery before/after" sleep_log_has 'battery after:.*\(before lipc=87 capacity=80\)'
+check "sleep usb: only keep-awake set-prop" \
+    sh -c '! grep "^lipc-set-prop " "$1" | grep -v "preventScreenSaver 1$" | grep -q .' _ "$CALL_LOG"
+check "sleep usb: never stops/starts the UI" log_lacks '^(start|stop) lab126_gui'
+
+new_scenario sleep-wake-timer
+: > "$EVENTS_DIR/sleep_slow_resume"
+sleep_resume_helper 300 timer
+run_script folio-sleep-test.sh
+wait "$SLEEP_HELPER_PID" 2>/dev/null || :
+check "sleep timer: exits 0" [ "$CODE" -eq 0 ]
+check "sleep timer: SLEPT 300 s" out_has 'SLEPT: 300 s'
+check "sleep timer: WOKE BY TIMER" out_has 'WOKE BY: TIMER'
+check "sleep timer: no note" note_absent
+check "sleep timer: suspend write happened" power_state_is_mem
+check "sleep timer: alarm cleared" alarm_cleared
+check "sleep timer: log cause TIMER" sleep_log_has 'cause: TIMER'
+
+new_scenario sleep-wake-timer-charger
+: > "$EVENTS_DIR/sleep_slow_resume"
+sleep_resume_helper 300 timer-charger
+run_script folio-sleep-test.sh
+wait "$SLEEP_HELPER_PID" 2>/dev/null || :
+check "sleep timer+charger: exits 0" [ "$CODE" -eq 0 ]
+check "sleep timer+charger: WOKE BY TIMER" out_has 'WOKE BY: TIMER'
+check "sleep timer+charger: no note" note_absent
+check "sleep timer+charger: log cause TIMER despite charger" sleep_log_has 'cause: TIMER'
+check "sleep timer+charger: log charger present" sleep_log_has 'charger state: external_power=1'
+
+new_scenario sleep-wake-unknown
+: > "$EVENTS_DIR/sleep_slow_resume"
+sleep_resume_helper 100 unknown
+run_script folio-sleep-test.sh
+wait "$SLEEP_HELPER_PID" 2>/dev/null || :
+check "sleep unknown: exits 0" [ "$CODE" -eq 0 ]
+check "sleep unknown: WOKE BY UNKNOWN" out_has 'WOKE BY: UNKNOWN'
+check "sleep unknown: SLEPT 100 s" out_has 'SLEPT: 100 s'
+check "sleep unknown: no note" note_absent
+check "sleep unknown: alarm cleared" alarm_cleared
+check "sleep unknown: log cause UNKNOWN" sleep_log_has 'cause: UNKNOWN'
+
+new_scenario sleep-wake-short
+: > "$EVENTS_DIR/sleep_slow_resume"
+sleep_resume_helper 2 short
+run_script folio-sleep-test.sh
+wait "$SLEEP_HELPER_PID" 2>/dev/null || :
+check "sleep short: exits 0" [ "$CODE" -eq 0 ]
+check "sleep short: did not really sleep" out_has 'did not really sleep'
+check "sleep short: WOKE BY UNKNOWN" out_has 'WOKE BY: UNKNOWN'
+check "sleep short: SLEPT 2 s" out_has 'SLEPT: 2 s'
+check "sleep short: no note" note_absent
+check "sleep short: log did not really sleep" sleep_log_has 'did not really sleep'
+
+new_scenario sleep-keep-awake-lost
+: > "$EVENTS_DIR/resume_keep_awake_0"
+: > "$EVENTS_DIR/lipc_set_updates_readback"
+: > "$EVENTS_DIR/sleep_slow_resume"
+sleep_resume_helper 30 usb
+run_script folio-sleep-test.sh
+wait "$SLEEP_HELPER_PID" 2>/dev/null || :
+check "sleep keep-awake lost: exits 0" [ "$CODE" -eq 0 ]
+check "sleep keep-awake lost: WOKE BY USB" out_has 'WOKE BY: USB'
+check "sleep keep-awake lost: no note" note_absent
+check "sleep keep-awake lost: log lost" sleep_log_has 'KEEP-AWAKE lost after resume'
+check "sleep keep-awake lost: log read 0" sleep_log_has 'keep-awake after resume: 0'
+check "sleep keep-awake lost: final KEEP-AWAKE 1" out_has 'KEEP-AWAKE: 1'
+check "sleep keep-awake lost: re-asserted" \
+    [ "$(grep -c '^lipc-set-prop .*preventScreenSaver 1$' "$CALL_LOG")" -ge 2 ]
+
+new_scenario sleep-old-note
+mkdir -p "$ROOT/folio/state"
+printf 'old note\n' > "$ROOT/folio/state/charger-wake-ok"
+printf 'old tmp\n' > "$ROOT/folio/state/charger-wake-ok.tmp.999"
+set_charger_present
+run_script folio-sleep-test.sh
+check "sleep old note: refused (charger present)" out_has 'SLEEP TEST STOPPED'
+check "sleep old note: old note removed at start" note_absent
+check "sleep old note: old temp removed at start" sh -c '! ls "$1"/charger-wake-ok.tmp.* >/dev/null 2>&1' _ "$ROOT/folio/state"
 
 # ===== global: preventScreenSaver is never set to 0 =====
 no_ps0() {
