@@ -1821,6 +1821,213 @@ check "usb probe: attached creates no folio dir under FOLIO_ROOT" \
 check "usb probe: attached writes to the scenario tmp" \
     out_has "$FOLIO_TMP/folio-usb-probe.txt"
 
+# ===== float ABI gating: soft-float skips VFP, hard-float needs it =====
+NO_VFP_FEATURES="swp half thumb fastmult edsp tls"
+
+# Soft-float binary with a no-VFP cpuinfo installs and launches.
+new_scenario install-soft-float-no-vfp
+old_folio
+write_cpuinfo "$NO_VFP_FEATURES"
+write_real_sf_elf "$ROOT/folio/folio.new"
+cp "$ROOT/folio/folio.new" "$WORK/new.bin"
+printf '%s  folio.new\n' "$(sha256_of "$ROOT/folio/folio.new")" \
+    > "$ROOT/folio/folio.new.sha256"
+run_script folio-install.sh
+check "install: soft-float with no-VFP cpuinfo exits 0" [ "$CODE" -eq 0 ]
+check "install: soft-float with no-VFP cpuinfo prints INSTALLED" out_has 'INSTALLED '
+check "install: soft-float with no-VFP cpuinfo installed the binary" \
+    cmp -s "$ROOT/folio/folio" "$WORK/new.bin"
+
+new_scenario launcher-soft-float-no-vfp
+FAKE_ELF_KIND=soft
+export FAKE_ELF_KIND
+write_cpuinfo "$NO_VFP_FEATURES"
+run_script folio-launcher.sh
+check "launcher: soft-float with no-VFP cpuinfo exits 0" [ "$CODE" -eq 0 ]
+check "launcher: soft-float with no-VFP cpuinfo stops the UI" log_has '^stop lab126_gui$'
+check "launcher: soft-float with no-VFP cpuinfo runs folio" log_has '^folio run$'
+check "launcher: soft-float with no-VFP cpuinfo restores the UI" log_has '^start lab126_gui$'
+
+new_scenario m1-soft-float-no-vfp
+FAKE_ELF_KIND=soft
+export FAKE_ELF_KIND
+write_cpuinfo "$NO_VFP_FEATURES"
+run_script folio-m1.sh
+check "m1: soft-float with no-VFP cpuinfo exits 0" [ "$CODE" -eq 0 ]
+check "m1: soft-float with no-VFP cpuinfo runs m1" log_has '^folio m1$'
+check "m1: soft-float with no-VFP cpuinfo restores the UI" log_has '^start lab126_gui$'
+
+# Hard-float binary with the same no-VFP cpuinfo is refused everywhere.
+new_scenario install-hard-float-no-vfp
+old_folio
+write_cpuinfo "$NO_VFP_FEATURES"
+write_real_hf_elf "$ROOT/folio/folio.new"
+printf '%s  folio.new\n' "$(sha256_of "$ROOT/folio/folio.new")" \
+    > "$ROOT/folio/folio.new.sha256"
+run_script folio-install.sh
+check "install: hard-float with no-VFP cpuinfo exits 1" [ "$CODE" -eq 1 ]
+check "install: hard-float with no-VFP cpuinfo message" \
+    out_has 'INSTALL FAILED: CPU or kernel lacks vfpv3 and neon or vfpd32'
+check "install: hard-float with no-VFP cpuinfo leaves old binary untouched" \
+    cmp -s "$ROOT/folio/folio" "$WORK/old.bin"
+check "install: hard-float with no-VFP cpuinfo does not print INSTALLED" \
+    out_lacks 'INSTALLED'
+
+new_scenario launcher-hard-float-no-vfp
+FAKE_ELF_KIND=hard
+export FAKE_ELF_KIND
+write_cpuinfo "$NO_VFP_FEATURES"
+run_script folio-launcher.sh
+check "launcher: hard-float with no-VFP cpuinfo exits 7" [ "$CODE" -eq 7 ]
+check "launcher: hard-float with no-VFP cpuinfo message" \
+    out_has 'Folio NOT started: CPU or kernel lacks vfpv3 and neon or vfpd32'
+check "launcher: hard-float with no-VFP cpuinfo never stops the UI" log_lacks '^stop'
+check "launcher: hard-float with no-VFP cpuinfo never runs folio" log_lacks '^folio'
+
+new_scenario m1-hard-float-no-vfp
+FAKE_ELF_KIND=hard
+export FAKE_ELF_KIND
+write_cpuinfo "$NO_VFP_FEATURES"
+run_script folio-m1.sh
+check "m1: hard-float with no-VFP cpuinfo exits 7" [ "$CODE" -eq 7 ]
+check "m1: hard-float with no-VFP cpuinfo message" \
+    out_has 'Folio M1 NOT started: CPU or kernel lacks vfpv3 and neon or vfpd32'
+check "m1: hard-float with no-VFP cpuinfo never stops the UI" log_lacks '^stop'
+check "m1: hard-float with no-VFP cpuinfo never runs m1" log_lacks '^folio'
+
+# Unreadable cpuinfo: soft-float still installs/launches, hard-float refuses.
+new_scenario install-soft-float-cpuinfo-unreadable
+old_folio
+rm -f "$PROC_ROOT/cpuinfo"
+write_real_sf_elf "$ROOT/folio/folio.new"
+printf '%s  folio.new\n' "$(sha256_of "$ROOT/folio/folio.new")" \
+    > "$ROOT/folio/folio.new.sha256"
+run_script folio-install.sh
+check "install: soft-float with unreadable cpuinfo exits 0" [ "$CODE" -eq 0 ]
+check "install: soft-float with unreadable cpuinfo prints INSTALLED" out_has 'INSTALLED '
+
+new_scenario install-hard-float-cpuinfo-unreadable
+old_folio
+rm -f "$PROC_ROOT/cpuinfo"
+write_real_hf_elf "$ROOT/folio/folio.new"
+printf '%s  folio.new\n' "$(sha256_of "$ROOT/folio/folio.new")" \
+    > "$ROOT/folio/folio.new.sha256"
+run_script folio-install.sh
+check "install: hard-float with unreadable cpuinfo exits 1" [ "$CODE" -eq 1 ]
+check "install: hard-float with unreadable cpuinfo message" \
+    out_has 'INSTALL FAILED: cannot read CPU features'
+check "install: hard-float with unreadable cpuinfo leaves old binary untouched" \
+    cmp -s "$ROOT/folio/folio" "$WORK/old.bin"
+
+new_scenario launcher-soft-float-cpuinfo-unreadable
+FAKE_ELF_KIND=soft
+export FAKE_ELF_KIND
+rm -f "$PROC_ROOT/cpuinfo"
+run_script folio-launcher.sh
+check "launcher: soft-float with unreadable cpuinfo exits 0" [ "$CODE" -eq 0 ]
+check "launcher: soft-float with unreadable cpuinfo runs folio" log_has '^folio run$'
+
+new_scenario launcher-hard-float-cpuinfo-unreadable
+FAKE_ELF_KIND=hard
+export FAKE_ELF_KIND
+rm -f "$PROC_ROOT/cpuinfo"
+run_script folio-launcher.sh
+check "launcher: hard-float with unreadable cpuinfo exits 7" [ "$CODE" -eq 7 ]
+check "launcher: hard-float with unreadable cpuinfo message" \
+    out_has 'Folio NOT started: cannot read CPU features'
+check "launcher: hard-float with unreadable cpuinfo never stops the UI" log_lacks '^stop'
+
+new_scenario m1-soft-float-cpuinfo-unreadable
+FAKE_ELF_KIND=soft
+export FAKE_ELF_KIND
+rm -f "$PROC_ROOT/cpuinfo"
+run_script folio-m1.sh
+check "m1: soft-float with unreadable cpuinfo exits 0" [ "$CODE" -eq 0 ]
+check "m1: soft-float with unreadable cpuinfo runs m1" log_has '^folio m1$'
+
+new_scenario m1-hard-float-cpuinfo-unreadable
+FAKE_ELF_KIND=hard
+export FAKE_ELF_KIND
+rm -f "$PROC_ROOT/cpuinfo"
+run_script folio-m1.sh
+check "m1: hard-float with unreadable cpuinfo exits 7" [ "$CODE" -eq 7 ]
+check "m1: hard-float with unreadable cpuinfo message" \
+    out_has 'Folio M1 NOT started: cannot read CPU features'
+check "m1: hard-float with unreadable cpuinfo never stops the UI" log_lacks '^stop'
+
+# Short or unreadable ELF headers count as hard-float: gated, not skipped.
+new_scenario install-short-header-no-vfp
+old_folio
+write_cpuinfo "$NO_VFP_FEATURES"
+write_arm_elf "$ROOT/folio/folio.new"
+printf '%s  folio.new\n' "$(sha256_of "$ROOT/folio/folio.new")" \
+    > "$ROOT/folio/folio.new.sha256"
+run_script folio-install.sh
+check "install: short header with no-VFP cpuinfo exits 1" [ "$CODE" -eq 1 ]
+check "install: short header with no-VFP cpuinfo gated as hard-float" \
+    out_has 'INSTALL FAILED: CPU or kernel lacks vfpv3 and neon or vfpd32'
+check "install: short header with no-VFP cpuinfo leaves old binary untouched" \
+    cmp -s "$ROOT/folio/folio" "$WORK/old.bin"
+
+new_scenario launcher-short-header-no-vfp
+FAKE_ELF_KIND=short
+export FAKE_ELF_KIND
+write_cpuinfo "$NO_VFP_FEATURES"
+run_script folio-launcher.sh
+check "launcher: short header with no-VFP cpuinfo exits 7" [ "$CODE" -eq 7 ]
+check "launcher: short header with no-VFP cpuinfo gated as hard-float" \
+    out_has 'Folio NOT started: CPU or kernel lacks vfpv3 and neon or vfpd32'
+check "launcher: short header with no-VFP cpuinfo never stops the UI" log_lacks '^stop'
+
+new_scenario launcher-short-header-cortex-a9
+FAKE_ELF_KIND=short
+export FAKE_ELF_KIND
+write_cpuinfo "swp half thumb fastmult vfp edsp neon vfpv3 tls vfpd32"
+run_script folio-launcher.sh
+check "launcher: short header with Cortex-A9 exits 0" [ "$CODE" -eq 0 ]
+check "launcher: short header with Cortex-A9 runs folio" log_has '^folio run$'
+
+new_scenario m1-short-header-no-vfp
+FAKE_ELF_KIND=short
+export FAKE_ELF_KIND
+write_cpuinfo "$NO_VFP_FEATURES"
+run_script folio-m1.sh
+check "m1: short header with no-VFP cpuinfo exits 7" [ "$CODE" -eq 7 ]
+check "m1: short header with no-VFP cpuinfo gated as hard-float" \
+    out_has 'Folio M1 NOT started: CPU or kernel lacks vfpv3 and neon or vfpd32'
+check "m1: short header with no-VFP cpuinfo never stops the UI" log_lacks '^stop'
+
+new_scenario launcher-unreadable-header-no-vfp
+write_cpuinfo "$NO_VFP_FEATURES"
+FAKE_OD_FAIL=1
+FAKE_HEXDUMP_FAIL=1
+export FAKE_OD_FAIL FAKE_HEXDUMP_FAIL
+run_script folio-launcher.sh
+check "launcher: unreadable header with no-VFP cpuinfo exits 7" [ "$CODE" -eq 7 ]
+check "launcher: unreadable header with no-VFP cpuinfo gated as hard-float" \
+    out_has 'Folio NOT started: CPU or kernel lacks vfpv3 and neon or vfpd32'
+check "launcher: unreadable header with no-VFP cpuinfo never stops the UI" log_lacks '^stop'
+
+new_scenario launcher-unreadable-header-cortex-a9
+write_cpuinfo "swp half thumb fastmult vfp edsp neon vfpv3 tls vfpd32"
+FAKE_OD_FAIL=1
+FAKE_HEXDUMP_FAIL=1
+export FAKE_OD_FAIL FAKE_HEXDUMP_FAIL
+run_script folio-launcher.sh
+check "launcher: unreadable header with Cortex-A9 exits 0" [ "$CODE" -eq 0 ]
+check "launcher: unreadable header with Cortex-A9 runs folio" log_has '^folio run$'
+
+new_scenario m1-unreadable-header-no-vfp
+write_cpuinfo "$NO_VFP_FEATURES"
+FAKE_OD_FAIL=1
+FAKE_HEXDUMP_FAIL=1
+export FAKE_OD_FAIL FAKE_HEXDUMP_FAIL
+run_script folio-m1.sh
+check "m1: unreadable header with no-VFP cpuinfo exits 7" [ "$CODE" -eq 7 ]
+check "m1: unreadable header with no-VFP cpuinfo gated as hard-float" \
+    out_has 'Folio M1 NOT started: CPU or kernel lacks vfpv3 and neon or vfpd32'
+check "m1: unreadable header with no-VFP cpuinfo never stops the UI" log_lacks '^stop'
+
 # ===== global: preventScreenSaver is never set to 0 =====
 no_ps0() {
     for f in "$CALL_DIR"/*.log; do
