@@ -699,6 +699,15 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             }
         }
         match self.suspend_ctl.suspend_mem() {
+            Err(e) if matches!(self.suspend_ctl.external_power(), Ok(true)) => {
+                // The write raced a charger plug-in: this is a charger
+                // wake, not a write failure. Handle the resume exactly
+                // as after a successful suspend.
+                self.log(&format!(
+                    "real sleep: suspend write failed ({e:?}) but external power is present: treating as a charger wake"
+                ));
+                self.handle_after_resume();
+            }
             Err(e) => {
                 self.real_sleep_write_failures += 1;
                 let failures = self.real_sleep_write_failures;

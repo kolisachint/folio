@@ -219,6 +219,9 @@ pub struct MockSuspend {
     pub read_fail: bool,
     /// When set, `suspend_mem` fails (the write returns an error).
     pub write_fail: bool,
+    /// A failed write also leaves external power present (the charger
+    /// arrived during the attempt and the write raced it).
+    pub power_on_write_fail: bool,
     /// A successful suspend resumes with external power present.
     pub wake_with_power: bool,
     /// External power reads as present from this 1-based
@@ -256,6 +259,7 @@ impl MockSuspend {
             external_power_present: false,
             read_fail: false,
             write_fail: false,
+            power_on_write_fail: false,
             wake_with_power: false,
             power_from_read: None,
             external_reads: 0,
@@ -319,6 +323,9 @@ impl RealSuspend for MockSuspend {
         self.events.push("suspend_mem".to_string());
         self.suspend_count += 1;
         if self.write_fail {
+            if self.power_on_write_fail {
+                self.external_power_present = true;
+            }
             return Err(HalError::Io(std::io::Error::other(
                 "mock suspend write failed",
             )));

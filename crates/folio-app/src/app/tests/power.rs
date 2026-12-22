@@ -2514,3 +2514,23 @@ fn a_failed_pmic_interrupt_read_blocks_the_write_at_either_read() {
     assert!(!app.sleep_frame_real, "the soft frame is restored");
     assert!(log_text(&app).contains("cannot re-read the PMIC interrupt count"));
 }
+
+#[test]
+fn a_failed_write_with_power_now_present_is_a_charger_wake() {
+    let mut mock = MockSuspend::guards_pass();
+    mock.write_fail = true;
+    mock.power_on_write_fail = true;
+    let (_dir, mut app, shared) = real_sleep_app(mock);
+    app.real_sleep_tick_at(Instant::now());
+    assert_eq!(suspend_count(&shared), 1, "the write was attempted once");
+    assert!(!app.sleeping, "wakes fully, as a charger wake");
+    assert_eq!(app.display.last_mode(), Some(RefreshMode::Gc16Full));
+    assert_eq!(app.real_sleep_write_failures, 0, "not counted as a failure");
+    assert!(!app.real_sleep_blocked);
+    assert!(app.unexpected_wakes.is_empty(), "not counted unexpected");
+    assert!(
+        log_text(&app).contains("treating as a charger wake"),
+        "log was {}",
+        log_text(&app)
+    );
+}
