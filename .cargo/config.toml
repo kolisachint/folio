@@ -4,7 +4,8 @@
 # The Kindle (i.MX6 SoloLite, Cortex-A9) is hard-float: Folio is fully static
 # with no interpreter, so the hard-float ABI only has to agree with itself.
 # The kernel still needs VFP; the launchers refuse to install or start the
-# binary unless /proc/cpuinfo lists vfp. NEON is left off: rustc warns that
+# binary unless /proc/cpuinfo lists vfpv3 and neon or vfpd32 (the binary uses
+# d16-d31). NEON is left off: rustc warns that
 # the +neon target feature is unstable and this device's cpuinfo Features
 # line has not been recorded yet.
 [target.armv7-unknown-linux-musleabihf]

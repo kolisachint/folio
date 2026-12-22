@@ -378,8 +378,9 @@ EOF
     chmod +x "$ROOT/folio/folio"
 }
 
-# Fake /proc/cpuinfo. The default is a Cortex-A9 like the KT3, with VFP.
-# Pass a features string to test a CPU or kernel without VFP.
+# Fake /proc/cpuinfo. The default is the real Cortex-A9 Features line like
+# the KT3: vfpv3 and vfpd32/neon. Pass a features string to test a CPU or
+# kernel that lacks one of the required features.
 write_cpuinfo() {
     if [ $# -ge 1 ]; then
         printf 'Processor\t: ARMv7 Processor rev 10 (v7l)\nFeatures\t: %s\n' "$1" > "$PROC_ROOT/cpuinfo"
@@ -1269,16 +1270,44 @@ check "launcher: logs the version line" \
     file_has "$ROOT/folio/log.txt" 'binary ok: folio 0.0.0 (deadbeef, 2026-01-01)'
 
 # ===== launcher/m1 CPU feature preflight =====
-new_scenario launcher-cpu-no-vfp
-write_cpuinfo "swp half thumb fastmult edsp tls"
+# vfp alone (VFPv2) is not enough: the binary uses VFPv3 instructions.
+new_scenario launcher-cpu-vfp-only
+write_cpuinfo "swp half thumb fastmult vfp edsp tls"
 run_script folio-launcher.sh
-check "launcher: cpuinfo without vfp exits 7" [ "$CODE" -eq 7 ]
-check "launcher: cpuinfo without vfp message" \
-    out_has 'Folio NOT started: CPU or kernel lacks vfp'
-check "launcher: cpuinfo without vfp never stops the UI" log_lacks '^stop'
-check "launcher: cpuinfo without vfp never starts the UI" log_lacks '^start'
-check "launcher: cpuinfo without vfp never runs folio" log_lacks '^folio'
-check "launcher: cpuinfo without vfp releases the lock" [ ! -e "$FOLIO_LOCK" ]
+check "launcher: cpuinfo with vfp only exits 7" [ "$CODE" -eq 7 ]
+check "launcher: cpuinfo with vfp only message" \
+    out_has 'Folio NOT started: CPU or kernel lacks vfpv3'
+check "launcher: cpuinfo with vfp only never stops the UI" log_lacks '^stop'
+check "launcher: cpuinfo with vfp only never starts the UI" log_lacks '^start'
+check "launcher: cpuinfo with vfp only never runs folio" log_lacks '^folio'
+check "launcher: cpuinfo with vfp only releases the lock" [ ! -e "$FOLIO_LOCK" ]
+
+# vfpv3 but only 16 D registers: the binary uses d16-d31, so refuse.
+new_scenario launcher-cpu-no-d32
+write_cpuinfo "swp half thumb fastmult vfp edsp vfpv3 tls"
+run_script folio-launcher.sh
+check "launcher: vfpv3 without neon/vfpd32 exits 7" [ "$CODE" -eq 7 ]
+check "launcher: vfpv3 without neon/vfpd32 message" \
+    out_has 'Folio NOT started: CPU or kernel lacks neon or vfpd32'
+check "launcher: vfpv3 without neon/vfpd32 never stops the UI" log_lacks '^stop'
+check "launcher: vfpv3 without neon/vfpd32 never runs folio" log_lacks '^folio'
+check "launcher: vfpv3 without neon/vfpd32 releases the lock" [ ! -e "$FOLIO_LOCK" ]
+
+# The real Cortex-A9 line passes (also covers the default cpuinfo fixture).
+new_scenario launcher-cpu-cortex-a9
+write_cpuinfo "swp half thumb fastmult vfp edsp neon vfpv3 tls vfpd32"
+run_script folio-launcher.sh
+check "launcher: real Cortex-A9 cpuinfo exits 0" [ "$CODE" -eq 0 ]
+check "launcher: real Cortex-A9 cpuinfo stops the UI" log_has '^stop lab126_gui$'
+check "launcher: real Cortex-A9 cpuinfo runs folio" log_has '^folio run$'
+check "launcher: real Cortex-A9 cpuinfo restores the UI" log_has '^start lab126_gui$'
+
+# vfpd32 without neon also passes: no NEON instructions are used.
+new_scenario launcher-cpu-vfpd32-no-neon
+write_cpuinfo "swp half thumb fastmult vfp edsp vfpv3 tls vfpd32"
+run_script folio-launcher.sh
+check "launcher: vfpv3+vfpd32 without neon exits 0" [ "$CODE" -eq 0 ]
+check "launcher: vfpv3+vfpd32 without neon runs folio" log_has '^folio run$'
 
 new_scenario launcher-cpuinfo-unreadable
 rm -f "$PROC_ROOT/cpuinfo"
@@ -1311,15 +1340,32 @@ check "m1: --version without folio prefix message" \
 check "m1: --version without folio prefix never stops the UI" \
     log_lacks '^stop'
 
-new_scenario m1-cpu-no-vfp
-write_cpuinfo "swp half thumb fastmult edsp tls"
+new_scenario m1-cpu-vfp-only
+write_cpuinfo "swp half thumb fastmult vfp edsp tls"
 run_script folio-m1.sh
-check "m1: cpuinfo without vfp exits 7" [ "$CODE" -eq 7 ]
-check "m1: cpuinfo without vfp message" \
-    out_has 'Folio M1 NOT started: CPU or kernel lacks vfp'
-check "m1: cpuinfo without vfp never stops the UI" log_lacks '^stop'
-check "m1: cpuinfo without vfp never runs m1" log_lacks '^folio'
-check "m1: cpuinfo without vfp releases the lock" [ ! -e "$FOLIO_LOCK" ]
+check "m1: cpuinfo with vfp only exits 7" [ "$CODE" -eq 7 ]
+check "m1: cpuinfo with vfp only message" \
+    out_has 'Folio M1 NOT started: CPU or kernel lacks vfpv3'
+check "m1: cpuinfo with vfp only never stops the UI" log_lacks '^stop'
+check "m1: cpuinfo with vfp only never runs m1" log_lacks '^folio'
+check "m1: cpuinfo with vfp only releases the lock" [ ! -e "$FOLIO_LOCK" ]
+
+new_scenario m1-cpu-no-d32
+write_cpuinfo "swp half thumb fastmult vfp edsp vfpv3 tls"
+run_script folio-m1.sh
+check "m1: vfpv3 without neon/vfpd32 exits 7" [ "$CODE" -eq 7 ]
+check "m1: vfpv3 without neon/vfpd32 message" \
+    out_has 'Folio M1 NOT started: CPU or kernel lacks neon or vfpd32'
+check "m1: vfpv3 without neon/vfpd32 never stops the UI" log_lacks '^stop'
+check "m1: vfpv3 without neon/vfpd32 never runs m1" log_lacks '^folio'
+check "m1: vfpv3 without neon/vfpd32 releases the lock" [ ! -e "$FOLIO_LOCK" ]
+
+new_scenario m1-cpu-cortex-a9
+write_cpuinfo "swp half thumb fastmult vfp edsp neon vfpv3 tls vfpd32"
+run_script folio-m1.sh
+check "m1: real Cortex-A9 cpuinfo exits 0" [ "$CODE" -eq 0 ]
+check "m1: real Cortex-A9 cpuinfo stops the UI" log_has '^stop lab126_gui$'
+check "m1: real Cortex-A9 cpuinfo runs m1" log_has '^folio m1$'
 
 new_scenario m1-cpuinfo-unreadable
 rm -f "$PROC_ROOT/cpuinfo"
@@ -1539,24 +1585,49 @@ check "install: broken prev not counted exits 0" [ "$CODE" -eq 0 ]
 check "install: broken prev not counted prints none" \
     out_has 'kept as prev: none'
 
-new_scenario install-cpu-no-vfp
+new_scenario install-cpu-vfp-only
 old_folio
-write_cpuinfo "swp half thumb fastmult edsp tls"
+write_cpuinfo "swp half thumb fastmult vfp edsp tls"
 write_arm_elf "$ROOT/folio/folio.new"
 printf '%s  folio.new\n' "$(sha256_of "$ROOT/folio/folio.new")" \
     > "$ROOT/folio/folio.new.sha256"
 run_script folio-install.sh
-check "install: cpuinfo without vfp exits 1" [ "$CODE" -eq 1 ]
-check "install: cpuinfo without vfp message" \
-    out_has 'INSTALL FAILED: CPU or kernel lacks vfp'
-check "install: cpuinfo without vfp leaves the old binary untouched" \
+check "install: cpuinfo with vfp only exits 1" [ "$CODE" -eq 1 ]
+check "install: cpuinfo with vfp only message" \
+    out_has 'INSTALL FAILED: CPU or kernel lacks vfpv3'
+check "install: cpuinfo with vfp only leaves the old binary untouched" \
     cmp -s "$ROOT/folio/folio" "$WORK/old.bin"
-check "install: cpuinfo without vfp keeps folio.new" \
+check "install: cpuinfo with vfp only keeps folio.new" \
     [ -e "$ROOT/folio/folio.new" ]
-check "install: cpuinfo without vfp writes no folio.prev" \
+check "install: cpuinfo with vfp only writes no folio.prev" \
     [ ! -e "$ROOT/folio/folio.prev" ]
-check "install: cpuinfo without vfp does not print INSTALLED" \
+check "install: cpuinfo with vfp only does not print INSTALLED" \
     out_lacks 'INSTALLED'
+
+new_scenario install-cpu-no-d32
+old_folio
+write_cpuinfo "swp half thumb fastmult vfp edsp vfpv3 tls"
+write_arm_elf "$ROOT/folio/folio.new"
+printf '%s  folio.new\n' "$(sha256_of "$ROOT/folio/folio.new")" \
+    > "$ROOT/folio/folio.new.sha256"
+run_script folio-install.sh
+check "install: vfpv3 without neon/vfpd32 exits 1" [ "$CODE" -eq 1 ]
+check "install: vfpv3 without neon/vfpd32 message" \
+    out_has 'INSTALL FAILED: CPU or kernel lacks neon or vfpd32'
+check "install: vfpv3 without neon/vfpd32 leaves the old binary untouched" \
+    cmp -s "$ROOT/folio/folio" "$WORK/old.bin"
+check "install: vfpv3 without neon/vfpd32 does not print INSTALLED" \
+    out_lacks 'INSTALLED'
+
+new_scenario install-cpu-cortex-a9
+old_folio
+write_cpuinfo "swp half thumb fastmult vfp edsp neon vfpv3 tls vfpd32"
+write_arm_elf "$ROOT/folio/folio.new"
+printf '%s  folio.new\n' "$(sha256_of "$ROOT/folio/folio.new")" \
+    > "$ROOT/folio/folio.new.sha256"
+run_script folio-install.sh
+check "install: real Cortex-A9 cpuinfo exits 0" [ "$CODE" -eq 0 ]
+check "install: real Cortex-A9 cpuinfo prints INSTALLED" out_has 'INSTALLED '
 
 new_scenario install-cpuinfo-unreadable
 old_folio

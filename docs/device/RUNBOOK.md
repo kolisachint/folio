@@ -47,7 +47,7 @@ How this session works:
 
    It builds `folio-app` for `armv7-unknown-linux-musleabihf` through `cargo-locked.sh` (locked), checks the binary is static ARM EABI5 hard-float, and stages `~/kindle-stage/latest` (a symlink to `~/kindle-stage/<UTC date>-<short sha>/`) with `folio/folio.new`, `folio/folio.new.sha256`, `documents/` (the scriptlets from `launchers/scriptlets/`), `folio/books/` (the reading fixtures) and `MANIFEST.txt` (sha256 of every staged file).
 
-   Pass: the script ends by printing `staged: ...`, `latest: ...`, `9 scriptlets` and `15 fixtures`. If-fail: read the first error. The script refuses a dirty tree (commit, or pass `--allow-dirty`) and refuses a binary that is not static hard-float ARM. Do not switch back to `musleabi`; the launchers refuse to run this build unless `/proc/cpuinfo` lists `vfp`. STOP: no staged kit, no device step.
+   Pass: the script ends by printing `staged: ...`, `latest: ...`, `9 scriptlets` and `15 fixtures`. If-fail: read the first error. The script refuses a dirty tree (commit, or pass `--allow-dirty`) and refuses a binary that is not static hard-float ARM. Do not switch back to `musleabi`; the launchers refuse to run this build unless `/proc/cpuinfo` lists `vfpv3` and `neon` or `vfpd32`. STOP: no staged kit, no device step.
 
    A draft GitHub release kit ([RELEASE.md](RELEASE.md)) is an alternative source for the same contents.
 
@@ -121,14 +121,14 @@ How this session works:
    - `INSTALL FAILED: checksum mismatch`, or `checksum file is empty or malformed`: the copy is wrong. Run Phase C again, eject, retry once. STOP if it fails again.
    - `INSTALL FAILED: cannot compute the sha256 of folio.new`, or `cannot read ELF header (od missing?)`: the device cannot check the file. STOP: send the logs back.
    - `INSTALL FAILED: not an ARM binary`: the file is not the ARM build. Do not retry. Rebuild on the Mac (Phase A). STOP this session.
-   - `INSTALL FAILED: cannot read CPU features …` or `CPU or kernel lacks vfp`: `/proc/cpuinfo` is unreadable or does not list `vfp`, so the hard-float binary would crash with SIGILL. The old binary was not touched. Do not tap **Folio**. STOP and send the logs back (record `/proc/cpuinfo` with the **Folio facts** probe).
+   - `INSTALL FAILED: cannot read CPU features …` or `CPU or kernel lacks …` (`vfpv3` or `neon or vfpd32`): `/proc/cpuinfo` is unreadable or does not list VFPv3 with 32 D registers, so the hard-float binary would crash with SIGILL. The old binary was not touched. Do not tap **Folio**. STOP and send the logs back (record `/proc/cpuinfo` with the **Folio facts** probe).
    - `INSTALL FAILED: new binary does not run`: the new file failed its `--version` check. The old binary was not touched. Do not tap **Folio**. STOP: send the logs back.
    - `INSTALL FAILED: folio is running - exit Folio first`, or `Folio is running or starting; exit it first`: Folio is open, or a launch is still starting. Exit to Kindle (Menu, then Exit to Kindle) if Folio is on screen, wait up to a minute, then tap **Folio install** again.
    - `INSTALL FAILED: could not save …` or `folio.prev does not match the current binary`: the old binary was kept and nothing was replaced. Do not tap **Folio**. STOP: send the logs back.
    - `INSTALL FAILED: <step>; old binary restored`: a step failed after the old binary was saved, and it was put back. Do not tap **Folio**. STOP: send the logs back.
    - `INSTALL FAILED: COULD NOT RESTORE old binary — do not tap Folio`: the old binary is not back. Do not tap **Folio**. Plug in, run `scripts/copy-to-kindle.sh --pull-logs`, eject, and send the logs back. `folio.prev` on the device is the saved old copy.
 
-   **Messages to know before the first launch.** If **Folio** shows `Folio NOT started: binary missing or cannot run` (exit 4), the launcher ran the binary with `--version` before stopping the UI and refused to start. If it shows `Folio NOT started: cannot read CPU features …` or `CPU or kernel lacks vfp` (exit 7), `/proc/cpuinfo` did not list `vfp`, so the hard-float binary would crash; the stock UI was not stopped and no update is sent. In both cases STOP all Folio tests this session. Do not tap **Folio** again. Photograph the screen, plug in, pull the logs (Phase H step 2), eject, and send the logs back. If an exit shows `UI RESTORE FAILED - see RUNBOOK 7.5`, wait up to 4 minutes for the stock home screen, then follow §7.5. Photograph the screen and note the time.
+   **Messages to know before the first launch.** If **Folio** shows `Folio NOT started: binary missing or cannot run` (exit 4), the launcher ran the binary with `--version` before stopping the UI and refused to start. If it shows `Folio NOT started: cannot read CPU features …` or `CPU or kernel lacks …` (exit 7), `/proc/cpuinfo` did not list `vfpv3` and `neon` or `vfpd32`, so the hard-float binary would crash; the stock UI was not stopped and no update is sent. In both cases STOP all Folio tests this session. Do not tap **Folio** again. Photograph the screen, plug in, pull the logs (Phase H step 2), eject, and send the logs back. If an exit shows `UI RESTORE FAILED - see RUNBOOK 7.5`, wait up to 4 minutes for the stock home screen, then follow §7.5. Photograph the screen and note the time.
 
 **Battery gate.** The launcher also refuses to start below 20% battery, with `Folio NOT started: battery N% (charge to 50% first)`. The stock UI is untouched. Charge on the Mac cable to at least 50%, then tap **Folio** again (Phase G has the full list).
 
@@ -206,7 +206,7 @@ Before the first Folio launch, check that the stock UI home screen is showing an
    - `Folio NOT started: battery N% (charge to 50% first)`: the battery is below 20%. The stock UI was not touched, so the stock home screen is still up. Do not tap **Folio** again until it is charged: plug in the Mac cable, charge to at least 50%, then tap **Folio** once.
    - `Folio NOT started: keep-awake not confirmed (read: …)`: the stock UI was not stopped. Do not tap **Folio** again. STOP: pull the logs (Phase H step 2) and send them back.
    - `Folio NOT started: binary missing or cannot run` (exit 4): STOP all Folio tests this session: do not tap **Folio** again. Photograph the screen, plug in, pull the logs (Phase H step 2), eject, and send the logs back.
-   - `Folio NOT started: cannot read CPU features …` or `CPU or kernel lacks vfp` (exit 7): the stock UI was not stopped. STOP all Folio tests this session: do not tap **Folio** again. Photograph the screen, plug in, pull the logs (Phase H step 2), eject, and send them back with `/proc/cpuinfo`.
+   - `Folio NOT started: cannot read CPU features …` or `CPU or kernel lacks …` (exit 7): the stock UI was not stopped. STOP all Folio tests this session: do not tap **Folio** again. Photograph the screen, plug in, pull the logs (Phase H step 2), eject, and send them back with `/proc/cpuinfo`.
    - `Folio NOT started: could not stop the UI` (exit 6): `stop lab126_gui` failed and the stock UI is still running, so Folio did not start. The stock UI stays usable. STOP Folio tests this session, pull the logs and send them back.
    - Folio not started, and `log.txt` says `stop lab126_gui failed`: the stock UI stayed up. Folio did not start. STOP: pull the logs (Phase H step 2) and send them back.
 
@@ -786,7 +786,8 @@ Check: `ls` shows the path.
 Check: no `NEEDED` lines (static), `Tag_ABI_VFP_args: VFP registers` is
 present (hard-float), and the `.fpu` or object attributes show VFPv3 for
 Cortex-A9. Also confirm on the device that `/proc/cpuinfo` Features lists
-`vfp`: `folio-install.sh` and the launchers refuse without it.
+`vfpv3` and `neon` or `vfpd32`: `folio-install.sh` and the launchers refuse
+without them.
 
 If it fails: a `NEEDED` line means a shared library; a missing
 `Tag_ABI_VFP_args` means soft-float. Do not copy the binary to the Kindle.

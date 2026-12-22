@@ -8,7 +8,7 @@ file is what the binary uses, so fix whichever is wrong.
 ## Open items
 
 - UART TX pad voltage (Step 2.9)
-- `/proc/cpuinfo` Features line (never recorded; the hard-float build needs `vfp`, and `folio-install.sh` / the launchers refuse to run without it). Record with the **Folio facts** probe (section "cpu and float ABI").
+- `/proc/cpuinfo` Features line (never recorded; the hard-float build needs `vfpv3` and `neon` or `vfpd32`, and `folio-install.sh` / the launchers refuse to run without them). Record with the **Folio facts** probe (section "cpu and float ABI").
 - `preventScreenSaver` "on" value is set to 1 by convention; the device must confirm it (RUNBOOK §7, test 6)
 - Whether `preventScreenSaver` survives a reboot (Settings > ⋮ > Restart, or the launcher's reboot fallback) is unknown. It is probably reset to 0, because it is powerd runtime state (verify). Test: RUNBOOK §7.4 test 14. The keep-awake tap sets 1 before it reads back, so read the value with the power probe (§7.3) before tapping. Record the result in the table below.
 - USB drive mode is inert until `USB_STATE_PATH` is set (verify). It is filled by `launchers/scriptlets/folio-usb-probe.sh` (no SSH needed). To enable it:
