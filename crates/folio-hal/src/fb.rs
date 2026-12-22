@@ -141,9 +141,63 @@ impl MarkerCounter {
 #[cfg(target_os = "linux")]
 pub use device::KindleFb;
 
+/// Partial updates that fail this many times in a row turn partial refresh off
+/// for the rest of the session.
+#[cfg(any(target_os = "linux", test))]
+const PARTIAL_FAILURES_MAX: u32 = 3;
+
+/// When partial refresh is tried. Pure, so its rules are checked on the host.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct PartialPolicy {
+    /// Partial updates that failed in a row. A partial that works resets it.
+    failures: u32,
+    /// Set after `PARTIAL_FAILURES_MAX` failures in a row.
+    off: bool,
+    /// The first failure of the session has been noted.
+    noted_first: bool,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl PartialPolicy {
+    /// True if a partial update should be tried.
+    fn enabled(&self) -> bool {
+        !self.off
+    }
+
+    /// A partial update worked.
+    fn succeeded(&mut self) {
+        self.failures = 0;
+    }
+
+    /// A partial update failed because of `why`, and the frame went out as a
+    /// full update. Returns a note for the caller: once for the first failure
+    /// of the session, and once when partial refresh is turned off.
+    fn failed(&mut self, why: &str) -> Option<String> {
+        if self.off {
+            return None;
+        }
+        self.failures += 1;
+        if self.failures >= PARTIAL_FAILURES_MAX {
+            self.off = true;
+            return Some(format!(
+                "partial refresh failed {PARTIAL_FAILURES_MAX} times in a row ({why}); \
+                 partial refresh is off for this session"
+            ));
+        }
+        if self.noted_first {
+            return None;
+        }
+        self.noted_first = true;
+        Some(format!(
+            "partial refresh failed ({why}); the frame was sent as a full refresh"
+        ))
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod device {
-    use super::{pack_gray, MarkerCounter, PixelFormat};
+    use super::{pack_gray, MarkerCounter, PartialPolicy, PixelFormat};
     use crate::device_facts::{
         FB_4BPP_HIGH_NIBBLE_FIRST, FB_BITS_PER_PIXEL, FB_INVERTED, MXCFB_IOCTL_SEND_UPDATE,
         MXCFB_IOCTL_WAIT_UPDATE_COMPLETE, MXCFB_LAYOUT_VERIFIED, MXCFB_TEMP_USE_AMBIENT,
@@ -305,6 +359,9 @@ mod device {
         grayscale: u32,
         stride: usize,
         marker: MarkerCounter,
+        partial: PartialPolicy,
+        /// A note for the caller (see `Display::take_note`).
+        note: Option<String>,
     }
 
     impl KindleFb {
@@ -399,6 +456,8 @@ mod device {
                 grayscale: var.grayscale,
                 stride,
                 marker: MarkerCounter::default(),
+                partial: PartialPolicy::default(),
+                note: None,
             })
         }
 
@@ -516,6 +575,10 @@ mod device {
             (self.width, self.height)
         }
 
+        fn take_note(&mut self) -> Option<String> {
+            self.note.take()
+        }
+
         fn present(&mut self, gray: &[u8], mode: RefreshMode) -> Result<(), HalError> {
             let (w, h) = (self.width, self.height);
             if gray.len() != w as usize * h as usize {
@@ -543,6 +606,12 @@ mod device {
                 )?,
                 waveform: require(MXCFB_WAVEFORM_GC16, "MXCFB_WAVEFORM_GC16")?,
                 temp: require(MXCFB_TEMP_USE_AMBIENT, "MXCFB_TEMP_USE_AMBIENT")?,
+            };
+            // Once partial updates have failed too often, send them as full.
+            let mode = if mode == RefreshMode::Gc16Partial && !self.partial.enabled() {
+                RefreshMode::Gc16Full
+            } else {
+                mode
             };
             let update_mode = update_mode_value(mode)?;
             if !MXCFB_LAYOUT_VERIFIED {
@@ -591,12 +660,21 @@ mod device {
             )?;
 
             match self.send_and_wait(req, update_mode) {
+                Ok(()) => {
+                    if mode == RefreshMode::Gc16Partial {
+                        self.partial.succeeded();
+                    }
+                    Ok(())
+                }
                 // A partial update that fails is sent once more as a full
                 // update of the same frame, which the frame is still packed for.
-                Err(_) if mode == RefreshMode::Gc16Partial => {
+                Err(e) if mode == RefreshMode::Gc16Partial => {
+                    if let Some(note) = self.partial.failed(&e.to_string()) {
+                        self.note = Some(note);
+                    }
                     self.send_and_wait(req, update_mode_value(RefreshMode::Gc16Full)?)
                 }
-                result => result,
+                Err(e) => Err(e),
             }
         }
     }
@@ -814,5 +892,40 @@ mod tests {
             }
         }
         assert!(!seen_zero);
+    }
+
+    #[test]
+    fn partial_refresh_stays_on_while_failures_are_not_in_a_row() {
+        let mut p = PartialPolicy::default();
+        assert!(p.enabled());
+        p.failed("busy");
+        p.failed("busy");
+        p.succeeded();
+        p.failed("busy");
+        p.failed("busy");
+        assert!(p.enabled());
+    }
+
+    #[test]
+    fn three_failures_in_a_row_turn_partial_refresh_off_for_the_session() {
+        let mut p = PartialPolicy::default();
+        assert!(p.failed("busy").is_some());
+        assert!(p.failed("busy").is_none());
+        let off = p.failed("busy").expect("the third failure is noted");
+        assert!(off.contains("off for this session"), "{off}");
+        assert!(!p.enabled());
+        // Once off, nothing more is noted or counted.
+        assert!(p.failed("busy").is_none());
+        assert!(!p.enabled());
+    }
+
+    #[test]
+    fn the_first_failure_is_noted_once_per_session() {
+        let mut p = PartialPolicy::default();
+        assert!(p.failed("busy").is_some());
+        p.succeeded();
+        assert!(p.failed("busy").is_none());
+        p.succeeded();
+        assert!(p.enabled());
     }
 }

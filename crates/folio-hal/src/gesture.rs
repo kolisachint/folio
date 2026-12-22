@@ -6,8 +6,9 @@
 //! One finger (rules from DESIGN §7.7, thresholds in `GestureConfig`):
 //! - Tap: finger up after a short press, moved `slop_px` or less.
 //! - LongPress: finger still for `long_press_ms` (600 ms). It fires when the
-//!   threshold passes (`poll`), so a timer can deliver it while the finger is
-//!   still down. The Up that follows then gives `Release`, not a tap.
+//!   threshold passes (`poll`, or the next Move), so a timer can deliver it
+//!   while the finger is still down. The Up that follows then gives `Release`,
+//!   not a tap.
 //! - LongHold: still `long_hold_ms` (3000 ms) after its LongPress. Fires once.
 //! - Release: finger up after a LongPress or LongHold (for example to remove a
 //!   name bubble).
@@ -18,16 +19,34 @@
 //!   down. Movement is measured from there.
 //!
 //! Two fingers (slots 0 and 1 only):
-//! - The second finger landing cancels a pending tap, long-press or swipe and
-//!   starts a pinch. Its start distance is at least 20 px.
-//! - `PinchMove` is reported for each move while both fingers are down. Its
-//!   `ratio` is the current distance over the start distance, in permille
-//!   (1000 = unchanged).
-//! - `PinchEnd` is reported when the first finger lifts. The other finger then
-//!   gives nothing until it lifts too.
+//! - A second finger landing while the first one is pressing cancels that
+//!   press and starts a pinch. The start distance is at least 20 px. If the
+//!   cancelled press had already given its LongPress, a `Release` follows.
+//! - `PinchMove` is reported for each move of a pinching finger. Its `ratio` is
+//!   the current distance over the start distance, in permille (1000 = unchanged).
+//! - `PinchEnd` is reported when the first finger of the pinch lifts.
 //!
-//! `TouchKind::Reset` (from a dropped sync on the device) clears every finger
-//! and any pending gesture, and reports nothing.
+//! Ignored fingers. The finger left over when a pinch ends is ignored until it
+//! lifts, whichever slot it is in. So is a contact that has stayed within the
+//! slop for `STUCK_MS` (10 s): a resting palm or bezel contact is ignored
+//! after that. An ignored finger never pinches with, or cancels, another
+//! finger. A new Down in the other slot starts a normal press, as if the
+//! ignored finger were not there. An ignored finger's own LongPress and
+//! LongHold still happen before it is ignored, and its lift still gives
+//! `Release` if its LongPress fired.
+//!
+//! Cancellation and reset. A press whose LongPress already fired gives
+//! `Release` when a second finger cancels it, and when a reset forgets it. A
+//! pinch that has reported a `PinchMove` ends with `PinchEnd` at ratio 1000
+//! (nothing changed) when a reset forgets it. A reset reports nothing else.
+//!
+//! Gestures that are due at the same time are queued and come out one per
+//! call of `feed` or `poll`, in the order they were due.
+//!
+//! `TouchKind::Reset` (from a dropped sync on the device) forgets every finger
+//! and any pending press or pinch, as described above.
+
+use std::collections::VecDeque;
 
 use crate::{SCREEN_HEIGHT, SCREEN_WIDTH};
 
@@ -37,6 +56,10 @@ pub(crate) const MAX_FINGERS: usize = 2;
 /// The start distance of a pinch is at least this many pixels, so a ratio
 /// never divides by a tiny distance.
 const MIN_PINCH_PX: f64 = 20.0;
+
+/// A contact that stays within the slop this long counts as stuck, and is
+/// ignored until it lifts. Its own LongPress and LongHold come first.
+pub(crate) const STUCK_MS: u64 = 10_000;
 
 /// Thresholds for the gesture recognizer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,8 +106,8 @@ pub enum TouchKind {
         y: i32,
     },
     Up,
-    /// The input stream lost events (SYN_DROPPED). Every finger is treated as
-    /// lifted, with no gesture.
+    /// The input stream lost events (SYN_DROPPED). Every finger is forgotten
+    /// without an Up. See `GestureRecognizer::reset` for what it reports.
     Reset,
 }
 
@@ -114,7 +137,9 @@ pub enum Gesture {
         x: i32,
         y: i32,
     },
-    /// The finger lifted after a LongPress or LongHold.
+    /// The end of a press whose LongPress or LongHold fired. Sent when the
+    /// finger lifts, when a second finger cancels the press, and when a reset
+    /// forgets it. The app takes its bubble away on it.
     Release,
     /// Two fingers moved. `ratio` is the distance now over the distance when
     /// the second finger landed, in permille. `cx,cy` is the midpoint at the
@@ -124,8 +149,9 @@ pub enum Gesture {
         cx: i32,
         cy: i32,
     },
-    /// The first of the two fingers lifted. Same fields as `PinchMove`, with
-    /// the last positions.
+    /// The pinch ended. Sent when the first of the two fingers lifts, with
+    /// the last positions. Also sent when a reset forgets a pinch that had
+    /// reported a `PinchMove`: then `ratio` is 1000 (nothing changed).
     PinchEnd {
         ratio: u32,
         cx: i32,
@@ -228,14 +254,32 @@ fn dist2(a: Point, b: Point) -> i64 {
 /// swipe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Press {
-    finger: u8,
     t0: u64,
-    x0: i32,
-    y0: i32,
+    /// Where the finger went down.
+    down: Point,
     long_done: bool,
     hold_done: bool,
     /// Set once the finger has moved beyond the slop. It stays set.
     moved: bool,
+    /// The point the finger has stayed within the slop of since `rest_t`.
+    /// It moves when the finger gets beyond the slop of it.
+    rest: Point,
+    rest_t: u64,
+}
+
+/// What one finger slot is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Contact {
+    /// Not touching.
+    Up,
+    /// The finger that may still become a tap, long-press, long-hold or
+    /// swipe.
+    Press(Press),
+    /// One of the two fingers of a running pinch.
+    Pinch,
+    /// Ignored until it lifts. `long` is set when its LongPress fired, so its
+    /// lift still gives `Release`.
+    Ignored { long: bool },
 }
 
 /// Two fingers down. The reference values are taken when the second finger
@@ -245,19 +289,20 @@ struct Pinch {
     start_dist: f64,
     cx: i32,
     cy: i32,
-    /// True once the first finger lifted. Nothing more is reported until all
-    /// fingers are up.
-    ended: bool,
+    /// True once a `PinchMove` has been reported.
+    reported: bool,
 }
 
 /// The gesture state machine.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct GestureRecognizer {
     cfg: GestureConfig,
     /// Last known position of each finger. `None` while the finger is up.
-    fingers: [Option<Point>; MAX_FINGERS],
-    press: Option<Press>,
+    pos: [Option<Point>; MAX_FINGERS],
+    contacts: [Contact; MAX_FINGERS],
     pinch: Option<Pinch>,
+    /// Gestures that are due but not returned yet, oldest first.
+    queue: VecDeque<Gesture>,
 }
 
 impl Default for GestureRecognizer {
@@ -270,65 +315,56 @@ impl GestureRecognizer {
     pub fn new(cfg: GestureConfig) -> Self {
         GestureRecognizer {
             cfg,
-            fingers: [None; MAX_FINGERS],
-            press: None,
+            pos: [None; MAX_FINGERS],
+            contacts: [Contact::Up; MAX_FINGERS],
             pinch: None,
+            queue: VecDeque::new(),
         }
     }
 
-    /// Feed one sample. Returns a gesture if one is finished or reported now.
+    /// Feed one sample. Returns the oldest gesture that is due, if any.
     ///
-    /// Before handling a move, any long-press or long-hold that was due by its
-    /// time is reported first. Only one gesture comes back per call. A timer
-    /// gesture that is still due is returned by the next `poll`.
+    /// Timers that are due at a Down or Move are queued before it is handled,
+    /// so a long-press that was due before a move is reported first. A
+    /// gesture still in the queue is returned by the next `feed` or `poll`.
     pub fn feed(&mut self, s: TouchSample) -> Option<Gesture> {
-        if let TouchKind::Reset = s.kind {
-            self.reset();
-            return None;
-        }
-        let id = s.finger;
-        if id as usize >= MAX_FINGERS {
-            return None;
-        }
+        let id = s.finger as usize;
         match s.kind {
-            TouchKind::Down { x, y } => self.down(id, s.t_ms, Point { x, y }),
-            TouchKind::Move { x, y } => self.move_to(id, s.t_ms, Point { x, y }),
+            TouchKind::Reset => self.reset(),
+            _ if id >= MAX_FINGERS => {}
+            TouchKind::Down { x, y } => {
+                if self.press_is_stuck(s.t_ms) {
+                    // The pressing finger is stuck: its own timers come first.
+                    self.expire(s.t_ms);
+                }
+                self.down(id, s.t_ms, Point { x, y });
+            }
+            TouchKind::Move { x, y } => {
+                self.expire(s.t_ms);
+                self.move_to(id, s.t_ms, Point { x, y });
+            }
             TouchKind::Up => self.up(id, s.t_ms),
-            TouchKind::Reset => None,
         }
+        self.queue.pop_front()
     }
 
-    /// Check the timer at `now_ms`. Returns a long-press once, when the hold
-    /// time has passed without movement. Returns a long-hold once, later.
+    /// Check the timers at `now_ms`. Returns the oldest gesture that is due,
+    /// if any. A long-press fires once, after `long_press_ms` without
+    /// movement. A long-hold fires once, `long_hold_ms` after the finger went
+    /// down. Each is queued as soon as it is due, so none is lost.
     pub fn poll(&mut self, now_ms: u64) -> Option<Gesture> {
-        let cfg = self.cfg;
-        let press = self.press.as_mut()?;
-        if press.moved {
-            return None;
-        }
-        let elapsed = now_ms.saturating_sub(press.t0);
-        if !press.long_done {
-            if elapsed >= cfg.long_press_ms {
-                press.long_done = true;
-                return Some(Gesture::LongPress {
-                    x: press.x0,
-                    y: press.y0,
-                });
-            }
-        } else if !press.hold_done && elapsed >= cfg.long_hold_ms {
-            press.hold_done = true;
-            return Some(Gesture::LongHold {
-                x: press.x0,
-                y: press.y0,
-            });
-        }
-        None
+        self.expire(now_ms);
+        self.queue.pop_front()
     }
 
     /// The time (same clock as `t_ms`) when `poll` next has something to
-    /// report. `None` if nothing is pending.
+    /// report. `Some(0)` while a gesture is already queued. `None` if nothing
+    /// is pending.
     pub fn next_deadline(&self) -> Option<u64> {
-        let press = self.press?;
+        if !self.queue.is_empty() {
+            return Some(0);
+        }
+        let press = self.press()?;
         if press.moved {
             None
         } else if !press.long_done {
@@ -340,119 +376,210 @@ impl GestureRecognizer {
         }
     }
 
-    /// Forget every finger and pending gesture. Nothing is reported.
+    /// Forget every finger and any pending press or pinch, as a dropped sync
+    /// does. Nothing is lost that the app is showing:
+    /// - a `Release` is queued for each press or ignored finger whose
+    ///   LongPress fired, in slot order;
+    /// - a `PinchEnd` with ratio 1000 is queued if the pinch had reported a
+    ///   `PinchMove`.
+    ///
+    /// Gestures already queued stay queued.
     pub fn reset(&mut self) {
-        self.fingers = [None; MAX_FINGERS];
-        self.press = None;
-        self.pinch = None;
+        for c in self.contacts {
+            if has_long(c) {
+                self.queue.push_back(Gesture::Release);
+            }
+        }
+        if let Some(pinch) = self.pinch.take() {
+            if pinch.reported {
+                self.queue.push_back(Gesture::PinchEnd {
+                    ratio: 1000,
+                    cx: pinch.cx,
+                    cy: pinch.cy,
+                });
+            }
+        }
+        self.pos = [None; MAX_FINGERS];
+        self.contacts = [Contact::Up; MAX_FINGERS];
     }
 
-    fn down(&mut self, id: u8, t: u64, p: Point) -> Option<Gesture> {
-        let i = id as usize;
-        if self.fingers[i].is_some() {
-            // This finger is already down (its up was missed). Start its press
-            // again, unless a pinch is running.
-            if self.pinch.is_none() {
-                self.fingers[i] = Some(p);
-                self.press = Some(new_press(id, t, p));
-            }
+    /// The pressing finger, if there is one.
+    fn press(&self) -> Option<Press> {
+        self.contacts.iter().find_map(|c| match c {
+            Contact::Press(p) => Some(*p),
+            _ => None,
+        })
+    }
+
+    /// The slot of the pressing finger, if there is one.
+    fn press_index(&self) -> Option<usize> {
+        self.contacts
+            .iter()
+            .position(|c| matches!(c, Contact::Press(_)))
+    }
+
+    /// True if the pressing finger has stayed within the slop for `STUCK_MS`.
+    fn press_is_stuck(&self, now: u64) -> bool {
+        self.press()
+            .is_some_and(|p| now.saturating_sub(p.rest_t) >= STUCK_MS)
+    }
+
+    /// Queue every timer gesture that is due at `now`.
+    fn expire(&mut self, now: u64) {
+        while let Some(g) = self.due(now) {
+            self.queue.push_back(g);
+        }
+    }
+
+    /// The next timer gesture due for the pressing finger at `now`, if any.
+    /// Once its LongPress and LongHold have been given, a press that stays
+    /// within the slop for `STUCK_MS` becomes ignored here, with no gesture.
+    fn due(&mut self, now: u64) -> Option<Gesture> {
+        let i = self.press_index()?;
+        let Contact::Press(mut press) = self.contacts[i] else {
             return None;
-        }
-        let other = self.fingers[1 - i];
-        self.fingers[i] = Some(p);
-        match other {
-            None => {
-                self.press = Some(new_press(id, t, p));
+        };
+        let elapsed = now.saturating_sub(press.t0);
+        if !press.moved {
+            if !press.long_done && elapsed >= self.cfg.long_press_ms {
+                press.long_done = true;
+                self.contacts[i] = Contact::Press(press);
+                return Some(Gesture::LongPress {
+                    x: press.down.x,
+                    y: press.down.y,
+                });
             }
-            Some(q) => {
-                // The second finger: cancel any pending tap, long-press or
-                // swipe, and start a pinch. A third finger is not possible.
-                if self.pinch.is_none() {
-                    self.press = None;
-                    self.pinch = Some(Pinch {
-                        start_dist: (dist2(q, p) as f64).sqrt().max(MIN_PINCH_PX),
-                        cx: (q.x + p.x) / 2,
-                        cy: (q.y + p.y) / 2,
-                        ended: false,
-                    });
-                }
+            if press.long_done && !press.hold_done && elapsed >= self.cfg.long_hold_ms {
+                press.hold_done = true;
+                self.contacts[i] = Contact::Press(press);
+                return Some(Gesture::LongHold {
+                    x: press.down.x,
+                    y: press.down.y,
+                });
             }
         }
+        self.contacts[i] = if now.saturating_sub(press.rest_t) >= STUCK_MS {
+            Contact::Ignored {
+                long: press.long_done,
+            }
+        } else {
+            Contact::Press(press)
+        };
         None
     }
 
-    fn move_to(&mut self, id: u8, t: u64, p: Point) -> Option<Gesture> {
-        let i = id as usize;
-        self.fingers[i]?;
-        self.fingers[i] = Some(p);
-        if let Some(pinch) = self.pinch {
-            if pinch.ended {
-                return None;
-            }
-            return Some(Gesture::PinchMove {
-                ratio: self.pinch_ratio(&pinch),
-                cx: pinch.cx,
-                cy: pinch.cy,
-            });
-        }
-        // A long-press that was due before this move is reported first.
-        let fired = self.poll(t);
-        let slop = self.cfg.slop_px as i64;
-        if let Some(press) = &mut self.press {
-            if press.finger == id && !press.moved {
-                let at_down = Point {
-                    x: press.x0,
-                    y: press.y0,
-                };
-                if dist2(at_down, p) > slop * slop {
-                    press.moved = true;
+    /// A finger lands in slot `id` at time `t`.
+    fn down(&mut self, id: usize, t: u64, p: Point) {
+        match self.contacts[id] {
+            // A third touch while a pinch runs is not a finger this recognizer
+            // can use: the pinch goes on.
+            Contact::Pinch => return,
+            // This slot was still down, so its Up was missed. The old contact
+            // is gone, and it gives its Release if its LongPress had fired.
+            Contact::Press(_) | Contact::Ignored { .. } => {
+                if has_long(self.contacts[id]) {
+                    self.queue.push_back(Gesture::Release);
                 }
+                self.contacts[id] = Contact::Up;
             }
+            Contact::Up => {}
         }
-        fired
+        self.pos[id] = Some(p);
+        let other = 1 - id;
+        match (self.contacts[other], self.pos[other]) {
+            (Contact::Press(press), Some(q)) => {
+                // The second finger: the first press becomes a pinch.
+                if press.long_done {
+                    self.queue.push_back(Gesture::Release);
+                }
+                self.contacts[other] = Contact::Pinch;
+                self.contacts[id] = Contact::Pinch;
+                self.pinch = Some(Pinch {
+                    start_dist: (dist2(q, p) as f64).sqrt().max(MIN_PINCH_PX),
+                    cx: (q.x + p.x) / 2,
+                    cy: (q.y + p.y) / 2,
+                    reported: false,
+                });
+            }
+            // Nothing else is pressing (an ignored finger does not count), so
+            // this is a normal press.
+            _ => self.contacts[id] = Contact::Press(new_press(t, p)),
+        }
     }
 
-    fn up(&mut self, id: u8, t: u64) -> Option<Gesture> {
-        let i = id as usize;
-        let last = self.fingers[i]?;
-        let out = if let Some(pinch) = self.pinch {
-            if pinch.ended {
-                None
-            } else {
-                // Report with the lifted finger's last position, then mark the
-                // pinch as ended.
-                let ratio = self.pinch_ratio(&pinch);
-                self.pinch = Some(Pinch {
-                    ended: true,
-                    ..pinch
-                });
-                Some(Gesture::PinchEnd {
-                    ratio,
-                    cx: pinch.cx,
-                    cy: pinch.cy,
-                })
-            }
-        } else {
-            match self.press {
-                Some(press) if press.finger == id => {
-                    self.press = None;
-                    finish_press(press, last, t, self.cfg.long_press_ms)
-                }
-                _ => None,
-            }
-        };
-        self.fingers[i] = None;
-        if self.fingers.iter().all(Option::is_none) {
-            self.press = None;
-            self.pinch = None;
+    fn move_to(&mut self, id: usize, t: u64, p: Point) {
+        if self.pos[id].is_none() {
+            return;
         }
-        out
+        self.pos[id] = Some(p);
+        match self.contacts[id] {
+            Contact::Pinch => {
+                if let Some(mut pinch) = self.pinch {
+                    pinch.reported = true;
+                    self.pinch = Some(pinch);
+                    let ratio = self.pinch_ratio(&pinch);
+                    self.queue.push_back(Gesture::PinchMove {
+                        ratio,
+                        cx: pinch.cx,
+                        cy: pinch.cy,
+                    });
+                }
+            }
+            Contact::Press(mut press) => {
+                let slop = self.cfg.slop_px as i64;
+                if dist2(press.down, p) > slop * slop {
+                    press.moved = true;
+                }
+                if dist2(press.rest, p) > slop * slop {
+                    press.rest = p;
+                    press.rest_t = t;
+                }
+                self.contacts[id] = Contact::Press(press);
+            }
+            Contact::Up | Contact::Ignored { .. } => {}
+        }
+    }
+
+    fn up(&mut self, id: usize, t: u64) {
+        let Some(last) = self.pos[id] else {
+            return;
+        };
+        match self.contacts[id] {
+            Contact::Pinch => {
+                if let Some(pinch) = self.pinch.take() {
+                    // Report with the last positions, then the other finger
+                    // is ignored until it lifts.
+                    let ratio = self.pinch_ratio(&pinch);
+                    self.queue.push_back(Gesture::PinchEnd {
+                        ratio,
+                        cx: pinch.cx,
+                        cy: pinch.cy,
+                    });
+                }
+                let other = 1 - id;
+                if self.contacts[other] == Contact::Pinch {
+                    self.contacts[other] = Contact::Ignored { long: false };
+                }
+            }
+            Contact::Press(press) => {
+                let g = finish_press(press, last, t, self.cfg.long_press_ms);
+                self.queue.push_back(g);
+            }
+            Contact::Ignored { long } => {
+                if long {
+                    self.queue.push_back(Gesture::Release);
+                }
+            }
+            Contact::Up => {}
+        }
+        self.contacts[id] = Contact::Up;
+        self.pos[id] = None;
     }
 
     /// Current distance between the two fingers over the start distance, in
-    /// permille. Both fingers must be known.
+    /// permille. Both fingers must be known, else 1000.
     fn pinch_ratio(&self, pinch: &Pinch) -> u32 {
-        match (self.fingers[0], self.fingers[1]) {
+        match (self.pos[0], self.pos[1]) {
             (Some(a), Some(b)) => {
                 let now = (dist2(a, b) as f64).sqrt();
                 (now * 1000.0 / pinch.start_dist).round() as u32
@@ -462,15 +589,24 @@ impl GestureRecognizer {
     }
 }
 
-fn new_press(finger: u8, t0: u64, p: Point) -> Press {
+/// True if this contact's LongPress has fired, so ending it owes a `Release`.
+fn has_long(c: Contact) -> bool {
+    match c {
+        Contact::Press(p) => p.long_done,
+        Contact::Ignored { long } => long,
+        Contact::Up | Contact::Pinch => false,
+    }
+}
+
+fn new_press(t0: u64, p: Point) -> Press {
     Press {
-        finger,
         t0,
-        x0: p.x,
-        y0: p.y,
+        down: p,
         long_done: false,
         hold_done: false,
         moved: false,
+        rest: p,
+        rest_t: t0,
     }
 }
 
@@ -478,26 +614,26 @@ fn new_press(finger: u8, t0: u64, p: Point) -> Press {
 /// A press that never fired a long-press and never moved is a tap. A press
 /// that is still held past the long-press time (no timer fired in time) is a
 /// long-press, as before.
-fn finish_press(press: Press, last: Point, t: u64, long_press_ms: u64) -> Option<Gesture> {
+fn finish_press(press: Press, last: Point, t: u64, long_press_ms: u64) -> Gesture {
     if press.long_done {
-        Some(Gesture::Release)
+        Gesture::Release
     } else if press.moved {
-        Some(Gesture::Swipe {
-            x: press.x0,
-            y: press.y0,
-            dx: last.x - press.x0,
-            dy: last.y - press.y0,
-        })
+        Gesture::Swipe {
+            x: press.down.x,
+            y: press.down.y,
+            dx: last.x - press.down.x,
+            dy: last.y - press.down.y,
+        }
     } else if t.saturating_sub(press.t0) >= long_press_ms {
-        Some(Gesture::LongPress {
-            x: press.x0,
-            y: press.y0,
-        })
+        Gesture::LongPress {
+            x: press.down.x,
+            y: press.down.y,
+        }
     } else {
-        Some(Gesture::Tap {
-            x: press.x0,
-            y: press.y0,
-        })
+        Gesture::Tap {
+            x: press.down.x,
+            y: press.down.y,
+        }
     }
 }
 
@@ -979,7 +1115,15 @@ mod tests {
         r.feed(fdown(0, 0, 0, 0));
         r.feed(fdown(0, 1, 100, 0));
         r.feed(fmv(10, 1, 200, 0));
-        assert_eq!(r.feed(at(20, 0, TouchKind::Reset)), None);
+        // The pinch had reported a move, so the reset ends it: nothing changed.
+        assert_eq!(
+            r.feed(at(20, 0, TouchKind::Reset)),
+            Some(Gesture::PinchEnd {
+                ratio: 1000,
+                cx: 50,
+                cy: 0
+            })
+        );
         assert_eq!(r.feed(fmv(30, 1, 300, 0)), None);
         assert_eq!(r.feed(fup(40, 0)), None);
         assert_eq!(r.feed(fup(50, 1)), None);
@@ -1072,5 +1216,226 @@ mod tests {
             c.apply_sample(at(8, 0, TouchKind::Reset)).kind,
             TouchKind::Reset
         );
+    }
+
+    #[test]
+    fn a_second_finger_after_a_long_press_gives_release_then_a_pinch() {
+        let mut r = rec();
+        r.feed(fdown(0, 0, 100, 100));
+        assert_eq!(r.poll(600), Some(Gesture::LongPress { x: 100, y: 100 }));
+        // The second finger cancels the press. Its bubble is taken away.
+        assert_eq!(r.feed(fdown(700, 1, 300, 100)), Some(Gesture::Release));
+        assert_eq!(
+            r.feed(fup(750, 1)),
+            Some(Gesture::PinchEnd {
+                ratio: 1000,
+                cx: 200,
+                cy: 100
+            })
+        );
+        assert_eq!(r.feed(fup(800, 0)), None);
+    }
+
+    #[test]
+    fn reset_after_a_long_press_gives_release() {
+        let mut r = rec();
+        r.feed(fdown(0, 0, 5, 5));
+        assert_eq!(r.poll(600), Some(Gesture::LongPress { x: 5, y: 5 }));
+        assert_eq!(r.feed(at(700, 0, TouchKind::Reset)), Some(Gesture::Release));
+        assert_eq!(r.feed(fup(800, 0)), None);
+        r.feed(fdown(900, 0, 7, 8));
+        assert_eq!(r.feed(fup(950, 0)), Some(Gesture::Tap { x: 7, y: 8 }));
+    }
+
+    #[test]
+    fn reset_during_a_pinch_without_a_move_gives_nothing() {
+        let mut r = rec();
+        r.feed(fdown(0, 0, 0, 0));
+        r.feed(fdown(0, 1, 100, 0));
+        assert_eq!(r.feed(at(10, 0, TouchKind::Reset)), None);
+        assert_eq!(r.feed(fup(20, 1)), None);
+    }
+
+    #[test]
+    fn after_a_pinch_the_other_slot_gives_tap_long_press_long_hold_and_swipe() {
+        let mut r = rec();
+        r.feed(fdown(0, 0, 100, 400));
+        r.feed(fdown(0, 1, 200, 400));
+        assert!(matches!(r.feed(fup(10, 0)), Some(Gesture::PinchEnd { .. })));
+        // Finger 1 is left over and ignored. Finger 0 is a normal press again.
+        assert_eq!(r.feed(fdown(100, 0, 50, 50)), None);
+        assert_eq!(r.feed(fup(150, 0)), Some(Gesture::Tap { x: 50, y: 50 }));
+        assert_eq!(r.feed(fdown(200, 0, 60, 60)), None);
+        assert_eq!(r.poll(800), Some(Gesture::LongPress { x: 60, y: 60 }));
+        assert_eq!(r.poll(3200), Some(Gesture::LongHold { x: 60, y: 60 }));
+        assert_eq!(r.feed(fup(3300, 0)), Some(Gesture::Release));
+        assert_eq!(r.feed(fdown(4000, 0, 100, 100)), None);
+        assert_eq!(r.feed(fmv(4010, 0, 150, 100)), None);
+        assert_eq!(
+            r.feed(fup(4020, 0)),
+            Some(Gesture::Swipe {
+                x: 100,
+                y: 100,
+                dx: 50,
+                dy: 0
+            })
+        );
+        // The ignored finger moves and lifts: nothing.
+        assert_eq!(r.feed(fmv(4100, 1, 250, 400)), None);
+        assert_eq!(r.feed(fup(5000, 1)), None);
+    }
+
+    #[test]
+    fn pinch_leftover_in_slot_0_does_not_block_taps_in_slot_1() {
+        let mut r = rec();
+        r.feed(fdown(0, 0, 100, 400));
+        r.feed(fdown(0, 1, 200, 400));
+        // Finger 1 lifts first, so finger 0 is the leftover.
+        assert!(matches!(r.feed(fup(10, 1)), Some(Gesture::PinchEnd { .. })));
+        assert_eq!(r.feed(fdown(100, 1, 300, 300)), None);
+        assert_eq!(r.feed(fup(150, 1)), Some(Gesture::Tap { x: 300, y: 300 }));
+        assert_eq!(r.feed(fmv(200, 0, 120, 400)), None);
+        assert_eq!(r.feed(fup(300, 0)), None);
+        assert_eq!(r.next_deadline(), None);
+    }
+
+    #[test]
+    fn a_young_resting_finger_makes_the_first_tap_a_pinch_then_taps_work() {
+        // Within 10 s a resting finger is indistinguishable from a real one.
+        let mut r = rec();
+        r.feed(fdown(0, 0, 100, 100));
+        assert_eq!(r.feed(fdown(2_000, 1, 300, 100)), None);
+        assert_eq!(
+            r.feed(fup(2_100, 1)),
+            Some(Gesture::PinchEnd {
+                ratio: 1000,
+                cx: 200,
+                cy: 100
+            })
+        );
+        // The resting finger is now ignored, so the next tap is a tap.
+        assert_eq!(r.feed(fdown(3_000, 1, 300, 100)), None);
+        assert_eq!(r.feed(fup(3_100, 1)), Some(Gesture::Tap { x: 300, y: 100 }));
+    }
+
+    #[test]
+    fn a_resting_finger_still_for_10_s_no_longer_turns_taps_into_pinches() {
+        let mut r = rec();
+        r.feed(fdown(0, 0, 100, 100));
+        assert_eq!(r.poll(600), Some(Gesture::LongPress { x: 100, y: 100 }));
+        assert_eq!(r.poll(3000), Some(Gesture::LongHold { x: 100, y: 100 }));
+        // Still for 10 s: a tap in slot 1 is a plain tap.
+        assert_eq!(r.feed(fdown(10_000, 1, 300, 300)), None);
+        assert_eq!(
+            r.feed(fup(10_060, 1)),
+            Some(Gesture::Tap { x: 300, y: 300 })
+        );
+        // Its own lift still gives the Release for its LongPress.
+        assert_eq!(r.feed(fup(10_100, 0)), Some(Gesture::Release));
+    }
+
+    #[test]
+    fn a_resting_finger_gives_its_long_press_and_hold_before_it_is_ignored() {
+        // The resting finger's timers were never polled. Its LongPress and
+        // LongHold come out first, in order, then it is ignored.
+        let mut r = rec();
+        r.feed(fdown(0, 0, 100, 100));
+        assert_eq!(
+            r.feed(fdown(11_000, 1, 300, 300)),
+            Some(Gesture::LongPress { x: 100, y: 100 })
+        );
+        assert_eq!(r.poll(11_000), Some(Gesture::LongHold { x: 100, y: 100 }));
+        assert_eq!(r.poll(11_000), None);
+        assert_eq!(
+            r.feed(fup(11_050, 1)),
+            Some(Gesture::Tap { x: 300, y: 300 })
+        );
+    }
+
+    #[test]
+    fn a_finger_that_keeps_moving_is_not_stuck() {
+        let mut r = rec();
+        r.feed(fdown(0, 0, 0, 0));
+        // 20 px every half second for 6 s: never still for 10 s, and never
+        // still long enough for a LongPress.
+        for i in 1..=12u64 {
+            r.feed(fmv(i * 500, 0, (i as i32) * 20, 0));
+        }
+        assert_eq!(r.feed(fdown(12_500, 1, 300, 0)), None);
+        assert!(matches!(
+            r.feed(fup(12_600, 1)),
+            Some(Gesture::PinchEnd { .. })
+        ));
+    }
+
+    #[test]
+    fn a_moved_finger_that_then_rests_is_ignored_after_10_s() {
+        let mut r = rec();
+        r.feed(fdown(0, 0, 0, 0));
+        r.feed(fmv(500, 0, 100, 0));
+        // Rested since 500 ms: at 10.5 s a tap in slot 1 is a plain tap.
+        assert_eq!(r.feed(fdown(10_500, 1, 300, 300)), None);
+        assert_eq!(
+            r.feed(fup(10_600, 1)),
+            Some(Gesture::Tap { x: 300, y: 300 })
+        );
+        // It was moved, but ignored: its lift gives no swipe.
+        assert_eq!(r.feed(fup(10_700, 0)), None);
+    }
+
+    #[test]
+    fn a_real_pinch_works_again_after_an_earlier_pinch() {
+        let mut r = rec();
+        r.feed(fdown(0, 0, 100, 400));
+        r.feed(fdown(0, 1, 200, 400));
+        assert_eq!(
+            r.feed(fmv(10, 1, 300, 400)),
+            Some(Gesture::PinchMove {
+                ratio: 2000,
+                cx: 150,
+                cy: 400
+            })
+        );
+        assert!(matches!(r.feed(fup(20, 0)), Some(Gesture::PinchEnd { .. })));
+        assert_eq!(r.feed(fup(30, 1)), None);
+        // Both lifted. A new pinch works.
+        assert_eq!(r.feed(fdown(100, 0, 100, 400)), None);
+        assert_eq!(r.feed(fdown(100, 1, 200, 400)), None);
+        assert_eq!(
+            r.feed(fmv(110, 1, 150, 400)),
+            Some(Gesture::PinchMove {
+                ratio: 500,
+                cx: 150,
+                cy: 400
+            })
+        );
+        assert_eq!(
+            r.feed(fup(120, 1)),
+            Some(Gesture::PinchEnd {
+                ratio: 500,
+                cx: 150,
+                cy: 400
+            })
+        );
+    }
+
+    #[test]
+    fn reset_releases_every_contact_whose_long_press_fired() {
+        let mut r = rec();
+        // Slot 1 rests, its LongPress fires, and it goes stuck when slot 0 lands.
+        r.feed(fdown(0, 1, 500, 500));
+        assert_eq!(r.poll(600), Some(Gesture::LongPress { x: 500, y: 500 }));
+        assert_eq!(
+            r.feed(fdown(11_000, 0, 100, 100)),
+            Some(Gesture::LongHold { x: 500, y: 500 })
+        );
+        assert_eq!(r.poll(11_600), Some(Gesture::LongPress { x: 100, y: 100 }));
+        // Both LongPresses fired: two Releases, one after the other.
+        assert_eq!(
+            r.feed(at(11_700, 0, TouchKind::Reset)),
+            Some(Gesture::Release)
+        );
+        assert_eq!(r.poll(11_700), Some(Gesture::Release));
+        assert_eq!(r.poll(11_700), None);
     }
 }

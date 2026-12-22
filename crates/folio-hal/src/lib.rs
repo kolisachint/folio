@@ -116,6 +116,13 @@ pub trait Display {
     /// Converts to the framebuffer format, starts the update and waits for it
     /// to finish.
     fn present(&mut self, gray: &[u8], mode: RefreshMode) -> Result<(), HalError>;
+
+    /// A note about the last `present` that the caller may log, such as a
+    /// partial refresh that was sent as a full one. Each note comes back once.
+    /// The default has none, so a display with no notes needs no change.
+    fn take_note(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// Touch input, delivered as finished gestures.

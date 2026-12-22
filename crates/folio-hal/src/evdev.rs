@@ -16,9 +16,11 @@
 //! tracking ID the single-touch `BTN_TOUCH` and `ABS_X/Y` pair is used for
 //! finger 0. Two-finger support on this IR panel is (verify).
 //!
-//! `SYN_DROPPED` means the kernel lost events. The decoder forgets every finger
-//! (no Up is sent), discards input until the next `SYN_REPORT`, and the reader
-//! resets the gesture recognizer with no gesture.
+//! `SYN_DROPPED` means the kernel lost events. The decoder forgets which fingers
+//! are down (no Up is sent), keeps the last known x and y of each slot (the
+//! kernel does not resend an axis that did not change), discards input until
+//! the next `SYN_REPORT`, and the reader resets the gesture recognizer with no
+//! gesture.
 
 #[cfg(target_os = "linux")]
 use crate::device_facts::{INPUT_EVENT_SIZE, TOUCH_DEVICE_PATH};
@@ -175,7 +177,7 @@ struct SlotState {
 ///
 /// Samples are emitted on `SYN_REPORT`, one per finger that changed. A Move is
 /// emitted only when the position changed.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct TouchDecoder {
     /// The slot that the following position and tracking events apply to.
     slot: i32,
@@ -195,9 +197,13 @@ impl TouchDecoder {
     /// Samples that come out are appended to `out`.
     pub fn feed(&mut self, ev: &RawEvent, t_ms: u64, out: &mut Vec<TouchSample>) {
         if ev.ty == EV_SYN && ev.code == SYN_DROPPED {
-            // Forget every finger without sending Up: the caller resets its
-            // gestures instead.
-            self.slots = Default::default();
+            // Forget which fingers are down, without sending Up: the caller
+            // resets its gestures instead. x and y stay, because a finger that
+            // lands again at the same x or y is not resent by the kernel.
+            for s in self.slots.iter_mut() {
+                s.active = false;
+                s.down = false;
+            }
             self.btn_touch = false;
             self.dropping = true;
             out.push(TouchSample {
@@ -404,6 +410,11 @@ impl EvdevInput {
             }
         }
         self.samples = samples;
+        // A sample can make two gestures due at once: the rest are queued in
+        // the recognizer, and come out here in order.
+        while let Some(g) = self.gestures.poll(now) {
+            push_coalesced(&mut self.pending, g);
+        }
         Ok(())
     }
 
@@ -938,6 +949,332 @@ mod tests {
             ..press
         };
         assert_eq!(decode_power_event(&other_key), None);
+    }
+
+    /// The decoder and the recognizer together, as the reader runs them, minus
+    /// the device. Every gesture that comes out is returned, in order.
+    #[derive(Clone)]
+    struct Raw {
+        dec: TouchDecoder,
+        rec: crate::gesture::GestureRecognizer,
+    }
+
+    impl Raw {
+        fn new() -> Self {
+            Raw {
+                dec: TouchDecoder::new(),
+                rec: crate::gesture::GestureRecognizer::default(),
+            }
+        }
+
+        /// Feed raw events at time `t`, then drain the timers due at `t`.
+        fn step(&mut self, t: u64, evs: &[(u16, u16, i32)]) -> Vec<Gesture> {
+            let mut out = Vec::new();
+            let mut samples = Vec::new();
+            for &(ty, code, value) in evs {
+                let ev = RawEvent {
+                    time_us: 0,
+                    ty,
+                    code,
+                    value,
+                };
+                self.dec.feed(&ev, t, &mut samples);
+                for s in samples.drain(..) {
+                    out.extend(self.rec.feed(s));
+                }
+            }
+            while let Some(g) = self.rec.poll(t) {
+                out.push(g);
+            }
+            out
+        }
+    }
+
+    fn taps(gs: &[Gesture]) -> Vec<Gesture> {
+        gs.iter()
+            .copied()
+            .filter(|g| matches!(g, Gesture::Tap { .. }))
+            .collect()
+    }
+
+    #[test]
+    fn dropped_sync_keeps_the_last_x_and_y_so_a_tap_at_the_same_x_or_y_is_seen() {
+        let mut d = TouchDecoder::new();
+        assert_eq!(
+            run(
+                &mut d,
+                &[
+                    (EV_ABS, ABS_MT_TRACKING_ID, 1),
+                    (EV_ABS, ABS_MT_POSITION_X, 100),
+                    (EV_ABS, ABS_MT_POSITION_Y, 100),
+                    SYN
+                ],
+                1
+            ),
+            vec![sample(1, 0, TouchKind::Down { x: 100, y: 100 })]
+        );
+        assert_eq!(
+            run(&mut d, &[(EV_ABS, ABS_MT_TRACKING_ID, -1), SYN], 2),
+            vec![sample(2, 0, TouchKind::Up)]
+        );
+        assert_eq!(
+            run(&mut d, &[(EV_SYN, SYN_DROPPED, 0), SYN], 3),
+            vec![sample(3, 0, TouchKind::Reset)]
+        );
+        // The kernel sends only the axis that changed: x is still 100.
+        assert_eq!(
+            run(
+                &mut d,
+                &[
+                    (EV_ABS, ABS_MT_TRACKING_ID, 2),
+                    (EV_ABS, ABS_MT_POSITION_Y, 300),
+                    SYN
+                ],
+                4
+            ),
+            vec![sample(4, 0, TouchKind::Down { x: 100, y: 300 })]
+        );
+        assert_eq!(
+            run(&mut d, &[(EV_ABS, ABS_MT_TRACKING_ID, -1), SYN], 5),
+            vec![sample(5, 0, TouchKind::Up)]
+        );
+        // And the same y, with a new x.
+        assert_eq!(
+            run(
+                &mut d,
+                &[
+                    (EV_ABS, ABS_MT_TRACKING_ID, 3),
+                    (EV_ABS, ABS_MT_POSITION_X, 250),
+                    SYN
+                ],
+                6
+            ),
+            vec![sample(6, 0, TouchKind::Down { x: 250, y: 300 })]
+        );
+    }
+
+    #[test]
+    fn ghost_on_slot_1_does_not_stop_taps_in_slot_0() {
+        let mut raw = Raw::new();
+        // A palm lands in slot 1 and stays.
+        raw.step(
+            0,
+            &[
+                (EV_ABS, ABS_MT_SLOT, 1),
+                (EV_ABS, ABS_MT_TRACKING_ID, 7),
+                (EV_ABS, ABS_MT_POSITION_X, 599),
+                (EV_ABS, ABS_MT_POSITION_Y, 3),
+                SYN,
+            ],
+        );
+        let mut got = Vec::new();
+        for i in 1..6u64 {
+            let t = i * 10_000;
+            got.extend(raw.step(
+                t,
+                &[
+                    (EV_ABS, ABS_MT_SLOT, 0),
+                    (EV_ABS, ABS_MT_TRACKING_ID, 7 + i as i32),
+                    (EV_ABS, ABS_MT_POSITION_X, 300 + i as i32),
+                    (EV_ABS, ABS_MT_POSITION_Y, 400),
+                    SYN,
+                ],
+            ));
+            got.extend(raw.step(t + 80, &[(EV_ABS, ABS_MT_TRACKING_ID, -1), SYN]));
+        }
+        assert_eq!(
+            taps(&got),
+            (1..6)
+                .map(|i| Gesture::Tap { x: 300 + i, y: 400 })
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn ghost_whose_tracking_id_changes_does_not_block_taps_in_slot_1() {
+        let mut raw = Raw::new();
+        raw.step(
+            0,
+            &[
+                (EV_ABS, ABS_MT_SLOT, 0),
+                (EV_ABS, ABS_MT_TRACKING_ID, 7),
+                (EV_ABS, ABS_MT_POSITION_X, 100),
+                (EV_ABS, ABS_MT_POSITION_Y, 100),
+                SYN,
+            ],
+        );
+        // The id changes with no lift in between, and the ghost drifts a little.
+        raw.step(
+            5_000,
+            &[
+                (EV_ABS, ABS_MT_TRACKING_ID, 8),
+                (EV_ABS, ABS_MT_POSITION_X, 103),
+                SYN,
+            ],
+        );
+        let mut got = raw.step(
+            11_000,
+            &[
+                (EV_ABS, ABS_MT_SLOT, 1),
+                (EV_ABS, ABS_MT_TRACKING_ID, 9),
+                (EV_ABS, ABS_MT_POSITION_X, 300),
+                (EV_ABS, ABS_MT_POSITION_Y, 300),
+                SYN,
+            ],
+        );
+        got.extend(raw.step(11_060, &[(EV_ABS, ABS_MT_TRACKING_ID, -1), SYN]));
+        assert_eq!(taps(&got), vec![Gesture::Tap { x: 300, y: 300 }]);
+        // The ghost lifts later. It was ignored, but its LongPress fired when it
+        // went stuck, so its lift gives the Release for that bubble.
+        assert_eq!(
+            raw.step(
+                12_000,
+                &[
+                    (EV_ABS, ABS_MT_SLOT, 0),
+                    (EV_ABS, ABS_MT_TRACKING_ID, -1),
+                    SYN
+                ]
+            ),
+            vec![Gesture::Release]
+        );
+    }
+
+    /// A tiny seeded generator, so a failing seed can be run again.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) % n
+        }
+    }
+
+    /// What the decoder counts as down, as the generator makes events.
+    #[derive(Default)]
+    struct Model {
+        slot: i32,
+        held: [bool; 2],
+    }
+
+    /// One report: random slot, tracking, and position events, sometimes
+    /// without a tracking id, sometimes slots 2 to 4, or a SYN_DROPPED. The
+    /// model follows the decoder's rules.
+    fn random_report(rng: &mut Lcg, m: &mut Model) -> Vec<(u16, u16, i32)> {
+        if rng.below(12) == 0 {
+            // A drop forgets every finger. Events before the next report are
+            // discarded, so they do not reach the model.
+            let mut evs = vec![(EV_SYN, SYN_DROPPED, 0)];
+            for _ in 0..rng.below(4) {
+                evs.push((EV_ABS, ABS_MT_TRACKING_ID, rng.below(20) as i32 - 1));
+            }
+            evs.push(SYN);
+            m.held = [false; 2];
+            return evs;
+        }
+        let mut evs = Vec::new();
+        for _ in 0..1 + rng.below(4) {
+            match rng.below(5) {
+                0 => {
+                    m.slot = rng.below(5) as i32;
+                    evs.push((EV_ABS, ABS_MT_SLOT, m.slot));
+                }
+                1 | 2 => {
+                    let id = if rng.below(3) == 0 {
+                        -1
+                    } else {
+                        1 + rng.below(50) as i32
+                    };
+                    evs.push((EV_ABS, ABS_MT_TRACKING_ID, id));
+                    if let Ok(i) = usize::try_from(m.slot) {
+                        if i < 2 {
+                            m.held[i] = id >= 0;
+                        }
+                    }
+                }
+                3 => evs.push((EV_ABS, ABS_MT_POSITION_X, rng.below(600) as i32)),
+                _ => evs.push((EV_ABS, ABS_MT_POSITION_Y, rng.below(800) as i32)),
+            }
+        }
+        evs.push(SYN);
+        evs
+    }
+
+    /// The check after a prefix: a clean tap in a free slot gives exactly one
+    /// Tap. A finger still down must first be still for over 10 s, so that it
+    /// is ignored; if both slots are down, slot 1 lifts first.
+    fn clean_tap_is_seen(
+        raw: &Raw,
+        held: [bool; 2],
+        t: u64,
+        (x, y): (i32, i32),
+    ) -> Result<(), String> {
+        let mut raw = raw.clone();
+        let mut held = held;
+        let mut t = t;
+        if held.iter().any(|&h| h) {
+            t += crate::gesture::STUCK_MS + 1_000;
+        }
+        if held[0] && held[1] {
+            raw.step(
+                t,
+                &[
+                    (EV_ABS, ABS_MT_SLOT, 1),
+                    (EV_ABS, ABS_MT_TRACKING_ID, -1),
+                    SYN,
+                ],
+            );
+            held[1] = false;
+        }
+        let k = if held[0] { 1 } else { 0 };
+        let mut got = raw.step(
+            t + 10,
+            &[
+                (EV_ABS, ABS_MT_SLOT, k),
+                (EV_ABS, ABS_MT_TRACKING_ID, 900),
+                (EV_ABS, ABS_MT_POSITION_X, x),
+                (EV_ABS, ABS_MT_POSITION_Y, y),
+                SYN,
+            ],
+        );
+        got.extend(raw.step(
+            t + 110,
+            &[
+                (EV_ABS, ABS_MT_SLOT, k),
+                (EV_ABS, ABS_MT_TRACKING_ID, -1),
+                SYN,
+            ],
+        ));
+        let found = taps(&got);
+        if found == [Gesture::Tap { x, y }] {
+            Ok(())
+        } else {
+            Err(format!(
+                "a clean tap at ({x},{y}) in slot {k} gave {found:?} (held {held:?})"
+            ))
+        }
+    }
+
+    #[test]
+    fn after_any_random_prefix_a_clean_tap_in_a_free_slot_gives_one_tap() {
+        // 300 seeds, 40 reports each. The check runs after every report.
+        for seed in 1..=300u64 {
+            let mut rng = Lcg(seed);
+            let mut raw = Raw::new();
+            let mut m = Model::default();
+            let mut t = 0u64;
+            for n in 0..40 {
+                let evs = random_report(&mut rng, &mut m);
+                t += 1 + rng.below(200);
+                raw.step(t, &evs);
+                let pos = (rng.below(600) as i32, rng.below(800) as i32);
+                if let Err(msg) = clean_tap_is_seen(&raw, m.held, t, pos) {
+                    panic!("seed {seed}, after report {n}: {msg}");
+                }
+            }
+        }
     }
 
     /// The reader on a pipe, so the blocking path, timers and coalescing run
