@@ -202,6 +202,15 @@ pub const REAL_SUSPEND_STATE: Option<&str> = Some("mem");
 /// the device from suspend is (verify) by the one-off test.
 pub const PMIC_WAKEUP_PATH: Option<&str> = Some("/sys/bus/i2c/devices/0-004b/power/wakeup");
 
+/// (verify) `/proc/interrupts`: the bd7181x PMIC interrupt total is
+/// read at the start of a real-sleep attempt and again right before
+/// the write. A change means an interrupt (probably a charger being
+/// plugged in, whose `online` lags by about a second) arrived during
+/// the attempt, and the attempt aborts. Measured present with lines
+/// for `bd7181x`, `bd7181x-power` and `bd7181x-rtc` (2026-12-23 wake
+/// check); only the exact name `bd7181x` is read.
+pub const INTERRUPTS_PATH: Option<&str> = Some("/proc/interrupts");
+
 /// (verify) AC adapter `online` (1 = charger present, 0 = not) for the
 /// bd7181x PMIC. Measured 2026-12-23 going 0 -> 1 on a wall charger,
 /// together with `imx6_usb_charger/type` becoming `USB_DCP`. Real sleep

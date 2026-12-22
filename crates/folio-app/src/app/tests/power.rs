@@ -1567,7 +1567,15 @@ use std::rc::Rc;
 
 /// A `MockSuspend` behind shared ownership, so a test can script and
 /// inspect it while the app owns the trait object.
-struct SharedSuspend(Rc<std::cell::RefCell<MockSuspend>>);
+/// (sync counter, its value when `suspend_mem` was called).
+type SyncProbe = (Rc<Cell<u32>>, Rc<Cell<i64>>);
+
+struct SharedSuspend(
+    Rc<std::cell::RefCell<MockSuspend>>,
+    /// (sync counter, value it held when `suspend_mem` was called):
+    /// the order test's proof that the sync landed before the write.
+    Option<SyncProbe>,
+);
 
 type SharedMock = Rc<std::cell::RefCell<MockSuspend>>;
 type SpoilGuard = Box<dyn Fn(&mut TestApp, &SharedMock)>;
@@ -1582,7 +1590,13 @@ impl RealSuspend for SharedSuspend {
     fn external_power(&mut self) -> Result<bool, HalError> {
         self.0.borrow_mut().external_power()
     }
+    fn pmic_interrupt_count(&mut self) -> Result<u64, HalError> {
+        self.0.borrow_mut().pmic_interrupt_count()
+    }
     fn suspend_mem(&mut self) -> Result<(), HalError> {
+        if let Some((counter, at_write)) = &self.1 {
+            at_write.set(i64::from(counter.get()));
+        }
         self.0.borrow_mut().suspend_mem()
     }
 }
@@ -1640,7 +1654,7 @@ fn real_sleep_app_with_note(
     app.poll_sleep = no_sleep;
     app.charger_settle_step = Duration::from_secs(1);
     let shared = Rc::new(std::cell::RefCell::new(mock));
-    app.set_real_suspend(Box::new(SharedSuspend(shared.clone())));
+    app.set_real_suspend(Box::new(SharedSuspend(shared.clone(), None)));
     unlock_app_with_note(&mut app, note);
     app.start().unwrap();
     soft_sleep(&mut app);
@@ -1734,7 +1748,7 @@ fn real_sleep_needs_soft_sleep_upload_off_drive_home_and_30_minutes() {
     let (dir, mut app) = setup();
     app.config.power.real_sleep = true;
     let shared = Rc::new(std::cell::RefCell::new(MockSuspend::guards_pass()));
-    app.set_real_suspend(Box::new(SharedSuspend(shared.clone())));
+    app.set_real_suspend(Box::new(SharedSuspend(shared.clone(), None)));
     app.start().unwrap();
     app.last_input = Instant::now() - Duration::from_secs(31 * 60);
     app.real_sleep_tick_at(Instant::now());
@@ -1816,7 +1830,13 @@ fn real_sleep_order_is_save_frame_wait_recheck_write_then_charger_wake() {
     let mut mock = MockSuspend::guards_pass();
     mock.wake_with_power = true;
     let shared = Rc::new(std::cell::RefCell::new(mock));
-    app.set_real_suspend(Box::new(SharedSuspend(shared.clone())));
+    // The suspend write snapshots the app's sync counter: proof the
+    // flush+sync ran before the write, not just during the attempt.
+    let sync_at_write = Rc::new(Cell::new(-1i64));
+    app.set_real_suspend(Box::new(SharedSuspend(
+        shared.clone(),
+        Some((app.sync_count.clone(), sync_at_write.clone())),
+    )));
     unlock_app(&mut app);
     app.start().unwrap();
     app.open_book("long.txt");
@@ -1829,6 +1849,8 @@ fn real_sleep_order_is_save_frame_wait_recheck_write_then_charger_wake() {
     let presents_before = app.display.present_count();
     let waits_before = seen.borrow().len();
     let keep_awake_calls = app.power.screensaver_calls.len();
+    app.wifi.enabled = true;
+    assert_eq!(app.sync_count.get(), 0, "no sync yet");
 
     app.real_sleep_tick_at(Instant::now());
 
@@ -1851,7 +1873,9 @@ fn real_sleep_order_is_save_frame_wait_recheck_write_then_charger_wake() {
             "external_power",
             "pmic_wakeup_enabled",
             "mem_available",
+            "pmic_interrupt_count",
             "external_power",
+            "pmic_interrupt_count",
             "suspend_mem",
             "external_power",
         ],
@@ -1859,6 +1883,10 @@ fn real_sleep_order_is_save_frame_wait_recheck_write_then_charger_wake() {
     );
     assert_eq!(suspend_count(&shared), 1, "exactly one mem write");
     assert_eq!(app.power.suspend_count, 0, "lipc suspend stays unused");
+    // Wi-Fi off and the flush+sync both landed before that write.
+    assert!(!app.wifi.enabled, "Wi-Fi off before the write");
+    assert_eq!(sync_at_write.get(), 1, "sync ran before the write");
+    assert_eq!(app.sync_count.get(), 1, "exactly one sync in the attempt");
     // At the panel wait inside the attempt, the frame had been sent
     // (exactly one new present) and the library was already saved.
     let seen = seen.borrow();
@@ -1963,7 +1991,7 @@ fn a_failed_sleep_frame_or_panel_wait_never_writes_mem() {
     let (_dir, mut app) = flaky_app(fail.clone());
     app.config.power.real_sleep = true;
     let shared = Rc::new(std::cell::RefCell::new(MockSuspend::guards_pass()));
-    app.set_real_suspend(Box::new(SharedSuspend(shared.clone())));
+    app.set_real_suspend(Box::new(SharedSuspend(shared.clone(), None)));
     unlock_app(&mut app);
     app.start().unwrap();
     app.do_sleep();
@@ -1979,7 +2007,7 @@ fn a_failed_sleep_frame_or_panel_wait_never_writes_mem() {
     let (_dir, mut app, _seen) = wait_watch_app(Rc::new(Cell::new(true)));
     app.config.power.real_sleep = true;
     let shared = Rc::new(std::cell::RefCell::new(MockSuspend::guards_pass()));
-    app.set_real_suspend(Box::new(SharedSuspend(shared.clone())));
+    app.set_real_suspend(Box::new(SharedSuspend(shared.clone(), None)));
     unlock_app(&mut app);
     app.start().unwrap();
     app.do_sleep();
@@ -2035,6 +2063,8 @@ fn fake_sysfs_app(
     fs::write(&state_path, "freeze standby mem\n").unwrap();
     fs::write(&wakeup_path, "enabled\n").unwrap();
     fs::write(&ac_path, "0\n").unwrap();
+    let interrupts_path = sysfs.path().join("interrupts");
+    fs::write(&interrupts_path, " 276:         25   gpio-mxc  bd7181x\n").unwrap();
     let paths = Paths::new(dir.path());
     fs::create_dir_all(&paths.books).unwrap();
     fs::write(paths.books.join("long.txt"), words(3000)).unwrap();
@@ -2053,6 +2083,7 @@ fn fake_sysfs_app(
         state_path,
         wakeup_path,
         ac_path.clone(),
+        interrupts_path,
     )));
     unlock_app(&mut app);
     (dir, sysfs, app, ac_path)
@@ -2352,4 +2383,215 @@ fn a_note_appearing_or_disappearing_while_running_is_respected() {
     assert_eq!(suspend_count(&shared), 1, "disappeared: no more suspends");
     assert!(!app.paths.charger_wake_note.exists());
     assert!(log_text(&app).contains("real sleep locked (pass note missing)"));
+}
+
+#[test]
+fn unplugging_restarts_the_real_sleep_idle_count_without_waking_or_logging() {
+    let (_dir, mut app, shared) = real_sleep_app(MockSuspend::guards_pass());
+    // Hours of charge: the last input is ancient, so without the reset
+    // real sleep would fire at the next tick.
+    app.last_input = Instant::now() - Duration::from_secs(2 * 3600);
+    app.power.battery = Some(50);
+    let base = app.battery_at.unwrap();
+
+    // On the charger (settles the battery bucket log line).
+    app.power.charging = Some(true);
+    app.keep_awake_tick_at(base + Duration::from_secs(60));
+    assert!(app.charging);
+    let settled_log = fs::read(&app.paths.log).unwrap_or_default();
+
+    // An unreadable read in between fakes no unplug.
+    app.power.charging = None;
+    app.keep_awake_tick_at(base + Duration::from_secs(120));
+    assert!(app.charging, "the cached state survives an unreadable read");
+    assert!(app.unplugged_at.is_none());
+
+    // Unplug: detected by the same 60 s poll, while soft-asleep.
+    app.power.charging = Some(false);
+    app.keep_awake_tick_at(base + Duration::from_secs(180));
+    assert!(!app.charging);
+    let unplugged = app.unplugged_at.expect("the unplug restarted the count");
+    assert_eq!(
+        fs::read(&app.paths.log).unwrap_or_default(),
+        settled_log,
+        "the transition wrote nothing to flash"
+    );
+    assert!(app.sleeping, "the screen did not wake");
+
+    // Not due any more: no suspend, no redraw, tap-wakeable soft sleep.
+    let presents = app.display.present_count();
+    app.real_sleep_tick_at(Instant::now());
+    assert_eq!(suspend_count(&shared), 0, "the count restarted at unplug");
+    assert_eq!(app.display.present_count(), presents, "no redraw");
+    assert!(app.sleeping);
+
+    // Thirty minutes after the unplug it is due again.
+    app.real_sleep_tick_at(unplugged + Duration::from_secs(31 * 60));
+    assert_eq!(
+        suspend_count(&shared),
+        1,
+        "due again after the restarted count"
+    );
+}
+
+#[test]
+fn critical_battery_skips_the_exit_while_charging_only() {
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    app.power.battery = Some(8);
+    app.power.charging = Some(true);
+    let base = app.battery_at.unwrap();
+    app.keep_awake_tick_at(base + Duration::from_secs(60));
+    app.keep_awake_tick_at(base + Duration::from_secs(120));
+    assert!(!app.exit_requested(), "charging at 8% must not exit");
+    assert_eq!(app.battery_critical_readings, 0, "no count while powered");
+    // Unplugged: the same readings count again.
+    app.power.charging = Some(false);
+    app.keep_awake_tick_at(base + Duration::from_secs(180));
+    assert!(!app.exit_requested(), "one unplugged critical reading");
+    app.keep_awake_tick_at(base + Duration::from_secs(240));
+    assert!(app.exit_requested(), "two unplugged critical readings exit");
+
+    // Unreadable power counts too (fail closed, as before).
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    app.power.battery = Some(8);
+    app.power.charging = None;
+    let base = app.battery_at.unwrap();
+    app.keep_awake_tick_at(base + Duration::from_secs(60));
+    app.keep_awake_tick_at(base + Duration::from_secs(120));
+    assert!(app.exit_requested(), "unreadable power still exits");
+}
+
+#[test]
+fn a_failed_library_save_never_suspends_and_retries_later() {
+    let (_dir, mut app, shared) = real_sleep_app(MockSuspend::guards_pass());
+    // Make the save fail: a directory where library.json belongs.
+    let _ = fs::remove_file(&app.paths.library);
+    fs::create_dir_all(&app.paths.library).unwrap();
+    assert!(!app.save_library(), "the save reports its failure");
+    let t0 = Instant::now();
+    app.real_sleep_tick_at(t0);
+    assert_eq!(suspend_count(&shared), 0, "unsaved: no suspend write");
+    assert!(app.sleeping, "stays in soft sleep");
+    assert!(!app.sleep_frame_real, "the soft frame is restored");
+    assert!(
+        log_text(&app).contains("saving the library failed"),
+        "log was {}",
+        log_text(&app)
+    );
+    // The slow re-check has not come due: guards unread on the retry.
+    let events_before = shared.borrow().events.len();
+    app.real_sleep_tick_at(t0 + Duration::from_secs(30));
+    assert_eq!(
+        shared.borrow().events.len(),
+        events_before,
+        "re-check later"
+    );
+    // Healing the path lets the next due attempt suspend.
+    fs::remove_dir(&app.paths.library).unwrap();
+    app.real_sleep_tick_at(t0 + Duration::from_secs(61));
+    assert_eq!(suspend_count(&shared), 1, "saves again, then suspends");
+}
+
+#[test]
+fn a_pmic_interrupt_during_the_attempt_blocks_the_write() {
+    let mut mock = MockSuspend::guards_pass();
+    mock.irq_flip_after_first_read = true;
+    let (_dir, mut app, shared) = real_sleep_app(mock);
+    let t0 = Instant::now();
+    app.real_sleep_tick_at(t0);
+    assert_eq!(suspend_count(&shared), 0, "interrupt moved: no write");
+    assert!(app.sleeping);
+    assert!(!app.sleep_frame_real, "the soft frame is restored");
+    assert!(
+        log_text(&app).contains("the PMIC interrupt count changed"),
+        "log was {}",
+        log_text(&app)
+    );
+    // Healed, the next due attempt suspends.
+    shared.borrow_mut().irq_flip_after_first_read = false;
+    app.real_sleep_tick_at(t0 + Duration::from_secs(61));
+    assert_eq!(suspend_count(&shared), 1);
+}
+
+#[test]
+fn a_failed_pmic_interrupt_read_blocks_the_write_at_either_read() {
+    // Failing from the start: the attempt stops before any frame change.
+    let mut mock = MockSuspend::guards_pass();
+    mock.irq_read_fail = true;
+    let (_dir, mut app, shared) = real_sleep_app(mock);
+    app.real_sleep_tick_at(Instant::now());
+    assert_eq!(suspend_count(&shared), 0, "start read failed: no write");
+    assert!(app.sleeping);
+    assert!(!app.sleep_frame_real);
+    assert!(log_text(&app).contains("cannot read the PMIC interrupt count"));
+
+    // Failing only on the pre-write re-read.
+    let mut mock = MockSuspend::guards_pass();
+    mock.irq_fail_after_first_read = true;
+    let (_dir, mut app, shared) = real_sleep_app(mock);
+    app.real_sleep_tick_at(Instant::now());
+    assert_eq!(suspend_count(&shared), 0, "re-read failed: no write");
+    assert!(app.sleeping);
+    assert!(!app.sleep_frame_real, "the soft frame is restored");
+    assert!(log_text(&app).contains("cannot re-read the PMIC interrupt count"));
+}
+
+#[test]
+fn a_failed_write_with_power_now_present_is_a_charger_wake() {
+    let mut mock = MockSuspend::guards_pass();
+    mock.write_fail = true;
+    mock.power_on_write_fail = true;
+    let (_dir, mut app, shared) = real_sleep_app(mock);
+    app.real_sleep_tick_at(Instant::now());
+    assert_eq!(suspend_count(&shared), 1, "the write was attempted once");
+    assert!(!app.sleeping, "wakes fully, as a charger wake");
+    assert_eq!(app.display.last_mode(), Some(RefreshMode::Gc16Full));
+    assert_eq!(app.real_sleep_write_failures, 0, "not counted as a failure");
+    assert!(!app.real_sleep_blocked);
+    assert!(app.unexpected_wakes.is_empty(), "not counted unexpected");
+    assert!(
+        log_text(&app).contains("treating as a charger wake"),
+        "log was {}",
+        log_text(&app)
+    );
+}
+
+#[test]
+fn each_suspend_read_failing_alone_blocks_the_write() {
+    // PMIC wakeup unreadable, everything else passing.
+    let mut mock = MockSuspend::guards_pass();
+    mock.pmic_read_fail = true;
+    let (_dir, mut app, shared) = real_sleep_app(mock);
+    app.real_sleep_tick_at(Instant::now());
+    assert_eq!(suspend_count(&shared), 0, "pmic read alone");
+    assert!(app.sleeping);
+    assert!(log_text(&app).contains("real sleep blocked (pmic wakeup unreadable)"));
+
+    // `mem` unreadable, everything else passing.
+    let mut mock = MockSuspend::guards_pass();
+    mock.mem_read_fail = true;
+    let (_dir, mut app, shared) = real_sleep_app(mock);
+    app.real_sleep_tick_at(Instant::now());
+    assert_eq!(suspend_count(&shared), 0, "mem read alone");
+    assert!(app.sleeping);
+    assert!(log_text(&app).contains("real sleep blocked (suspend states unreadable)"));
+
+    // External power unreadable, everything else passing.
+    let mut mock = MockSuspend::guards_pass();
+    mock.external_read_fail = true;
+    let (_dir, mut app, shared) = real_sleep_app(mock);
+    app.real_sleep_tick_at(Instant::now());
+    assert_eq!(suspend_count(&shared), 0, "external read alone");
+    assert!(app.sleeping);
+    assert!(log_text(&app).contains("real sleep blocked (external power unreadable)"));
+
+    // Keep-awake unreadable (only that read), everything else passing.
+    let (_dir, mut app, shared) = real_sleep_app(MockSuspend::guards_pass());
+    app.power.fail = true;
+    app.real_sleep_tick_at(Instant::now());
+    assert_eq!(suspend_count(&shared), 0, "keep-awake read alone");
+    assert!(app.sleeping);
+    assert!(log_text(&app).contains("real sleep blocked (keep awake unreadable)"));
 }

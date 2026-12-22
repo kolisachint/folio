@@ -217,8 +217,17 @@ pub struct MockSuspend {
     pub external_power_present: bool,
     /// When set, every read fails with `Unverified`.
     pub read_fail: bool,
+    /// When set, only `external_power` fails.
+    pub external_read_fail: bool,
+    /// When set, only `pmic_wakeup_enabled` fails.
+    pub pmic_read_fail: bool,
+    /// When set, only `mem_available` fails.
+    pub mem_read_fail: bool,
     /// When set, `suspend_mem` fails (the write returns an error).
     pub write_fail: bool,
+    /// A failed write also leaves external power present (the charger
+    /// arrived during the attempt and the write raced it).
+    pub power_on_write_fail: bool,
     /// A successful suspend resumes with external power present.
     pub wake_with_power: bool,
     /// External power reads as present from this 1-based
@@ -228,6 +237,17 @@ pub struct MockSuspend {
     pub power_from_read: Option<u32>,
     /// How many times `external_power` was called.
     pub external_reads: u32,
+    /// The PMIC interrupt total `pmic_interrupt_count` returns.
+    pub pmic_irq: u64,
+    /// When set, the interrupt count rises by one from the second read
+    /// on: a charger interrupt landing mid-attempt.
+    pub irq_flip_after_first_read: bool,
+    /// When set, `pmic_interrupt_count` fails from the second read on.
+    pub irq_fail_after_first_read: bool,
+    /// When set, every `pmic_interrupt_count` fails.
+    pub irq_read_fail: bool,
+    /// How many times `pmic_interrupt_count` was called.
+    pub irq_reads: u32,
     /// How many times the `mem` write was attempted.
     pub suspend_count: u32,
     /// Every call, in order: `external_power`, `pmic_wakeup_enabled`,
@@ -244,18 +264,27 @@ impl MockSuspend {
             pmic_enabled: true,
             external_power_present: false,
             read_fail: false,
+            external_read_fail: false,
+            pmic_read_fail: false,
+            mem_read_fail: false,
             write_fail: false,
+            power_on_write_fail: false,
             wake_with_power: false,
             power_from_read: None,
             external_reads: 0,
+            pmic_irq: 100,
+            irq_flip_after_first_read: false,
+            irq_fail_after_first_read: false,
+            irq_read_fail: false,
+            irq_reads: 0,
             suspend_count: 0,
             events: Vec::new(),
         }
     }
 
-    fn read<T>(&mut self, event: &str, value: T) -> Result<T, HalError> {
+    fn read<T>(&mut self, event: &str, fail: bool, value: T) -> Result<T, HalError> {
         self.events.push(event.to_string());
-        if self.read_fail {
+        if self.read_fail || fail {
             return Err(HalError::Unverified("mock suspend read"));
         }
         Ok(value)
@@ -265,12 +294,14 @@ impl MockSuspend {
 impl RealSuspend for MockSuspend {
     fn mem_available(&mut self) -> Result<bool, HalError> {
         let v = self.mem_available;
-        self.read("mem_available", v)
+        let f = self.mem_read_fail;
+        self.read("mem_available", f, v)
     }
 
     fn pmic_wakeup_enabled(&mut self) -> Result<bool, HalError> {
         let v = self.pmic_enabled;
-        self.read("pmic_wakeup_enabled", v)
+        let f = self.pmic_read_fail;
+        self.read("pmic_wakeup_enabled", f, v)
     }
 
     fn external_power(&mut self) -> Result<bool, HalError> {
@@ -279,13 +310,34 @@ impl RealSuspend for MockSuspend {
             .power_from_read
             .is_some_and(|n| self.external_reads >= n);
         let v = self.external_power_present || settled;
-        self.read("external_power", v)
+        let f = self.external_read_fail;
+        self.read("external_power", f, v)
+    }
+
+    fn pmic_interrupt_count(&mut self) -> Result<u64, HalError> {
+        self.events.push("pmic_interrupt_count".to_string());
+        self.irq_reads += 1;
+        if self.read_fail
+            || self.irq_read_fail
+            || (self.irq_fail_after_first_read && self.irq_reads > 1)
+        {
+            return Err(HalError::Unverified("mock pmic interrupt count"));
+        }
+        let bumped = if self.irq_flip_after_first_read && self.irq_reads > 1 {
+            self.pmic_irq + 1
+        } else {
+            self.pmic_irq
+        };
+        Ok(bumped)
     }
 
     fn suspend_mem(&mut self) -> Result<(), HalError> {
         self.events.push("suspend_mem".to_string());
         self.suspend_count += 1;
         if self.write_fail {
+            if self.power_on_write_fail {
+                self.external_power_present = true;
+            }
             return Err(HalError::Io(std::io::Error::other(
                 "mock suspend write failed",
             )));

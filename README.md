@@ -4,7 +4,9 @@ Own Rust software for a jailbroken Kindle 8th gen (2016, KT3).
 
 It reads EPUB, PDF, Markdown and plain text. It receives files from an iPhone over Wi-Fi.
 
-Its power button is broken, so Folio never suspends the device. Instead:
+Its power button is broken, so Folio suspends the device only on the one
+guarded real-sleep path (30 min idle, charger wake confirmed by the pass
+note; see AGENTS.md). Instead of a power-button sleep:
 
 - **Soft sleep.** Folio shows a sleep picture, turns Wi-Fi off, stops the upload server and waits for input. The Sleep button (Menu sheet or the reading menu) and idle time (`[power] sleep_after_minutes`, default 10) start it. A tap, a long press or a swipe wakes it. The power button does nothing. A USB plug-in is seen only after the USB probe fills `USB_STATE_PATH` on the device (FACTS.md).
 - **Keep-awake.** Folio sets powerd's `preventScreenSaver` to 1 at start and never resets it. The launchers set it to 1 again before they start the stock UI, so the stock UI does not auto-suspend either (`[power] keep_awake`, default true).
@@ -123,7 +125,7 @@ KUAL is not installed on this device (WinterBreak runs scriptlets instead). The 
 The owner's full procedure is RUNBOOK "Next session / next steps (owner: plug in and tap, no SSH)". It has Pass, If-fail and STOP rules for each step. In short:
 
 1. On the Mac: host checks green, ARM build, static and hard-float check, then stage the kit with `scripts/stage-device-kit.sh` (`~/kindle-stage/latest`).
-2. Plug into the Mac (the only charger) and let the stock UI charge to at least 50%.
+2. Plug into the Mac and let the stock UI charge to at least 50%. (For waking Folio from real sleep use a **wall charger**, not a computer: a computer plug can take `/mnt/us` while Folio runs and writes to it.)
 3. Copy the kit with `scripts/copy-to-kindle.sh` (scriptlets to `documents/`, the new binary and its checksum to `folio/`, the fixtures to `folio/books/`), then eject.
 4. Tap **Folio keep awake** (must print `KEEP-AWAKE OK`), then **Folio install** (must print `INSTALLED <first8>…<last8>` matching the sha256 you wrote down from `folio.new.sha256`).
 5. With the cable unplugged, stay with the device and check the screen every 2 minutes for at least 25 minutes (RUNBOOK Phase E). If a screensaver or dark screen appears, plug the USB into the Mac straight away and stop: no Folio runs this session.

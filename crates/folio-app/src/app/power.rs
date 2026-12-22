@@ -121,7 +121,18 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// the stock UI, like keep-awake lost twice. An unreadable level (for
     /// example an unverified fact) is logged once and ignored.
     fn check_battery(&mut self) {
-        self.charging = self.power.charging().unwrap_or(false);
+        // The one charging read the 60 s poll already makes: a definite
+        // present -> absent change restarts the real-sleep idle count
+        // (see `unplugged_at`). An unreadable read keeps the cached
+        // state, so a flaky read cannot fake an unplug. No log line:
+        // this runs while soft-asleep and must not write to flash.
+        let charging_read = self.power.charging().ok();
+        if self.charging && charging_read == Some(false) {
+            self.unplugged_at = Some(Instant::now());
+        }
+        if let Some(c) = charging_read {
+            self.charging = c;
+        }
         match self.power.battery_percent() {
             Ok(pct) => {
                 self.battery = Some(pct);
@@ -131,7 +142,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     self.battery_bucket = Some(bucket);
                     self.log(&format!("battery: {pct}%"));
                 }
-                if pct <= BATTERY_CRITICAL_PCT {
+                // While external power is present a critical reading is
+                // charging, not dying: it resets the count (and falls
+                // into the low-battery toast below) instead of exiting
+                // to the stock UI. Absent or unreadable power counts.
+                if pct <= BATTERY_CRITICAL_PCT && charging_read != Some(true) {
                     self.battery_critical_readings += 1;
                     if self.battery_critical_readings >= 2 && !self.exit_requested {
                         self.exit_requested = true;
@@ -439,6 +454,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// Flushes the log file and the filesystem, so nothing the suspend
     /// sequence saved is only in a page cache when the device freezes.
     fn sync_storage(&self) {
+        self.sync_count.set(self.sync_count.get() + 1);
         if let Ok(f) = OpenOptions::new().append(true).open(&self.paths.log) {
             let _ = f.sync_all();
         }
@@ -602,12 +618,33 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             "real sleep: {} min idle, all guards pass: suspending (mem)",
             REAL_SLEEP_AFTER.as_secs() / 60
         ));
+        // The PMIC interrupt total at the start of the attempt: a
+        // charger plugged in during the attempt raises it before
+        // `online` flips (~1 s lag), so it is read again right before
+        // the write and any change (or failed read) aborts.
+        let irq_start = match self.suspend_ctl.pmic_interrupt_count() {
+            Ok(n) => n,
+            Err(e) => {
+                self.log(&format!(
+                    "real sleep: cannot read the PMIC interrupt count ({e:?}); staying in soft sleep"
+                ));
+                self.real_sleep_next_check = Some(now + REAL_SLEEP_RECHECK_EVERY);
+                return;
+            }
+        };
         if matches!(self.screen, Screen::Reader | Screen::EndOfBook) {
             self.save_position();
         }
         self.flush_position();
         self.flush_perf();
-        self.save_library();
+        // Never suspend on an unsaved library: the place and library
+        // must be on disk before the device freezes.
+        if !self.save_library() {
+            self.log("real sleep: saving the library failed; staying in soft sleep");
+            self.real_sleep_next_check = Some(now + REAL_SLEEP_RECHECK_EVERY);
+            self.restore_soft_sleep_frame();
+            return;
+        }
         if !self.show_real_sleep_frame() {
             self.log("real sleep: the sleep frame failed; staying in soft sleep");
             self.real_sleep_next_check = Some(now + REAL_SLEEP_RECHECK_EVERY);
@@ -641,7 +678,37 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 return;
             }
         }
+        // Right before the write: the interrupt total must not have
+        // moved since the start of the attempt.
+        match self.suspend_ctl.pmic_interrupt_count() {
+            Ok(n) if n == irq_start => {}
+            Ok(n) => {
+                self.log(&format!(
+                    "real sleep: the PMIC interrupt count changed ({irq_start} -> {n}); a charger may be arriving; staying in soft sleep"
+                ));
+                self.real_sleep_next_check = Some(now + REAL_SLEEP_RECHECK_EVERY);
+                self.restore_soft_sleep_frame();
+                return;
+            }
+            Err(e) => {
+                self.log(&format!(
+                    "real sleep: cannot re-read the PMIC interrupt count ({e:?}); staying in soft sleep"
+                ));
+                self.real_sleep_next_check = Some(now + REAL_SLEEP_RECHECK_EVERY);
+                self.restore_soft_sleep_frame();
+                return;
+            }
+        }
         match self.suspend_ctl.suspend_mem() {
+            Err(e) if matches!(self.suspend_ctl.external_power(), Ok(true)) => {
+                // The write raced a charger plug-in: this is a charger
+                // wake, not a write failure. Handle the resume exactly
+                // as after a successful suspend.
+                self.log(&format!(
+                    "real sleep: suspend write failed ({e:?}) but external power is present: treating as a charger wake"
+                ));
+                self.handle_after_resume();
+            }
             Err(e) => {
                 self.real_sleep_write_failures += 1;
                 let failures = self.real_sleep_write_failures;
@@ -808,7 +875,14 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if self.real_sleep_next_check.is_some_and(|at| now < at) {
             return;
         }
-        if now.saturating_duration_since(self.last_input) < REAL_SLEEP_AFTER {
+        // The 30 min count restarts at an unplug (see `unplugged_at`),
+        // so a device charged for hours does not really sleep a minute
+        // after the cable comes out.
+        let idle_since = self
+            .unplugged_at
+            .filter(|at| *at > self.last_input)
+            .unwrap_or(self.last_input);
+        if now.saturating_duration_since(idle_since) < REAL_SLEEP_AFTER {
             return;
         }
         // The pass-note lock is read at every due attempt, not only at

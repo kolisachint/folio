@@ -17,7 +17,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::device_facts::{
-    AC_ONLINE_PATH, PMIC_WAKEUP_PATH, REAL_SUSPEND_STATE, SYS_POWER_STATE_PATH,
+    AC_ONLINE_PATH, INTERRUPTS_PATH, PMIC_WAKEUP_PATH, REAL_SUSPEND_STATE, SYS_POWER_STATE_PATH,
 };
 use crate::{require, HalError};
 
@@ -35,6 +35,11 @@ pub trait RealSuspend {
     /// True while external (charger) power is present.
     fn external_power(&mut self) -> Result<bool, HalError>;
 
+    /// The bd7181x PMIC interrupt total from `/proc/interrupts`
+    /// (exact action name `bd7181x`). Read at the start of an attempt
+    /// and again right before the write; a change aborts the attempt.
+    fn pmic_interrupt_count(&mut self) -> Result<u64, HalError>;
+
     /// One write of the suspend state (`mem`) to `/sys/power/state`.
     fn suspend_mem(&mut self) -> Result<(), HalError>;
 }
@@ -48,6 +53,7 @@ pub struct SysfsSuspend {
     state_path: Option<PathBuf>,
     wakeup_path: Option<PathBuf>,
     ac_online_path: Option<PathBuf>,
+    interrupts_path: Option<PathBuf>,
 }
 
 impl SysfsSuspend {
@@ -59,6 +65,7 @@ impl SysfsSuspend {
             state_path: SYS_POWER_STATE_PATH.map(PathBuf::from),
             wakeup_path: PMIC_WAKEUP_PATH.map(PathBuf::from),
             ac_online_path: AC_ONLINE_PATH.map(PathBuf::from),
+            interrupts_path: INTERRUPTS_PATH.map(PathBuf::from),
         }
     }
 
@@ -68,11 +75,13 @@ impl SysfsSuspend {
         state_path: impl Into<PathBuf>,
         wakeup_path: impl Into<PathBuf>,
         ac_online_path: impl Into<PathBuf>,
+        interrupts_path: impl Into<PathBuf>,
     ) -> Self {
         SysfsSuspend {
             state_path: Some(state_path.into()),
             wakeup_path: Some(wakeup_path.into()),
             ac_online_path: Some(ac_online_path.into()),
+            interrupts_path: Some(interrupts_path.into()),
         }
     }
 
@@ -97,6 +106,12 @@ impl SysfsSuspend {
         self.ac_online_path
             .as_deref()
             .ok_or(HalError::Unverified("AC_ONLINE_PATH"))
+    }
+
+    fn interrupts_file(&self) -> Result<&Path, HalError> {
+        self.interrupts_path
+            .as_deref()
+            .ok_or(HalError::Unverified("INTERRUPTS_PATH"))
     }
 }
 
@@ -127,6 +142,43 @@ pub fn parse_wakeup_enabled(text: &str) -> Result<bool, HalError> {
     }
 }
 
+/// The bd7181x interrupt total in `/proc/interrupts` text: the sum of
+/// the numeric counts on the line whose action name is exactly
+/// `bd7181x` (not `bd7181x-power` or `bd7181x-rtc`). An error when no
+/// such line exists or it carries no count, so the caller never
+/// guesses.
+pub fn parse_pmic_interrupt_count(text: &str) -> Result<u64, HalError> {
+    for line in text.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if !tokens.contains(&"bd7181x") {
+            continue;
+        }
+        // The first token is the irq number (`276:`); every all-digit
+        // token after it up to the name is a per-cpu count.
+        let mut total: u64 = 0;
+        let mut seen_count = false;
+        for tok in tokens.iter().skip(1) {
+            if *tok == "bd7181x" {
+                break;
+            }
+            if tok.bytes().all(|b| b.is_ascii_digit()) && !tok.is_empty() {
+                let n: u64 = tok
+                    .parse()
+                    .map_err(|_| HalError::Format(format!("bad irq count {tok:?}")))?;
+                total = total.saturating_add(n);
+                seen_count = true;
+            }
+        }
+        if !seen_count {
+            return Err(HalError::Format(
+                "bd7181x interrupt line has no count".into(),
+            ));
+        }
+        return Ok(total);
+    }
+    Err(HalError::Format("no exact bd7181x interrupt line".into()))
+}
+
 /// True when `value` is one of the whitespace-separated states listed.
 pub fn state_listed(text: &str, value: &str) -> bool {
     text.split_whitespace().any(|s| s == value)
@@ -144,6 +196,11 @@ impl RealSuspend for SysfsSuspend {
 
     fn external_power(&mut self) -> Result<bool, HalError> {
         parse_online(&read_trim(self.online_file()?)?)
+    }
+
+    fn pmic_interrupt_count(&mut self) -> Result<u64, HalError> {
+        let text = std::fs::read_to_string(self.interrupts_file()?)?;
+        parse_pmic_interrupt_count(&text)
     }
 
     fn suspend_mem(&mut self) -> Result<(), HalError> {
@@ -177,12 +234,14 @@ mod tests {
         let state_path = dir.path().join("state");
         let wakeup_path = dir.path().join("wakeup");
         let online_path = dir.path().join("online");
+        let interrupts_path = dir.path().join("interrupts");
         fs::write(&state_path, state).unwrap();
         fs::write(&wakeup_path, wakeup).unwrap();
         fs::write(&online_path, online).unwrap();
+        fs::write(&interrupts_path, " 276:         25   gpio-mxc  bd7181x\n").unwrap();
         FakeSysfs {
             _dir: dir,
-            ctl: SysfsSuspend::with_paths(state_path, wakeup_path, online_path),
+            ctl: SysfsSuspend::with_paths(state_path, wakeup_path, online_path, interrupts_path),
         }
     }
 
@@ -231,11 +290,34 @@ mod tests {
             dir.path().join("no-state"),
             dir.path().join("no-wakeup"),
             dir.path().join("no-online"),
+            dir.path().join("no-interrupts"),
         );
         assert!(matches!(ctl.mem_available(), Err(HalError::Io(_))));
         assert!(matches!(ctl.pmic_wakeup_enabled(), Err(HalError::Io(_))));
         assert!(matches!(ctl.external_power(), Err(HalError::Io(_))));
+        assert!(matches!(ctl.pmic_interrupt_count(), Err(HalError::Io(_))));
         assert!(matches!(ctl.suspend_mem(), Err(HalError::Io(_))));
+    }
+
+    #[test]
+    fn pmic_interrupt_count_matches_only_the_exact_bd7181x_name() {
+        // The measured shape, with the decoy lines around it.
+        let text = "           CPU0\n 51:          0       GIC  rtc alarm\n 276:         25   gpio-mxc  bd7181x\n322:         25   bd7181x-power\n331:          0   bd7181x-rtc\n";
+        assert_eq!(parse_pmic_interrupt_count(text).unwrap(), 25);
+        // Per-cpu counts sum.
+        assert_eq!(
+            parse_pmic_interrupt_count("276: 25 3 gpio-mxc bd7181x\n").unwrap(),
+            28
+        );
+        // Only decoys: no exact line is an error, never a guess.
+        assert!(parse_pmic_interrupt_count("322: 25 bd7181x-power\n").is_err());
+        assert!(parse_pmic_interrupt_count("331: 0 bd7181x-rtc\n").is_err());
+        // The exact line without counts is an error too.
+        assert!(parse_pmic_interrupt_count("276: gpio-mxc bd7181x\n").is_err());
+        assert!(parse_pmic_interrupt_count("").is_err());
+        // And through the fake sysfs file.
+        let mut f = fake("mem\n", "enabled\n", "0\n");
+        assert_eq!(f.ctl.pmic_interrupt_count().unwrap(), 25);
     }
 
     #[test]

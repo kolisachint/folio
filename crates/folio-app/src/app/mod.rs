@@ -18,11 +18,12 @@ mod upload;
 #[cfg(test)]
 mod tests;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -241,6 +242,14 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     woken_touch: Option<Instant>,
     /// When touch or upload activity last happened. Drives the idle soft sleep.
     last_input: Instant,
+    /// When external power last went from present to absent (seen by
+    /// the 60 s battery poll, including while soft-asleep). Real sleep
+    /// counts its 30 min from here when it is later than `last_input`:
+    /// after a long charge `last_input` is hours old, and without this
+    /// real sleep would start within a minute of unplugging and the
+    /// tap-wakeable soft screen would stop working. Silent: setting it
+    /// writes nothing to flash and wakes nothing.
+    unplugged_at: Option<Instant>,
     /// Where the clocks are read from. Tests replace it to simulate a suspend.
     clock_source: fn() -> Option<ClockSample>,
     /// The last clock reading, for resume detection (DESIGN §7.9).
@@ -402,6 +411,10 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// The last lock state logged (see `log_note_state`): a key like
     /// `unlocked` or `locked:<reason>`, so each state is logged once.
     note_logged: Option<String>,
+    /// How many times `sync_storage` ran. The real-sleep order test
+    /// reads it from inside the suspend write to prove the sync (and
+    /// the Wi-Fi off with it) landed before the write.
+    sync_count: Rc<Cell<u32>>,
     /// How long `handle_after_resume` polls external power
     /// (`CHARGER_SETTLE_WINDOW`) and the pause between polls. Tests
     /// shrink the step and replace the sleeper.
@@ -583,6 +596,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             sleeping: false,
             woken_touch: None,
             last_input: Instant::now(),
+            unplugged_at: None,
             clock_source: resume::sample,
             clock_last: None,
             listing: Vec::new(),
@@ -646,6 +660,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             charger_settle_window: CHARGER_SETTLE_WINDOW,
             charger_settle_step: CHARGER_SETTLE_STEP,
             poll_sleep: std::thread::sleep,
+            sync_count: Rc::new(Cell::new(0)),
             resumed_flag: false,
             count_budget: reader::COUNT_BUDGET,
         }
@@ -1706,9 +1721,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// Writes the whole library and saves it. Skipped while the drive is out.
     /// A successful write also persists any deferred reading position.
-    pub(super) fn save_library(&mut self) {
+    /// True when the library reached disk (or was already not written
+    /// because the drive is the Mac's, reported as false so a caller
+    /// that needs the save definitely happened, like the real-sleep
+    /// attempt, does not proceed on a maybe).
+    pub(super) fn save_library(&mut self) -> bool {
         if !self.writes_allowed() {
-            return;
+            return false;
         }
         let at = Instant::now();
         match self.lib.save(&self.paths.library) {
@@ -1716,8 +1735,12 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 self.perf_save_ms = at.elapsed().as_millis() as u64;
                 self.pos_dirty = false;
                 self.pos_dirty_at = None;
+                true
             }
-            Err(e) => self.log(&format!("save library: {e}")),
+            Err(e) => {
+                self.log(&format!("save library: {e}"));
+                false
+            }
         }
     }
 
