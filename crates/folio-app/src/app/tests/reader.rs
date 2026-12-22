@@ -323,6 +323,66 @@ fn quick_page_turns_do_no_prefetch_render_between_them() {
 }
 
 #[test]
+fn background_work_stays_off_while_a_finger_is_down() {
+    // Prefetch: even idle-flagged ticks do nothing while touching.
+    let (_dir, mut app) = setup();
+    fs::write(
+        app.paths.books.join("Manual.pdf"),
+        crate::book::sample_pdf("Manual", &["First page", "Second page"]),
+    )
+    .unwrap();
+    app.start().unwrap();
+    tap_tile(&mut app, "Manual.pdf");
+    app.set_touching(true);
+    app.set_wait_idle(true);
+    for _ in 0..8 {
+        app.on_tick();
+    }
+    assert_eq!(
+        app.reader.as_ref().unwrap().prefetch,
+        None,
+        "no prefetch while a finger is down (a drag's waits are not idle)"
+    );
+    app.set_touching(false);
+    for _ in 0..8 {
+        app.on_tick();
+    }
+    assert!(
+        app.reader.as_ref().unwrap().book.pdf_raster_cached(1),
+        "prefetch resumes once the finger lifts"
+    );
+    // Counting: no slices while touching, resumes after.
+    let (_dir, mut app) = setup();
+    write_epub(&app.paths.books.join("novel.epub"), 3);
+    app.start().unwrap();
+    app.open_book("novel.epub");
+    app.set_touching(true);
+    for _ in 0..5 {
+        app.on_tick();
+    }
+    let r = app.reader.as_ref().unwrap();
+    assert!(
+        !r.counts.as_ref().unwrap().is_complete(),
+        "no counting while a finger is down"
+    );
+    assert!(r.counting.is_none(), "no count started while touching");
+    app.set_touching(false);
+    for _ in 0..12 {
+        app.on_tick();
+    }
+    assert!(
+        app.reader
+            .as_ref()
+            .unwrap()
+            .counts
+            .as_ref()
+            .unwrap()
+            .is_complete(),
+        "counting resumes after the finger lifts"
+    );
+}
+
+#[test]
 fn a_big_chapter_counts_across_ticks_and_matches_a_fresh_count() {
     let (_dir, mut app) = setup();
     // The last chapter of a 12-chapter EPUB is long enough that counting

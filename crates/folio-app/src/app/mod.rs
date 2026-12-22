@@ -315,6 +315,11 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// Set by `folio run` before each `on_tick`; the PDF prefetch only
     /// starts on such an idle tick, never right after a gesture.
     last_wait_idle: bool,
+    /// A finger is down right now (from `Input::touching`, set by the run
+    /// loop before each tick). While true, no background work runs at
+    /// all: a drag reports nothing until it lifts, so its waits look
+    /// like timeouts and must not be treated as idle.
+    touch_down: bool,
 }
 
 /// One measured action: total wall time and its stages, in milliseconds.
@@ -507,6 +512,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             perf_save_ms: 0,
             perf: PerfStats::default(),
             last_wait_idle: false,
+            touch_down: false,
         }
     }
 
@@ -829,6 +835,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// sets this on every iteration; tests set it to simulate idle ticks.
     pub fn set_wait_idle(&mut self, idle: bool) {
         self.last_wait_idle = idle;
+    }
+
+    /// Tells `on_tick` whether any finger is down (`Input::touching`).
+    /// The run loop sets this before each tick alongside `set_wait_idle`;
+    /// a wait that timed out during a drag is not idle.
+    pub fn set_touching(&mut self, touching: bool) {
+        self.touch_down = touching;
     }
 
     pub fn screen(&self) -> &Screen {
@@ -1209,10 +1222,15 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         // tick whose input wait timed out with no gesture: on the tick
         // right after a gesture the reader may be about to turn again,
         // and a raster render must not sit between two quick turns.
-        if self.last_wait_idle {
+        if self.last_wait_idle && !self.touch_down {
             self.prefetch_pdf_next();
         }
-        self.count_next_chapter();
+        // Counting slices are time-bounded (30 ms), so they need not wait
+        // for a fully idle tick like the prefetch; but they stay off
+        // entirely while a finger is down, mid-drag or held.
+        if !self.touch_down {
+            self.count_next_chapter();
+        }
         if matches!(self.screen, Screen::Upload)
             && self.upload.is_none()
             && matches!(self.upload_state, UploadState::TurningOn)

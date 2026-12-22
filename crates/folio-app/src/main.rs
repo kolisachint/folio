@@ -283,21 +283,30 @@ fn run_loop(
             }
         }
         let timeout = Some(poll_timeout_ms(app.is_sleeping(), app.covers_busy()));
-        match input.next_event(timeout) {
+        let timed_out = match input.next_event(timeout) {
             Ok(Some(g)) => {
-                app.set_wait_idle(false);
                 if app.on_gesture(g) == Outcome::Exit {
                     return 0;
                 }
+                false
             }
-            // The wait timed out: this tick is idle, so the loop may do
-            // bounded background work (the PDF prefetch) in it.
-            Ok(None) => app.set_wait_idle(true),
+            // The wait timed out (or a signal interrupted it, which the
+            // stop flag below also covers).
+            Ok(None) => true,
             Err(e) => {
                 eprintln!("folio run: input: {e}");
                 return 1;
             }
-        }
+        };
+        // A wait is idle only if it really timed out with nothing down:
+        // a drag reports no gesture until it lifts, so its waits time
+        // out too, and background work then would stall the drag. A stop
+        // signal arriving during the wait also ends idleness.
+        let touching = input.touching();
+        app.set_touching(touching);
+        app.set_wait_idle(
+            timed_out && !touching && !STOP.load(std::sync::atomic::Ordering::SeqCst),
+        );
         app.on_tick();
         if app.exit_requested() {
             return 0;

@@ -132,6 +132,14 @@ pub trait Input {
     /// `timeout_ms`: `None` waits until a gesture arrives. `Some(ms)` returns
     /// `Ok(None)` after `ms` with nothing to report.
     fn next_event(&mut self, timeout_ms: Option<u32>) -> Result<Option<Gesture>, HalError>;
+
+    /// True while a finger is down and counts (not a ghost contact the
+    /// recognizer has ignored). A drag in progress reports no gesture
+    /// until it lifts, so callers must not treat a timed-out wait as
+    /// idle while this is true. Default false for sources that cannot tell.
+    fn touching(&self) -> bool {
+        false
+    }
 }
 
 /// Sleep and screensaver control.

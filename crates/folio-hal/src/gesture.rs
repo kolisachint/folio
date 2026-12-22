@@ -418,6 +418,22 @@ impl GestureRecognizer {
             .position(|c| matches!(c, Contact::Press(_)))
     }
 
+    /// True while a finger is down in a way that still counts: a Press
+    /// that has not stayed within the slop for `STUCK_MS`, or a finger
+    /// of a running pinch. Ignored fingers (stuck, or left over from a
+    /// pinch) do not count, so a ghost contact that never lifts stops
+    /// counting after `STUCK_MS` of stillness, exactly as it stops
+    /// producing gestures. Computed from `now_ms` without mutating: the
+    /// stuck transition itself happens in `due`, as before.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))] // Only the Linux reader calls it.
+    pub(crate) fn any_active(&self, now_ms: u64) -> bool {
+        self.contacts.iter().any(|c| match c {
+            Contact::Press(p) => now_ms.saturating_sub(p.rest_t) < STUCK_MS,
+            Contact::Pinch => true,
+            _ => false,
+        })
+    }
+
     /// True if the pressing finger has stayed within the slop for `STUCK_MS`.
     fn press_is_stuck(&self, now: u64) -> bool {
         self.press()
@@ -899,6 +915,35 @@ mod tests {
         r.feed(down(700, 40, 40));
         assert_eq!(r.poll(800), None);
         assert_eq!(r.feed(up(900)), Some(Gesture::Tap { x: 40, y: 40 }));
+    }
+
+    #[test]
+    fn any_active_counts_a_press_and_a_pinch_but_not_a_stuck_finger() {
+        let mut r = GestureRecognizer::default();
+        assert!(!r.any_active(0));
+        r.feed(down(1_000, 100, 100));
+        assert!(r.any_active(1_000), "a fresh press counts");
+        assert!(r.any_active(1_000 + STUCK_MS - 1));
+        assert!(
+            !r.any_active(1_000 + STUCK_MS),
+            "still for STUCK_MS: stuck, no longer counts"
+        );
+        // Moving beyond the slop refreshes the rest clock.
+        let mut r = GestureRecognizer::default();
+        r.feed(down(0, 100, 100));
+        r.feed(mv(5_000, 300, 100));
+        assert!(r.any_active(5_000 + STUCK_MS - 1));
+        assert!(!r.any_active(5_000 + STUCK_MS));
+        // A pinch's fingers count; lifting one ends that.
+        let mut r = GestureRecognizer::default();
+        r.feed(down(0, 100, 100));
+        r.feed(at(10, 1, TouchKind::Down { x: 200, y: 100 }));
+        assert!(r.any_active(10), "pinch fingers count");
+        r.feed(at(20, 0, TouchKind::Up));
+        assert!(
+            !r.any_active(20),
+            "after the pinch the leftover finger is ignored"
+        );
     }
 
     #[test]
