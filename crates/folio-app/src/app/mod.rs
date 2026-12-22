@@ -396,6 +396,12 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// Soft sleep by button or idle timer never sets it, so sleeping on
     /// the charger by button still stays asleep.
     in_real_sleep_episode: bool,
+    /// The kernel release the charger-wake pass note is checked
+    /// against (`/proc/sys/kernel/osrelease`). Injectable for tests.
+    osrelease_path: std::path::PathBuf,
+    /// The last lock state logged (see `log_note_state`): a key like
+    /// `unlocked` or `locked:<reason>`, so each state is logged once.
+    note_logged: Option<String>,
     /// How long `handle_after_resume` polls external power
     /// (`CHARGER_SETTLE_WINDOW`) and the pause between polls. Tests
     /// shrink the step and replace the sleeper.
@@ -635,6 +641,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             unexpected_wakes: Vec::new(),
             unexpected_wake_until: None,
             in_real_sleep_episode: false,
+            osrelease_path: std::path::PathBuf::from("/proc/sys/kernel/osrelease"),
+            note_logged: None,
             charger_settle_window: CHARGER_SETTLE_WINDOW,
             charger_settle_step: CHARGER_SETTLE_STEP,
             poll_sleep: std::thread::sleep,
@@ -654,6 +662,12 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// sysfs default; tests inject a mock or a fake sysfs.
     pub fn set_real_suspend(&mut self, ctl: Box<dyn RealSuspend>) {
         self.suspend_ctl = ctl;
+    }
+
+    /// Points the pass-note kernel check at another osrelease file
+    /// (tests). The device default is `/proc/sys/kernel/osrelease`.
+    pub fn set_osrelease_path(&mut self, path: impl Into<std::path::PathBuf>) {
+        self.osrelease_path = path.into();
     }
 
     /// True once since the last call when a real suspend has resumed.
@@ -688,6 +702,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         // AGENTS.md: the device must stay wakeable by touch. This value is
         // never reset to 0 at runtime, not even on exit.
         self.assert_keep_awake("start");
+        // Once per run: whether real sleep is locked by the pass note
+        // (and why) or unlocked. Re-checked at every due attempt.
+        self.log_note_state();
         // The battery schedule starts with the keep-awake one (when enabled).
         if self.battery_at.is_none() {
             self.battery_at = self.keep_awake_at;

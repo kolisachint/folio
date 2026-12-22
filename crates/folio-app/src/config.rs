@@ -127,10 +127,12 @@ pub struct PowerConfig {
     /// Default 10. 0 means never. Soft sleep is not a suspend: see AGENTS.md.
     pub sleep_after_minutes: u32,
     /// Real suspend after 30 minutes idle (the guarded path in
-    /// `folio_hal::suspend`). Default false: it stays off until the
-    /// one-off device test proves that writing `mem` suspends and that
-    /// plugging in a charger wakes the device (verify). With it false
-    /// Folio never suspends, exactly as before.
+    /// `folio_hal::suspend`). Default true, but real sleep also needs
+    /// the charger-wake pass note (`state/charger-wake-ok`, written by
+    /// the one-off device test) to validate against the running
+    /// kernel: without a valid note Folio stays in soft sleep. Setting
+    /// this false turns real sleep off; a malformed value also means
+    /// false, never the default.
     pub real_sleep: bool,
 }
 
@@ -217,7 +219,7 @@ impl Default for PowerConfig {
         PowerConfig {
             keep_awake: true,
             sleep_after_minutes: 10,
-            real_sleep: false,
+            real_sleep: true,
         }
     }
 }
@@ -252,6 +254,13 @@ impl Config {
             Ok(table) => table,
             Err(e) => return (Config::default(), Some(e.to_string())),
         };
+        // A malformed `real_sleep` means false, not the (true) default:
+        // dropping the key below would otherwise hide the mistake.
+        let real_sleep_bad = table
+            .get("power")
+            .and_then(|v| v.as_table())
+            .and_then(|t| t.get("real_sleep"))
+            .is_some_and(|v| !v.is_bool());
         let warnings = drop_unknown_values(&mut table);
         let checked = toml::to_string(&table)
             .map_err(|e| e.to_string())
@@ -260,6 +269,9 @@ impl Config {
             Ok(config) => config,
             Err(e) => return (Config::default(), Some(e)),
         };
+        if real_sleep_bad {
+            config.power.real_sleep = false;
+        }
         if config.margins_migrated() {
             config.reader.margins = DEFAULT_MARGINS;
         }

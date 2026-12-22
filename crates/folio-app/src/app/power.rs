@@ -448,6 +448,76 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
     }
 
+    /// Validates the charger-wake pass note against the running kernel.
+    /// `Ok(())` means unlocked. The note is one line,
+    /// `v1 usb <elapsed seconds> <kernel release> <date>`, written by
+    /// the one-off device test when a wall charger really woke the
+    /// device. Folio only reads it: it never creates, changes or
+    /// deletes it. A missing, unreadable, malformed or mismatched note
+    /// is locked, with the reason named.
+    fn charger_wake_note(&self) -> Result<(), &'static str> {
+        let text = fs::read_to_string(&self.paths.charger_wake_note).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "pass note missing"
+            } else {
+                "pass note unreadable"
+            }
+        })?;
+        let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+        let line = lines.next().ok_or("pass note malformed")?;
+        if lines.next().is_some() {
+            return Err("pass note malformed");
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.len() != 5 || tokens[0] != "v1" || tokens[1] != "usb" {
+            return Err("pass note malformed");
+        }
+        if !tokens[2].bytes().all(|b| b.is_ascii_digit()) {
+            return Err("pass note malformed");
+        }
+        let elapsed: u64 = tokens[2].parse().map_err(|_| "pass note malformed")?;
+        if !(5..=284).contains(&elapsed) {
+            return Err("pass note elapsed out of range");
+        }
+        let running =
+            fs::read_to_string(&self.osrelease_path).map_err(|_| "kernel release unreadable")?;
+        if tokens[3] != running.trim() {
+            return Err("pass note kernel mismatch");
+        }
+        Ok(())
+    }
+
+    /// Logs the lock state once per distinct state/reason this run and
+    /// returns whether real sleep is unlocked. Called at start and at
+    /// every due attempt, so a note appearing or disappearing while
+    /// Folio runs is respected (and the change logged once).
+    pub(super) fn log_note_state(&mut self) -> bool {
+        if !self.config.power.real_sleep {
+            if self.note_logged.as_deref() != Some("config-off") {
+                self.note_logged = Some("config-off".to_string());
+                self.log("real sleep: off in config (soft sleep only)");
+            }
+            return false;
+        }
+        match self.charger_wake_note() {
+            Ok(()) => {
+                if self.note_logged.as_deref() != Some("unlocked") {
+                    self.note_logged = Some("unlocked".to_string());
+                    self.log("real sleep: charger-wake pass note valid (unlocked)");
+                }
+                true
+            }
+            Err(reason) => {
+                let key = format!("locked:{reason}");
+                if self.note_logged.as_deref() != Some(key.as_str()) {
+                    self.note_logged = Some(key);
+                    self.log(&format!("real sleep locked ({reason}): soft sleep only"));
+                }
+                false
+            }
+        }
+    }
+
     /// Why real sleep must not suspend right now, as (reason, detail), or
     /// `None` when every guard confirms. Any failed read is a block: the
     /// caller stays in soft sleep and checks again later. The keep-awake
@@ -739,6 +809,13 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             return;
         }
         if now.saturating_duration_since(self.last_input) < REAL_SLEEP_AFTER {
+            return;
+        }
+        // The pass-note lock is read at every due attempt, not only at
+        // start: a note appearing or disappearing while running takes
+        // effect at the next slow re-check.
+        if !self.log_note_state() {
+            self.real_sleep_next_check = Some(now + REAL_SLEEP_RECHECK_EVERY);
             return;
         }
         match self.real_sleep_guard_block() {

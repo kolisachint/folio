@@ -36,6 +36,10 @@ pub struct Paths {
     pub covers: PathBuf,
     /// `tmp/`: uploads in progress.
     pub tmp: PathBuf,
+    /// `state/charger-wake-ok`: the one-off charger-wake test's pass
+    /// note. Folio only ever reads it, never creates, changes or
+    /// deletes it (the real-sleep lock in `app::power`).
+    pub charger_wake_note: PathBuf,
 }
 
 impl Paths {
@@ -51,6 +55,7 @@ impl Paths {
             library: root.join("state").join("library.json"),
             covers: root.join("state").join("covers"),
             tmp: root.join("tmp"),
+            charger_wake_note: root.join("state").join("charger-wake-ok"),
             root,
         }
     }

@@ -1591,9 +1591,49 @@ impl RealSuspend for SharedSuspend {
 /// asks for, so tests walk the whole window instantly.
 fn no_sleep(_: Duration) {}
 
-/// A started app in soft sleep with real sleep on and a scripted suspend
-/// mock. The caller sets `last_input` 31 minutes back before ticking.
+/// The kernel release the fake pass notes are written for.
+const TEST_KERNEL: &str = "6.8.0-folio-test";
+
+fn valid_note() -> String {
+    format!("v1 usb 42 {TEST_KERNEL} 2026-12-23\n")
+}
+
+fn valid_note_with_elapsed(elapsed: u32) -> String {
+    format!("v1 usb {elapsed} {TEST_KERNEL} 2026-12-23\n")
+}
+
+/// Writes a pass note and a fake osrelease naming `TEST_KERNEL`, so the
+/// lock validates. Generic over the display/power stand-ins.
+fn unlock_app<D: Display, P: Power, W: Wifi, U: Usb>(app: &mut App<D, P, W, U>) {
+    unlock_app_with_note(app, Some(&valid_note()));
+}
+
+fn unlock_app_with_note<D: Display, P: Power, W: Wifi, U: Usb>(
+    app: &mut App<D, P, W, U>,
+    note: Option<&str>,
+) {
+    if let Some(parent) = app.paths.charger_wake_note.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    if let Some(content) = note {
+        fs::write(&app.paths.charger_wake_note, content).unwrap();
+    }
+    let osrelease = app.paths.root.join("osrelease-fake");
+    fs::write(&osrelease, format!("{TEST_KERNEL}\n")).unwrap();
+    app.set_osrelease_path(osrelease);
+}
+
+/// A started app in soft sleep with real sleep on, a valid pass note,
+/// and a scripted suspend mock.
 fn real_sleep_app(mock: MockSuspend) -> (TempDir, TestApp, Rc<std::cell::RefCell<MockSuspend>>) {
+    real_sleep_app_with_note(mock, Some(&valid_note()))
+}
+
+/// As `real_sleep_app`, with the given note content (`None`: no note).
+fn real_sleep_app_with_note(
+    mock: MockSuspend,
+    note: Option<&str>,
+) -> (TempDir, TestApp, Rc<std::cell::RefCell<MockSuspend>>) {
     let (_dir, mut app) = setup();
     let dir = _dir;
     app.config.power.real_sleep = true;
@@ -1601,6 +1641,7 @@ fn real_sleep_app(mock: MockSuspend) -> (TempDir, TestApp, Rc<std::cell::RefCell
     app.charger_settle_step = Duration::from_secs(1);
     let shared = Rc::new(std::cell::RefCell::new(mock));
     app.set_real_suspend(Box::new(SharedSuspend(shared.clone())));
+    unlock_app_with_note(&mut app, note);
     app.start().unwrap();
     soft_sleep(&mut app);
     assert!(app.sleeping);
@@ -1613,16 +1654,10 @@ fn suspend_count(shared: &Rc<std::cell::RefCell<MockSuspend>>) -> u32 {
 }
 
 #[test]
-fn real_sleep_off_by_default_means_no_suspend_writes() {
-    let (_dir, mut app) = setup();
-    assert!(
-        !app.config.power.real_sleep,
-        "default off until the device test"
-    );
-    let shared = Rc::new(std::cell::RefCell::new(MockSuspend::guards_pass()));
-    app.set_real_suspend(Box::new(SharedSuspend(shared.clone())));
-    app.start().unwrap();
-    soft_sleep(&mut app);
+fn real_sleep_off_in_config_means_no_suspend_writes_even_with_a_valid_note() {
+    let (_dir, mut app, shared) = real_sleep_app(MockSuspend::guards_pass());
+    app.config.power.real_sleep = false;
+    assert!(app.sleeping);
     app.last_input = Instant::now() - Duration::from_secs(3600);
     app.real_sleep_tick_at(Instant::now());
     app.on_tick();
@@ -1782,6 +1817,7 @@ fn real_sleep_order_is_save_frame_wait_recheck_write_then_charger_wake() {
     mock.wake_with_power = true;
     let shared = Rc::new(std::cell::RefCell::new(mock));
     app.set_real_suspend(Box::new(SharedSuspend(shared.clone())));
+    unlock_app(&mut app);
     app.start().unwrap();
     app.open_book("long.txt");
     app.on_gesture(next());
@@ -1928,6 +1964,7 @@ fn a_failed_sleep_frame_or_panel_wait_never_writes_mem() {
     app.config.power.real_sleep = true;
     let shared = Rc::new(std::cell::RefCell::new(MockSuspend::guards_pass()));
     app.set_real_suspend(Box::new(SharedSuspend(shared.clone())));
+    unlock_app(&mut app);
     app.start().unwrap();
     app.do_sleep();
     app.last_input = Instant::now() - Duration::from_secs(31 * 60);
@@ -1943,6 +1980,7 @@ fn a_failed_sleep_frame_or_panel_wait_never_writes_mem() {
     app.config.power.real_sleep = true;
     let shared = Rc::new(std::cell::RefCell::new(MockSuspend::guards_pass()));
     app.set_real_suspend(Box::new(SharedSuspend(shared.clone())));
+    unlock_app(&mut app);
     app.start().unwrap();
     app.do_sleep();
     app.last_input = Instant::now() - Duration::from_secs(31 * 60);
@@ -2016,6 +2054,7 @@ fn fake_sysfs_app(
         wakeup_path,
         ac_path.clone(),
     )));
+    unlock_app(&mut app);
     (dir, sysfs, app, ac_path)
 }
 
@@ -2170,4 +2209,113 @@ fn soft_sleep_alone_does_not_wake_on_the_charger() {
     app.real_sleep_tick_at(Instant::now());
     assert!(app.sleeping, "still soft-asleep");
     assert_eq!(suspend_count(&shared), 0, "and certainly no suspend");
+}
+
+// ----- The charger-wake pass-note lock -----
+
+#[test]
+fn every_invalid_pass_note_form_locks_real_sleep_with_zero_suspends() {
+    let k = TEST_KERNEL;
+    let forms: Vec<Option<String>> = vec![
+        None,                                                    // missing
+        Some(String::new()),                                     // empty
+        Some(format!("v2 usb 42 {k} 2026-12-23\n")),             // wrong version
+        Some(format!("v1 rtc 42 {k} 2026-12-23\n")),             // wrong cause
+        Some(format!("v1 usb 4 {k} 2026-12-23\n")),              // elapsed too small
+        Some(format!("v1 usb 285 {k} 2026-12-23\n")),            // elapsed too large
+        Some(format!("v1 usb abc {k} 2026-12-23\n")),            // elapsed not a number
+        Some(format!("v1 usb 4.2 {k} 2026-12-23\n")),            // elapsed not an integer
+        Some(format!("v1 usb +42 {k} 2026-12-23\n")),            // elapsed not plain digits
+        Some("v1 usb 42 other-kernel 2026-12-23\n".to_string()), // kernel mismatch
+        Some(format!("v1 usb 42 {k}\n")),                        // missing date
+        Some(format!("v1 usb 42 {k} 2026-12-23 extra\n")),       // extra field
+        Some(format!(
+            "v1 usb 42 {k} 2026-12-23\nv1 usb 42 {k} 2026-12-23\n"
+        )), // two lines
+    ];
+    for form in forms {
+        let label = format!("{form:?}");
+        let (_dir, mut app, shared) =
+            real_sleep_app_with_note(MockSuspend::guards_pass(), form.as_deref());
+        app.real_sleep_tick_at(Instant::now());
+        assert_eq!(suspend_count(&shared), 0, "{label}: locked, no write");
+        assert!(app.sleeping, "{label}: soft sleep only");
+        assert!(
+            log_text(&app).contains("real sleep locked ("),
+            "{label}: the lock is logged:\n{}",
+            log_text(&app)
+        );
+    }
+    // Unreadable: the note path is a directory.
+    let (_dir, mut app, shared) = real_sleep_app_with_note(MockSuspend::guards_pass(), None);
+    fs::create_dir_all(&app.paths.charger_wake_note).unwrap();
+    app.real_sleep_tick_at(Instant::now());
+    assert_eq!(suspend_count(&shared), 0, "unreadable note: no write");
+    assert!(log_text(&app).contains("pass note unreadable"));
+    // The running kernel release cannot be read.
+    let (_dir, mut app, shared) = real_sleep_app(MockSuspend::guards_pass());
+    app.set_osrelease_path("/nonexistent-folio-osrelease");
+    app.real_sleep_tick_at(Instant::now());
+    assert_eq!(suspend_count(&shared), 0, "no kernel release: no write");
+    assert!(log_text(&app).contains("kernel release unreadable"));
+}
+
+#[test]
+fn valid_note_edge_elapsed_values_unlock_and_suspend_once() {
+    for elapsed in [5_u32, 284] {
+        let note = valid_note_with_elapsed(elapsed);
+        let (_dir, mut app, shared) =
+            real_sleep_app_with_note(MockSuspend::guards_pass(), Some(&note));
+        app.real_sleep_tick_at(Instant::now());
+        assert_eq!(suspend_count(&shared), 1, "elapsed {elapsed}: one suspend");
+        // Folio never creates, changes or deletes the note.
+        assert_eq!(
+            fs::read_to_string(&app.paths.charger_wake_note).unwrap(),
+            note,
+            "elapsed {elapsed}: the note is untouched"
+        );
+    }
+}
+
+#[test]
+fn the_unlocked_state_is_logged_once_per_run() {
+    let (_dir, mut app, shared) = real_sleep_app(MockSuspend::guards_pass());
+    app.real_sleep_tick_at(Instant::now());
+    assert_eq!(suspend_count(&shared), 1);
+    let log = log_text(&app);
+    assert_eq!(
+        log.matches("charger-wake pass note valid (unlocked)")
+            .count(),
+        1,
+        "logged once:\n{log}"
+    );
+}
+
+#[test]
+fn a_note_appearing_or_disappearing_while_running_is_respected() {
+    let (_dir, mut app, shared) = real_sleep_app_with_note(MockSuspend::guards_pass(), None);
+    let t0 = Instant::now();
+    // Locked at start and at the first due check: logged once.
+    app.real_sleep_tick_at(t0);
+    app.real_sleep_tick_at(t0 + Duration::from_secs(61));
+    assert_eq!(suspend_count(&shared), 0);
+    assert_eq!(log_text(&app).matches("real sleep locked (").count(), 1);
+    assert!(
+        !app.paths.charger_wake_note.exists(),
+        "Folio never creates the note"
+    );
+    // The note appears (written by the test script, not Folio): the
+    // next due check suspends.
+    unlock_app(&mut app);
+    app.real_sleep_tick_at(t0 + Duration::from_secs(122));
+    assert_eq!(suspend_count(&shared), 1, "appeared: one suspend");
+    assert!(app.sleeping, "unexpected resume, as scripted");
+    // It disappears again: locked at the next check, no second suspend,
+    // and Folio does not recreate it.
+    app.unexpected_wake_until = None;
+    fs::remove_file(&app.paths.charger_wake_note).unwrap();
+    app.real_sleep_tick_at(t0 + Duration::from_secs(200));
+    assert_eq!(suspend_count(&shared), 1, "disappeared: no more suspends");
+    assert!(!app.paths.charger_wake_note.exists());
+    assert!(log_text(&app).contains("real sleep locked (pass note missing)"));
 }
