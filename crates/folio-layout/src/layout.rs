@@ -32,8 +32,9 @@ const JUSTIFY_MAX_PX: f32 = 30.0;
 const INDENT_EM: f32 = 1.3;
 
 /// Most extra width a justified space may take, as a fraction of a normal
-/// space (so a space may grow to 2.5x normal).
-const JUSTIFY_MAX_EXTRA: f32 = 1.5;
+/// space (so a space may grow to 4x normal). A line left ragged in the middle of a
+/// paragraph looks like its end, so this is generous.
+const JUSTIFY_MAX_EXTRA: f32 = 3.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -321,7 +322,7 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
         let avail = width_at(i);
         let mut x = x0 + if i == 0 { indent } else { 0.0 };
         // Justified: every space grows by `extra`, unless that would take
-        // a space past 2.5x normal, or the line has no spaces.
+        // a space past the limit, or the line has no spaces.
         let mut extra: Option<f32> = None;
         if justify_ok && i != last && tend > r.start {
             let n = text[r.start..tend].matches(' ').count();
