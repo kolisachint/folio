@@ -25,6 +25,12 @@
 #      - folio-wake-check.sh gains any write to sysfs/proc, wakealarm,
 #        power/wakeup, a mount, a start/stop of lab126_gui, a lipc-send-event
 #        or any lipc-set-prop other than preventScreenSaver 1
+#      - any scriptlet other than folio-sleep-test.sh writes /sys/power/state
+#        or an RTC wakealarm
+#      - folio-sleep-test.sh writes anything in sysfs/proc besides the one
+#        suspend write (mem to $STATE_PATH) and its own RTC wakealarm; its
+#        suspend write must be the only one and come after the alarm
+#        readback check
 #      - attaches a `>> "$LOG"` redirect to a critical command (`start
 #        lab126_gui`, `stop lab126_gui`, `lipc-set-prop`, `"$FOLIO"`): in
 #        sh, a failed redirect skips the command, leaving the UI stopped or
@@ -333,6 +339,308 @@ if [ -f "$wake_file" ]; then
     fi
 else
     say_fail "$wake_file: wake check scriptlet missing"
+fi
+
+# --- 3c. Sleep-test guard (folio-sleep-test.sh) -----------------------------
+# One-off, owner-approved test: this file alone may write the power state
+# (exactly one write of mem, after the RTC alarm readback check) and its own
+# snvs RTC wakealarm. Every other sysfs/proc write, a second suspend write, a
+# suspend before the readback check, lipc-send-event, mount, or start/stop of
+# lab126_gui is forbidden.
+sleep_test_violations() { # <file>: print every violation
+    awk '
+    function norm_target(t,   x) {
+        x = t
+        gsub(/"/, "", x); gsub(/\047/, "", x)
+        return x
+    }
+    function log_target(x) {
+        return x == "/dev/null" || x == "&1" || x == "&2" || x == "&3" ||
+               x == "$TMP_LOG" || x == "${TMP_LOG}" ||
+               x == "$OUT" || x == "${OUT}" ||
+               x == "$note_tmp" || x == "${note_tmp}"
+    }
+    function allowed_target(x) {
+        return log_target(x) ||
+               x == "$STATE_PATH" || x == "${STATE_PATH}" ||
+               x == "$RTC_WAKEALARM" || x == "${RTC_WAKEALARM}"
+    }
+    function emit(msg) {
+        printf "%s:%d: %s\n", FILENAME, FNR, msg
+    }
+    BEGIN { gq = ""; rb_line = 0; refuse_after_rb = 0; state_writes = 0 }
+    {
+        raw = $0
+        if (gq != "") {
+            n = length(raw); i = 1
+            while (i <= n && gq != "") {
+                c = substr(raw, i, 1)
+                if (c == "\\" && i < n) { i += 2; continue }
+                if (c == gq) gq = ""
+                i++
+            }
+            next
+        }
+        scan = ""; n = length(raw); i = 1
+        while (i <= n) {
+            c = substr(raw, i, 1)
+            if (gq != "") {
+                scan = scan c
+                if (c == "\\" && i < n) { i++; scan = scan substr(raw, i, 1); i++; continue }
+                if (c == gq) gq = ""
+                i++; continue
+            }
+            if (c == "\"" || c == "\047") { gq = c; scan = scan c; i++; continue }
+            if (c == "#") break
+            scan = scan c; i++
+        }
+        if (scan ~ /lipc-set-prop[[:space:]]+/) {
+            if (scan !~ /lipc-set-prop[[:space:]]+("?com\.lab126\.powerd"?|"?\$\{?POWERD\}?"?)[[:space:]]+preventScreenSaver[[:space:]]+1([[:space:]]|[0-9]*>|2>|\|\||;|&&|$)/) {
+                emit("lipc-set-prop other than com.lab126.powerd preventScreenSaver 1")
+            }
+        }
+        if (scan ~ /lipc-send-event/) emit("lipc-send-event is forbidden")
+        if (scan ~ /(^|[;&|([:space:]])(mount|umount)([[:space:]]|$)/) emit("mount/umount is forbidden")
+        if (scan ~ /(^|[;&|([:space:]])(start|stop)[[:space:]]+lab126_gui([^A-Za-z0-9_]|$)/)
+            emit("start/stop lab126_gui is forbidden")
+        if (scan ~ /^[[:space:]]*SLEEP_STATE=/) {
+            sleep_state_assign++
+            v = scan
+            sub(/^[[:space:]]*SLEEP_STATE=/, "", v)
+            sub(/[[:space:]].*$/, "", v)
+            if (v != "mem") emit("SLEEP_STATE must be mem")
+            sleep_state_declared = 1
+        }
+        if (scan ~ /^[[:space:]]*STATE_PATH=/) {
+            state_path_assign++
+            v = scan
+            sub(/^[[:space:]]*STATE_PATH=/, "", v)
+            sub(/[[:space:]].*$/, "", v)
+            if (v != "$SYS_ROOT/power/state") emit("STATE_PATH must be $SYS_ROOT/power/state")
+        }
+        if (scan ~ /read_trim[[:space:]]+"?\$\{?RTC_WAKEALARM/) rb_line = FNR
+        if (rb_line > 0 && FNR > rb_line && scan ~ /(^|[;&|([:space:]])(refuse|exit)([[:space:]]|$)/ && refuse_after_rb == 0)
+            refuse_after_rb = FNR
+        # Output redirections.
+        n = length(scan); q = ""; i = 1
+        while (i <= n) {
+            c = substr(scan, i, 1)
+            if (q != "") {
+                if (c == "\\" && i < n) { i += 2; continue }
+                if (c == q) q = ""
+                i++; continue
+            }
+            if (c == "\"" || c == "\047") { q = c; i++; continue }
+            if (c == ">") {
+                j = i + 1
+                if (j <= n && substr(scan, j, 1) == ">") j++
+                while (j <= n && substr(scan, j, 1) ~ /[ \t]/) j++
+                tgt = ""
+                if (j <= n && substr(scan, j, 1) == "&") {
+                    tgt = "&"; j++
+                    while (j <= n && substr(scan, j, 1) ~ /[0-9]/) {
+                        tgt = tgt substr(scan, j, 1); j++
+                    }
+                } else if (j <= n && (substr(scan, j, 1) == "\"" || substr(scan, j, 1) == "\047")) {
+                    qc = substr(scan, j, 1); tgt = qc; j++
+                    while (j <= n) {
+                        c2 = substr(scan, j, 1); tgt = tgt c2; j++
+                        if (c2 == "\\" && j <= n) { tgt = tgt substr(scan, j, 1); j++; continue }
+                        if (c2 == qc) break
+                    }
+                } else {
+                    while (j <= n && substr(scan, j, 1) !~ /[ \t;&|();]/) {
+                        tgt = tgt substr(scan, j, 1); j++
+                    }
+                }
+                tg = norm_target(tgt)
+                if (tg ~ /(STATE_PATH|power\/state)/) {
+                    state_writes++
+                    last_state_line = FNR
+                    if (!(tg == "$STATE_PATH" || tg == "${STATE_PATH}"))
+                        emit("power state write target must be $STATE_PATH")
+                    if (scan !~ /\$SLEEP_STATE|\$\{SLEEP_STATE\}/)
+                        emit("power state write must use $SLEEP_STATE")
+                } else if (tg ~ /(RTC_WAKEALARM|wakealarm)/) {
+                    wakealarm_writes++
+                    if (wakealarm_first == 0) wakealarm_first = FNR
+                    if (!(tg == "$RTC_WAKEALARM" || tg == "${RTC_WAKEALARM}" ||
+                          tg == "$RTC_DIR/wakealarm" || tg == "${RTC_DIR}/wakealarm"))
+                        emit("wakealarm write target must be $RTC_WAKEALARM")
+                } else if (!log_target(tg)) {
+                    emit("redirection to a non-log target (" tgt ")")
+                }
+                i = j; continue
+            }
+            i++
+        }
+        if (scan ~ /(^|[;&|([:space:]])(tee|cp|mv|ln|install|dd|truncate|touch|chmod|chown|rmdir|sed)[[:space:]]/ &&
+            tolower(scan) ~ /(\/sys\/|sys_root|sysfs|wakealarm|power\/wakeup|power\/state|proc_root|state_path)/) {
+            emit("command may write a system path")
+        }
+        if (scan ~ />[[:space:]]*["\047]?(\/sys\/|\/proc\/|\$\{?SYS_ROOT\}?|\$\{?PROC_ROOT\}?|power\/wakeup|power\/state)/)
+            emit("redirection to a system path")
+    }
+    END {
+        if (!sleep_state_declared) printf "%s: missing SLEEP_STATE=mem\n", FILENAME
+        if (state_path_assign != 1) printf "%s: STATE_PATH must be assigned once\n", FILENAME
+        if (state_writes != 1)
+            printf "%s: must have exactly one suspend write (found %d)\n", FILENAME, state_writes
+        if (rb_line == 0) printf "%s: missing RTC alarm readback\n", FILENAME
+        else if (last_state_line > 0 && !(rb_line < last_state_line))
+            printf "%s: suspend write must come after the alarm readback (%d >= %d)\n", FILENAME, last_state_line, rb_line
+        if (rb_line > 0 && last_state_line > 0 && !(refuse_after_rb > rb_line && refuse_after_rb < last_state_line))
+            printf "%s: no alarm readback refusal check before suspend\n", FILENAME
+        if (wakealarm_first == 0 || (rb_line > 0 && !(wakealarm_first < rb_line)))
+            printf "%s: wakealarm must be written before the readback check\n", FILENAME
+    }
+    ' "$1"
+}
+
+# Every scriptlet other than folio-sleep-test.sh must stay read-only on
+# /sys/power/state and any RTC wakealarm.
+other_power_writes_violations() { # <file>
+    awk '
+    /^[[:space:]]*#/ { next }
+    {
+        low = tolower($0)
+        if (low ~ /(>>?)[[:space:]]*["\047]?[^[:space:];&|)]*(wakealarm|power\/state|state_path|rtc_wakealarm|wake_alarm)/ ||
+            low ~ /(^|[;&|([:space:]])(tee|cp|mv|dd|ln|install|truncate)[[:space:]][^#]*(wakealarm|power\/state|rtc_wakealarm|wake_alarm)/) {
+            printf "%s:%d: writes power state or wakealarm (only folio-sleep-test.sh may)\n", FILENAME, FNR
+        }
+    }
+    ' "$1"
+}
+
+echo "== sleep-test guard"
+sleep_file=launchers/scriptlets/folio-sleep-test.sh
+if [ -f "$sleep_file" ]; then
+    violations=$(sleep_test_violations "$sleep_file")
+    if [ -n "$violations" ]; then
+        say_fail "$sleep_file:"
+        printf '%s\n' "$violations" | sed 's/^/    /' >&2
+    fi
+    # Other scriptlets must not write the power state or a wakealarm.
+    while IFS= read -r f; do
+        [ "$f" = "$sleep_file" ] && continue
+        violations=$(other_power_writes_violations "$f")
+        if [ -n "$violations" ]; then
+            say_fail "$f:"
+            printf '%s\n' "$violations" | sed 's/^/    /' >&2
+        fi
+    done <<EOF
+$(find launchers -name '*.sh' -type f | LC_ALL=C sort)
+EOF
+    # Self-test the sleep-test guard.
+    sleep_sample_dir=$(mktemp -d "${TMPDIR:-/tmp}/check-scriptlets-sleep.XXXXXX") || {
+        say_fail "could not create a temp dir for the sleep guard self-test"
+        sleep_sample_dir=
+    }
+    if [ -n "$sleep_sample_dir" ]; then
+        sleep_base() {
+            cat > "$1" <<'SLEEPEOF'
+#!/bin/sh
+SLEEP_STATE=mem
+STATE_PATH=$SYS_ROOT/power/state
+RTC_WAKEALARM=$RTC_DIR/wakealarm
+printf '0\n' > "$RTC_WAKEALARM" 2>/dev/null || :
+printf '%s\n' "$target" > "$RTC_WAKEALARM" 2>/dev/null || :
+alarm_rb=$(read_trim "$RTC_WAKEALARM")
+if [ "$alarm_rb" != "$target" ]; then
+    refuse "bad readback"
+fi
+printf '%s\n' "$SLEEP_STATE" > "$STATE_PATH" 2>/dev/null
+SLEEPEOF
+        }
+        sleep_base "$sleep_sample_dir/positive.sh"
+        sv_pos=$(sleep_test_violations "$sleep_sample_dir/positive.sh")
+        if [ -n "$sv_pos" ]; then
+            say_fail "sleep guard self-test flagged a valid minimal sample"
+            printf '%s\n' "$sv_pos" | sed 's/^/    /' >&2
+        fi
+        sleep_guard_catches() { # <label> <builder fn>
+            sgc_label=$1
+            sgc_build=$2
+            "$sgc_build" "$sleep_sample_dir/case.sh"
+            if [ -z "$(sleep_test_violations "$sleep_sample_dir/case.sh")" ]; then
+                say_fail "sleep guard self-test did not catch: $sgc_label"
+            fi
+        }
+        sv_extra_suspend() { sleep_base "$1"; echo 'printf mem > "$STATE_PATH"' >> "$1"; }
+        sv_early_suspend() {
+            cat > "$1" <<'SLEEPEOF'
+#!/bin/sh
+SLEEP_STATE=mem
+STATE_PATH=$SYS_ROOT/power/state
+RTC_WAKEALARM=$RTC_DIR/wakealarm
+printf '%s\n' "$target" > "$RTC_WAKEALARM" 2>/dev/null || :
+printf '%s\n' "$SLEEP_STATE" > "$STATE_PATH" 2>/dev/null
+alarm_rb=$(read_trim "$RTC_WAKEALARM")
+if [ "$alarm_rb" != "$target" ]; then
+    refuse "bad readback"
+fi
+SLEEPEOF
+        }
+        sv_no_readback() {
+            sleep_base "$1"
+            sed -i.bak '/read_trim.*RTC_WAKEALARM/d' "$1"
+        }
+        sv_wrong_state() {
+            sleep_base "$1"
+            sed -i.bak 's/^SLEEP_STATE=mem/SLEEP_STATE=freeze/' "$1"
+        }
+        sv_literal_state() {
+            sleep_base "$1"
+            sed -i.bak 's/"\$SLEEP_STATE" >/"mem" >/' "$1"
+        }
+        sv_other_sysfs() { sleep_base "$1"; echo 'printf 0 > "$SYS_ROOT/class/rtc/rtc0/wakealarm"' >> "$1"; }
+        sv_power_wakeup() { sleep_base "$1"; echo 'printf enabled > "$SYS_ROOT/devices/x/power/wakeup"' >> "$1"; }
+        sv_proc_write() { sleep_base "$1"; echo 'printf 1 > /proc/sys/foo' >> "$1"; }
+        sv_lipc_suspend() { sleep_base "$1"; echo 'lipc-set-prop com.lab126.powerd suspend 1' >> "$1"; }
+        sv_lipc_event() { sleep_base "$1"; echo 'lipc-send-event com.lab126.powerd suspend' >> "$1"; }
+        sv_start_ui() { sleep_base "$1"; echo 'start lab126_gui' >> "$1"; }
+        sv_cp_state() { sleep_base "$1"; echo 'cp x "$STATE_PATH"' >> "$1"; }
+        sleep_guard_catches "second suspend write" sv_extra_suspend
+        sleep_guard_catches "suspend before alarm readback" sv_early_suspend
+        sleep_guard_catches "missing alarm readback" sv_no_readback
+        sleep_guard_catches "SLEEP_STATE not mem" sv_wrong_state
+        sleep_guard_catches "literal state value" sv_literal_state
+        sleep_guard_catches "other sysfs write" sv_other_sysfs
+        sleep_guard_catches "power/wakeup write" sv_power_wakeup
+        sleep_guard_catches "proc write" sv_proc_write
+        sleep_guard_catches "lipc suspend" sv_lipc_suspend
+        sleep_guard_catches "lipc send-event" sv_lipc_event
+        sleep_guard_catches "start lab126_gui" sv_start_ui
+        sleep_guard_catches "cp onto state" sv_cp_state
+        # Other scriptlets: wakealarm/state writes caught, read-only allowed.
+        other_guard_catches() { # <label> <body line>
+            ogc_label=$1
+            ogc_body=$2
+            {
+                echo '#!/bin/sh'
+                printf '%s\n' "$ogc_body"
+            } > "$sleep_sample_dir/other.sh"
+            if [ -z "$(other_power_writes_violations "$sleep_sample_dir/other.sh")" ]; then
+                say_fail "other scriptlet guard self-test did not catch: $ogc_label"
+            fi
+        }
+        other_guard_catches "literal wakealarm write" 'printf 0 > /sys/class/rtc/rtc1/wakealarm'
+        other_guard_catches "variable wakealarm write" 'printf 0 > "$RTC_WAKEALARM"'
+        other_guard_catches "variable power state write" 'printf mem > "$SYS_ROOT/power/state"'
+        other_guard_catches "cp onto wakealarm" 'cp x /sys/class/rtc/rtc1/wakealarm'
+        {
+            echo '#!/bin/sh'
+            echo 'v=$(cat "$SYS_ROOT/power/state" 2>/dev/null)'
+            echo 'show_file "$rtc_d/wakealarm"'
+            echo 'printf "%s\n" "$v" >> "$TMP_LOG" 2>/dev/null || :'
+        } > "$sleep_sample_dir/other-ok.sh"
+        if [ -n "$(other_power_writes_violations "$sleep_sample_dir/other-ok.sh")" ]; then
+            say_fail "other scriptlet guard self-test flagged a read-only sample"
+        fi
+        rm -rf "$sleep_sample_dir"
+    fi
+else
+    say_fail "$sleep_file: sleep test scriptlet missing"
 fi
 
 # In sh a redirection that fails to open means the command is not run, so a
