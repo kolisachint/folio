@@ -50,6 +50,9 @@ impl Display for FlakyDisplay {
     }
 }
 
+/// `(present count, library.json text)` recorded at each `wait_idle`.
+type WaitSnapshots = Rc<RefCell<Vec<(u32, String)>>>;
+
 /// A display that wraps `MockDisplay`. On each `wait_idle` it records what
 /// `library.json` holds and how many frames were presented, so a test can
 /// check the saves and the frame came before the panel wait. While `fail`
@@ -58,14 +61,11 @@ pub(super) struct WaitWatchDisplay {
     inner: MockDisplay,
     library: std::path::PathBuf,
     fail: Rc<Cell<bool>>,
-    seen: Rc<RefCell<Vec<(u32, String)>>>,
+    seen: WaitSnapshots,
 }
 
 impl WaitWatchDisplay {
-    pub(super) fn new(
-        library: std::path::PathBuf,
-        fail: Rc<Cell<bool>>,
-    ) -> (Self, Rc<RefCell<Vec<(u32, String)>>>) {
+    pub(super) fn new(library: std::path::PathBuf, fail: Rc<Cell<bool>>) -> (Self, WaitSnapshots) {
         let seen = Rc::new(RefCell::new(Vec::new()));
         (
             WaitWatchDisplay {
@@ -517,7 +517,7 @@ fn wait_watch_app(
 ) -> (
     TempDir,
     App<WaitWatchDisplay, MockPower, MockWifi, MockUsb>,
-    Rc<RefCell<Vec<(u32, String)>>>,
+    WaitSnapshots,
 ) {
     let dir = tempdir().unwrap();
     let paths = Paths::new(dir.path());
