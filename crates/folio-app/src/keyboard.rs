@@ -7,7 +7,20 @@
 //! key or Backspace replaces it (`fresh`).
 
 use crate::naming::{self, NameError, MAX_FOLDER_CHARS};
-use crate::zones::Key;
+
+/// A key on the on-screen keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    Back,
+    Space,
+    /// Capital or small letters.
+    Shift,
+    /// Switch between the letter page and the 123 page.
+    Toggle,
+    Cancel,
+    Create,
+}
 
 /// Whether the next letter typed is a capital: the name is empty.
 pub fn capitals_next(name: &str) -> bool {
@@ -60,7 +73,7 @@ pub fn press(name: &mut String, fresh: &mut bool, key: Key) -> Result<(), NameEr
                 name.pop();
             }
         }
-        Key::Toggle | Key::Cancel | Key::Create => {}
+        Key::Shift | Key::Toggle | Key::Cancel | Key::Create => {}
     }
     Ok(())
 }

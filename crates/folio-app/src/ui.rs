@@ -1075,6 +1075,7 @@ fn key_label(
         Key::Toggle => word(if numeric { "ABC" } else { "123" }, c, fonts),
         Key::Cancel => word("Cancel", c, fonts),
         Key::Create => word("Create", c, fonts),
+        Key::Shift => {}
     }
 }
 

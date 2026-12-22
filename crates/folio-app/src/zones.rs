@@ -508,17 +508,7 @@ pub const KB_ROW_H: i32 = 80;
 /// Width of a letter key.
 pub const KB_KEY_W: i32 = 60;
 
-/// A key on the on-screen keyboard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Key {
-    Char(char),
-    Back,
-    Space,
-    /// Switch between the letter page and the 123 page.
-    Toggle,
-    Cancel,
-    Create,
-}
+pub use crate::keyboard::Key;
 
 /// One key placed on the keyboard: its action, left edge and width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

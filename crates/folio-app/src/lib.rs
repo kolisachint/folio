@@ -7,6 +7,7 @@
 //! - `library`: `state/library.json`, scan and sort (§7.8)
 //! - `zipcheck`: safe extraction of `.zip` uploads (§7.8)
 //! - `storage`: paths, free space and deletion (§7.8)
+//! - `scene`: what the v6 views draw and which touches they take
 //! - `zones`: touch zones for each screen (§7.7)
 
 pub mod app;
@@ -20,6 +21,7 @@ pub mod naming;
 pub mod pagecount;
 pub mod pdf_view;
 pub mod resume;
+pub mod scene;
 pub mod shots;
 pub mod storage;
 pub mod ui;
