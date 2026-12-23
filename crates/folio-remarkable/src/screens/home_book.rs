@@ -44,13 +44,25 @@ pub fn draw(fonts: &mut Fonts, c: &mut Canvas, ox: f32, oy: f32, paras: &[Paragr
 fn frame(c: &mut Canvas, ox: f32, oy: f32) {
     let p = |x: f32, y: f32| (ox + x, oy + y);
     // Cover, with the 16 px dip at the spine.
-    let cover = [
-        p(3.0, 44.0),
-        p(813.0, 44.0),
-        p(813.0, 600.0),
-        p(408.0, 616.0),
-        p(3.0, 600.0),
-    ];
+    let mut cover = vec![p(3.0, 44.0), p(813.0, 44.0), p(813.0, 600.0)];
+    push_cubic(
+        &mut cover,
+        [
+            p(813.0, 600.0),
+            p(700.0, 620.0),
+            p(520.0, 620.0),
+            p(408.0, 616.0),
+        ],
+    );
+    push_cubic(
+        &mut cover,
+        [
+            p(408.0, 616.0),
+            p(296.0, 620.0),
+            p(116.0, 620.0),
+            p(3.0, 600.0),
+        ],
+    );
     draw::polygon_fill(c, &cover, 34);
     close_stroke(c, &cover, 4.0);
     // Page block.
@@ -390,6 +402,25 @@ mod tests {
             // A cut never leaves a dangling vowel sign at the start of the rest.
             let rest = &word[cut..];
             assert!(!rest.starts_with('ी'), "vowel sign starts a line: {rest:?}");
+        }
+    }
+
+    #[test]
+    fn hindi_lines_never_start_with_a_vowel_sign() {
+        let mut f = Fonts::new();
+        let text = "खिड़की की रोशनी में ".repeat(40) + &"दीया".repeat(20);
+        let paras = vec![Paragraph {
+            text,
+            marks: vec![],
+        }];
+        let lines = flow(&mut f, &paras, 60);
+        assert!(!lines.is_empty());
+        for l in &lines {
+            let first = paras[0].text[l.start..].chars().next().unwrap_or(' ');
+            assert!(
+                !('\u{093A}'..='\u{094F}').contains(&first),
+                "line starts with a sign: {first:?}"
+            );
         }
     }
 

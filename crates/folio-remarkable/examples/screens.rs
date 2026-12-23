@@ -13,25 +13,19 @@ use folio_remarkable::screens::home::{self, BookLine, HomeData, Lead, Paragraph,
 use folio_remarkable::screens::notes::{self, NoteEntry, NotesData};
 use folio_remarkable::screens::{Action, Hit};
 
-const SAMPLE: &str = "There was a table set out under a tree in front of the house, and the March Hare and the Hatter were having tea at it: a Dormouse was sitting between them, fast asleep, and the other two were using it as a cushion, resting their elbows on it, and talking over its head. “Very uncomfortable for the Dormouse,” thought Alice; “only, as it’s asleep, I suppose it doesn’t mind.” The table was a large one, but the three were all crowded together at one corner of it: “No room! No room!” they cried out when they saw Alice coming. “There’s plenty of room!” said Alice indignantly, and she sat down in a large arm-chair at one end of the table.";
+const SAMPLE: &str = "There was a table set out under a tree in front of the house, and the March Hare and the Hatter were having tea at it: a Dormouse was sitting between them, fast asleep, and the other two were using it as a cushion, resting their elbows on it, and talking over its head. “Very uncomfortable for the Dormouse,” thought Alice; “only, as it’s asleep, I suppose it doesn’t mind.”\nThe table was a large one, but the three were all crowded together at one corner of it: “No room! No room!” they cried out when they saw Alice coming. “There’s plenty of room!” said Alice indignantly, and she sat down in a large arm-chair at one end of the table.\n“Have some wine,” the March Hare said in an encouraging tone. Alice looked all round the table, but there was nothing on it but tea. “I don’t see any wine,” she remarked.\n";
 
-const HINDI: &str = "खिड़की की रोशनी में एक लड़की बैठी थी और वह पुरानी किताब पढ़ रही थी। उसके पास एक छोटा सा दीया था, जिसकी लौ धीरे-धीरे हिल रही थी। बाहर बारिश हो रही थी और हवा में मिट्टी की खुशबू थी।";
+const HINDI: &str = "खिड़की की रोशनी में एक लड़की बैठी थी और वह पुरानी किताब पढ़ रही थी।\nउसके पास एक छोटा सा दीया था, जिसकी लौ धीरे-धीरे हिल रही थी।\nबाहर बारिश हो रही थी और हवा में मिट्टी की खुशबू थी।\n";
 
 fn paragraphs(text: &str, marks: &[(usize, usize)]) -> Vec<Paragraph> {
-    let half = text.len() / 2;
-    let cut = (half..text.len())
-        .find(|&i| text.is_char_boundary(i))
-        .unwrap_or(text.len());
-    vec![
-        Paragraph {
-            text: text[..cut].to_string(),
-            marks: marks.to_vec(),
-        },
-        Paragraph {
-            text: text[cut..].to_string(),
-            marks: vec![],
-        },
-    ]
+    text.split('\n')
+        .filter(|t| !t.is_empty())
+        .enumerate()
+        .map(|(i, t)| Paragraph {
+            text: t.to_string(),
+            marks: if i == 0 { marks.to_vec() } else { vec![] },
+        })
+        .collect()
 }
 
 fn lead(title: &str, author: &str, text: &str, marks: &[(usize, usize)]) -> Lead {
@@ -208,13 +202,13 @@ fn main() -> std::io::Result<()> {
     let mut f = Fonts::new();
     let alice = "Alice’s Adventures in Wonderland";
 
-    let main_lead = lead(alice, "Lewis Carroll", SAMPLE, &[(60, 140)]);
+    let main_lead = lead(alice, "Lewis Carroll", &SAMPLE.repeat(3), &[(60, 140)]);
     save(
         dir,
         "home-main",
         home::draw(&mut f, &home_data(Some(main_lead.clone()), quotes())),
     )?;
-    let hindi = lead("खिड़की की रोशनी", "फ़ोलियो", HINDI, &[]);
+    let hindi = lead("खिड़की की रोशनी", "फ़ोलियो", &HINDI.repeat(3), &[]);
     save(
         dir,
         "home-hindi",
@@ -226,7 +220,10 @@ fn main() -> std::io::Result<()> {
         "home-long-title",
         home::draw(
             &mut f,
-            &home_data(Some(lead(long, "Daniel Defoe", SAMPLE, &[])), quotes()),
+            &home_data(
+                Some(lead(long, "Daniel Defoe", &SAMPLE.repeat(3), &[])),
+                quotes(),
+            ),
         ),
     )?;
     save(

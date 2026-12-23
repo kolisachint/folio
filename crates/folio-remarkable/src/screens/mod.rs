@@ -204,7 +204,20 @@ pub fn lines(
         return Vec::new();
     }
     let f = face_for(s, face);
-    wrap_lines(fonts, f, px, s, w, max_lines)
+    let mut ls = wrap_lines(fonts, f, px, s, w, max_lines);
+    // A truncated last line may end mid-word: cut it back to a word boundary.
+    if let Some(last) = ls.last_mut() {
+        if last.ends_with('…') {
+            let base = last.trim_end_matches('…').trim_end();
+            if let Some(p) = base.rfind(char::is_whitespace) {
+                let cut = format!("{}…", base[..p].trim_end());
+                if fonts.measure_text(f, px, &cut) <= w {
+                    *last = cut;
+                }
+            }
+        }
+    }
+    ls
 }
 
 /// Draw wrapped lines from `x`, first box top at `top`, each `lh` high.
@@ -231,8 +244,28 @@ pub fn block(
 }
 
 /// One line cut to `w` px with "…" if needed.
+/// Cuts at a word boundary with "…". Falls back to a cluster cut only when
+/// the first word alone is too long.
 pub fn fit_line(fonts: &mut Fonts, face: Face, px: f32, s: &str, w: f32) -> String {
     let f = face_for(s, face);
+    if fonts.measure_text(f, px, s) <= w {
+        return s.to_string();
+    }
+    let starts: Vec<usize> = s
+        .char_indices()
+        .filter(|&(i, c)| i > 0 && c.is_whitespace())
+        .map(|(i, _)| i)
+        .collect();
+    for &e in starts.iter().rev() {
+        let head = s[..e].trim_end();
+        if head.is_empty() {
+            continue;
+        }
+        let cand = format!("{head}…");
+        if fonts.measure_text(f, px, &cand) <= w {
+            return cand;
+        }
+    }
     folio_layout::fit(fonts, f, px, s, w)
 }
 

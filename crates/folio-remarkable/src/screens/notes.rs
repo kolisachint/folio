@@ -89,8 +89,12 @@ pub fn draw(fonts: &mut Fonts, data: &NotesData) -> (Canvas, Vec<Hit>) {
         );
     }
     let mut y = LIST_TOP;
+    let mut prev: Option<&str> = None;
     for e in data.entries.iter().take(PER_PAGE) {
-        let l = layout(fonts, e);
+        // Consecutive passages of one chapter share one heading.
+        let head = prev != Some(e.chapter.as_str());
+        prev = Some(e.chapter.as_str());
+        let l = layout(fonts, e, head);
         if y + l.h > LIST_END {
             break;
         }
@@ -98,12 +102,28 @@ pub fn draw(fonts: &mut Fonts, data: &NotesData) -> (Canvas, Vec<Hit>) {
         y += l.h;
     }
     let pages = data.pages;
-    let mut items = Vec::new();
-    items.push(StripItem::Tool {
-        icon: Icon::ChevronLeft,
-        label: "Back to the page".into(),
-        action: Some(Action::BackToPage),
-    });
+    let back = if pages > 1 {
+        "Page"
+    } else {
+        "Back to the page"
+    };
+    let mut items = vec![
+        StripItem::Tool {
+            icon: Icon::ChevronLeft,
+            label: back.into(),
+            action: Some(Action::BackToPage),
+        },
+        StripItem::Tool {
+            icon: Icon::Home,
+            label: "Home".into(),
+            action: Some(Action::Home),
+        },
+        StripItem::Tool {
+            icon: Icon::List,
+            label: "Contents".into(),
+            action: Some(Action::Contents),
+        },
+    ];
     if pages > 1 {
         items.push(StripItem::Tool {
             icon: Icon::ChevronLeft,
@@ -116,33 +136,26 @@ pub fn draw(fonts: &mut Fonts, data: &NotesData) -> (Canvas, Vec<Hit>) {
             label: "Next".into(),
             action: (data.page + 1 < pages).then_some(Action::NextPage),
         });
-    } else {
-        items.push(StripItem::Tool {
-            icon: Icon::Home,
-            label: "Home".into(),
-            action: Some(Action::Home),
-        });
     }
-    items.push(StripItem::Tool {
-        icon: Icon::List,
-        label: "Contents".into(),
-        action: Some(Action::Contents),
-    });
     hits.extend(bottom_strip(fonts, &mut c, &items));
     (c, hits)
 }
 
 /// How one entry is set: its quote lines, its note and its height.
 struct Layout {
+    head: bool,
+    top: f32,
     quote: Vec<String>,
     note: String,
     page: String,
     h: f32,
 }
 
-/// Wrap an entry and work out its height. The touch area is the whole
-/// block, at least 100 px high.
-fn layout(fonts: &mut Fonts, e: &NoteEntry) -> Layout {
+/// Wrap an entry and work out its height. A block with a heading is taller;
+/// a continuation starts right under the previous passage. The touch area is
+/// the whole block, at least 100 px high.
+fn layout(fonts: &mut Fonts, e: &NoteEntry, head: bool) -> Layout {
+    let top = if head { 77.0 } else { 26.0 };
     let page = format!("page {}", e.page);
     let pw = fonts.measure_text(Face::Serif, 29.0, &page);
     let quote = lines(
@@ -158,11 +171,13 @@ fn layout(fonts: &mut Fonts, e: &NoteEntry) -> Layout {
     } else {
         fit_line(fonts, Face::Sans, 28.0, &e.note, WIDTH)
     };
-    let mut bottom = 77.0 + quote.len().max(1) as f32 * 52.0;
+    let mut bottom = top + quote.len().max(1) as f32 * 52.0;
     if !note.is_empty() {
         bottom += 48.0;
     }
     Layout {
+        head,
+        top,
         quote,
         note,
         page,
@@ -170,7 +185,8 @@ fn layout(fonts: &mut Fonts, e: &NoteEntry) -> Layout {
     }
 }
 
-/// Draw one entry with its rule at `y0` and record its touch area.
+/// Draw one entry with its rule at `y0` (if it opens a chapter) and record
+/// its touch area.
 fn draw_entry(
     fonts: &mut Fonts,
     c: &mut Canvas,
@@ -179,20 +195,22 @@ fn draw_entry(
     l: &Layout,
     y0: f32,
 ) {
-    draw::rect_fill(c, LEFT, y0, WIDTH, 3.0, INK);
-    let chapter = fit_line(fonts, Face::SerifBold, 32.0, &e.chapter, WIDTH);
-    text(
-        fonts,
-        c,
-        Face::SerifBold,
-        32.0,
-        LEFT,
-        y0 + 18.0,
-        50.0,
-        &chapter,
-        INK,
-    );
-    let quote_top = y0 + 77.0;
+    if l.head {
+        draw::rect_fill(c, LEFT, y0, WIDTH, 3.0, INK);
+        let chapter = fit_line(fonts, Face::SerifBold, 32.0, &e.chapter, WIDTH);
+        text(
+            fonts,
+            c,
+            Face::SerifBold,
+            32.0,
+            LEFT,
+            y0 + 18.0,
+            50.0,
+            &chapter,
+            INK,
+        );
+    }
+    let quote_top = y0 + l.top;
     for (i, q) in l.quote.iter().enumerate() {
         text(
             fonts,

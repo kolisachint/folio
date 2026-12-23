@@ -65,7 +65,7 @@ pub struct HomeData {
 /// Shown when nothing is marked yet.
 pub const NO_MARKS_HELP: &str = "Draw over any line with the pen, and it will be kept here.";
 /// Shown on the first run.
-pub const FIRST_RUN_HELP: &str = "Copy an EPUB or PDF file into the books folder on this tablet, from your computer over USB or Wi-Fi. Then tap Look again.";
+pub const FIRST_RUN_HELP: &str = "Copy EPUB, PDF, Markdown or text files into Folio's books folder from your computer. Then tap Look again.";
 
 pub fn draw(fonts: &mut Fonts, data: &HomeData) -> (Canvas, Vec<Hit>) {
     let mut c = new_page();
@@ -330,26 +330,27 @@ fn first_run(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>) {
         INK,
     );
     home_book::draw(fonts, c, 294.0, 720.0, &[]);
-    draw::rect_fill(c, 64.0, 1480.0, 224.0, 100.0, INK);
+    // The label keeps 40 px of padding on each side.
+    let w = measure(fonts, Face::SansBold, 36.0, "Look again") + 80.0;
+    draw::rect_fill(c, 64.0, 1480.0, w, 100.0, INK);
     text_centre(
         fonts,
         c,
         Face::SansBold,
         36.0,
-        176.0,
+        64.0 + w / 2.0,
         1480.0,
         100.0,
         "Look again",
         255,
     );
-    hits.push(hit(64, 1480, 224, 100, Action::LookAgain));
+    hits.push(hit(64, 1480, w.ceil() as i32, 100, Action::LookAgain));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::screens::assert_hits;
-    use crate::ui::Rect;
 
     fn lead(title: &str) -> Lead {
         Lead {
@@ -437,7 +438,8 @@ mod tests {
         assert_hits(&hits);
         assert_eq!(hits.len(), 2);
         assert_eq!(hits.last().unwrap().action, Action::LookAgain);
-        assert_eq!(hits.last().unwrap().rect, Rect::new(64, 1480, 224, 100));
+        assert_eq!(hits.last().unwrap().rect.x, 64);
+        assert!(hits.last().unwrap().rect.w >= 80);
     }
 
     #[test]

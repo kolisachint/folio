@@ -83,6 +83,38 @@ impl Seg {
         }
     }
 
+    /// Curve parameter at arc-length fraction `f` of this piece. Sampled, so
+    /// the share is by length along the curve, not by the cubic's own t.
+    fn arc_param(&self, f: f32) -> f32 {
+        let f = if f.is_finite() {
+            f.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        let Seg::Curve(p) = *self else { return f };
+        const N: usize = 256;
+        let mut acc = vec![0.0f32; N + 1];
+        let mut prev = draw::cubic_at(p, 0.0);
+        for i in 1..=N {
+            let q = draw::cubic_at(p, i as f32 / N as f32);
+            acc[i] = acc[i - 1] + ((q.0 - prev.0).powi(2) + (q.1 - prev.1).powi(2)).sqrt();
+            prev = q;
+        }
+        let total = acc[N];
+        if total <= 0.0 {
+            return f;
+        }
+        let target = f * total;
+        let i = acc.partition_point(|&v| v < target).clamp(1, N);
+        let span = acc[i] - acc[i - 1];
+        let k = if span > 0.0 {
+            (target - acc[i - 1]) / span
+        } else {
+            0.0
+        };
+        ((i - 1) as f32 + k) / N as f32
+    }
+
     fn part(&self, t0: f32, t1: f32) -> Vec<P> {
         match *self {
             Seg::Curve(p) => draw::cubic_part(p, t0, t1),
@@ -147,8 +179,9 @@ pub fn draw(fonts: &mut Fonts, data: &ContentsData) -> (Canvas, Vec<Hit>) {
     }
     for m in &data.marks {
         if let Some((_, seg)) = segs.iter().find(|(j, _)| *j == m.chapter) {
-            let p = seg.point(clamp_mark_t(m.t));
-            let tan = seg.tangent(clamp_mark_t(m.t));
+            let u = seg.arc_param(clamp_mark_t(m.t));
+            let p = seg.point(u);
+            let tan = seg.tangent(u);
             let len = (tan.0 * tan.0 + tan.1 * tan.1).sqrt();
             if len > 0.0 {
                 let nx = -tan.1 / len * 20.0;
@@ -170,7 +203,7 @@ pub fn draw(fonts: &mut Fonts, data: &ContentsData) -> (Canvas, Vec<Hit>) {
         draw::circle_outline(&mut c, x, y, 15.0, 5.0, INK);
     }
     if let Some((_, seg)) = segs.iter().find(|(j, _)| *j == data.current) {
-        here_flag(fonts, &mut c, seg.point(t_here));
+        here_flag(fonts, &mut c, seg.point(seg.arc_param(t_here)));
     }
     for i in first..last {
         let (_, y) = stop(i, first, spacing);
@@ -185,11 +218,28 @@ pub fn draw(fonts: &mut Fonts, data: &ContentsData) -> (Canvas, Vec<Hit>) {
             ch.target.clone(),
         ));
     }
-    let mut items = vec![StripItem::Tool {
-        icon: Icon::ChevronLeft,
-        label: "Back to the page".into(),
-        action: Some(Action::BackToPage),
-    }];
+    let back = if pages > 1 {
+        "Page"
+    } else {
+        "Back to the page"
+    };
+    let mut items = vec![
+        StripItem::Tool {
+            icon: Icon::ChevronLeft,
+            label: back.into(),
+            action: Some(Action::BackToPage),
+        },
+        StripItem::Tool {
+            icon: Icon::Home,
+            label: "Home".into(),
+            action: Some(Action::Home),
+        },
+        StripItem::Tool {
+            icon: Icon::Pencil,
+            label: "Notes".into(),
+            action: Some(Action::Notes),
+        },
+    ];
     if pages > 1 {
         items.push(StripItem::Tool {
             icon: Icon::ChevronLeft,
@@ -202,18 +252,7 @@ pub fn draw(fonts: &mut Fonts, data: &ContentsData) -> (Canvas, Vec<Hit>) {
             label: "Next".into(),
             action: (page + 1 < pages).then_some(Action::NextPage),
         });
-    } else {
-        items.push(StripItem::Tool {
-            icon: Icon::Home,
-            label: "Home".into(),
-            action: Some(Action::Home),
-        });
     }
-    items.push(StripItem::Tool {
-        icon: Icon::Pencil,
-        label: "Notes".into(),
-        action: Some(Action::Notes),
-    });
     hits.extend(bottom_strip(fonts, &mut c, &items));
     (c, hits)
 }
@@ -257,8 +296,9 @@ fn draw_segment(c: &mut Canvas, seg: &Seg, j: usize, current: usize, t_here: f32
     if j < current {
         draw::polyline(c, &seg.part(0.0, 1.0), SOLID, INK);
     } else if j == current {
-        draw::polyline(c, &seg.part(0.0, t_here), SOLID, INK);
-        draw::dashed(c, &seg.part(t_here, 1.0), AHEAD, INK, AHEAD, DASH_GAP);
+        let u = seg.arc_param(t_here);
+        draw::polyline(c, &seg.part(0.0, u), SOLID, INK);
+        draw::dashed(c, &seg.part(u, 1.0), AHEAD, INK, AHEAD, DASH_GAP);
     } else {
         draw::dashed(c, &seg.part(0.0, 1.0), AHEAD, INK, AHEAD, DASH_GAP);
     }
@@ -414,6 +454,29 @@ mod tests {
         };
         let (_, hits) = draw(&mut f, &empty);
         assert_hits(&hits);
+    }
+
+    #[test]
+    fn arc_fraction_is_true_length_share() {
+        let seg = Seg::Curve([(0.0, 0.0), (0.0, 0.0), (300.0, 0.0), (300.0, 0.0)]);
+        let total = |u: f32| {
+            let pts = seg.part(0.0, u);
+            pts.windows(2)
+                .map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt())
+                .sum::<f32>()
+        };
+        let whole = total(1.0);
+        let u = seg.arc_param(0.25);
+        assert!(
+            (total(u) / whole - 0.25).abs() < 0.01,
+            "share {}",
+            total(u) / whole
+        );
+        assert!(
+            (u - 0.25).abs() > 0.05,
+            "cubic t must differ from arc share here"
+        );
+        assert_eq!(Seg::Line((0.0, 0.0), (0.0, 9.0)).arc_param(0.3), 0.3);
     }
 
     #[test]
