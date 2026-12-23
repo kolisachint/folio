@@ -1360,7 +1360,24 @@ pub fn draw_zoom_bubble(fonts: &mut Fonts, canvas: &mut Canvas, w: u32, h: u32, 
         bw,
         bh.max(40),
     );
-    canvas.fill_rect(rect.x, rect.y, rect.w as u32, rect.h as u32, 0);
+    // Pill: a middle band with a filled disc at each end.
+    let r = rect.h / 2;
+    canvas.fill_rect(
+        rect.x + r,
+        rect.y,
+        (rect.w - 2 * r).max(0) as u32,
+        rect.h as u32,
+        0,
+    );
+    let mid_y = rect.y as f32 + rect.h as f32 / 2.0;
+    crate::draw::circle_fill(canvas, rect.x as f32 + r as f32, mid_y, r as f32, 0);
+    crate::draw::circle_fill(
+        canvas,
+        rect.x as f32 + (rect.w - r) as f32,
+        mid_y,
+        r as f32,
+        0,
+    );
     let (cx, cy) = rect.centre();
     fonts.draw_text_ink(
         canvas,

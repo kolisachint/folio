@@ -384,6 +384,37 @@ fn main() -> std::io::Result<()> {
             },
         ),
     )?;
+    // PDF: fit, zoomed with the page map, and the pinch bubble
+    // over the zoomed page. Uses the shared three-page fixture.
+    {
+        use folio_remarkable::book::Book;
+        use folio_remarkable::pdf_reader::{draw_zoom_bubble, PdfReader};
+        use folio_remarkable::state::Place;
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../folio-app/tests/fixtures/three-page.pdf");
+        let tmp = std::env::temp_dir().join("folio-rm-example-pdf");
+        std::fs::create_dir_all(&tmp)?;
+        std::fs::copy(&fixture, tmp.join("doc.pdf"))?;
+        let book = Book::open_safe(&tmp, "doc.pdf").expect("fixture PDF opens");
+        let place = Place::default();
+        let mut r = PdfReader::open(book, &place, 1404, 1872).expect("PDF reader opens");
+        let save_canvas = |name: &str, c: Canvas| {
+            let img = image::GrayImage::from_raw(c.width, c.height, c.pixels).expect("canvas size");
+            img.save(dir.join(format!("{name}.png")))
+                .expect("save PDF screen");
+            println!("{name}: 0 touch areas");
+        };
+        let (c, _) = r.render(&mut f, 1404, 1872);
+        save_canvas("pdf-fit", c);
+        r.zoom_step(1, 1404, 1872);
+        r.zoom_step(1, 1404, 1872);
+        r.next(1404, 1872); // a movement: the page map is up
+        let (c, _) = r.render(&mut f, 1404, 1872);
+        save_canvas("pdf-zoomed-minimap", c.clone());
+        let mut bubbled = c;
+        draw_zoom_bubble(&mut f, &mut bubbled, 1404, 1872, 2.3);
+        save_canvas("pdf-pinch-bubble", bubbled);
+    }
     println!("wrote to {}", dir.display());
     Ok(())
 }
