@@ -2231,6 +2231,7 @@ pub fn run_with_link<L: Link>(mut link: L, root: &Path) -> i32 {
             }
             Ok(Recv::Eof) => {
                 app.save_now();
+                app.stop_receiving();
                 return 0;
             }
             Ok(Recv::Msg(m)) => match m.ty {

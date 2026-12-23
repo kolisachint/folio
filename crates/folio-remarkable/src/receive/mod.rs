@@ -252,6 +252,12 @@ impl Drop for Session {
         while busy(self) && Instant::now() < until {
             thread::sleep(Duration::from_millis(5));
         }
+        // The process exits right after a STOP or SIGTERM, so a thread
+        // still finishing a slow write would leave its part file behind
+        // if it were only removed when that thread unwinds. Nothing is
+        // being placed any more (halt holds `placing` while stopping),
+        // so empty `tmp/` here: no part files outlive the session.
+        let _ = disk::empty_tmp(&self.shared.tmp);
     }
 }
 
@@ -706,6 +712,9 @@ fn receive(
         .create_new(true)
         .open(&up.part)
         .map_err(disk_fail)?;
+    if sh.stopped() {
+        return Err(LOST);
+    }
     write_body(up, body, &file, size, &room)?;
     file.sync_all().map_err(disk_fail)?;
     drop(file);
