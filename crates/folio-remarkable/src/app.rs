@@ -23,6 +23,9 @@ use crate::state::{Place, State};
 use crate::ui::{self, BarHits, LibraryLayout, TapTracker};
 
 const PRESENT_TIMEOUT: Duration = Duration::from_secs(5);
+/// A tap handler slower than this may have queued taps behind it;
+/// those taps were aimed at the previous screen and are discarded.
+const SLOW_HANDLER: Duration = Duration::from_millis(300);
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 const RECV_SLICE: Duration = Duration::from_millis(50);
 
@@ -665,6 +668,8 @@ pub fn run_with_link<L: Link>(mut link: L, root: &Path) -> i32 {
                 TOUCH => {
                     let tap = app.taps.feed(m.f[0], m.f[1], m.f[2], m.f[3], m.f[4]);
                     if let Some((x, y)) = tap {
+                        let started = Instant::now();
+                        let kind_before = screen_kind(&app);
                         let result = catch_unwind(AssertUnwindSafe(|| app.on_tap(x, y)));
                         match result {
                             Ok(Ok(())) => {
@@ -695,6 +700,21 @@ pub fn run_with_link<L: Link>(mut link: L, root: &Path) -> i32 {
                                 }
                             }
                         }
+                        // A screen change invalidates any half-fed tap:
+                        // its up must not land on the new screen.
+                        if screen_kind(&app) != kind_before {
+                            app.taps.reset();
+                        }
+                        // Taps queued while a slow handler ran were
+                        // aimed at the old screen; drop them (PRESENTED,
+                        // STOP and the rest are still processed, in
+                        // order). Quick deliberate taps are unaffected:
+                        // the handler was fast, nothing is drained.
+                        if started.elapsed() > SLOW_HANDLER {
+                            if let Some(code) = drain_queued_touches(&mut app) {
+                                return code;
+                            }
+                        }
                     }
                 }
                 PEN => {} // milestone 1: pen is ignored
@@ -707,6 +727,50 @@ pub fn run_with_link<L: Link>(mut link: L, root: &Path) -> i32 {
             },
         }
     }
+}
+
+fn screen_kind<L: Link>(app: &App<L>) -> u8 {
+    match &app.screen {
+        Screen::Library => 0,
+        Screen::Reading(_) => 1,
+        Screen::Error => 2,
+    }
+}
+
+/// Reads every message already waiting, discarding TOUCHes and
+/// processing the rest in order. Returns `Some(code)` when the run
+/// loop should exit with that code (STOP, EOF, socket error).
+fn drain_queued_touches<L: Link>(app: &mut App<L>) -> Option<i32> {
+    while app.presenter.link.poll_ready() {
+        match app.presenter.link.recv_msg_timeout(Duration::ZERO) {
+            Ok(Recv::Msg(m)) => match m.ty {
+                TOUCH => {} // aimed at the previous screen: drop it
+                PRESENTED => {
+                    if app.presenter.on_presented(m.f[0]).is_err() {
+                        app.save_now();
+                        return Some(1);
+                    }
+                }
+                STOP => {
+                    app.save_now();
+                    let _ = app.presenter.link.send_msg(&Msg::quit());
+                    return Some(0);
+                }
+                _ => {}
+            },
+            Ok(Recv::Eof) => {
+                app.save_now();
+                return Some(0);
+            }
+            Ok(Recv::Timeout) => break,
+            Err(_) => {
+                app.save_now();
+                return Some(1);
+            }
+        }
+    }
+    app.taps.reset();
+    None
 }
 
 /// Real entry point used by `main`: SIGTERM handling, env, link.
@@ -1152,6 +1216,154 @@ mod tests {
         assert!(matches!(app.screen, Screen::Error));
         let disk = State::load(d.path());
         assert_eq!(disk.font_pt, 17, "saved before the slow open");
+    }
+
+    #[test]
+    fn drain_drops_touches_but_processes_presented_and_stop() {
+        let d = tempdir().unwrap();
+        fs::create_dir_all(d.path().join("books")).unwrap();
+        fs::write(d.path().join("books/a.txt"), long_text(3)).unwrap();
+        let link = MemoryLink::new(700, 900);
+        let mut app = App::new(link, d.path(), 700, 900, State::default());
+        app.show_library(MODE_FULL).unwrap();
+        assert!(app.presenter.has_outstanding());
+        // Half-fed tap from the old screen, then the queue: a full
+        // tap, the PRESENTED answering the library, and STOP.
+        app.taps.feed(PHASE_DOWN, 1, 10, 10, 0);
+        app.presenter.link.push(Msg {
+            ty: TOUCH,
+            f: [PHASE_DOWN, 2, 600, 450, 100, 0, 0],
+        });
+        app.presenter.link.push(Msg {
+            ty: TOUCH,
+            f: [PHASE_UP, 2, 600, 450, 150, 0, 0],
+        });
+        app.presenter.link.push(Msg {
+            ty: PRESENTED,
+            f: [1, 0, 0, 0, 0, 0, 0],
+        });
+        app.presenter.link.push(Msg::new(STOP));
+        let code = drain_queued_touches(&mut app);
+        assert_eq!(code, Some(0), "STOP processed in order");
+        assert!(!app.presenter.has_outstanding(), "PRESENTED honoured");
+        assert!(matches!(app.screen, Screen::Library), "tap dropped");
+        // Tracker was reset: the half-fed tap's up completes nothing.
+        assert_eq!(app.taps.feed(PHASE_UP, 1, 10, 10, 200), None);
+    }
+
+    #[test]
+    fn taps_queued_during_a_slow_open_do_not_turn_the_page() {
+        // Opening a multi-MB text book is the slow handler (>300 ms
+        // on the host in debug; the parse alone takes longer). Taps
+        // queued behind it were aimed at the library screen and
+        // must not act on the reader.
+        let d = tempdir().unwrap();
+        let books = d.path().join("books");
+        fs::create_dir_all(&books).unwrap();
+        let mut big = long_text(6000); // ~2.5 MB
+        while big.len() < 2_500_000 {
+            big.push_str(&long_text(1000));
+        }
+        fs::write(books.join("big.txt"), &big).unwrap();
+        let mut link = MemoryLink::new(700, 900);
+        link.push(Msg {
+            ty: READY,
+            f: [1, 700, 900, 226, 0, 0, 0],
+        });
+        link.push(Msg {
+            ty: PRESENTED,
+            f: [1, 0, 0, 0, 0, 0, 0],
+        });
+        let layout = ui::library_layout(700, 900, 1, None, 0);
+        let (cx, cy) = layout.rows[0].1.centre();
+        link.push(Msg {
+            ty: TOUCH,
+            f: [PHASE_DOWN, 1, cx, cy, 1000, 0, 0],
+        });
+        link.push(Msg {
+            ty: TOUCH,
+            f: [PHASE_UP, 1, cx, cy, 1100, 0, 0],
+        });
+        // A flood of page-turn taps queued while the open ran.
+        let mut t = 2000;
+        for id in 2..5 {
+            link.push(Msg {
+                ty: TOUCH,
+                f: [PHASE_DOWN, id, 600, 450, t, 0, 0],
+            });
+            link.push(Msg {
+                ty: TOUCH,
+                f: [PHASE_UP, id, 600, 450, t + 100, 0, 0],
+            });
+            t += 200;
+        }
+        link.push(Msg::new(STOP));
+        let code = run_with_link(link, d.path());
+        assert_eq!(code, 0);
+        let state = State::load(d.path());
+        let placed = state.place("big.txt");
+        assert_eq!(
+            (placed.spine, placed.block, placed.ch),
+            (0, 0, 0),
+            "queued taps must not turn the page: {placed:?}"
+        );
+    }
+
+    #[test]
+    fn quick_taps_still_turn_pages() {
+        // The app is not busy between these taps, so every one counts.
+        let d = tempdir().unwrap();
+        let books = d.path().join("books");
+        fs::create_dir_all(&books).unwrap();
+        fs::write(books.join("small.txt"), long_text(30)).unwrap();
+        let mut link = MemoryLink::new(700, 900);
+        link.push(Msg {
+            ty: READY,
+            f: [1, 700, 900, 226, 0, 0, 0],
+        });
+        link.push(Msg {
+            ty: PRESENTED,
+            f: [1, 0, 0, 0, 0, 0, 0],
+        });
+        let layout = ui::library_layout(700, 900, 1, None, 0);
+        let (cx, cy) = layout.rows[0].1.centre();
+        link.push(Msg {
+            ty: TOUCH,
+            f: [PHASE_DOWN, 1, cx, cy, 1000, 0, 0],
+        });
+        link.push(Msg {
+            ty: TOUCH,
+            f: [PHASE_UP, 1, cx, cy, 1100, 0, 0],
+        });
+        link.push(Msg {
+            ty: PRESENTED,
+            f: [2, 0, 0, 0, 0, 0, 0],
+        });
+        // Two quick deliberate taps on the right side: two turns.
+        for (id, t) in [(2, 2000), (3, 3000)] {
+            link.push(Msg {
+                ty: TOUCH,
+                f: [PHASE_DOWN, id, 600, 450, t, 0, 0],
+            });
+            link.push(Msg {
+                ty: TOUCH,
+                f: [PHASE_UP, id, 600, 450, t + 100, 0, 0],
+            });
+            link.push(Msg {
+                ty: PRESENTED,
+                f: [3, 0, 0, 0, 0, 0, 0],
+            });
+        }
+        link.push(Msg::new(STOP));
+        let code = run_with_link(link, d.path());
+        assert_eq!(code, 0);
+        let state = State::load(d.path());
+        let placed = state.place("small.txt");
+        assert!(
+            placed.label.starts_with("page 3/"),
+            "two quick taps = two turns: {}",
+            placed.label
+        );
     }
 
     #[test]
