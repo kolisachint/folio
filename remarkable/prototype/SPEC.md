@@ -125,7 +125,7 @@ Two columns 752 wide at x 112 and 1008, y 84, whole lines within 1150. Body is 3
 - Strip: Home, Show margins / Trim margins, "Page 1 of 3", −, level, +. Zoomed: page map 161x209, 28 px from the right and from the strip, 3 px outline, 5 px frame for the view; tap moves the view.
 - Tap right two thirds: down by one view less 160 px, then right, then next page. Left third: the reverse.
 
-## Add books (v3, awaiting owner sign-off)
+## Add books (v3, approved by the owner, 2026-12-24)
 
 Looks: `folio-rm-v3.html`. Hash: `#screen=add&state=receiving&view=tablet&bare=1`; `view=phone&phone=lost` for the phone.
 
@@ -182,7 +182,7 @@ Looks: `folio-rm-v3.html`. Hash: `#screen=add&state=receiving&view=tablet&bare=1
 - No answer: "Your tablet is not answering. Open Add books on your tablet again. Check that both are on the same Wi-Fi." Try again sends what is left; the file that was cut off starts again.
 - No space: "No space left on your tablet. Remove something from the tablet, then try again." Try again.
 
-## Shelves (v3, awaiting owner sign-off)
+## Shelves (v3, approved by the owner, 2026-12-24)
 
 - A shelf is a folder in `books/`. All books shows shelves first, by name, then the books on no shelf. Sorting changes the books only. 11 rows of 136 px a page, shelves and books counted together.
 - Shelf row: name Bold 40/58; under it the shelves inside, Italic 29/44 gray 68, 1 line; right-aligned at 1292, width 130, "25 books" Regular 29 (all books under it, at every depth); left of it, with a 40 px gap, the drawing.
