@@ -251,6 +251,34 @@ fn lotus(c: &mut Canvas, x: f32, y: f32, w: f32) {
     petal(base, (50.0, 3.0), (36.0, 36.0), (64.0, 36.0), 187);
 }
 
+/// Title lines for a generated cover: the largest size (from
+/// `cover_w * 0.17` down to 12) whose lines fit `max_h` and whose
+/// longest word fits `tw_max` whole. Only at the smallest size may
+/// a word too long for the arch be split.
+fn generated_title(
+    fonts: &mut Fonts,
+    title: &str,
+    cover_w: f32,
+    tw_max: f32,
+    max_h: f32,
+) -> (f32, Vec<String>) {
+    let longest = title
+        .split_whitespace()
+        .map(|w| measure(fonts, Face::SerifBold, 1.0, w))
+        .fold(0.0f32, f32::max);
+    let mut size = (cover_w * 0.17).round().max(12.0);
+    loop {
+        let ls = title_lines(fonts, Face::SerifBold, size, title, tw_max, 6);
+        let lh = size * 1.25;
+        let height_ok = ls.len() as f32 * lh <= max_h;
+        let words_ok = longest * size <= tw_max;
+        if (height_ok && words_ok) || size <= 12.0 {
+            return (size, ls);
+        }
+        size = (size - 2.0).max(12.0);
+    }
+}
+
 /// A generated cover: black ground, a white arch, the title in it,
 /// and a small lotus at the foot of the arch.
 pub fn generated_cover(fonts: &mut Fonts, c: &mut Canvas, rect: Rect, title: &str) {
@@ -272,22 +300,11 @@ pub fn generated_cover(fonts: &mut Fonts, c: &mut Canvas, rect: Rect, title: &st
     arch.push((ax + foot, ay + ah));
     arch.push((ax, ay + ah - foot));
     draw::polygon_fill(c, &arch, 255);
-    // Title: the largest size whose lines fit the upper arch.
+    // Title: the largest size whose lines fit the upper arch and
+    // whose longest word fits the arch width whole (a word is only
+    // split when it does not fit even at the smallest size).
     let tw_max = aw * 0.76;
-    let mut chosen: Vec<String>;
-    let mut size = (w * 0.17).round().max(12.0);
-    loop {
-        let ls = title_lines(fonts, Face::SerifBold, size, title, tw_max, 6);
-        let lh = size * 1.25;
-        chosen = ls;
-        if chosen.len() as f32 * lh <= ah * 0.45 {
-            break;
-        }
-        if size <= 12.0 {
-            break;
-        }
-        size = (size - 2.0).max(12.0);
-    }
+    let (size, chosen) = generated_title(fonts, title, w, tw_max, ah);
     let lh = size * 1.25;
     let block_h = chosen.len() as f32 * lh;
     let mut ty = ay + ah * 0.42 - block_h / 2.0;
@@ -836,6 +853,55 @@ mod tests {
         let ink = (bottom - 90..bottom - 25)
             .any(|y| (cx - 70..cx + 70).any(|x| px(&c, x, y as u32) == 0));
         assert!(ink, "lotus strokes");
+    }
+
+    #[test]
+    fn generated_cover_never_breaks_a_word_that_can_fit() {
+        let mut f = Fonts::new();
+        // Shelf-size generated cover (220 wide): "Raincoat" must
+        // stay whole — the size shrinks until it fits.
+        let (size, lines) = generated_title(
+            &mut f,
+            "The Red Raincoat",
+            220.0,
+            220.0 * 0.82 * 0.76,
+            320.0 * 0.82 * 0.45,
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("Raincoat")),
+            "Raincoat split across lines: {lines:?} at size {size}"
+        );
+        let word_w = measure(&mut f, Face::SerifBold, size, "Raincoat");
+        assert!(word_w <= 220.0 * 0.82 * 0.76, "{word_w} at size {size}");
+        // Lead-size cover keeps a bigger size.
+        let (big, _) = generated_title(
+            &mut f,
+            "The Red Raincoat",
+            330.0,
+            330.0 * 0.82 * 0.76,
+            462.0 * 0.82 * 0.45,
+        );
+        assert!(big >= size, "lead {big} >= shelf {size}");
+    }
+
+    #[test]
+    fn generated_cover_splits_only_at_cluster_boundaries() {
+        let mut f = Fonts::new();
+        // One very long Hindi word: even at 12 px it is wider than
+        // the arch, so it must split — but never leaving a vowel
+        // sign to start a line.
+        let word = "दीयादीयादीयादीयादीयादीयादीयादीयादीयादीया";
+        let (_size, lines) = generated_title(&mut f, word, 220.0, 140.0, 400.0);
+        assert!(lines.len() > 1, "split at minimum size: {lines:?}");
+        for l in &lines {
+            let first = l.chars().next().unwrap_or(' ');
+            assert!(
+                !('\u{093a}'..='\u{094f}').contains(&first),
+                "line starts with a vowel sign: {l:?}"
+            );
+        }
+        // And the pieces reassemble to the word.
+        assert_eq!(lines.concat().trim_end_matches('…'), word);
     }
 
     #[test]
