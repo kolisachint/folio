@@ -14,6 +14,7 @@
 #include <QtQml/qqmlregistration.h>
 
 #include <cstdint>
+#include <vector>
 
 #include "pen_reader.h"
 
@@ -44,6 +45,7 @@ signals:
 private:
     void onPresent(int seq, int x, int y, int w, int h, int mode);
     void onInk(bool on, int x, int y, int w, int h);
+    void onPenBatch(const std::vector<PenSnapshot> &batch);
     void onPen(const PenSnapshot &s);
     void penDownAt(const PenSnapshot &s);
     void penMoveTo(const PenSnapshot &s);
@@ -76,4 +78,5 @@ private:
     // Live ink, off by default. Drawn only inside inkRect_.
     bool inkOn_ = false;
     QRect inkRect_;
+    QRect inkDirty_;  // joined box of the ink drawn in this batch, painted once
 };

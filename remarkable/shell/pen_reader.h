@@ -1,8 +1,9 @@
 #pragma once
 
-// Reads the Wacom pen on a dedicated thread (evdev, poll + read). One snapshot
-// is handed to the GUI thread at every SYN_REPORT, with a queued call. The
-// contact decision (down, move, up) is made on the GUI thread in PageView.
+// Reads the Wacom pen on a dedicated thread (evdev, poll + read). Each
+// SYN_REPORT adds a snapshot to a buffer shared with the GUI thread. At most one
+// queued call is pending; it hands the whole batch over, in order. The contact
+// decision (down, move, up) is made on the GUI thread in PageView.
 // Mapping: swap-xy plus invert-y, so raw x (0..20966, the long side) runs
 // down the page and raw y (the short side) runs across it.
 
@@ -10,8 +11,10 @@
 
 #include <atomic>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 class QObject;
 
@@ -27,19 +30,30 @@ struct PenSnapshot {
 
 class PenReader {
 public:
-    using Sink = std::function<void(const PenSnapshot &)>;
+    // Called on the thread that owns the target, with the samples in order.
+    using Sink = std::function<void(const std::vector<PenSnapshot> &)>;
 
     PenReader() = default;
     ~PenReader();
 
     // Finds "Wacom I2C Digitizer" by name. Returns false if it is absent.
-    // The sink is called on the thread that owns `target`.
+    // The sink is called on the thread that owns `target`; a pending call is
+    // dropped if `target` goes away first.
     bool start(QObject *target, Sink sink);
     void stop();
 
 private:
-    void run(QObject *target, Sink sink, std::string path);
+    void run(std::string path);
+    void publish(const PenSnapshot &s);  // reader thread
+    void drain();                        // GUI thread, queued
+    void dropMiddle();                   // called with mu_ held
 
     std::thread th_;
     std::atomic<bool> stop_{false};
+    QObject *target_ = nullptr;
+    Sink sink_;
+
+    std::mutex mu_;
+    std::vector<PenSnapshot> pending_;  // guarded by mu_
+    bool queued_ = false;               // a drain() call is pending; guarded by mu_
 };

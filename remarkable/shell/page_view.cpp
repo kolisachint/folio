@@ -49,7 +49,7 @@ PageView::PageView(QQuickItem *parent)
     fiveTimer_.setInterval(kHoldToQuitMs);
     connect(&fiveTimer_, &QTimer::timeout, this, &PageView::exitRequested);
 
-    if (!pen_.start(this, [this](const PenSnapshot &s) { onPen(s); }))
+    if (!pen_.start(this, [this](const std::vector<PenSnapshot> &batch) { onPenBatch(batch); }))
         qWarning() << "pen: no device, touch only";
 }
 
@@ -115,6 +115,16 @@ void PageView::onInk(bool on, int x, int y, int w, int h)
     inkOn_ = on;
     inkRect_ = QRect(x, y, w, h).intersected(page_.rect());
     qInfo() << "ink: enabled" << inkOn_ << "rect" << inkRect_;
+}
+
+void PageView::onPenBatch(const std::vector<PenSnapshot> &batch)
+{
+    for (const PenSnapshot &s : batch)
+        onPen(s);
+    if (!inkDirty_.isEmpty()) {
+        update(inkDirty_);
+        inkDirty_ = QRect();
+    }
 }
 
 void PageView::onPen(const PenSnapshot &s)
@@ -184,7 +194,8 @@ void PageView::drawInk(QPoint from, QPoint to)
                     page_.scanLine(py)[px] = 0;
     }
     const QRect box = QRect(from, to).normalized().adjusted(-2, -2, 2, 2).intersected(inkRect_);
-    update(box);
+    if (!box.isEmpty())
+        inkDirty_ = inkDirty_.isEmpty() ? box : inkDirty_.united(box);  // repainted per batch
 }
 
 bool PageView::penNear(qint64 t) const
