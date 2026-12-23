@@ -133,9 +133,29 @@ fn title_author(books_dir: &Path, rel: &str) -> (String, Option<String>) {
     }
     let fallback = fallback_title(rel);
     match catch_unwind(AssertUnwindSafe(|| Book::open_safe(books_dir, rel))) {
+        // Some books carry a source file name as their metadata title
+        // (`987-tak-tak_6.html`): the cleaned file name reads better.
+        Ok(Ok(b)) if looks_like_file_name(&b.title) => (fallback, b.author),
         Ok(Ok(b)) => (b.title, b.author),
         _ => (fallback, None),
     }
+}
+
+/// A title that is really a file name: a path, or a stem with a book-ish
+/// ending. A real title that happens to end in one of these is rare
+/// enough that the file name is the safer listing.
+fn looks_like_file_name(title: &str) -> bool {
+    let t = title.trim();
+    if t.is_empty() || t.contains(['/', '\\']) {
+        return true;
+    }
+    let lower = t.to_ascii_lowercase();
+    [
+        ".epub", ".pdf", ".md", ".txt", ".html", ".htm", ".xhtml", ".mobi", ".azw", ".azw3",
+        ".cbz", ".zip", ".doc", ".docx", ".rtf", ".djvu",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
 }
 
 /// The title of a book not opened yet: its file name.
@@ -535,6 +555,55 @@ mod tests {
             !pending2.contains(&pdf_at) && pending2.len() == 1,
             "only broken pending: {pending2:?}"
         );
+    }
+
+    /// A minimal EPUB whose metadata title is `title`.
+    fn epub_with_title(title: &str) -> Vec<u8> {
+        use std::io::Write;
+        use zip::write::{SimpleFileOptions, ZipWriter};
+        let mut w = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let mut put = |name: &str, data: &str| {
+            w.start_file(name, SimpleFileOptions::default()).unwrap();
+            w.write_all(data.as_bytes()).unwrap();
+        };
+        put("mimetype", "application/epub+zip");
+        put(
+            "META-INF/container.xml",
+            r#"<?xml version="1.0"?><container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>"#,
+        );
+        put(
+            "c.opf",
+            &format!(
+                r#"<package><metadata><title>{title}</title></metadata><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>"#
+            ),
+        );
+        put("a.xhtml", "<html><body><p>Hi</p></body></html>");
+        w.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_metadata_title_that_is_a_file_name_gives_way_to_the_file_name() {
+        assert!(looks_like_file_name("987-tak-tak_6.html"));
+        assert!(looks_like_file_name("some/path/book.epub"));
+        assert!(looks_like_file_name(""));
+        assert!(!looks_like_file_name("The Real Title"));
+        assert!(!looks_like_file_name("Node.js and the Web"));
+        let d = tempdir().unwrap();
+        let books = d.path().join("books");
+        write(
+            &books,
+            "Tak Tak.epub",
+            &epub_with_title("987-tak-tak_6.html"),
+        );
+        write(&books, "Good.epub", &epub_with_title("A Good Title"));
+        let entries = scan(&books, &State::default());
+        let tak = entries.iter().find(|e| e.rel == "Tak Tak.epub").unwrap();
+        assert_eq!(
+            tak.title, "Tak Tak",
+            "cleaned file name, not the junk title"
+        );
+        let good = entries.iter().find(|e| e.rel == "Good.epub").unwrap();
+        assert_eq!(good.title, "A Good Title");
     }
 
     #[test]

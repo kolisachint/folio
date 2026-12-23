@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// Cache format version in `library.json`.
+const CACHE_VERSION: u32 = 2;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibMeta {
     pub size: u64,
@@ -43,6 +46,8 @@ impl LibMetaCache {
 
     /// Loads the cache. Missing means empty. Unparsable (or wrong
     /// version) is renamed aside and empty is returned; never fails.
+    /// Version 2: titles that are file names are replaced on refill,
+    /// so version 1 entries (which kept them) are dropped wholesale.
     pub fn load(root: &Path) -> Self {
         let dir = root.join("state");
         cleanup_tmp(&dir);
@@ -52,7 +57,7 @@ impl LibMetaCache {
             Err(_) => return Self::default(),
         };
         match serde_json::from_slice::<LibMetaFile>(&bytes) {
-            Ok(f) if f.v == 1 => LibMetaCache {
+            Ok(f) if f.v == CACHE_VERSION => LibMetaCache {
                 map: f.entries,
                 dirty: false,
             },
@@ -76,7 +81,7 @@ impl LibMetaCache {
         let dir = root.join("state");
         fs::create_dir_all(&dir)?;
         let file = LibMetaFile {
-            v: 1,
+            v: CACHE_VERSION,
             entries: self.map.clone(),
         };
         let data = serde_json::to_vec_pretty(&file)
