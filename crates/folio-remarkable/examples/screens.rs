@@ -298,6 +298,76 @@ fn main() -> std::io::Result<()> {
         books::draw(&mut f, &page(Sort::Recent, vec![], 0, 1)),
     )?;
 
+    // Shelves first: English, Hindi and Marathi folders with the
+    // shelves inside them, then the loose books; and one shelf open
+    // (Home, Back, Add books in the strip).
+    let shelf_row = |index, name: &str, inside: &str, count: usize| BookRow {
+        index,
+        title: name.into(),
+        author: inside.into(),
+        status: String::new(),
+        shelf: Some(count),
+    };
+    let shelf_books = vec![
+        shelf_row(0, "English", "Classics, Picture Books", 26),
+        shelf_row(1, "Hindi", "Stories, Picture Books", 41),
+        shelf_row(2, "मराठी", "गोष्टी, कविता", 17),
+        BookRow {
+            index: 3,
+            title: "Emma".into(),
+            author: "Jane Austen".into(),
+            status: "New".into(),
+            shelf: None,
+        },
+    ];
+    save(
+        dir,
+        "books-shelves",
+        books::draw(
+            &mut f,
+            &BooksData {
+                title: "All books".into(),
+                in_shelf: false,
+                sort: Sort::Recent,
+                rows: shelf_books,
+                page: 0,
+                pages: 1,
+            },
+        ),
+    )?;
+    let open_shelf = vec![
+        shelf_row(0, "Picture Books", "", 9),
+        BookRow {
+            index: 1,
+            title: "पंचतंत्र".into(),
+            author: "प्रेमचंद".into(),
+            status: "40%".into(),
+            shelf: None,
+        },
+        BookRow {
+            index: 2,
+            title: "ईदगाह".into(),
+            author: "प्रेमचंद".into(),
+            status: "New".into(),
+            shelf: None,
+        },
+    ];
+    save(
+        dir,
+        "books-shelf-open",
+        books::draw(
+            &mut f,
+            &BooksData {
+                title: "Hindi, Stories".into(),
+                in_shelf: true,
+                sort: Sort::Recent,
+                rows: open_shelf,
+                page: 0,
+                pages: 1,
+            },
+        ),
+    )?;
+
     let mark = |c, t| Mark { chapter: c, t };
     let marks = vec![mark(1, 0.5), mark(4, 0.3), mark(6, 0.7)];
     save(

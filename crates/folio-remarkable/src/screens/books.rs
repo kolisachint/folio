@@ -337,6 +337,38 @@ mod tests {
     }
 
     #[test]
+    fn open_shelf_strip_is_home_then_back_then_tools() {
+        let data = BooksData {
+            title: "Hindi, मराठी".into(),
+            in_shelf: true,
+            sort: Sort::Recent,
+            rows: vec![BookRow {
+                index: 0,
+                title: "Stories".into(),
+                author: String::new(),
+                status: String::new(),
+                shelf: Some(3),
+            }],
+            page: 0,
+            pages: 2,
+        };
+        let (_, hits) = draw(&mut Fonts::new(), &data);
+        assert_hits(&hits);
+        let at = |a: &Action| {
+            hits.iter()
+                .find(|h| &h.action == a)
+                .unwrap_or_else(|| panic!("{a:?} missing"))
+                .rect
+                .x
+        };
+        assert!(at(&Action::Home) < at(&Action::ShelfUp));
+        assert!(at(&Action::ShelfUp) < at(&Action::AddBooks));
+        assert!(at(&Action::AddBooks) < at(&Action::NextPage));
+        // The shelf row itself opens the shelf.
+        assert!(hits.iter().any(|h| h.action == Action::OpenShelf(0)));
+    }
+
+    #[test]
     fn empty_list_and_odd_text_do_not_panic() {
         let mut f = Fonts::new();
         let data = BooksData {
