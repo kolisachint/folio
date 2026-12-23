@@ -1156,18 +1156,20 @@ impl PdfReader {
             let (c, _) = self.render(fonts, w, h);
             return c;
         }
-        self.last_hits = Some(crate::reader_view::draw_pdf_tools(
+        let hits = crate::reader_view::draw_pdf_tools(
             fonts,
             &mut canvas,
             w,
             h,
             self.trimmed,
+            self.minimap.enabled,
             &self.place_label(),
             &self.level_label(),
             self.zoom > 1.0,
             self.zoom < MAX_ZOOM - 0.001,
-        ));
-        self.draw_map_button(fonts, &mut canvas, w, h);
+        );
+        self.map_button = Some(hits.map);
+        self.last_hits = Some(hits);
         self.draw_minimap_on(&mut canvas, fonts, w, h);
         canvas
     }
@@ -1204,61 +1206,16 @@ impl PdfReader {
             w,
             h,
             self.trimmed,
+            self.minimap.enabled,
             &self.place_label(),
             &self.level_label(),
             self.zoom > 1.0,
             self.zoom < MAX_ZOOM - 0.001,
         );
+        self.map_button = Some(hits.map);
         self.last_hits = Some(hits);
-        self.draw_map_button(fonts, &mut canvas, w, h);
         self.draw_minimap_on(&mut canvas, fonts, w, h);
         (canvas, hits)
-    }
-
-    /// In the strip between "Show margins" and the page number:
-    /// centred on the boundary between the trim and page-label
-    /// columns (42% of the tools row), in the gap between the
-    /// trim label and the page label. Order in the row is Home,
-    /// Show margins, Map, page number, then − level + together
-    /// at the right (the zoom control stays in one piece).
-    fn map_button_layout(&self, w: u32, h: u32) -> Rect {
-        let s = (w as f32 / 1404.0).clamp(0.25, 1.25);
-        let top = crate::reader_view::strip_top(w, h);
-        let x0 = 40.0 * s;
-        let span = 1324.0 * s;
-        let bw = (span * 0.06).round() as i32;
-        Rect::new(
-            (x0 + span * 0.42).round() as i32 - bw / 2,
-            top + (26.0 * s).round() as i32,
-            bw,
-            (100.0 * s).round() as i32,
-        )
-    }
-
-    fn draw_map_button(&mut self, fonts: &mut Fonts, canvas: &mut Canvas, w: u32, h: u32) {
-        let r = self.map_button_layout(w, h);
-        self.map_button = Some(r);
-        canvas.fill_rect(r.x, r.y, r.w as u32, r.h as u32, 255);
-        let ink = if self.minimap.enabled { 0u8 } else { 140u8 };
-        for t in 0..3 {
-            canvas.fill_rect(r.x, r.y + t, r.w as u32, 1, ink);
-            canvas.fill_rect(r.x, r.y + r.h - 1 - t, r.w as u32, 1, ink);
-            canvas.fill_rect(r.x + t, r.y, 1, r.h as u32, ink);
-            canvas.fill_rect(r.x + r.w - 1 - t, r.y, 1, r.h as u32, ink);
-        }
-        let s = (w as f32 / 1404.0).clamp(0.25, 1.25);
-        let size = (26.0 * s).max(12.0);
-        let tw = fonts.measure_text(folio_layout::Face::Sans, size, "Map");
-        let (cx, cy) = r.centre();
-        fonts.draw_text_ink(
-            canvas,
-            folio_layout::Face::Sans,
-            size,
-            cx as f32 - tw / 2.0,
-            cy as f32 + size * 0.35,
-            "Map",
-            ink,
-        );
     }
 
     /// Draws the page map (thumbnail + view frame) when visible.
@@ -1961,51 +1918,58 @@ mod tests {
     fn map_button_sits_between_trim_and_page_number() {
         let (mut r, _d) = open_fixture(&Place::default());
         let mut fonts = Fonts::new();
-        let (_, hits) = r.render(&mut fonts, 700, 900);
-        let map = r.map_button_rect().expect("map button drawn");
-        let (mcx, _) = map.centre();
-        // Order in the row: Home, Show margins, Map, page number,
-        // then − level + together at the right.
-        assert!(
-            mcx > hits.trim.centre().0,
-            "Map after Show margins: {map:?}"
-        );
-        assert!(mcx < hits.minus.x, "Map before the zoom control: {map:?}");
-        // Centred on the trim/page-label column boundary.
-        assert!(
-            (mcx - (hits.trim.x + hits.trim.w)).abs() <= 3,
-            "map centre {mcx} vs boundary {}",
-            hits.trim.x + hits.trim.w
-        );
-        // It covers no other control's centre.
-        for (name, hit) in [
-            ("trim", hits.trim),
-            ("minus", hits.minus),
-            ("plus", hits.plus),
-        ] {
-            let (x, y) = hit.centre();
-            assert!(!map.contains(x, y), "{name} centre inside Map button");
+        for (w, h) in [(1404u32, 1872u32), (700, 900)] {
+            let (canvas, hits) = r.render(&mut fonts, w, h);
+            let map = r.map_button_rect().expect("map button drawn");
+            // One source: the reader's tap area is the strip's.
+            assert_eq!(map, hits.map, "one tap area for drawing and hits");
+            let (mcx, _) = map.centre();
+            // Order in the row: Home, Show margins, Map, page number,
+            // then − level + together at the right.
+            assert!(
+                hits.trim.x + hits.trim.w <= map.x,
+                "Map after Show margins: {map:?}"
+            );
+            assert!(
+                map.x + map.w <= hits.minus.x,
+                "Map before the zoom control: {map:?}"
+            );
+            assert_eq!(map.y, hits.trim.y);
+            assert_eq!(map.h, hits.trim.h);
+            // It covers no other control.
+            for (name, hit) in [
+                ("home", hits.home),
+                ("trim", hits.trim),
+                ("minus", hits.minus),
+                ("plus", hits.plus),
+            ] {
+                let (x, y) = hit.centre();
+                assert!(!map.contains(x, y), "{name} centre inside Map button");
+            }
+            // The whole row fits the strip in every state.
+            assert!(
+                hits.home.x >= 0 && hits.plus.x + hits.plus.w <= w as i32,
+                "{hits:?}"
+            );
+            assert!(mcx > hits.trim.centre().0 && mcx < hits.minus.x);
+            // Selected while the map is on (the default): a thick bar
+            // under the label, inside the button's lower half.
+            let bar_y = map.y + map.h * 3 / 4;
+            let bar = (map.x..map.x + map.w)
+                .any(|x| canvas.pixels[(bar_y.max(0) as u32 * w + x.max(0) as u32) as usize] == 0);
+            assert!(bar, "selected bar under Map at {w}x{h}");
         }
-        // Nor does it paint over the neighbouring labels: the
-        // "Show margins" text (trimmed=true) on its left or the
-        // page label on its right. (Sizes mirror reader_view.)
-        let s = (700f32 / 1404.0).clamp(0.25, 1.25);
-        let px = |v: f32| (v * s).round() as i32;
-        let lsize = 28.0 * s;
-        let tw = fonts.measure_text(folio_layout::Face::Sans, lsize, "Show margins") as i32;
-        let group_w = px(40.0) + px(12.0) + tw;
-        let trim_text_end = hits.trim.centre().0 - group_w / 2 + px(40.0) + px(12.0) + tw;
+        // Toggled off: same rect, no bar (Normal style).
+        r.toggle_minimap();
+        let (canvas, hits) = r.render(&mut fonts, 1404, 1872);
+        let map = hits.map;
+        let bar_y = map.y + map.h * 3 / 4;
+        let ink_row = (map.x..map.x + map.w)
+            .filter(|x| canvas.pixels[(bar_y as u32 * 1404 + *x as u32) as usize] == 0)
+            .count();
         assert!(
-            map.x >= trim_text_end,
-            "Map {map:?} paints over Show margins (ends {trim_text_end})"
-        );
-        let boundary = hits.trim.x + hits.trim.w;
-        let page_centre = boundary + (hits.minus.x - boundary) / 2;
-        let pw = fonts.measure_text(folio_layout::Face::Sans, lsize, "Page 1 of 3") as i32;
-        let page_label_start = page_centre - pw / 2;
-        assert!(
-            map.x + map.w <= page_label_start,
-            "Map {map:?} paints over the page number (starts {page_label_start})"
+            (ink_row as i32) < map.w / 4,
+            "no selected bar when off: {ink_row}"
         );
     }
 

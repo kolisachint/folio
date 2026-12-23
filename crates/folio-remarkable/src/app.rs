@@ -854,6 +854,7 @@ impl Reader {
     }
 
     /// End of the page (or spread) on screen, laid out now if need be.
+    #[allow(dead_code)] // Home no longer lays out the open book.
     fn lay_end(&mut self, fonts: &mut Fonts, settings: &Settings) -> Pos {
         if self.spread.is_some() {
             self.spread_pages(fonts, settings);

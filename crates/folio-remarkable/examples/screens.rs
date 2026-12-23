@@ -6,12 +6,28 @@
 
 use std::path::Path;
 
-use folio_layout::{Canvas, Fonts};
+use folio_doc::{Block, Chapter as DocChapter, Run};
+use folio_layout::{paginate_from_styled, Canvas, Fonts, GrayImage, NoImages};
 use folio_remarkable::screens::books::{self, BookRow, BooksData, Sort};
 use folio_remarkable::screens::contents::{self, Chapter, ContentsData, Mark};
-use folio_remarkable::screens::home::{self, BookLine, HomeData, Lead, Paragraph, Quote};
+use folio_remarkable::screens::home::{self, BookLine, HomeData, Lead, Paragraph};
 use folio_remarkable::screens::notes::{self, NoteEntry, NotesData};
 use folio_remarkable::screens::{Action, Hit};
+
+/// A stand-in cover: a smooth diagonal gradient, so scaling shows.
+fn cover(w: u32, h: u32, seed: u8) -> Option<GrayImage> {
+    Some(GrayImage {
+        w,
+        h,
+        pixels: (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let v = (x * 180 / w.max(1) + y * 120 / h.max(1)) as i32;
+                ((v + seed as i32) % 211 + 30) as u8
+            })
+            .collect(),
+    })
+}
 
 const SAMPLE: &str = "There was a table set out under a tree in front of the house, and the March Hare and the Hatter were having tea at it: a Dormouse was sitting between them, fast asleep, and the other two were using it as a cushion, resting their elbows on it, and talking over its head. “Very uncomfortable for the Dormouse,” thought Alice; “only, as it’s asleep, I suppose it doesn’t mind.”\nThe table was a large one, but the three were all crowded together at one corner of it: “No room! No room!” they cried out when they saw Alice coming. “There’s plenty of room!” said Alice indignantly, and she sat down in a large arm-chair at one end of the table.\n“Have some wine,” the March Hare said in an encouraging tone. Alice looked all round the table, but there was nothing on it but tea. “I don’t see any wine,” she remarked.\n";
 
@@ -32,6 +48,9 @@ fn lead(title: &str, author: &str, text: &str, marks: &[(usize, usize)]) -> Lead
     Lead {
         title: title.into(),
         author: author.into(),
+        place: "Chapter Seven, page 8".into(),
+        progress: 0.74,
+        cover: cover(500, 700, 40),
         chapter: "chapter seven".into(),
         text: paragraphs(text, marks),
         images: Vec::new(),
@@ -41,31 +60,6 @@ fn lead(title: &str, author: &str, text: &str, marks: &[(usize, usize)]) -> Lead
     }
 }
 
-fn quotes() -> Vec<Quote> {
-    let q = |t: &str, p: &str, ch: usize| Quote {
-        text: t.into(),
-        page_label: p.into(),
-        target: Action::GoTo {
-            spine: 0,
-            block: 0,
-            ch,
-        },
-    };
-    vec![
-        q("“Why is a raven like a writing-desk?”", "page 9", 1),
-        q(
-            "“There’s plenty of room!” said Alice indignantly,",
-            "page 8",
-            1,
-        ),
-        q(
-            "“Then it doesn’t matter which way you go,” said the Cat.",
-            "page 7",
-            2,
-        ),
-    ]
-}
-
 fn also() -> Vec<BookLine> {
     vec![
         BookLine {
@@ -73,30 +67,43 @@ fn also() -> Vec<BookLine> {
             title: "Pride and Prejudice".into(),
             author: "Jane Austen".into(),
             progress: 0.4,
+            cover: cover(400, 600, 90),
         },
         BookLine {
             index: 2,
             title: "Moby-Dick".into(),
             author: "Herman Melville".into(),
             progress: 0.38,
+            cover: cover(900, 500, 140),
         },
         BookLine {
             index: 3,
             title: "खिड़की की रोशनी".into(),
             author: "फ़ोलियो की कहानी".into(),
             progress: 0.0,
+            cover: None,
+        },
+        BookLine {
+            index: 4,
+            title: "पंचतंत्र".into(),
+            author: "".into(),
+            progress: 0.0,
+            cover: cover(300, 300, 200),
+        },
+        BookLine {
+            index: 5,
+            title: "Emma".into(),
+            author: "Jane Austen".into(),
+            progress: 0.0,
+            cover: cover(500, 750, 20),
         },
     ]
 }
 
-fn home_data(lead: Option<Lead>, marked: Vec<Quote>) -> HomeData {
+fn home_data(lead: Option<Lead>, morning: bool) -> HomeData {
     HomeData {
-        date: "Wednesday, 23 December 2026".into(),
+        morning,
         lead,
-        marked,
-        no_marks: false,
-        other_notes: false,
-        also_new: false,
         also: also(),
         total_books: 24,
     }
@@ -212,37 +219,49 @@ fn main() -> std::io::Result<()> {
     let main_lead = lead(alice, "Lewis Carroll", &SAMPLE.repeat(3), &[(60, 140)]);
     save(
         dir,
-        "home-main",
-        home::draw(&mut f, &home_data(Some(main_lead.clone()), quotes())),
+        "home-night",
+        home::draw(&mut f, &home_data(Some(main_lead.clone()), false)),
     )?;
-    let hindi = lead("खिड़की की रोशनी", "फ़ोलियो", &HINDI.repeat(3), &[]);
+    save(
+        dir,
+        "home-morning",
+        home::draw(&mut f, &home_data(Some(main_lead.clone()), true)),
+    )?;
+    let hindi = lead("गोदान", "प्रेमचंद", &HINDI.repeat(3), &[]);
     save(
         dir,
         "home-hindi",
-        home::draw(&mut f, &home_data(Some(hindi), quotes())),
+        home::draw(&mut f, &home_data(Some(hindi), true)),
     )?;
-    let long = "The Life and Strange Surprizing Adventures of Robinson Crusoe, of York, Mariner";
+    let long = "Professional Cloud Architect Google Cloud Certification Guide";
+    let mut long_lead = lead(long, "Konrad Clapa", &SAMPLE.repeat(3), &[]);
+    long_lead.cover = None;
+    long_lead.place = "Chapter 2, page 61".into();
+    long_lead.progress = 0.12;
     save(
         dir,
-        "home-long-title",
-        home::draw(
-            &mut f,
-            &home_data(
-                Some(lead(long, "Daniel Defoe", &SAMPLE.repeat(3), &[])),
-                quotes(),
-            ),
-        ),
+        "home-long-nocover",
+        home::draw(&mut f, &home_data(Some(long_lead), false)),
     )?;
-    save(
-        dir,
-        "home-no-marks",
-        home::draw(&mut f, &home_data(Some(main_lead), vec![])),
-    )?;
-    save(
-        dir,
-        "home-first-run",
-        home::draw(&mut f, &home_data(None, vec![])),
-    )?;
+    let mut wide = lead("Bheema the Sleepyhead", "", &SAMPLE.repeat(3), &[]);
+    wide.cover = cover(1400, 950, 180);
+    wide.place = "Page 3 of 14".into();
+    wide.progress = 0.22;
+    let mut wide_data = home_data(Some(wide), true);
+    wide_data.also.truncate(4);
+    save(dir, "home-wide", home::draw(&mut f, &wide_data))?;
+    let mut one = lead("हिंदी की कहानियाँ", "", &HINDI.repeat(3), &[]);
+    one.cover = None;
+    one.place = "page 1".into();
+    one.progress = 0.03;
+    let mut one_data = home_data(Some(one), false);
+    one_data.also.clear();
+    one_data.total_books = 1;
+    save(dir, "home-one-book", home::draw(&mut f, &one_data))?;
+    let mut first = home_data(None, false);
+    first.also.clear();
+    first.total_books = 0;
+    save(dir, "home-first-run", home::draw(&mut f, &first))?;
 
     let rows: Vec<BookRow> = [
         ("Alice’s Adventures in Wonderland", "Lewis Carroll", "71%"),
@@ -414,6 +433,137 @@ fn main() -> std::io::Result<()> {
         let mut bubbled = c;
         draw_zoom_bubble(&mut f, &mut bubbled, 1404, 1872, 2.3);
         save_canvas("pdf-pinch-bubble", bubbled);
+    }
+    // Reader bars, quote panel, PDF bar, spread and Add books: the
+    // shared button rows of every other screen.
+    use folio_remarkable::reader_view;
+    use folio_remarkable::screens::add::{self, ArrivedRow, Card, What};
+    {
+        let mut c = Canvas::new(1404, 1872);
+        reader_view::draw_tools(
+            &mut f,
+            &mut c,
+            1404,
+            1872,
+            "Chapter Seven: A Mad Tea-Party",
+            "Page 8 of 14",
+        );
+        save(dir, "reader-tools", (c, vec![]))?;
+    }
+    {
+        let mut c = Canvas::new(1404, 1872);
+        reader_view::draw_quote_panel(
+            &mut f,
+            &mut c,
+            1404,
+            1872,
+            "\u{201c}Why is a raven like a writing-desk?\u{201d}",
+            "page 9",
+        );
+        save(dir, "reader-quote", (c, vec![]))?;
+    }
+    {
+        let mut c = Canvas::new(1404, 1872);
+        reader_view::draw_pdf_tools(
+            &mut f,
+            &mut c,
+            1404,
+            1872,
+            true,
+            true,
+            "Page 1 of 3",
+            "Fit",
+            false,
+            true,
+        );
+        save(dir, "pdf-tools", (c, vec![]))?;
+    }
+    {
+        use folio_remarkable::spread::{
+            column_settings, column_style, Spread, SpreadGeometry, Turn,
+        };
+        let text = "There was a table set out under a tree in front of the house, and the March Hare and the Hatter were having tea at it while a Dormouse was sitting between them, fast asleep.";
+        let ch = DocChapter {
+            blocks: vec![
+                Block::Heading {
+                    level: 1,
+                    text: vec![Run::plain("A Mad Tea-Party")],
+                },
+                Block::Paragraph(vec![Run::plain(text.repeat(2))]),
+                Block::Paragraph(vec![Run::plain(text.repeat(2))]),
+            ],
+            byte_offsets: vec![],
+            anchors: vec![],
+        };
+        let s = column_settings(34.0);
+        let style = column_style(&s, true);
+        let left = paginate_from_styled(&mut f, &s, &ch, (0, 0), &mut NoImages, style);
+        let right = paginate_from_styled(&mut f, &s, &ch, left.end, &mut NoImages, style);
+        let spread = Spread {
+            size_px: s.size_px,
+            left: &left,
+            right: Some(&right),
+            name: "Chapter Seven",
+            initial: None,
+            marks: &[],
+        };
+        let geo = SpreadGeometry::new(Turn::Clockwise);
+        for (name, overlay) in [
+            (
+                "spread-tools",
+                folio_remarkable::spread::Overlay::Tools {
+                    left: "Chapter Seven: A Mad Tea-Party",
+                    right: "Page 11 of 18",
+                },
+            ),
+            (
+                "spread-quote",
+                folio_remarkable::spread::Overlay::Quote {
+                    quote: "\u{201c}Why is a raven like a writing-desk?\u{201d}",
+                    note: "No answer is ever given.",
+                    page_label: "page 12",
+                },
+            ),
+            ("spread-undo", folio_remarkable::spread::Overlay::Undo),
+        ] {
+            let (land, _) = folio_remarkable::spread::draw(&mut f, &spread, 0.5, &[0.3], overlay);
+            save(dir, name, (geo.rotate_canvas(&land), vec![]))?;
+        }
+    }
+    {
+        let rows = vec![
+            ArrivedRow {
+                index: 0,
+                title: "Pride and Prejudice".into(),
+                what: What::Arrived {
+                    author: "Jane Austen".into(),
+                    shelf: String::new(),
+                },
+            },
+            ArrivedRow {
+                index: 1,
+                title: "गोदान".into(),
+                what: What::Receiving(60),
+            },
+        ];
+        let open = add::AddData {
+            card: Card::Open {
+                url: "http://192.0.2.24:8080/#4821".into(),
+                address: "192.0.2.24:8080".into(),
+                code: "4821".into(),
+            },
+            rows: rows.clone(),
+            page: 0,
+            pages: 1,
+        };
+        save(dir, "add-open", add::draw(&mut f, &open))?;
+        let retry = add::AddData {
+            card: Card::NoWifi,
+            rows,
+            page: 0,
+            pages: 1,
+        };
+        save(dir, "add-retry", add::draw(&mut f, &retry))?;
     }
     println!("wrote to {}", dir.display());
     Ok(())

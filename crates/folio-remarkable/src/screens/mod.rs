@@ -38,9 +38,12 @@ pub const ORNAMENT: u8 = 119;
 /// Blank page.
 pub const PAPER: u8 = 255;
 
-/// The bottom strip's top edge and the row of tools inside it.
+/// The bottom strip's top edge and the row of buttons inside it.
+/// Order on every screen: Home far left (Close on Home itself), then
+/// Back, then the tools, then value controls (Previous/Next, -/+) at
+/// the right.
 pub const STRIP_Y: i32 = 1724;
-pub const TOOL_Y: f32 = 1750.0;
+pub const TOOL_Y: f32 = 1734.0;
 pub const TOOL_H: i32 = 100;
 
 /// What a tap does. Indexes refer to the data the screen was given.
@@ -344,6 +347,11 @@ pub enum Icon {
 }
 
 pub fn icon(c: &mut Canvas, kind: Icon, x: f32, y: f32, size: f32) {
+    icon_ink(c, kind, x, y, size, INK);
+}
+
+/// [`icon`] in any ink (white on a solid black button).
+pub fn icon_ink(c: &mut Canvas, kind: Icon, x: f32, y: f32, size: f32, v: u8) {
     let u = size / 24.0;
     let at = |pts: &[(f32, f32)]| -> Vec<P> {
         pts.iter()
@@ -365,7 +373,7 @@ pub fn icon(c: &mut Canvas, kind: Icon, x: f32, y: f32, size: f32) {
                 (3.0, 21.0),
                 (3.0, 10.0),
             ]);
-            draw::polyline(c, &body, stroke, INK);
+            draw::polyline(c, &body, stroke, v);
         }
         Icon::Pencil => {
             let body = at(&[
@@ -376,44 +384,21 @@ pub fn icon(c: &mut Canvas, kind: Icon, x: f32, y: f32, size: f32) {
                 (5.0, 17.0),
                 (16.0, 4.0),
             ]);
-            draw::polyline(c, &body, stroke, INK);
-            draw::line(
-                c,
-                at(&[(13.0, 7.0)])[0],
-                at(&[(17.0, 11.0)])[0],
-                stroke,
-                INK,
-            );
+            draw::polyline(c, &body, stroke, v);
+            draw::line(c, at(&[(13.0, 7.0)])[0], at(&[(17.0, 11.0)])[0], stroke, v);
         }
         Icon::List => {
             for py in [6.0, 12.0, 18.0] {
                 let d = at(&[(4.0, py)])[0];
-                draw::circle_fill(c, d.0, d.1, 1.5 * u, INK);
-                draw::line(c, at(&[(9.0, py)])[0], at(&[(21.0, py)])[0], stroke, INK);
+                draw::circle_fill(c, d.0, d.1, 1.5 * u, v);
+                draw::line(c, at(&[(9.0, py)])[0], at(&[(21.0, py)])[0], stroke, v);
             }
         }
         Icon::Plus => {
-            draw::line(
-                c,
-                at(&[(12.0, 5.0)])[0],
-                at(&[(12.0, 19.0)])[0],
-                stroke,
-                INK,
-            );
-            draw::line(
-                c,
-                at(&[(5.0, 12.0)])[0],
-                at(&[(19.0, 12.0)])[0],
-                stroke,
-                INK,
-            );
+            draw::line(c, at(&[(12.0, 5.0)])[0], at(&[(12.0, 19.0)])[0], stroke, v);
+            draw::line(c, at(&[(5.0, 12.0)])[0], at(&[(19.0, 12.0)])[0], stroke, v);
         }
-        Icon::Check => draw::polyline(
-            c,
-            &at(&[(4.0, 12.5), (9.5, 18.0), (20.0, 6.5)]),
-            stroke,
-            INK,
-        ),
+        Icon::Check => draw::polyline(c, &at(&[(4.0, 12.5), (9.5, 18.0), (20.0, 6.5)]), stroke, v),
         Icon::Shelf => {
             for pts in [
                 &[(3.0, 20.0), (21.0, 20.0)][..],
@@ -421,102 +406,103 @@ pub fn icon(c: &mut Canvas, kind: Icon, x: f32, y: f32, size: f32) {
                 &[(10.0, 9.0), (14.0, 9.0), (14.0, 20.0)],
                 &[(14.0, 20.0), (14.0, 4.0), (18.0, 4.0), (18.0, 20.0)],
             ] {
-                draw::polyline(c, &at(pts), stroke, INK);
+                draw::polyline(c, &at(pts), stroke, v);
             }
         }
-        Icon::ChevronLeft => draw::polyline(
-            c,
-            &at(&[(15.0, 4.0), (7.0, 12.0), (15.0, 20.0)]),
-            stroke,
-            INK,
-        ),
-        Icon::ChevronRight => draw::polyline(
-            c,
-            &at(&[(9.0, 4.0), (17.0, 12.0), (9.0, 20.0)]),
-            stroke,
-            INK,
-        ),
+        Icon::ChevronLeft => {
+            draw::polyline(c, &at(&[(15.0, 4.0), (7.0, 12.0), (15.0, 20.0)]), stroke, v)
+        }
+        Icon::ChevronRight => {
+            draw::polyline(c, &at(&[(9.0, 4.0), (17.0, 12.0), (9.0, 20.0)]), stroke, v)
+        }
     }
 }
 
-/// One item of the bottom strip. `action: None` keeps the space but draws
-/// nothing at all (a hidden Previous on the first page).
+/// One item of the bottom strip. `action: None` is an unavailable
+/// button (dashed outline, gray label, not tappable) that keeps its
+/// space, such as Previous on the first page. `short` is the label
+/// for a crowded row ("" means none).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StripItem {
     Tool {
         icon: Icon,
         label: String,
+        short: String,
         action: Option<Action>,
     },
     /// Plain text in the strip, such as "1 of 3". Not a touch area.
     Label(String),
 }
 
-const ICON_PX: f32 = 40.0;
-const ICON_GAP: f32 = 12.0;
-const TOOL_PX: f32 = 28.0;
-const STRIP_LEFT: f32 = 40.0;
-const STRIP_RIGHT: f32 = 1364.0;
+impl StripItem {
+    pub fn tool(icon: Icon, label: &str, action: Option<Action>) -> Self {
+        StripItem::Tool {
+            icon,
+            label: label.to_string(),
+            short: String::new(),
+            action,
+        }
+    }
 
-/// Draw the bottom strip (white box, 3 px top line) and its items spread
-/// across x 40 to 1364. Returns the touch areas.
+    pub fn with_short(mut self, short: &str) -> Self {
+        if let StripItem::Tool { short: s, .. } = &mut self {
+            *s = short.to_string();
+        }
+        self
+    }
+}
+
+const STRIP_LEFT: i32 = 40;
+const STRIP_RIGHT: i32 = 1364;
+
+/// Draw the bottom strip (white box, 3 px top line) and its button
+/// row across x 40 to 1364, in the order given. Returns the touch
+/// areas: exactly the drawn rects of the available buttons.
 pub fn bottom_strip(fonts: &mut Fonts, c: &mut Canvas, items: &[StripItem]) -> Vec<Hit> {
     c.fill_rect(0, STRIP_Y, PAGE_W, PAGE_H - STRIP_Y as u32, PAPER);
     draw::rect_fill(c, 0.0, STRIP_Y as f32, PAGE_W as f32, 3.0, INK);
-    let face = Face::Sans;
-    let widths: Vec<f32> = items
+    let pieces: Vec<crate::ui::RowPiece> = items
         .iter()
         .map(|it| match it {
-            StripItem::Tool { label, .. } => {
-                ICON_PX + ICON_GAP + measure(fonts, face, TOOL_PX, label)
-            }
-            StripItem::Label(s) => measure(fonts, face, TOOL_PX, s),
-        })
-        .collect();
-    let total: f32 = widths.iter().sum();
-    let n = items.len();
-    let gap = if n > 1 {
-        (STRIP_RIGHT - STRIP_LEFT - total) / (n - 1) as f32
-    } else {
-        0.0
-    };
-    let mut x = if n > 1 {
-        STRIP_LEFT
-    } else {
-        (PAGE_W as f32 - total) / 2.0
-    };
-    let cy = TOOL_Y + TOOL_H as f32 / 2.0;
-    let mut hits = Vec::new();
-    for (it, w) in items.iter().zip(widths) {
-        match it {
             StripItem::Tool {
                 icon: kind,
                 label,
+                short,
                 action,
-            } => {
-                // A hidden tool (no action) keeps its space and draws nothing.
-                if let Some(a) = action {
-                    let hx = (x - 20.0).max(0.0) as i32;
-                    let hw = ((w + 40.0) as i32).max(100).min(PAGE_W as i32 - hx);
-                    hits.push(hit(hx, TOOL_Y as i32, hw, TOOL_H, a.clone()));
-                    icon(c, *kind, x, cy - ICON_PX / 2.0, ICON_PX);
-                    text_mid(
-                        fonts,
-                        c,
-                        face,
-                        TOOL_PX,
-                        x + ICON_PX + ICON_GAP,
-                        cy,
-                        label,
-                        INK,
-                    );
-                }
-            }
-            StripItem::Label(s) => {
-                text_mid(fonts, c, face, TOOL_PX, x, cy, s, INK);
-            }
+            } => crate::ui::RowPiece::Button(crate::ui::ButtonSpec {
+                icon: Some(crate::ui::ButtonIcon::Screen(*kind)),
+                label,
+                short,
+                style: if action.is_some() {
+                    crate::ui::ButtonStyle::Normal
+                } else {
+                    crate::ui::ButtonStyle::Unavailable
+                },
+            }),
+            StripItem::Label(s) => crate::ui::RowPiece::Label(s),
+        })
+        .collect();
+    let rects = crate::ui::draw_row(
+        fonts,
+        c,
+        STRIP_LEFT,
+        TOOL_Y as i32,
+        STRIP_RIGHT - STRIP_LEFT,
+        TOOL_H,
+        28,
+        &pieces,
+    );
+    let mut hits = Vec::new();
+    for (it, r) in items.iter().zip(&rects) {
+        if let StripItem::Tool {
+            action: Some(a), ..
+        } = it
+        {
+            hits.push(Hit {
+                rect: *r,
+                action: a.clone(),
+            });
         }
-        x += w + gap;
     }
     hits
 }
@@ -618,26 +604,15 @@ mod tests {
     }
 
     #[test]
-    fn strip_hits_are_tools_only() {
+    fn strip_hits_are_the_drawn_buttons_only() {
         let mut f = Fonts::new();
         let mut c = new_page();
         let items = vec![
-            StripItem::Tool {
-                icon: Icon::Home,
-                label: "Home".into(),
-                action: Some(Action::Home),
-            },
-            StripItem::Tool {
-                icon: Icon::ChevronLeft,
-                label: "Previous".into(),
-                action: None,
-            },
+            StripItem::tool(Icon::Home, "Home", Some(Action::Home)),
+            // Unavailable: drawn dashed, in its space, but no hit.
+            StripItem::tool(Icon::ChevronLeft, "Previous", None).with_short("Prev"),
             StripItem::Label("1 of 3".into()),
-            StripItem::Tool {
-                icon: Icon::ChevronRight,
-                label: "Next".into(),
-                action: Some(Action::NextPage),
-            },
+            StripItem::tool(Icon::ChevronRight, "Next", Some(Action::NextPage)),
         ];
         let hits = bottom_strip(&mut f, &mut c, &items);
         assert_eq!(hits.len(), 2);
@@ -645,5 +620,15 @@ mod tests {
         assert!(hits
             .iter()
             .all(|h| h.rect.y == TOOL_Y as i32 && h.rect.h == TOOL_H));
+        // Home is far left, the value control (Next) at the right.
+        assert_eq!(hits[0].action, Action::Home);
+        assert_eq!(hits[0].rect.x, 40);
+        assert_eq!(hits[1].action, Action::NextPage);
+        assert!(hits[1].rect.x + hits[1].rect.w <= 1364);
+        // The unavailable button is drawn (dashed) between them.
+        let y = TOOL_Y as usize;
+        let dashed = (hits[0].rect.x + hits[0].rect.w..hits[1].rect.x)
+            .any(|x| c.pixels[y * PAGE_W as usize + x as usize] == 0);
+        assert!(dashed, "unavailable button drawn in its space");
     }
 }

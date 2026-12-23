@@ -12,9 +12,8 @@ use folio_layout::{drop_initial, render, Canvas, Face, Fonts, PageTextLine, Sett
 
 use crate::app::{highlight_rects_for, Reader};
 use crate::highlights::draw_bands;
-use crate::icons;
-use crate::screens::{icon, Icon};
-use crate::ui::Rect;
+use crate::screens::Icon;
+use crate::ui::{ButtonIcon, ButtonSpec, ButtonStyle, Rect, RowPiece};
 
 pub const INK: u8 = 0;
 pub const GRAY68: u8 = 68;
@@ -271,6 +270,8 @@ pub struct PdfToolsHits {
     pub strip: Rect,
     pub home: Rect,
     pub trim: Rect,
+    /// The page-map toggle, between Trim and the page label.
+    pub map: Rect,
     pub minus: Rect,
     pub plus: Rect,
 }
@@ -281,34 +282,6 @@ fn strip_bg(canvas: &mut Canvas, w: u32, h: u32) -> (f32, i32) {
     canvas.fill_rect(0, top, w, (h as i32 - top) as u32, 255);
     canvas.fill_rect(0, top, w, px(3.0, s).max(1) as u32, INK);
     (s, top)
-}
-
-fn tool_group(
-    fonts: &mut Fonts,
-    canvas: &mut Canvas,
-    cx: i32,
-    cy: i32,
-    s: f32,
-    label: &str,
-    draw_icon: &dyn Fn(&mut Canvas, i32, i32, i32),
-) -> Rect {
-    let icon = px(40.0, s);
-    let gap = px(12.0, s);
-    let lsize = 28.0 * s;
-    let lw = fonts.measure_text(Face::Sans, lsize, label);
-    let total = icon + gap + lw as i32;
-    let ix = cx - total / 2;
-    draw_icon(canvas, ix, cy - icon / 2, icon);
-    fonts.draw_text_ink(
-        canvas,
-        Face::Sans,
-        lsize,
-        (ix + icon + gap) as f32,
-        cy as f32 + lsize * 0.35,
-        label,
-        INK,
-    );
-    Rect::new(ix, cy - icon / 2, total, icon)
 }
 
 /// The reading tools strip: info line (chapter left, page right),
@@ -348,77 +321,72 @@ pub fn draw_tools(
     );
     let tools_y = h as i32 - px(104.0, s);
     let tools_h = px(100.0, s);
-    let cy = tools_y + tools_h / 2;
     let x0 = px(40.0, s);
     let x1 = px(1364.0, s);
     let two = (w, h) == (crate::spread::PORT_W, crate::spread::PORT_H);
-    let col = (x1 - x0) / if two { 6 } else { 5 };
-    let centre = |i: i32| x0 + col * i + col / 2;
-    let col_rect = |i: i32| Rect::new(x0 + col * i, tools_y, col, tools_h);
-    tool_group(fonts, canvas, centre(0), cy, s, "Home", &|c, ix, iy, sz| {
-        icon(c, Icon::Home, ix as f32, iy as f32, sz as f32)
-    });
-    tool_group(
-        fonts,
-        canvas,
-        centre(1),
-        cy,
-        s,
-        "Contents",
-        &|c, ix, iy, sz| icon(c, Icon::List, ix as f32, iy as f32, sz as f32),
-    );
-    tool_group(
-        fonts,
-        canvas,
-        centre(2),
-        cy,
-        s,
-        "Notes",
-        &|c, ix, iy, sz| icon(c, Icon::Pencil, ix as f32, iy as f32, sz as f32),
-    );
+    let scr = |i: Icon| Some(ButtonIcon::Screen(i));
+    let mut pieces = vec![
+        RowPiece::Button(ButtonSpec::new(
+            scr(Icon::Home),
+            "Home",
+            ButtonStyle::Normal,
+        )),
+        RowPiece::Button(ButtonSpec::new(
+            scr(Icon::List),
+            "Contents",
+            ButtonStyle::Normal,
+        )),
+        RowPiece::Button(ButtonSpec::new(
+            scr(Icon::Pencil),
+            "Notes",
+            ButtonStyle::Normal,
+        )),
+    ];
     if two {
-        tool_group(
-            fonts,
-            canvas,
-            centre(3),
-            cy,
-            s,
+        pieces.push(RowPiece::Button(ButtonSpec::new(
+            Some(ButtonIcon::TwoPages),
             "Two pages",
-            &|c, ix, iy, sz| icons::two_pages(c, ix, iy, sz, INK),
-        );
+            ButtonStyle::Normal,
+        )));
     }
+    // Value controls at the right: A- then A+.
+    pieces.push(RowPiece::Button(ButtonSpec::new(
+        None,
+        "A\u{2212}",
+        ButtonStyle::Normal,
+    )));
+    pieces.push(RowPiece::Button(ButtonSpec::new(
+        None,
+        "A+",
+        ButtonStyle::Normal,
+    )));
+    let rects = crate::ui::draw_row(
+        fonts,
+        canvas,
+        x0,
+        tools_y,
+        x1 - x0,
+        tools_h,
+        px(28.0, s),
+        &pieces,
+    );
     let a = if two { 4 } else { 3 };
-    // A- / A+ as type, centred in their columns.
-    let mut draw_a = |canvas: &mut Canvas, i: i32, label: &str, big: bool| {
-        let size = if big { 40.0 * s } else { 28.0 * s };
-        let face = Face::Serif;
-        let tw = fonts.measure_text(face, size, label);
-        fonts.draw_text_ink(
-            canvas,
-            face,
-            size,
-            centre(i) as f32 - tw / 2.0,
-            cy as f32 + size * 0.35,
-            label,
-            INK,
-        );
-    };
-    draw_a(canvas, a, "A−", false);
-    draw_a(canvas, a + 1, "A+", true);
     ToolsHits {
         strip: Rect::new(0, top, w as i32, h as i32 - top),
-        home: col_rect(0),
-        contents: col_rect(1),
-        notes: col_rect(2),
-        pages: two.then(|| col_rect(3)),
+        home: rects[0],
+        contents: rects[1],
+        notes: rects[2],
+        pages: two.then(|| rects[3]),
         turn: None,
-        minus: col_rect(a),
-        plus: col_rect(a + 1),
+        minus: rects[a],
+        plus: rects[a + 1],
     }
 }
 
-/// The PDF strip: Home / Show-or-Trim margins / page label / − /
-/// level / +. A zoom button that can do nothing is not drawn. No page map in this version.
+/// The PDF strip: Home / Show-or-Trim margins / Map (Selected while
+/// the page map is on) / page label / − / level / +, the zoom
+/// controls together at the right. A zoom button that can do
+/// nothing is drawn dashed and has no touch area.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_pdf_tools(
     fonts: &mut Fonts,
@@ -426,66 +394,84 @@ pub fn draw_pdf_tools(
     w: u32,
     h: u32,
     trimmed: bool,
+    map_on: bool,
     page_label: &str,
     level_label: &str,
     can_shrink: bool,
     can_grow: bool,
 ) -> PdfToolsHits {
     let (s, top) = strip_bg(canvas, w, h);
-    let tools_y = top + px(26.0, s);
+    let tools_y = top + px(10.0, s);
     let tools_h = px(100.0, s);
-    let cy = tools_y + tools_h / 2;
     let x0 = px(40.0, s);
     let x1 = px(1364.0, s);
-    // Column edges in hundredths: wider where the labels are.
-    const EDGES: [i32; 7] = [0, 15, 42, 62, 74, 88, 100];
-    let at = |i: i32| x0 + (x1 - x0) * EDGES[i as usize] / 100;
-    let centre = |i: i32| (at(i) + at(i + 1)) / 2;
-    let col_rect = |i: i32| Rect::new(at(i), tools_y, at(i + 1) - at(i), tools_h);
-    tool_group(fonts, canvas, centre(0), cy, s, "Home", &|c, ix, iy, sz| {
-        icon(c, Icon::Home, ix as f32, iy as f32, sz as f32)
-    });
-    tool_group(
+    let trim_label = if trimmed {
+        "Show margins"
+    } else {
+        "Trim margins"
+    };
+    let trim_short = if trimmed { "Show" } else { "Trim" };
+    let zoom_btn = |icon: ButtonIcon, on: bool| {
+        RowPiece::Button(ButtonSpec::new(
+            Some(icon),
+            "",
+            if on {
+                ButtonStyle::Normal
+            } else {
+                ButtonStyle::Unavailable
+            },
+        ))
+    };
+    let pieces = vec![
+        RowPiece::Button(ButtonSpec::new(
+            Some(ButtonIcon::Screen(Icon::Home)),
+            "Home",
+            ButtonStyle::Normal,
+        )),
+        RowPiece::Button(
+            ButtonSpec::new(Some(ButtonIcon::Margins), trim_label, ButtonStyle::Normal)
+                .short(trim_short),
+        ),
+        RowPiece::Button(ButtonSpec::new(
+            Some(ButtonIcon::Map),
+            "Map",
+            if map_on {
+                ButtonStyle::Selected
+            } else {
+                ButtonStyle::Normal
+            },
+        )),
+        RowPiece::Label(page_label),
+        zoom_btn(ButtonIcon::Minus, can_shrink),
+        RowPiece::Label(level_label),
+        zoom_btn(ButtonIcon::Plus, can_grow),
+    ];
+    let rects = crate::ui::draw_row(
         fonts,
         canvas,
-        centre(1),
-        cy,
-        s,
-        if trimmed {
-            "Show margins"
-        } else {
-            "Trim margins"
-        },
-        &|c, ix, iy, sz| icons::margins(c, ix, iy, sz, INK),
+        x0,
+        tools_y,
+        x1 - x0,
+        tools_h,
+        px(28.0, s),
+        &pieces,
     );
-    let lsize = 28.0 * s;
-    let centre_text = |fonts: &mut Fonts, canvas: &mut Canvas, i: i32, text: &str| {
-        let tw = fonts.measure_text(Face::Sans, lsize, text);
-        fonts.draw_text_ink(
-            canvas,
-            Face::Sans,
-            lsize,
-            centre(i) as f32 - tw / 2.0,
-            cy as f32 + lsize * 0.35,
-            text,
-            INK,
-        );
+    // An unavailable zoom button keeps its drawn (dashed) place but
+    // has no touch area: a zero-size rect contains no tap.
+    let off = |r: Rect, on: bool| {
+        if on {
+            r
+        } else {
+            Rect::new(r.x, r.y, 0, 0)
+        }
     };
-    centre_text(fonts, canvas, 2, page_label);
-    let icon = px(40.0, s);
-    if can_shrink {
-        icons::minus(canvas, centre(3) - icon / 2, cy - icon / 2, icon, INK);
-    }
-    centre_text(fonts, canvas, 4, level_label);
-    if can_grow {
-        icons::plus(canvas, centre(5) - icon / 2, cy - icon / 2, icon, INK);
-    }
     PdfToolsHits {
         strip: Rect::new(0, top, w as i32, h as i32 - top),
-        home: col_rect(0),
-        trim: col_rect(1),
-        minus: col_rect(3),
-        plus: col_rect(5),
+        home: rects[0],
+        trim: rects[1],
+        map: rects[2],
+        minus: off(rects[4], can_shrink),
+        plus: off(rects[6], can_grow),
     }
 }
 
@@ -552,43 +538,21 @@ pub fn draw_quote_panel(
         );
     }
     y += page_h + px(24.0, s);
-    let mut btn = |canvas: &mut Canvas, x: i32, bw: i32, label: &str, black: bool| {
-        if black {
-            canvas.fill_rect(x, y, bw as u32, btn_h as u32, INK);
-        } else {
-            canvas.fill_rect(x, y, bw as u32, btn_h as u32, 255);
-            canvas.fill_rect(x, y, bw as u32, px(3.0, s).max(1) as u32, INK);
-            canvas.fill_rect(
-                x,
-                y + btn_h - px(3.0, s).max(1),
-                bw as u32,
-                px(3.0, s).max(1) as u32,
-                INK,
-            );
-            canvas.fill_rect(x, y, px(3.0, s).max(1) as u32, btn_h as u32, INK);
-            canvas.fill_rect(
-                x + bw - px(3.0, s).max(1),
-                y,
-                px(3.0, s).max(1) as u32,
-                btn_h as u32,
-                INK,
-            );
-        }
-        let size = 34.0 * s;
-        let tw = fonts.measure_text(Face::SansBold, size, label);
-        fonts.draw_text_ink(
-            canvas,
-            Face::SansBold,
-            size,
-            x as f32 + (bw as f32 - tw) / 2.0,
-            y as f32 + btn_h as f32 / 2.0 + size * 0.35,
+    let btn = |fonts: &mut Fonts, canvas: &mut Canvas, x: i32, bw: i32, label: &str, main: bool| {
+        let spec = ButtonSpec::new(
+            None,
             label,
-            if black { 255 } else { INK },
+            if main {
+                ButtonStyle::Main
+            } else {
+                ButtonStyle::Normal
+            },
         );
-        Rect::new(x, y, bw, btn_h)
+        crate::ui::button(fonts, canvas, Rect::new(x, y, bw, btn_h), &spec)
     };
-    let remove = btn(canvas, pad_x, px(230.0, s), "Remove", false);
+    let remove = btn(fonts, canvas, pad_x, px(230.0, s), "Remove", false);
     let all_notes = btn(
+        fonts,
         canvas,
         pad_x + px(254.0, s),
         px(270.0, s),
@@ -596,7 +560,14 @@ pub fn draw_quote_panel(
         false,
     );
     let done_w = px(200.0, s);
-    let done = btn(canvas, w as i32 - pad_x - done_w, done_w, "Done", true);
+    let done = btn(
+        fonts,
+        canvas,
+        w as i32 - pad_x - done_w,
+        done_w,
+        "Done",
+        true,
+    );
     QuotePanelHits {
         panel: Rect::new(0, top, w as i32, panel_h),
         remove,
@@ -837,26 +808,8 @@ fn render_spread(
 }
 
 fn draw_undo(fonts: &mut Fonts, canvas: &mut Canvas, r: Rect) {
-    let s = scale(canvas.width);
-    canvas.fill_rect(r.x, r.y, r.w as u32, r.h as u32, 255);
-    let t = px(3.0, s).max(1);
-    canvas.fill_rect(r.x, r.y, r.w as u32, t as u32, INK);
-    canvas.fill_rect(r.x, r.y + r.h - t, r.w as u32, t as u32, INK);
-    canvas.fill_rect(r.x, r.y, t as u32, r.h as u32, INK);
-    canvas.fill_rect(r.x + r.w - t, r.y, t as u32, r.h as u32, INK);
-    let icon = px(40.0, s);
-    let cy = r.y + r.h / 2;
-    icons::undo(canvas, r.x + px(20.0, s), cy - icon / 2, icon, INK);
-    let size = 34.0 * s;
-    fonts.draw_text_ink(
-        canvas,
-        Face::SansBold,
-        size,
-        (r.x + px(72.0, s)) as f32,
-        cy as f32 + size * 0.35,
-        "Undo",
-        INK,
-    );
+    let spec = ButtonSpec::new(Some(ButtonIcon::Undo), "Undo", ButtonStyle::Normal);
+    crate::ui::button(fonts, canvas, r, &spec);
 }
 
 #[cfg(test)]
@@ -910,14 +863,26 @@ mod tests {
             1404,
             1872,
             true,
+            true,
             "Page 1 of 3",
             "Fit",
             false,
             true,
         );
         assert_eq!(pdf.strip.y, 1724);
-        assert!(pdf.home.x < pdf.trim.x && pdf.trim.x < pdf.minus.x && pdf.minus.x < pdf.plus.x);
-        assert_eq!(pdf.trim.y, 1750);
+        assert!(
+            pdf.home.x < pdf.trim.x
+                && pdf.trim.x < pdf.map.x
+                && pdf.map.x < pdf.minus.x
+                && pdf.minus.x < pdf.plus.x
+        );
+        assert!(
+            pdf.plus.x + pdf.plus.w <= 1364,
+            "row fits the page: {pdf:?}"
+        );
+        assert_eq!(pdf.trim.y, 1734);
+        assert_eq!(pdf.minus.w, 0, "unavailable zoom has no touch area");
+        assert!(pdf.plus.w >= 100);
     }
 
     #[test]

@@ -6,8 +6,8 @@ use qrcode::bits::Bits;
 use qrcode::{Color, EcLevel, QrCode, Version};
 
 use super::{
-    bottom_strip, fit_line, fit_title, hit, measure, new_page, text, text_centre, text_mid, Action,
-    Hit, Icon, StripItem, INK, PAPER, RULE, SECOND,
+    bottom_strip, fit_line, fit_title, hit, measure, new_page, text, text_mid, Action, Hit, Icon,
+    StripItem, INK, PAPER, RULE, SECOND,
 };
 use crate::draw::{self, P};
 
@@ -172,25 +172,22 @@ pub fn draw(fonts: &mut Fonts, data: &AddData) -> (Canvas, Vec<Hit>) {
     for (i, r) in data.rows.iter().take(ROWS_PER_PAGE).enumerate() {
         row(fonts, &mut c, &mut hits, r, LIST_Y + ROW_H * i as f32);
     }
-    let tool = |icon, label: &str, action| StripItem::Tool {
-        icon,
-        label: label.into(),
-        action,
-    };
+    // Home far left, then Done (back), then tools, then the pager.
     let mut items = vec![
-        tool(Icon::Check, "Done", Some(Action::AddDone)),
-        tool(Icon::Shelf, "All books", Some(Action::AllBooks)),
+        StripItem::tool(Icon::Home, "Home", Some(Action::Home)),
+        StripItem::tool(Icon::Check, "Done", Some(Action::AddDone)),
+        StripItem::tool(Icon::Shelf, "All books", Some(Action::AllBooks)).with_short("Books"),
     ];
     if data.pages > 1 {
         let prev = (data.page > 0).then_some(Action::PrevPage);
         let next = (data.page + 1 < data.pages).then_some(Action::NextPage);
-        items.push(tool(Icon::ChevronLeft, "Previous", prev));
+        items.push(StripItem::tool(Icon::ChevronLeft, "Previous", prev).with_short("Prev"));
         items.push(StripItem::Label(format!(
             "{} of {}",
             data.page + 1,
             data.pages
         )));
-        items.push(tool(Icon::ChevronRight, "Next", next));
+        items.push(StripItem::tool(Icon::ChevronRight, "Next", next));
     }
     hits.extend(bottom_strip(fonts, &mut c, &items));
     (c, hits)
@@ -269,15 +266,17 @@ fn card(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, card: &Card) {
     }
 }
 
-/// A black button 100 high, 40 px of padding on each side. Returns its
-/// width. The text is 30 px so the first-run "Add books" button ends
-/// before "Look again" begins at x 330; button styling is revisited
-/// with the rest of the home screen.
+/// The shared main-action button (solid black), 100 high. Returns
+/// its width: the label at the button size plus padding each side.
 pub fn black_button(fonts: &mut Fonts, c: &mut Canvas, x: f32, y: f32, label: &str) -> f32 {
-    let face = Face::SansBold;
-    let w = (measure(fonts, face, 30.0, label) + 80.0).ceil();
-    draw::rect_fill(c, x, y, w, 100.0, INK);
-    text_centre(fonts, c, face, 30.0, x + w / 2.0, y, 100.0, label, PAPER);
+    let spec = crate::ui::ButtonSpec::new(None, label, crate::ui::ButtonStyle::Main);
+    let w = crate::ui::button_desired_width(fonts, &spec, 100, label).ceil();
+    crate::ui::button(
+        fonts,
+        c,
+        crate::ui::Rect::new(x.round() as i32, y.round() as i32, w as i32, 100),
+        &spec,
+    );
     w
 }
 

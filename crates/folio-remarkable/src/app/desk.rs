@@ -6,21 +6,16 @@
 
 use std::io;
 
-use folio_doc::Block;
-use folio_layout::{Canvas, Fonts, GrayImage, ImageSource, Pos, Settings};
+use folio_layout::{Canvas, GrayImage, Pos};
 
 use super::{App, Held, Reader, Screen, Stop};
-use crate::highlights::{block_text, Highlight};
+use crate::highlights::Highlight;
 use crate::library::{self, natural_cmp, LibEntry};
 use crate::link::Link;
 use crate::proto::{MODE_CONTENT, MODE_FULL};
-use crate::screens::home::{BookLine, HomeData, Lead, Paragraph, Quote};
-use crate::screens::{add, books, contents, home, home_book, notes, Action, Hit, PAGE_H, PAGE_W};
+use crate::screens::home::{BookLine, HomeData, Lead, Quote};
+use crate::screens::{add, books, contents, home, notes, Action, Hit, PAGE_H, PAGE_W};
 use crate::ui::Rect;
-
-/// Chars of the current page's text given to the open book on Home; it
-/// holds about 1,300.
-const LEAD_CHARS: usize = 3000;
 
 /// A row of All books.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,24 +25,6 @@ pub(super) enum Row {
     /// Index into `App::entries`.
     Book(usize),
 }
-
-/// What the open book on Home shows.
-#[derive(Default)]
-struct OpenPages {
-    text: Vec<Paragraph>,
-    /// Picture of the current page, at the top of the left side.
-    picture: Option<GrayImage>,
-    /// Paragraph the right side starts with, if that is fixed.
-    right_at: Option<usize>,
-    /// Picture of the next page, on the right side.
-    next: Option<GrayImage>,
-}
-
-/// Fewer chars than this on the current page and after it in its chapter
-/// (a cover, a title page): the open book goes on with the next chapters.
-const SHORT_CHAPTER: usize = 300;
-/// Most chapters looked at to find something for it.
-const LOOK_AHEAD: usize = 12;
 
 impl<L: Link> App<L> {
     /// Home, with a fresh look at the books folder. Cached titles show at
@@ -248,19 +225,15 @@ impl<L: Link> App<L> {
     // ------------------------------------------------------------ Home
 
     fn home_data(&mut self) -> HomeData {
-        let settings = self.settings();
-        let pages = match &mut self.held {
-            Some(Held::Text(r)) => open_pages(r, &mut self.fonts, &settings),
-            _ => OpenPages::default(),
-        };
-        let mut pages = Some(pages);
         let lead_at = self.lead_index();
-        let lead_entry = lead_at.map(|i| self.entries[i].clone());
-        let mut marked = Vec::new();
-        let lead = lead_entry.map(|e| {
+        let mut lead = lead_at.map(|i| {
+            let e = self.entries[i].clone();
             let mut lead = Lead {
-                title: e.title,
-                author: e.author.unwrap_or_default(),
+                title: e.title.clone(),
+                author: e.author.clone().unwrap_or_default(),
+                place: e.place_label.clone(),
+                progress: self.state.read_fraction(&e.rel),
+                cover: None,
                 chapter: String::new(),
                 text: Vec::new(),
                 images: Vec::new(),
@@ -268,58 +241,65 @@ impl<L: Link> App<L> {
                 right_at: None,
                 next: None,
             };
-            match &mut self.held {
+            match &self.held {
                 Some(Held::Text(r)) if r.rel == e.rel => {
                     let chapter = r.chapter_label();
-                    if chapter != lead.title {
-                        lead.chapter = chapter;
+                    let (_, page) = r.strip_info_lines();
+                    let mut parts: Vec<String> = Vec::new();
+                    if chapter != lead.title && !chapter.is_empty() {
+                        parts.push(chapter);
                     }
-                    let p = pages.take().unwrap_or_default();
-                    lead.text = p.text;
-                    lead.picture = p.picture;
-                    lead.right_at = p.right_at;
-                    lead.next = p.next;
-                    marked = last_quotes(r, 3);
+                    if !page.is_empty() {
+                        parts.push(page);
+                    }
+                    if !parts.is_empty() {
+                        lead.place = parts.join(", ");
+                    }
+                    lead.progress = r.progress_fraction();
                 }
                 Some(Held::Pdf(r)) if r.rel == e.rel => {
-                    lead.chapter = lower_first(&r.place_label());
-                    lead.images = r.thumbs(home_book::IMAGE_W, home_book::IMAGE_H);
+                    lead.place = r.place_label();
+                    lead.progress = r.progress();
                 }
                 _ => {}
             }
-            if lead.text.is_empty() && lead.picture.is_none() && lead.images.is_empty() {
-                // Nothing to show, or it would not open: its title page.
-                lead.text = title_page(&lead);
-            }
             lead
         });
-        let others = |opened: bool| -> Vec<BookLine> {
-            self.entries
-                .iter()
-                .enumerate()
-                .filter(|&(i, e)| Some(i) != lead_at && (e.opened > 0) == opened)
-                .take(3)
-                .map(|(index, e)| BookLine {
-                    index,
+        // Up to five other recent books: opened ones first (entries
+        // are recent-first), then unopened ones to fill the shelf.
+        let mut also: Vec<BookLine> = Vec::new();
+        for opened in [true, false] {
+            for (i, e) in self.entries.iter().enumerate() {
+                if Some(i) == lead_at || (e.opened > 0) != opened || also.len() >= 5 {
+                    continue;
+                }
+                also.push(BookLine {
+                    index: i,
                     title: e.title.clone(),
                     author: e.author.clone().unwrap_or_default(),
                     progress: self.state.read_fraction(&e.rel),
-                })
-                .collect()
-        };
-        let mut also = others(true);
-        let also_new = also.is_empty();
-        if also_new {
-            also = others(false);
+                    cover: None,
+                });
+            }
         }
-        let no_marks = lead_at.is_some_and(|i| is_pdf(&self.entries[i]));
+        // Covers last, from the cache: opening a book only to read
+        // its cover happens once per file (until it changes).
+        let dir = self.books_dir();
+        if let (Some(lead), Some(i)) = (lead.as_mut(), lead_at) {
+            if !is_pdf(&self.entries[i]) {
+                lead.cover = cached_cover(&dir, &self.entries[i].rel);
+            }
+        }
+        let rels: Vec<String> = also
+            .iter()
+            .map(|b| self.entries[b.index].rel.clone())
+            .collect();
+        for (b, rel) in also.iter_mut().zip(&rels) {
+            b.cover = cached_cover(&dir, rel);
+        }
         HomeData {
-            date: today(),
+            morning: is_morning_hour(local_hour()),
             lead,
-            marked,
-            no_marks,
-            other_notes: self.entries.iter().any(|e| e.highlights > 0),
-            also_new,
             also,
             total_books: self.entries.len(),
         }
@@ -582,6 +562,7 @@ fn stop_at(stops: &[Stop], at: u64) -> usize {
 }
 
 /// The last `n` marks made, newest first.
+#[allow(dead_code)] // used by the app tests; Home no longer shows quotes
 pub(super) fn last_quotes(r: &Reader, n: usize) -> Vec<Quote> {
     let hs = &r.highlights.highlights;
     let mut order: Vec<usize> = (0..hs.len()).collect();
@@ -600,145 +581,6 @@ pub(super) fn last_quotes(r: &Reader, n: usize) -> Vec<Quote> {
 /// A quote over two paragraphs as one line of text.
 fn one_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn title_page(lead: &Lead) -> Vec<Paragraph> {
-    [&lead.title, &lead.author]
-        .into_iter()
-        .filter(|t| !t.is_empty())
-        .map(|t| Paragraph {
-            text: t.clone(),
-            marks: Vec::new(),
-        })
-        .collect()
-}
-
-/// What the open book shows for the page being read: its text and what
-/// follows in the chapter. A page with a picture has it on the left. A
-/// cover or title page goes on, on the right, with the next chapter: its
-/// picture if it opens with one, else its text.
-fn open_pages(r: &mut Reader, fonts: &mut Fonts, settings: &Settings) -> OpenPages {
-    let end = r.lay_end(fonts, settings);
-    let start = r.current_pos();
-    let last = if end.1 > 0 { end.0 + 1 } else { end.0 };
-    let on_page = start.0 as usize..(last as usize).min(r.chapter.blocks.len());
-    let mut out = OpenPages {
-        text: chapter_text(&r.chapter, start, &marks_here(r), LEAD_CHARS),
-        ..OpenPages::default()
-    };
-    let words: usize = r.chapter.blocks[on_page.clone()]
-        .iter()
-        .filter(|b| !matches!(b, Block::Image { .. }))
-        .map(|b| b.text_len())
-        .sum();
-    // A small picture among much text is not the page.
-    if words < 1200 {
-        let blocks = r.chapter.blocks[on_page].to_vec();
-        out.picture = biggest(r, &blocks);
-    }
-    if out.picture.is_some() && words == 0 {
-        out.right_at = Some(0);
-    }
-    let chars: usize = out.text.iter().map(|p| p.text.chars().count()).sum();
-    if chars >= SHORT_CHAPTER {
-        return out;
-    }
-    let first = r.spine + 1;
-    for i in first..r.book.spine_len().min(first + LOOK_AHEAD) {
-        let Ok(ch) = r.book.chapter_safe(i) else {
-            continue;
-        };
-        let opens = ch.blocks.iter().take(3).cloned().collect::<Vec<_>>();
-        let next = biggest(r, &opens);
-        let text = chapter_text(&ch, (0, 0), &[], LEAD_CHARS);
-        if next.is_none() && text.is_empty() {
-            continue;
-        }
-        // The right side is free unless the chapter's end is there.
-        if out.right_at.is_none() {
-            out.right_at = Some(out.text.len());
-        }
-        if next.is_some() && chars == 0 || next.is_some() && out.picture.is_some() {
-            out.next = next;
-        } else {
-            out.text.extend(text);
-        }
-        break;
-    }
-    out
-}
-
-/// The largest image in `blocks` that is not a logo.
-fn biggest(r: &mut Reader, blocks: &[Block]) -> Option<GrayImage> {
-    let mut best: Option<GrayImage> = None;
-    for b in blocks {
-        if let Block::Image { src, .. } = b {
-            if let Some(img) = r.book.images().load(src) {
-                let area = |g: &GrayImage| u64::from(g.w) * u64::from(g.h);
-                if img.w.max(img.h) > 240 && best.as_ref().is_none_or(|o| area(&img) > area(o)) {
-                    best = Some(img);
-                }
-            }
-        }
-    }
-    best
-}
-
-/// Marks in the open chapter.
-fn marks_here(r: &Reader) -> Vec<(Pos, Pos)> {
-    r.highlights
-        .highlights
-        .iter()
-        .filter(|h| h.spine as usize == r.spine)
-        .filter_map(|h| h.resolved)
-        .collect()
-}
-
-/// A chapter's text from `start` on, about `max` chars, with `ranges`
-/// marked.
-fn chapter_text(
-    ch: &folio_doc::Chapter,
-    start: Pos,
-    ranges: &[(Pos, Pos)],
-    max: usize,
-) -> Vec<Paragraph> {
-    let (first, skip) = start;
-    let mut out = Vec::new();
-    let mut taken = 0;
-    for (b, block) in ch.blocks.iter().enumerate().skip(first as usize) {
-        if taken >= max {
-            break;
-        }
-        if matches!(block, Block::Image { .. } | Block::Rule) || folio_layout::repeats_title(ch, b)
-        {
-            continue;
-        }
-        let full = block_text(block);
-        let byte = |c: u32| {
-            full.char_indices()
-                .nth(c as usize)
-                .map_or(full.len(), |(i, _)| i)
-        };
-        let from = if b == first as usize { byte(skip) } else { 0 };
-        let text = full[from..].to_string();
-        if text.trim().is_empty() {
-            continue;
-        }
-        let b = b as u32;
-        let marks = ranges
-            .iter()
-            .filter(|&&(s, e)| s.0 <= b && e.0 >= b)
-            .map(|&(s, e)| {
-                let lo = if s.0 < b { 0 } else { byte(s.1) };
-                let hi = if e.0 > b { full.len() } else { byte(e.1) };
-                (lo.saturating_sub(from), hi.saturating_sub(from))
-            })
-            .filter(|&(lo, hi)| lo < hi)
-            .collect();
-        taken += text.chars().count();
-        out.push(Paragraph { text, marks });
-    }
-    out
 }
 
 // ----------------------------------------------------------- shelves
@@ -824,47 +666,67 @@ fn lower_first(s: &str) -> String {
     }
 }
 
-/// Today in local time: "Wednesday, 23 December 2026".
-fn today() -> String {
-    const DAYS: [&str; 7] = [
-        "Sunday",
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-        "Thursday",
-        "Friday",
-        "Saturday",
-    ];
-    const MONTHS: [&str; 12] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ];
+/// The local hour (0-23), from the same localtime the date used.
+fn local_hour() -> u32 {
     // SAFETY: `tm` is plain data and both pointers are valid for the call.
     let tm = unsafe {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         if libc::localtime_r(&now, &mut tm).is_null() {
-            return String::new();
+            return 12;
         }
         tm
     };
-    match (
-        DAYS.get(tm.tm_wday as usize),
-        MONTHS.get(tm.tm_mon as usize),
-    ) {
-        (Some(d), Some(m)) => format!("{d}, {} {m} {}", tm.tm_mday, tm.tm_year + 1900),
-        _ => String::new(),
+    (tm.tm_hour.max(0) as u32) % 24
+}
+
+/// Morning scene hours: 06:00-17:59.
+fn is_morning_hour(hour: u32) -> bool {
+    home::is_morning_hour(hour)
+}
+
+// ------------------------------------------------------------- covers
+
+thread_local! {
+    /// Decoded covers by rel + file stamp, kept across Home draws so
+    /// opening a book for its cover happens once. `None` is a book
+    /// with no cover (a generated one is drawn).
+    static COVER_CACHE: std::cell::RefCell<
+        std::collections::HashMap<String, Option<GrayImage>>,
+    > = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// The cover of `rel`, decoded once and remembered until the file
+/// changes (size or mtime). Opening is panic-safe via `Book`.
+fn cached_cover(books_dir: &std::path::Path, rel: &str) -> Option<GrayImage> {
+    let stamp = std::fs::metadata(books_dir.join(rel)).ok().map(|m| {
+        let mt = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| (d.as_secs(), d.subsec_nanos()))
+            .unwrap_or((0, 0));
+        format!("{}:{}:{:?}", m.len(), mt.0, mt.1)
+    });
+    let key = format!("{rel}|{}", stamp.as_deref().unwrap_or(""));
+    let hit = COVER_CACHE.with(|c| c.borrow().get(&key).cloned());
+    if let Some(v) = hit {
+        return v;
     }
+    let cover = crate::book::Book::open_safe(books_dir, rel)
+        .ok()
+        .and_then(|mut b| b.cover_image());
+    // Keep the fitted decode bounded: covers past the lead box are
+    // only ever drawn smaller.
+    let cover = cover.map(|g| folio_layout::smooth_image(&g, 560.0, 462.0, 4.0));
+    COVER_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() > 64 {
+            c.clear();
+        }
+        c.insert(key, cover.clone());
+    });
+    cover
 }
 
 /// These screens are drawn for the real panel. On any other size (tests)
@@ -949,9 +811,9 @@ mod tests {
     }
 
     #[test]
-    fn today_reads_like_a_date() {
-        let d = today();
-        assert_eq!(d.split(' ').count(), 4, "{d}");
-        assert!(d.contains("day, "), "{d}");
+    fn morning_window_matches_home() {
+        assert!(is_morning_hour(6) && is_morning_hour(17));
+        assert!(!is_morning_hour(5) && !is_morning_hour(18));
+        assert!(local_hour() < 24);
     }
 }

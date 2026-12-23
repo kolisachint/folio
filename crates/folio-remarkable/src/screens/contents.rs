@@ -223,35 +223,27 @@ pub fn draw(fonts: &mut Fonts, data: &ContentsData) -> (Canvas, Vec<Hit>) {
     } else {
         "Back to the page"
     };
+    // Home far left, then Back, then tools, then the pager at the right.
     let mut items = vec![
-        StripItem::Tool {
-            icon: Icon::ChevronLeft,
-            label: back.into(),
-            action: Some(Action::BackToPage),
-        },
-        StripItem::Tool {
-            icon: Icon::Home,
-            label: "Home".into(),
-            action: Some(Action::Home),
-        },
-        StripItem::Tool {
-            icon: Icon::Pencil,
-            label: "Notes".into(),
-            action: Some(Action::Notes),
-        },
+        StripItem::tool(Icon::Home, "Home", Some(Action::Home)),
+        StripItem::tool(Icon::ChevronLeft, back, Some(Action::BackToPage)).with_short("Back"),
+        StripItem::tool(Icon::Pencil, "Notes", Some(Action::Notes)),
     ];
     if pages > 1 {
-        items.push(StripItem::Tool {
-            icon: Icon::ChevronLeft,
-            label: "Previous".into(),
-            action: (page > 0).then_some(Action::PrevPage),
-        });
+        items.push(
+            StripItem::tool(
+                Icon::ChevronLeft,
+                "Previous",
+                (page > 0).then_some(Action::PrevPage),
+            )
+            .with_short("Prev"),
+        );
         items.push(StripItem::Label(format!("{} of {}", page + 1, pages)));
-        items.push(StripItem::Tool {
-            icon: Icon::ChevronRight,
-            label: "Next".into(),
-            action: (page + 1 < pages).then_some(Action::NextPage),
-        });
+        items.push(StripItem::tool(
+            Icon::ChevronRight,
+            "Next",
+            (page + 1 < pages).then_some(Action::NextPage),
+        ));
     }
     hits.extend(bottom_strip(fonts, &mut c, &items));
     (c, hits)

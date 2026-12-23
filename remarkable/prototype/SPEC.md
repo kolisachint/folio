@@ -13,14 +13,13 @@ Screens: read, home, books, contents, notes, spread, pdf, closed.
 - No rotation, blur, transparency, animation or scrolling.
 - Too long: cut at a word and end with "…". Line limits are given per item.
 
-### Bottom strip (all screens except Home and Closed)
+### Buttons (every screen, one component)
 
-- Box 0,1724 1404x148 (two pages: 0,1256 1872x148). White, 3 px top line, ink.
-- Tools: a row from x 40 to 1364, spread evenly, each 100 high and at least 100 wide. Icon 40 px, 2 units of a 24 grid (3.3 px) thick, 12 px gap, label Sans 28.
-- Reading: a line of Sans 25/36 gray 68 at y 1733: chapter left (x 64), "Page 8 of 14" right (x 1340). Tools y 1768 to 1868.
-- Other screens: no such line; tools y 1750 to 1850.
-- On Reading and Two pages it is hidden until called. Elsewhere it is always there.
-- Paged lists add Previous, "1 of 5", Next. Hide Previous on the first page and Next on the last, but keep their space.
+- Size: 100 px high (the Home Continue button is 116), corner radius 28, 5 px outline, white fill, bold Sans label 33 px, solid icon 44 px with a 16 px gap. Icon-only buttons are at least 100 px wide. The touch area is exactly the drawn rect.
+- Styles: Normal (above); Main action solid black with a white label and icon; Selected outlined with a thick bar (6 px) under the label; Pressed inverted (black, white label); Unavailable dashed outline with a gray 85 label and icon, and no touch area.
+- Fixed order on every screen: far left Home (Close on Home itself), then Back, then the tools in their usual order, and value controls at the right (Previous / page label / Next, PDF - / level / +, reader A- / A+). Rows start at x 40 with 28 px gaps across to 1364 (two pages: to 1832). Buttons share spare width equally (equal widths when the widest fits); a crowded row falls back to short labels (Prev, Back, Add, Show/Trim), then to icons alone, then to a narrower gap and narrower buttons, so a row never overlaps or leaves the margins in any language or state.
+- The bottom strip box: 0,1724 1404x148 (two pages: 0,1256 1872x148), white with a 3 px top line. Buttons at y 1734. On Reading and Two pages the strip also has an info line (Sans 25/36 gray 68 at y 1733: chapter left at x 64, "Page 8 of 14" right at x 1340) and the buttons sit at y 1768 (spread: top + 44); the strip is hidden there until called, and always shown elsewhere. Paged lists show Previous, "1 of 5", Next at the right; an unavailable Previous/Next is dashed and keeps its space.
+- Dialogs use the same buttons 100 high: quote panel Remove / All notes (Normal) and Done (Main); the Undo button (Normal, undo icon); Add books Try again / Open again (Main).
 
 ## Start
 
@@ -30,43 +29,25 @@ Opening Folio goes to the current page of the last book. No book yet: Home, firs
 
 | Item | Position | Style |
 |---|---|---|
-| "Folio" | x 60, line box y 30 to 200 | Bold 164/170, letter spacing -4 |
-| Close | touch 1180,74 160x120, text right-aligned at 1340 | Regular 38 |
-| Double rule | x 64 to 1340, y 210 (5 px) and y 220 (2 px) | ink |
-| Date | 64,230 | Regular 28/42, "Wednesday, 23 December 2026" |
-| Lead, one touch area | 64,296 816x976 | continues the book |
-| Headline | 64,296 width 816 | Bold 74/88, 2 lines at most (Hindi 74/100) |
-| Byline | y 492; y 408 if the title has 20 characters or fewer | Italic 36/52, 1 line: "author, chapter seven" |
-| Open book | origin 64,580, 816x680 | below |
-| Column rule | x 920, y 300 to 1260 | 2 px ink |
-| "Marked" | 956,292 | Bold 52/70 |
-| Quotes | 956,384 width 384, 34 px between | Italic 31/44, 4 lines at most; then "page 9" Regular 26/42 |
-| All notes | touch 956,1172 384x100 | Regular 34 |
-| Rule | x 64 to 1340, y 1300 | 3 px ink |
-| "Also reading" | 64,1318 | Bold 52/70 |
-| Three books | x 64, 502, 940; y 1404; touch 376x250 (last 400) | below |
-| Dividers | x 470 and 908, y 1412 to 1648 | 2 px ink |
-| All N books | touch 402,1706 600x110, centred | Italic 44 |
-
-Each book in "Also reading": title from the top, Bold 35/50, 2 lines at most, so first lines share a baseline.
-Author always at +118, Italic 31/50. Progress at +207: 2 px gray 85 line; the read part is 8 px ink, centred on it.
-
-### Open book (inside its 816x680 box)
-
-- Cover: 3,44 to 813,600, fill 34, 4 px ink outline, a 16 px dip at x 408.
-- Page block: 12,38 to 804,588, white, 2 px outline. Page edges: four 2 px gray 85 lines each side at x 20, 30, 40, 50 (mirrored), starting at y 40, and four curves below, 7 px apart.
-- Top pages: white, 4 px ink. Top curve `M58 24 C170 2 330 0 408 34 C486 0 646 2 758 24`; sides down to 552; bottom curve `C640 534 486 538 408 574 C330 538 176 534 58 552`. Gutter: 3 px line at x 408, y 34 to 574.
-- Ribbon: `436,562 436,664 455,644 474,664 474,550`, fill 85, 3 px outline.
-- A page with a picture: the picture is on the left (whole side, or the top 330 px above its text). After a cover or title page the right side shows the next chapter: its picture or its text. Never empty.
-- Text: two columns 296 wide at x 84 and 436, from y 52, at most 476 high (whole lines only). 20 px (6.4 pt), line 28 (Hindi 32), justified, hyphenated. It starts at the first word of the current page and flows left to right. Paragraph indent 28. Marks are fill 204. Stop at the end of the chapter. No text is ever scaled down from the reading page: it is set again at this size.
+| Scene | 0,0 1404x690, full width | embedded PNG, decoded once; morning picture 06:00-17:59 local time, night picture otherwise. Chosen when Home is drawn; the hour passing never redraws Home. The picture already carries the "Folio" lettering |
+| Lead block | y 732 to 1202, margins 64; one touch area over the whole block | continues the book (tap anywhere on it, cover, text or Continue) |
+| Cover | left, vertically centred with the text block | black frame 4 px; at most 420x462, wide covers (wider than tall) at most 560x462 |
+| Generated cover (no cover) | 330x462 | black ground, white arch inset 9% (semicircular top, small foot corners), title Bold centred in the arch at the largest size that fits 6 lines, and a lotus 56% as wide as the cover at its foot (bottom 9%): five petals from one base point, the centre petal filled gray 187, others white, black outline. Used for the lead book and every shelf book |
+| Title | right of the cover (48 px gap) to x 1340 | Bold Serif 78, line 1.12x; Hindi/Marathi up to 120, line 1.25x. Shrinks by 4 to at least 54 until it fits 3 lines and the whole block fits 470 px; then 3 lines at most with an ellipsis |
+| Author | under the title (+8) | Italic 42/52, 1 line (Hindi upright) |
+| Place | under the author (+14) | Regular 34/44, 1 line: chapter and page, e.g. "Chapter Seven, page 8" |
+| Progress bar | +16 under the place, 26 high | radius 13; gray 187 track, ink read part |
+| Continue | +26 under the bar, full text width, 116 high | Main button (solid black, white bold label, no icon) |
+| Shelf heading | 64,1226 | Bold 42/56: "Pick up again", or with no other book "Your shelf is waiting for more books" |
+| Shelf books | standing on the line at y 1662; up to five other recent books (opened first, then unopened) | each at most 300x350 (generated 220x320), black frame 3 px, 26 px gaps; all scaled by one factor so the row always fits inside the margins. Each drawn cover is its own touch area |
+| Shelf line | x 40, y 1662, 1324x18 | solid black, radius 4 |
+| Bottom row | y 1734, 100 high, x 40 to 1364, gaps 28, equal widths | Close (x icon), All books (shelf icon), Add books (+ icon) - see Buttons |
 
 ### Home states
 
-- Long title (over 44 characters): headline 50/62, 3 lines at most, then "…". Byline stays at y 492.
-- No marks: "Marked" stays; below it, Regular 32/48: "Draw over any line with the pen, and it will be kept here." No "All notes".
-- Quotes are the last three made, newest first. Tap goes to the page.
-- "Also reading": the three most recent other books. Fewer books: leave the space empty.
-- First run: masthead stays. "Your first book goes here" Bold 76/88 at 64,330; help text 36/54 at 64,470, width 816; the open book without text at 294,720; black button "Look again" at 64,1480, 100 high.
+- First run (no books at all): the scene stays. "Your first book goes here" Bold 76/88 at 64,760; help text Regular 36/54, width 1000, at 64,880: "Send it from your phone over Wi-Fi. Or copy an EPUB or PDF file into the books folder over USB, then tap Add books."; a black Add books button at 64,1090, 520x100; then the empty-shelf heading and line, and the usual bottom row (All books opens the empty list).
+- One book: the shelf heading reads "Your shelf is waiting for more books" over the empty shelf line.
+- A book that fails to open still leads Home (generated cover from its title) and its Continue tap shows why.
 
 ## All books
 
@@ -113,7 +94,7 @@ Top 110 px or bottom 148 px: show the strip. Otherwise left third: back; right t
 
 - Title as Contents; "5 passages marked" 30/42 gray 68 at 112,160. List from y 226, 6 a page.
 - Chapter: 3 px rule, name Bold 32/50. Quote Italic 35/52, 3 lines at most; note Sans 28; "page 8" 29 right. Row at least 100 high; tap goes there.
-- None: the same line as on Home, 36/54.
+- None: "Draw over any line with the pen, and it will be kept here.", 36/54.
 
 ## Two pages (1872x1404)
 
@@ -122,7 +103,7 @@ Two columns 752 wide at x 112 and 1008, y 84, whole lines within 1150. Body is 3
 ## PDF
 
 - View 1404x1724. Fit = largest scale with 28 px free on each side, on the trimmed page. Zoom 1.5, 2, 3 times that.
-- Strip: Home, Show margins / Trim margins, "Page 1 of 3", −, level, +. Zoomed: page map 161x209, 28 px from the right and from the strip, 3 px outline, 5 px frame for the view; tap moves the view.
+- Strip: the shared buttons - Home, Show margins / Trim margins, "Page 1 of 3", − (dashed and untappable at fit), level, + (dashed at the top zoom). Zoomed: page map 161x209, 28 px from the right and from the strip, 3 px outline, 5 px frame for the view; tap moves the view.
 - Tap right two thirds: down by one view less 160 px, then right, then next page. Left third: the reverse.
 
 ## Add books (v3, approved by the owner, 2026-12-24)
@@ -131,9 +112,9 @@ Looks: `folio-rm-v3.html`. Hash: `#screen=add&state=receiving&view=tablet&bare=1
 
 ### Ways in
 
-- Home, on the last line, y 1706, 560x110 each, Italic 44: "All 81 books" from x 64; "Add books" right-aligned at 1340. This replaces the centred "All N books".
+- Home: "Add books" at the right of the bottom button row (see Home).
 - All books and every shelf: "Add books" in the strip (plus icon).
-- First run: black button "Add books" 64,1480, then outlined "Look again" 330,1480. Text: "Send it from your phone over Wi-Fi. Or copy an EPUB or PDF file into the **books** folder over USB, then tap Look again."
+- First run: see Home.
 
 ### Screen
 
@@ -150,7 +131,7 @@ Looks: `folio-rm-v3.html`. Hash: `#screen=add&state=receiving&view=tablet&bare=1
 | Rule | x 112 to 1292, y 950 | 3 px ink |
 | "Just arrived" | 112,966 | Bold 52/70 |
 | Books | from y 1050, 5 rows of 128 | below |
-| Strip | as everywhere | Done, All books; pager if over 5 |
+| Strip | as everywhere | Home, Done, All books; pager at the right if over 5 |
 
 - Lines read "On your phone, open", "<address>:<port>", "Code 4821". The longest address (21 characters) must fit 500 px.
 - QR text: `http://<address>:<port>/?k=<key>`, where the key is 22 letters and trades for the cookie (below); the page clears it from the address bar at once. Version 4, level M, byte mode: 62 bytes at most; the longest address with its key needs 54, so version 4 (33 modules) is the size to draw, at 14 px a module. Any mask is allowed. Keep white around it. Never scale the finished picture.
@@ -161,7 +142,7 @@ Looks: `folio-rm-v3.html`. Hash: `#screen=add&state=receiving&view=tablet&bare=1
 
 - Starting: card without QR, divider and lines; "Getting ready…" Bold 52/70 at 176,470; "This takes a few seconds." 36/54.
 - Ready, nothing yet: "Nothing yet. Each book you send will appear here. Tap it to start reading." 36/54, width 900.
-- Receiving: first row has the title, "60%", and a progress line in place of the author (2 px gray 85, 8 px ink, as on Home). Redraw only at the start, at 20, 40, 60, 80%, and at the end. Not tappable.
+- Receiving: first row has the title, "60%", and a progress line in place of the author (2 px gray 85, 8 px ink). Redraw only at the start, at 20, 40, 60, 80%, and at the end. Not tappable.
 - Refused: file name, reason in Italic, right "Not added". Not tappable. A file the phone refuses itself never appears here.
 - The next three use the card for a message at x 176, y 380, width 800, and a black button 100 high. The stamp and the arrived books stay.
   - No Wi-Fi: "Turn it on in reMarkable’s own settings, then come back." Try again.
@@ -187,5 +168,5 @@ Looks: `folio-rm-v3.html`. Hash: `#screen=add&state=receiving&view=tablet&bare=1
 - A shelf is a folder in `books/`. All books shows shelves first, by name, then the books on no shelf. Sorting changes the books only. 11 rows of 136 px a page, shelves and books counted together.
 - Shelf row: name Bold 40/58; under it the shelves inside, Italic 29/44 gray 68, 1 line; right-aligned at 1292, width 130, "25 books" Regular 29 (all books under it, at every depth); left of it, with a 40 px gap, the drawing.
 - Drawing: 350x92. A 4 px ink board at y 84. One upright rectangle for each book, 32 at most, 2 px ink outline, standing on the board, ending 6 px from its right end. Widths repeat 9 12 8 10 14 8 11; heights repeat 62 54 70 58 66 50 74 60 68 56 64. Counting from 0: fill 68 when i mod 5 = 3, else 204 when i mod 7 = 5, else white.
-- Open shelf: title "Hindi, Stories", Bold 60/80, width 760, 1 line. Strip: Back (one level up), Home, Add books, pager. Shelves inside come first here too.
+- Open shelf: title "Hindi, Stories", Bold 60/80, width 760, 1 line. Strip: Home, Back (one level up), Add books, pager at the right. Shelves inside come first here too.
 - An empty shelf shows "0 books" and the board alone.
