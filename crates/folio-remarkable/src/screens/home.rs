@@ -8,8 +8,8 @@ use folio_layout::fonts::has_devanagari;
 use folio_layout::{Canvas, Face, Fonts, GrayImage};
 
 use super::{
-    block, fit_line, hit, lines, measure, new_page, text, text_centre, text_mid, Action, Hit, INK,
-    RULE,
+    block, fit_line, hit, lines, measure, new_page, text, text_centre, text_mid, title_lines,
+    without_brackets, Action, Hit, INK, RULE,
 };
 use crate::draw;
 use crate::screens::home_book;
@@ -60,7 +60,13 @@ pub struct HomeData {
     pub lead: Option<Lead>,
     /// The last quotes made, newest first; only three are shown.
     pub marked: Vec<Quote>,
+    /// The lead takes no pen marks (a PDF): its column holds "All notes"
+    /// when `other_notes` says another book has some, else nothing.
+    pub no_marks: bool,
+    pub other_notes: bool,
     pub also: Vec<BookLine>,
+    /// `also` are books not opened yet: "Next to read".
+    pub also_new: bool,
     pub total_books: usize,
 }
 
@@ -77,8 +83,13 @@ pub fn draw(fonts: &mut Fonts, data: &HomeData) -> (Canvas, Vec<Hit>) {
         None => first_run(fonts, &mut c, &mut hits),
         Some(lead) => {
             lead_column(fonts, &mut c, &mut hits, lead);
-            marked_column(fonts, &mut c, &mut hits, &data.marked);
-            also_reading(fonts, &mut c, &mut hits, &data.also, data.total_books);
+            draw::rect_fill(&mut c, 920.0, 300.0, 2.0, 960.0, INK);
+            if !data.no_marks {
+                marked_column(fonts, &mut c, &mut hits, &data.marked);
+            } else if data.other_notes {
+                all_notes(fonts, &mut c, &mut hits);
+            }
+            also_reading(fonts, &mut c, &mut hits, data);
         }
     }
     (c, hits)
@@ -109,7 +120,14 @@ fn masthead(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, date: &str) 
 }
 
 fn lead_column(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, lead: &Lead) {
-    let chars = lead.title.chars().count();
+    // A bracketed end goes before the headline gets smaller or is cut.
+    let bare = without_brackets(&lead.title);
+    let title = if lead.title.chars().count() > 44 && bare.chars().count() <= 44 {
+        bare
+    } else {
+        &lead.title
+    };
+    let chars = title.chars().count();
     let hindi = has_devanagari(&lead.title);
     let (px, lh, max) = if chars > 44 {
         (50.0, 62.0, 3)
@@ -118,7 +136,7 @@ fn lead_column(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, lead: &Le
     } else {
         (74.0, 88.0, 2)
     };
-    let ls = lines(fonts, Face::SerifBold, px, &lead.title, 816.0, max);
+    let ls = title_lines(fonts, Face::SerifBold, px, title, 816.0, max);
     for (i, l) in ls.iter().enumerate() {
         text(
             fonts,
@@ -152,7 +170,6 @@ fn lead_column(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, lead: &Le
 }
 
 fn marked_column(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, marked: &[Quote]) {
-    draw::rect_fill(c, 920.0, 300.0, 2.0, 960.0, INK);
     text(
         fonts,
         c,
@@ -213,6 +230,10 @@ fn marked_column(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, marked:
         hits.push(hit(956, y as i32, 384, h as i32, q.target.clone()));
         y += h + 34.0;
     }
+    all_notes(fonts, c, hits);
+}
+
+fn all_notes(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>) {
     hits.push(hit(956, 1172, 384, 100, Action::AllNotes));
     text(
         fonts,
@@ -227,14 +248,14 @@ fn marked_column(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, marked:
     );
 }
 
-fn also_reading(
-    fonts: &mut Fonts,
-    c: &mut Canvas,
-    hits: &mut Vec<Hit>,
-    also: &[BookLine],
-    total: usize,
-) {
+fn also_reading(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, data: &HomeData) {
+    let (also, total) = (&data.also, data.total_books);
     draw::rect_fill(c, 64.0, 1300.0, 1276.0, 3.0, INK);
+    let heading = match (also.is_empty(), data.also_new) {
+        (true, _) => "",
+        (_, true) => "Next to read",
+        _ => "Also reading",
+    };
     text(
         fonts,
         c,
@@ -243,14 +264,14 @@ fn also_reading(
         64.0,
         1318.0,
         70.0,
-        "Also reading",
+        heading,
         INK,
     );
     const XS: [f32; 3] = [64.0, 502.0, 940.0];
     for (i, b) in also.iter().take(3).enumerate() {
         let x = XS[i];
         let w = if i == 2 { 400.0 } else { 376.0 };
-        for (k, l) in lines(fonts, Face::SerifBold, 35.0, &b.title, w, 2)
+        for (k, l) in title_lines(fonts, Face::SerifBold, 35.0, &b.title, w, 2)
             .iter()
             .enumerate()
         {
@@ -385,6 +406,9 @@ mod tests {
             date: "Wednesday, 23 December 2026".into(),
             lead,
             marked,
+            no_marks: false,
+            other_notes: false,
+            also_new: false,
             also: vec![
                 BookLine {
                     index: 1,
@@ -434,6 +458,23 @@ mod tests {
         assert_hits(&h2);
         // No marks: no "All notes" touch area.
         assert!(!h2.iter().any(|h| h.action == Action::AllNotes));
+    }
+
+    #[test]
+    fn a_pdf_lead_has_all_notes_only_when_there_are_some() {
+        let mut f = Fonts::new();
+        let mut d = data(Some(lead("Tide Table")), vec![]);
+        d.no_marks = true;
+        for some in [false, true] {
+            d.other_notes = some;
+            let (c, hits) = draw(&mut f, &d);
+            assert_eq!(hits.iter().any(|h| h.action == Action::AllNotes), some);
+            let help = (290..1100).any(|y| {
+                let row = y * 1404;
+                c.pixels[row + 930..row + 1400].iter().any(|&p| p < 255)
+            });
+            assert!(!help, "no heading and no pen help");
+        }
     }
 
     #[test]

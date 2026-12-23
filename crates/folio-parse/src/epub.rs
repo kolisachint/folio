@@ -167,6 +167,19 @@ impl<R: Read + Seek> Epub<R> {
         self.spine.len()
     }
 
+    /// Unpacked size in bytes of every spine document, from the zip
+    /// directory alone (0 for one that is missing). No text is read.
+    pub fn spine_sizes(&self) -> Vec<u64> {
+        let mut zip = self.zip.borrow_mut();
+        self.spine
+            .iter()
+            .map(|path| match zip.index_for_name(path) {
+                Some(i) => zip.by_index_raw(i).map_or(0, |f| f.size()),
+                None => 0,
+            })
+            .collect()
+    }
+
     /// The TOC label for spine document `idx` (EPUB 3 `nav` or EPUB 2 NCX).
     pub fn chapter_title(&self, idx: usize) -> Option<String> {
         self.load_toc();

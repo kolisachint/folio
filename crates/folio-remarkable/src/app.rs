@@ -69,8 +69,12 @@ pub struct Reader {
     counted: Vec<Option<Vec<Pos>>>,
     /// Another chapter being counted between messages.
     counting: Option<OtherChapter>,
-    /// Chapter lengths and the table of contents, computed once.
+    /// Chapter lengths and the table of contents: complete once every
+    /// chapter was read, which happens between messages.
     outline: Option<Outline>,
+    outlining: OutlineBuild,
+    /// Rough chapter lengths, for the progress line until then.
+    sizes: Vec<u64>,
     /// Name above the chapter title when only the TOC has it.
     opening_name: String,
     /// Undo after a mark was made or removed; until the next tap.
@@ -112,6 +116,17 @@ struct Outline {
     /// Per spine item, chars before each block and at the end.
     blocks: Vec<Vec<u64>>,
     stops: Vec<Stop>,
+}
+
+/// An [`Outline`] with the first `before.len() - 1` chapters read.
+#[derive(Default)]
+struct OutlineBuild {
+    toc: Option<Vec<folio_parse::epub::TocItem>>,
+    before: Vec<u64>,
+    blocks: Vec<Vec<u64>>,
+    from_toc: Vec<Stop>,
+    from_spine: Vec<Stop>,
+    from_headings: Vec<Stop>,
 }
 
 /// Whether a chapter title already says its number ("I. Down the
@@ -197,6 +212,8 @@ impl Reader {
             counted: vec![None; spine_len],
             counting: None,
             outline: None,
+            outlining: OutlineBuild::default(),
+            sizes: Vec::new(),
             opening_name: String::new(),
             undo: None,
             undo_rect: None,
@@ -206,6 +223,9 @@ impl Reader {
         // directly, so its first showing does not wait for the
         // whole chapter to be counted.
         r.load_spine(fonts, settings, spine, false, Some((place.block, place.ch)))?;
+        r.sizes = r.book.spine_sizes();
+        // A small book is known whole before its first showing.
+        r.outline_slice(COUNT_BUDGET);
         Ok(r)
     }
 
@@ -305,19 +325,22 @@ impl Reader {
     }
 
     /// Counts pages of the whole book for up to `budget`: the chapter
-    /// on screen first, then the others. Returns true when this call
-    /// counted the last one.
+    /// on screen first, then the outline, then the other chapters.
+    /// Returns true when this call finished the last of it.
     pub fn count_book_slice(
         &mut self,
         fonts: &mut Fonts,
         settings: &Settings,
         budget: Duration,
     ) -> bool {
-        if self.all_counted() {
+        if self.all_known() {
             return false;
         }
         let started = Instant::now();
         self.count_slice(fonts, settings, budget);
+        if started.elapsed() < budget {
+            self.outline_slice(budget - started.elapsed());
+        }
         while started.elapsed() < budget {
             let Some(mut o) = self.counting.take().or_else(|| self.next_uncounted()) else {
                 break;
@@ -339,7 +362,12 @@ impl Reader {
                 self.counting = Some(o);
             }
         }
-        self.all_counted()
+        self.all_known()
+    }
+
+    /// Every chapter is counted and the outline is complete.
+    pub fn all_known(&self) -> bool {
+        self.all_counted() && self.outline.is_some()
     }
 
     /// Loads the next chapter to count. An unreadable one is one page,
@@ -555,15 +583,6 @@ impl Reader {
         }
     }
 
-    /// Thousandths read, from what is already known (never slow).
-    fn read_permille(&self) -> Option<u32> {
-        let o = self.outline.as_ref()?;
-        let total = (*o.before.last()?).max(1);
-        let end = self.display_end.max(self.display_pos);
-        let at = o.before.get(self.spine)? + chars_before(&self.chapter, end);
-        Some((at * 1000 / total).min(1000) as u32)
-    }
-
     pub fn chapter_label(&self) -> String {
         if let Some(t) = self.book.chapter_title(self.spine) {
             return t;
@@ -579,7 +598,7 @@ impl Reader {
         }
     }
 
-    pub fn progress(&mut self) -> f32 {
+    pub fn progress(&self) -> f32 {
         self.progress_fraction()
     }
 
@@ -592,87 +611,107 @@ impl Reader {
         &self.opening_name
     }
 
-    /// Reads every chapter once: lengths and the table of contents. The
-    /// TOC comes first, then one stop per spine item, then (one-file
-    /// books) the headings.
+    /// The whole outline; reads the chapters not read yet.
     fn outline(&mut self) -> &Outline {
-        if self.outline.is_none() {
-            self.outline = Some(self.build_outline());
-        }
+        while !self.outline_slice(Duration::MAX) {}
         self.outline.get_or_insert_with(Outline::default)
     }
 
-    fn build_outline(&mut self) -> Outline {
+    /// Reads chapters for the outline for up to `budget`, at least one.
+    /// Returns true when it is complete.
+    fn outline_slice(&mut self, budget: Duration) -> bool {
+        let started = Instant::now();
+        while self.outline.is_none() {
+            self.outline_chapter();
+            if started.elapsed() >= budget {
+                break;
+            }
+        }
+        self.outline.is_some()
+    }
+
+    fn outline_chapter(&mut self) {
         let n = self.book.spine_len().max(1);
-        let toc = self.book.toc();
-        let mut before = vec![0u64];
-        let mut blocks = Vec::with_capacity(n);
-        let mut from_toc = Vec::new();
-        let mut from_spine = Vec::new();
-        let mut from_headings = Vec::new();
-        let stop = |name: String, spine: usize, pos: Pos, start: u64| Stop {
+        let mut o = std::mem::take(&mut self.outlining);
+        let toc = o.toc.take().unwrap_or_else(|| self.book.toc());
+        if o.before.is_empty() {
+            o.before.push(0);
+        }
+        let i = o.before.len() - 1;
+        let base = o.before[i];
+        let stop = |name: String, pos: Pos, start: u64| Stop {
             name: name.trim().to_string(),
-            spine,
+            spine: i,
             pos,
             start,
             len: 0,
         };
-        for i in 0..n {
-            let ch = self.book.chapter_safe(i).unwrap_or_default();
-            let base = before[i];
-            let mut at_block = vec![0u64];
-            for b in &ch.blocks {
-                at_block.push(at_block[at_block.len() - 1] + b.text_len() as u64);
-            }
-            let len = at_block[at_block.len() - 1];
-            before.push(base + len);
-            for t in toc.iter().filter(|t| t.spine == i) {
-                let block = t
-                    .fragment
-                    .as_ref()
-                    .and_then(|f| ch.anchors.iter().find(|(id, _)| id == f))
-                    .map_or(0, |&(_, b)| b.min(ch.blocks.len()) as u32);
-                let at = base + at_block[block as usize];
-                from_toc.push(stop(t.title.clone(), i, (block, 0), at));
-            }
-            let mut first = None;
-            for (b, block) in ch.blocks.iter().enumerate() {
-                if matches!(block, folio_doc::Block::Heading { level, .. } if *level <= 2) {
-                    let name = heading_text(block);
-                    first.get_or_insert_with(|| name.clone());
-                    let pos = (b as u32, 0);
-                    from_headings.push(stop(name, i, pos, base + at_block[b]));
-                }
-            }
-            if len > 0 {
-                let name = first.unwrap_or_else(|| format!("Part {}", i + 1));
-                from_spine.push(stop(name, i, (0, 0), base));
-            }
-            blocks.push(at_block);
+        let ch = self.book.chapter_safe(i).unwrap_or_default();
+        let mut at_block = vec![0u64];
+        for b in &ch.blocks {
+            at_block.push(at_block[at_block.len() - 1] + b.text_len() as u64);
         }
-        let mut stops = if !from_toc.is_empty() {
-            from_toc
+        let len = at_block[at_block.len() - 1];
+        for t in toc.iter().filter(|t| t.spine == i) {
+            let block = t
+                .fragment
+                .as_ref()
+                .and_then(|f| ch.anchors.iter().find(|(id, _)| id == f))
+                .map_or(0, |&(_, b)| b.min(ch.blocks.len()) as u32);
+            let at = base + at_block[block as usize];
+            o.from_toc.push(stop(t.title.clone(), (block, 0), at));
+        }
+        let mut first = None;
+        for (b, block) in ch.blocks.iter().enumerate() {
+            if matches!(block, folio_doc::Block::Heading { level, .. } if *level <= 2) {
+                let name = heading_text(block);
+                first.get_or_insert_with(|| name.clone());
+                o.from_headings
+                    .push(stop(name, (b as u32, 0), base + at_block[b]));
+            }
+        }
+        if len > 0 {
+            let name = first.unwrap_or_else(|| format!("Part {}", i + 1));
+            o.from_spine.push(stop(name, (0, 0), base));
+        }
+        o.blocks.push(at_block);
+        o.before.push(base + len);
+        if i + 1 < n {
+            o.toc = Some(toc);
+            self.outlining = o;
+            return;
+        }
+        // The TOC comes first, then one stop per spine item, then
+        // (one-file books) the headings.
+        let mut stops = if !o.from_toc.is_empty() {
+            o.from_toc
         } else if n > 1 {
-            from_spine
+            o.from_spine
         } else {
-            from_headings
+            o.from_headings
         };
         stops.retain(|s| !s.name.is_empty());
         if stops.is_empty() {
-            stops.push(stop(self.book.title.clone(), 0, (0, 0), 0));
+            stops.push(Stop {
+                name: self.book.title.clone(),
+                spine: 0,
+                pos: (0, 0),
+                start: 0,
+                len: 0,
+            });
         }
         stops.sort_by_key(|s| s.start);
         stops.dedup_by_key(|s| (s.spine, s.start));
-        let total = before[n];
+        let total = o.before[n];
         for i in 0..stops.len() {
             let end = stops.get(i + 1).map_or(total, |s| s.start);
             stops[i].len = end.saturating_sub(stops[i].start);
         }
-        Outline {
-            before,
-            blocks,
+        self.outline = Some(Outline {
+            before: o.before,
+            blocks: o.blocks,
             stops,
-        }
+        });
     }
 
     /// Chapters for Contents, in order.
@@ -714,33 +753,43 @@ impl Reader {
     }
 
     /// Fraction read at the end of the displayed page: by pages when
-    /// every chapter is counted, else by the share of chars.
-    pub fn progress_fraction(&mut self) -> f32 {
+    /// every chapter is counted, else by the share of chars. Never reads
+    /// a chapter.
+    pub fn progress_fraction(&self) -> f32 {
         if let (Some(total), Some(page)) = (
             self.book_pages(),
             self.book_page_of(self.spine, self.display_pos),
         ) {
             return (page as f32 / total.max(1) as f32).clamp(0.0, 1.0);
         }
-        let end = self.offset_of(self.display_end.max(self.display_pos));
-        let total = self.outline().before.last().copied().unwrap_or(0);
-        if total == 0 {
-            return 1.0;
+        let end = self.display_end.max(self.display_pos);
+        let within = chars_before(&self.chapter, end);
+        if let Some(o) = &self.outline {
+            let total = o.before[o.before.len() - 1];
+            if total == 0 {
+                return 1.0;
+            }
+            return ((o.before[self.spine] + within) as f32 / total as f32).clamp(0.0, 1.0);
         }
-        (end as f32 / total as f32).clamp(0.0, 1.0)
+        // Not every chapter was read yet: go by the file sizes.
+        let len = chars_before(&self.chapter, (self.chapter.blocks.len() as u32, 0));
+        let share = within as f32 / len.max(1) as f32;
+        let size = |v: &[u64]| v.iter().sum::<u64>() as f32;
+        let here = self.sizes.get(self.spine).copied().unwrap_or(0) as f32;
+        let before = size(&self.sizes[..self.spine.min(self.sizes.len())]);
+        ((before + here * share) / size(&self.sizes).max(1.0)).clamp(0.0, 1.0)
     }
 
     /// Chapter-start tick fractions for the progress line (empty
-    /// when there are more than 60 chapters), on the same scale as
-    /// [`Reader::progress_fraction`].
-    pub fn tick_fractions(&mut self) -> Vec<f32> {
-        let stops = self.stops();
-        if stops.len() > 60 {
+    /// when there are more than 60 chapters, or not all are read yet),
+    /// on the same scale as [`Reader::progress_fraction`].
+    pub fn tick_fractions(&self) -> Vec<f32> {
+        let Some(o) = self.outline.as_ref().filter(|o| o.stops.len() <= 60) else {
             return Vec::new();
-        }
+        };
         let pages = self.book_pages();
-        let total = self.outline().before.last().copied().unwrap_or(0).max(1);
-        stops
+        let total = o.before[o.before.len() - 1].max(1);
+        o.stops
             .iter()
             .map(|s| match (pages, self.book_page_of(s.spine, s.pos)) {
                 (Some(n), Some(p)) => (p - 1) as f32 / n.max(1) as f32,
@@ -942,7 +991,7 @@ fn place_of(reader: &Reader) -> (String, Place) {
             block: a.block,
             ch: a.char,
             label: reader.place_label(),
-            read: reader.read_permille(),
+            read: Some((reader.progress_fraction() * 1000.0).round() as u32),
             ..Default::default()
         },
     )
@@ -2210,7 +2259,7 @@ impl Walk<'_> {
                 (Screen::Reading(r), _) | (_, Some(Held::Text(r))) => Some(r),
                 _ => None,
             };
-            if self.app.lib_pending.is_empty() && reader.is_none_or(|r| r.all_counted()) {
+            if self.app.lib_pending.is_empty() && reader.is_none_or(|r| r.all_known()) {
                 break;
             }
         }
@@ -3724,6 +3773,73 @@ mod tests {
         // A new size counts again.
         r.relayout(&mut fonts, &ui::reader_settings(700, 900, 16));
         assert!(!r.all_counted());
+    }
+
+    /// An EPUB of `n` chapters of about 45 KB each.
+    fn big_epub(path: &Path, n: usize) {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        let mut put = |name: &str, text: String| {
+            let o = zip::write::SimpleFileOptions::default();
+            z.start_file(name, o).unwrap();
+            z.write_all(text.as_bytes()).unwrap();
+        };
+        put(
+            "META-INF/container.xml",
+            r#"<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>"#.into(),
+        );
+        let list = |f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<String>();
+        let items = list(&|i| {
+            format!(r#"<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>"#)
+        });
+        let refs = list(&|i| format!(r#"<itemref idref="c{i}"/>"#));
+        put(
+            "c.opf",
+            format!(
+                r#"<package version="3.0"><metadata><title>Big</title></metadata><manifest><item id="n" href="n.xhtml" properties="nav" media-type="application/xhtml+xml"/>{items}</manifest><spine>{refs}</spine></package>"#
+            ),
+        );
+        let links = list(&|i| format!(r#"<li><a href="c{i}.xhtml">The Tale {i}</a></li>"#));
+        put(
+            "n.xhtml",
+            format!(r#"<html><body><nav epub:type="toc"><ol>{links}</ol></nav></body></html>"#),
+        );
+        let p = "The table was a large one, but the three were all crowded together at one \
+                 corner of it, and they cried out when they saw Alice coming. ";
+        let body = format!("<p>{}</p>", p.repeat(3)).repeat(110);
+        for i in 0..n {
+            put(
+                &format!("c{i}.xhtml"),
+                format!("<html><body><h1>The Tale {i}</h1>{body}</body></html>"),
+            );
+        }
+        z.finish().unwrap();
+    }
+
+    #[test]
+    fn the_first_page_of_a_big_book_does_not_wait_for_every_chapter() {
+        let d = tempdir().unwrap();
+        fs::create_dir_all(d.path().join("books")).unwrap();
+        big_epub(&d.path().join("books/big.epub"), 200);
+        let mut state = State::default();
+        state.record_opened("big.epub");
+        let link = MemoryLink::new(1404, 1872);
+        let mut app = App::new(link, d.path(), 1404, 1872, state);
+        let t = Instant::now();
+        app.start_at_last_book().unwrap();
+        eprintln!("200 chapters: first page after {:?}", t.elapsed());
+        let Screen::Reading(r) = &mut app.screen else {
+            panic!("reading");
+        };
+        let read = r.book.chapters_read();
+        assert!(read < 150, "read {read} chapters for the first page");
+        assert!(r.outline.is_none() && r.tick_fractions().is_empty());
+        // The rough line is close to the exact one.
+        r.spine = 100;
+        let rough = r.progress_fraction();
+        r.outline();
+        let exact = r.progress_fraction();
+        assert!((rough - exact).abs() < 0.01, "{rough} {exact}");
     }
 
     #[test]

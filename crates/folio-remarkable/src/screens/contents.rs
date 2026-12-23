@@ -10,7 +10,7 @@ use folio_layout::fonts::has_devanagari;
 use folio_layout::{Canvas, Face, Fonts};
 
 use super::{
-    bottom_strip, fit_line, hit, lines, measure, new_page, text, text_mid, Action, Hit, Icon,
+    bottom_strip, fit_title, hit, lines, measure, new_page, text, text_mid, Action, Hit, Icon,
     StripItem, INK, PAPER, RULE, SECOND,
 };
 use crate::draw::{self, P};
@@ -159,7 +159,7 @@ pub fn draw(fonts: &mut Fonts, data: &ContentsData) -> (Canvas, Vec<Hit>) {
     let first = page * ROWS_PER_PAGE;
     let last = (first + ROWS_PER_PAGE).min(n);
     let spacing = if n > 8 { 122.0 } else { 176.0 };
-    let title = fit_line(fonts, Face::SerifBold, 60.0, &data.title, 1180.0);
+    let title = fit_title(fonts, Face::SerifBold, 60.0, &data.title, 1180.0);
     text(
         fonts,
         &mut c,

@@ -72,6 +72,7 @@ pub struct Book {
     /// Fitted sizes, kept even after pixel eviction.
     img_sizes: HashMap<String, (u32, u32)>,
     decodes: usize,
+    chapters_read: usize,
 }
 
 impl Book {
@@ -141,9 +142,23 @@ impl Book {
         }
     }
 
+    /// Rough length of every chapter, known without reading any.
+    pub fn spine_sizes(&self) -> Vec<u64> {
+        match &self.store {
+            Store::Epub(ep) => ep.spine_sizes(),
+            _ => vec![1; self.spine_len()],
+        }
+    }
+
+    /// How many chapters were read (tests: opening must not read all).
+    pub fn chapters_read(&self) -> usize {
+        self.chapters_read
+    }
+
     /// Chapter `i`, panic-safe. Markdown/text return their one chapter
     /// for any index (clamped by the caller).
     pub fn chapter_safe(&mut self, i: usize) -> Result<Chapter, String> {
+        self.chapters_read += 1;
         let name = self.name.clone();
         match catch_unwind(AssertUnwindSafe(|| self.chapter_inner(i))) {
             Ok(r) => r.map_err(|e| format!("Can't read {name}: {e}.")),
@@ -263,6 +278,7 @@ fn open_pdf(path: &Path, rel: &str, name: &str) -> Result<Book, String> {
         img_bytes: 0,
         img_sizes: HashMap::new(),
         decodes: 0,
+        chapters_read: 0,
     })
 }
 
@@ -308,6 +324,7 @@ fn open_epub(path: &Path, rel: &str, name: &str) -> Result<Book, String> {
         img_bytes: 0,
         img_sizes: HashMap::new(),
         decodes: 0,
+        chapters_read: 0,
     })
 }
 
@@ -341,6 +358,7 @@ fn md_book(
         img_bytes: 0,
         img_sizes: HashMap::new(),
         decodes: 0,
+        chapters_read: 0,
     })
 }
 
@@ -359,6 +377,7 @@ fn open_txt(path: &Path, rel: &str, name: &str) -> Result<Book, String> {
         img_bytes: 0,
         img_sizes: HashMap::new(),
         decodes: 0,
+        chapters_read: 0,
     })
 }
 

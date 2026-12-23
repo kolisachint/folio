@@ -7,8 +7,8 @@
 use folio_layout::{Canvas, Face, Fonts};
 
 use super::{
-    bottom_strip, fit_line, hit, measure, new_page, text, text_mid, Action, Hit, Icon, StripItem,
-    INK, RULE, SECOND,
+    bottom_strip, fit_line, fit_title, hit, measure, new_page, text, text_mid, Action, Hit, Icon,
+    StripItem, INK, RULE, SECOND,
 };
 use crate::draw;
 
@@ -119,7 +119,7 @@ fn sort_words(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, sort: Sort
 fn row_at(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, row: &BookRow, top: f32) {
     let status_w = measure(fonts, Face::Serif, 29.0, &row.status);
     let title_w = (WIDTH - status_w - 40.0).max(80.0);
-    let title = fit_line(fonts, Face::Serif, 40.0, &row.title, title_w);
+    let title = fit_title(fonts, Face::Serif, 40.0, &row.title, title_w);
     text(
         fonts,
         c,

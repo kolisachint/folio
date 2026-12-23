@@ -19,6 +19,7 @@ use folio_layout::{
 
 use crate::highlights::{draw_bands, highlight_rects, stroke_range, ChapterText};
 use crate::icons;
+use crate::screens::{icon, Icon};
 use crate::ui::Rect;
 
 /// Landscape canvas size.
@@ -950,15 +951,15 @@ fn draw_tools(
     let free = w - 80 - widths.iter().sum::<i32>();
     let mut rects = [Rect::new(0, 0, 0, 0); 6];
     let mut before = 0;
-    for (i, &(label, face, size, icon)) in tools.iter().enumerate() {
+    for (i, &(label, face, size, has_icon)) in tools.iter().enumerate() {
         let r = Rect::new(40 + before + free * i as i32 / 5, y, widths[i], 100);
         before += widths[i];
         let mut x = r.x + (r.w - inner[i]) / 2;
-        if icon {
+        if has_icon {
             match i {
-                0 => icons::home(canvas, x + 4, y + 34, 32, INK),
-                1 => icons::contents(canvas, x + 4, y + 34, 32, INK),
-                2 => icons::notes(canvas, x + 4, y + 34, 32, INK),
+                0 => icon(canvas, Icon::Home, x as f32, y as f32 + 30.0, 40.0),
+                1 => icon(canvas, Icon::List, x as f32, y as f32 + 30.0, 40.0),
+                2 => icon(canvas, Icon::Pencil, x as f32, y as f32 + 30.0, 40.0),
                 _ => page_icon(canvas, x, y + 30),
             }
             x += 52;
