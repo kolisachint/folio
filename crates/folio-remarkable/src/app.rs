@@ -1488,6 +1488,38 @@ mod tests {
     }
 
     #[test]
+    fn font_change_does_not_redecode_images() {
+        let d = tempdir().unwrap();
+        let mut img = image::GrayImage::new(60, 60);
+        for px in img.pixels_mut() {
+            *px = image::Luma([80u8]);
+        }
+        let mut buf = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+        fs::write(d.path().join("pic.png"), buf.into_inner()).unwrap();
+        let mut md = String::from("Before. ![pic](pic.png) After the picture. ");
+        for i in 0..40 {
+            md.push_str(&format!("Paragraph {i} with enough words to paginate. "));
+        }
+        fs::write(d.path().join("book.md"), md).unwrap();
+        let (mut r, mut fonts, settings) =
+            open_reader(d.path(), "book.md", &Place::default());
+        let _ = render_reader(&mut fonts, &mut r, &settings);
+        let decoded = r.book.decode_count();
+        assert!(decoded >= 1, "image decoded on first layout");
+        for pt in [14u32, 9, 11] {
+            let s = ui::reader_settings(700, 900, pt);
+            r.relayout(&mut fonts, &s);
+            let _ = render_reader(&mut fonts, &mut r, &s);
+            assert_eq!(
+                r.book.decode_count(),
+                decoded,
+                "font change to {pt}pt must not re-decode"
+            );
+        }
+    }
+
+    #[test]
     fn present_seq_seen_in_memory_run() {
         // The first PRESENT through run_with_link is the library at full.
         let mut link = MemoryLink::new(700, 900);

@@ -6,6 +6,7 @@
 //! the caller-visible helpers here as a last line of defence: a bad
 //! file shows a message, never a panic, never a crash.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::BufReader;
 use std::io::Cursor;
@@ -29,6 +30,10 @@ const MAX_DECODE_ALLOC: u64 = 48 * 1024 * 1024;
 /// 1404 px wide, so the Kindle's 600x800 box would be needlessly small).
 const MAX_W: u32 = 1150;
 const MAX_H: u32 = 1600;
+/// Total fitted-image pixels bytes kept decoded in a `Book`.
+pub const IMAGE_CACHE_BYTES: usize = 32 * 1024 * 1024;
+/// Cap on remembered entries (loaded images and failures together).
+const IMAGE_CACHE_MAX_ENTRIES: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -56,6 +61,14 @@ pub struct Book {
     pub author: Option<String>,
     name: String,
     store: Store,
+    /// Fitted images by resolved src; `None` = remembered failure.
+    /// Front of `img_order` is least recently used.
+    img_cache: HashMap<String, Option<GrayImage>>,
+    img_order: Vec<String>,
+    img_bytes: usize,
+    /// Fitted sizes, kept even after pixel eviction.
+    img_sizes: HashMap<String, (u32, u32)>,
+    decodes: usize,
 }
 
 impl Book {
@@ -131,6 +144,62 @@ impl Book {
         BookImages { book: self }
     }
 
+    /// How many images were actually decoded (cache misses). Tests
+    /// use it to prove layout does not re-decode.
+    pub fn decode_count(&self) -> usize {
+        self.decodes
+    }
+
+    /// Remembered fitted size for `src`, if it ever loaded.
+    pub fn image_size(&self, src: &str) -> Option<(u32, u32)> {
+        self.img_sizes.get(src).copied()
+    }
+
+    fn image_cached(&mut self, src: &str) -> Option<Option<GrayImage>> {
+        let img = self.img_cache.get(src)?.clone();
+        // Refresh recency.
+        if let Some(pos) = self.img_order.iter().position(|s| s == src) {
+            let key = self.img_order.remove(pos);
+            self.img_order.push(key);
+        }
+        Some(img)
+    }
+
+    fn image_store(&mut self, src: &str, img: Option<GrayImage>) {
+        if let Some((w, h)) = img.as_ref().map(|g| (g.w, g.h)) {
+            self.img_sizes.insert(src.to_string(), (w, h));
+        }
+        if let Some(old) = self.img_cache.insert(src.to_string(), img.clone()) {
+            if let Some(g) = old {
+                self.img_bytes -= (g.w as usize) * (g.h as usize);
+            }
+            self.img_order.retain(|s| s != src);
+        }
+        if let Some(g) = &img {
+            self.img_bytes += (g.w as usize) * (g.h as usize);
+        }
+        self.img_order.push(src.to_string());
+        // Evict least-recently used (never the entry just stored)
+        // until inside the byte and entry bounds. Sizes survive.
+        while self.img_bytes > IMAGE_CACHE_BYTES || self.img_order.len() > IMAGE_CACHE_MAX_ENTRIES {
+            let Some(front) = self.img_order.first().cloned() else {
+                break;
+            };
+            if front == src {
+                break;
+            }
+            self.img_order.remove(0);
+            if let Some(Some(g)) = self.img_cache.remove(&front) {
+                self.img_bytes -= (g.w as usize) * (g.h as usize);
+            }
+        }
+    }
+
+    fn decode_fresh(&mut self, bytes: &[u8]) -> Option<GrayImage> {
+        self.decodes += 1;
+        decode(bytes)
+    }
+
     fn image_bytes(&mut self, src: &str) -> Option<Vec<u8>> {
         match &mut self.store {
             Store::Epub(ep) => ep.read_resource(src).ok(),
@@ -153,8 +222,18 @@ pub struct BookImages<'a> {
 
 impl ImageSource for BookImages<'_> {
     fn load(&mut self, src: &str) -> Option<GrayImage> {
-        let bytes = self.book.image_bytes(src)?;
-        decode(&bytes)
+        // Whole-chapter pagination and font changes re-ask for the
+        // same images; serve the fitted decode (or the remembered
+        // failure) instead of decoding again.
+        if let Some(cached) = self.book.image_cached(src) {
+            return cached;
+        }
+        let loaded = match self.book.image_bytes(src) {
+            Some(bytes) => self.book.decode_fresh(&bytes),
+            None => None,
+        };
+        self.book.image_store(src, loaded.clone());
+        loaded
     }
 }
 
@@ -174,6 +253,11 @@ fn open_epub(path: &Path, rel: &str, name: &str) -> Result<Book, String> {
         author: nonempty(meta.author),
         name: name.to_string(),
         store: Store::Epub(epub),
+        img_cache: HashMap::new(),
+        img_order: Vec::new(),
+        img_bytes: 0,
+        img_sizes: HashMap::new(),
+        decodes: 0,
     })
 }
 
@@ -202,6 +286,11 @@ fn md_book(
             root: books_dir.to_path_buf(),
             dir_rel,
         },
+        img_cache: HashMap::new(),
+        img_order: Vec::new(),
+        img_bytes: 0,
+        img_sizes: HashMap::new(),
+        decodes: 0,
     })
 }
 
@@ -215,6 +304,11 @@ fn open_txt(path: &Path, rel: &str, name: &str) -> Result<Book, String> {
         author: None,
         name: name.to_string(),
         store: Store::Txt { chapter },
+        img_cache: HashMap::new(),
+        img_order: Vec::new(),
+        img_bytes: 0,
+        img_sizes: HashMap::new(),
+        decodes: 0,
     })
 }
 
@@ -466,6 +560,70 @@ mod tests {
         let loaded = b.images().load("pic.png").expect("image loads");
         assert_eq!((loaded.w, loaded.h), (4, 4));
         assert!(loaded.pixels.iter().all(|&v| v == 37));
+    }
+
+    fn png_bytes(w: u32, h: u32, v: u8) -> Vec<u8> {
+        let mut img = image::GrayImage::new(w, h);
+        for px in img.pixels_mut() {
+            *px = image::Luma([v]);
+        }
+        let mut buf = Cursor::new(Vec::new());
+        img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+        buf.into_inner()
+    }
+
+    #[test]
+    fn images_decode_once_and_failures_are_remembered() {
+        let d = tempdir().unwrap();
+        write(d.path(), "pic.png", &png_bytes(20, 10, 99));
+        write(d.path(), "junk.png", b"not a png");
+        write(
+            d.path(),
+            "book.md",
+            b"![a](pic.png) ![b](junk.png) ![c](missing.png)\n",
+        );
+        let mut b = Book::open_safe(d.path(), "book.md").unwrap();
+        let first = b.images().load("pic.png").expect("decodes");
+        assert_eq!((first.w, first.h), (20, 10));
+        assert_eq!(b.decode_count(), 1);
+        // Whole-chapter pagination and font changes ask again:
+        // served from cache, no second decode.
+        let again = b.images().load("pic.png").expect("cached");
+        assert_eq!(again.pixels, first.pixels);
+        assert_eq!(b.decode_count(), 1, "no re-decode");
+        assert_eq!(b.image_size("pic.png"), Some((20, 10)));
+        // Failed decode remembered: asked twice, decoded once.
+        assert!(b.images().load("junk.png").is_none());
+        assert!(b.images().load("junk.png").is_none());
+        assert_eq!(b.decode_count(), 2, "failure not retried");
+        assert_eq!(b.image_size("junk.png"), None);
+        // Missing bytes likewise remembered without decoding.
+        assert!(b.images().load("missing.png").is_none());
+        assert!(b.images().load("missing.png").is_none());
+        assert_eq!(b.decode_count(), 2);
+    }
+
+    #[test]
+    fn image_cache_is_bounded_but_remembers_sizes() {
+        let d = tempdir().unwrap();
+        write(d.path(), "book.txt", b"text");
+        let mut b = Book::open_safe(d.path(), "book.txt").unwrap();
+        // 20 fitted-max images (1150x1600) cannot all stay in 32 MB.
+        for i in 0..20 {
+            let g = GrayImage {
+                w: MAX_W,
+                h: MAX_H,
+                pixels: vec![128; (MAX_W * MAX_H) as usize],
+            };
+            b.image_store(&format!("img{i}.png"), Some(g));
+            assert!(b.img_bytes <= IMAGE_CACHE_BYTES, "after img{i}");
+        }
+        assert_eq!(b.image_size("img0.png"), Some((MAX_W, MAX_H)), "size kept");
+        assert!(
+            b.image_cached("img0.png").is_none(),
+            "oldest pixels evicted"
+        );
+        assert!(b.image_cached("img19.png").is_some(), "newest kept");
     }
 
     #[test]
