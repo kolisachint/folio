@@ -1,0 +1,99 @@
+#pragma once
+
+// The shell/core message contract (remarkable/docs/ARCHITECTURE.md).
+// Every message is 32 bytes, little-endian: eight 4-byte fields. Field 0 is
+// the type; fields 1..7 are i32 and 0 when unused. Encoding is explicit byte
+// by byte, so the host byte order does not matter.
+
+#include <cstddef>
+#include <cstdint>
+
+namespace folio {
+
+constexpr uint32_t kProtocolVersion = 1;
+
+// Page geometry (portrait). The frame is kPageW * kPageH bytes, 8-bit gray.
+constexpr int kPageW = 1404;
+constexpr int kPageH = 1872;
+constexpr int kPagePpi = 226;
+
+enum MsgType : uint32_t {
+    kHello = 1,      // core -> shell: version
+    kReady = 2,      // shell -> core: version, width, height, ppi
+    kPresent = 3,    // core -> shell: seq, x, y, w, h, mode
+    kPresented = 4,  // shell -> core: seq
+    kTouch = 5,      // shell -> core: phase, id, x, y, time ms
+    kPen = 6,        // shell -> core: phase, x, y, pressure, time ms
+    kInk = 7,        // core -> shell: enabled, x, y, w, h
+    kQuit = 8,       // core -> shell
+    kStop = 9,       // shell -> core: save and exit within 2 s
+};
+
+// Phases for TOUCH and PEN.
+enum Phase : int32_t {
+    kDown = 0,
+    kMove = 1,
+    kUp = 2,
+    kCancel = 3,
+};
+
+// PRESENT modes. The shell only logs them for now.
+enum PresentMode : int32_t {
+    kModeContent = 0,
+    kModeFullClean = 1,
+    kModeFastUi = 2,
+};
+
+struct Msg {
+    uint32_t type;
+    int32_t f[7];
+};
+
+static_assert(sizeof(Msg) == 32, "contract: every message is 32 bytes");
+
+inline void putU32(uint8_t *p, uint32_t v)
+{
+    p[0] = uint8_t(v);
+    p[1] = uint8_t(v >> 8);
+    p[2] = uint8_t(v >> 16);
+    p[3] = uint8_t(v >> 24);
+}
+
+inline uint32_t getU32(const uint8_t *p)
+{
+    return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) |
+           (uint32_t(p[3]) << 24);
+}
+
+inline void encode(const Msg &m, uint8_t out[32])
+{
+    putU32(out, m.type);
+    for (int i = 0; i < 7; ++i)
+        putU32(out + 4 * (i + 1), uint32_t(m.f[i]));
+}
+
+inline Msg decode(const uint8_t in[32])
+{
+    Msg m{};
+    m.type = getU32(in);
+    for (int i = 0; i < 7; ++i)
+        m.f[i] = int32_t(getU32(in + 4 * (i + 1)));
+    return m;
+}
+
+inline Msg makeMsg(uint32_t type, int32_t a = 0, int32_t b = 0, int32_t c = 0,
+                   int32_t d = 0, int32_t e = 0, int32_t f = 0, int32_t g = 0)
+{
+    Msg m{};
+    m.type = type;
+    m.f[0] = a;
+    m.f[1] = b;
+    m.f[2] = c;
+    m.f[3] = d;
+    m.f[4] = e;
+    m.f[5] = f;
+    m.f[6] = g;
+    return m;
+}
+
+} // namespace folio

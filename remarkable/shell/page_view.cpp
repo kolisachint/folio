@@ -1,0 +1,261 @@
+#include "page_view.h"
+
+#include "core_link.h"
+#include "protocol.h"
+
+#include <QDebug>
+#include <QEvent>
+#include <QInputDevice>
+#include <QPainter>
+#include <QTouchEvent>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+
+namespace {
+
+constexpr qint64 kPenQuietMs = 500;     // no new touch downs this long after the pen
+constexpr int kFingersToQuit = 5;
+constexpr int kHoldToQuitMs = 2000;
+
+// Monotonic milliseconds: the same clock as the kernel's pen event times.
+qint64 nowMs()
+{
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+// Times go out as i32; the clock wraps after about 24 days, which is harmless here.
+int32_t timeField(qint64 ms)
+{
+    return int32_t(ms & 0x7fffffff);
+}
+
+} // namespace
+
+PageView::PageView(QQuickItem *parent)
+    : QQuickPaintedItem(parent), page_(folio::kPageW, folio::kPageH, QImage::Format_Grayscale8)
+{
+    page_.fill(255);
+    setOpaquePainting(true);
+    setAcceptTouchEvents(true);
+    // Pen-made mouse events must never become taps: no mouse buttons at all.
+    setAcceptedMouseButtons(Qt::NoButton);
+    setAcceptHoverEvents(false);
+
+    fiveTimer_.setSingleShot(true);
+    fiveTimer_.setInterval(kHoldToQuitMs);
+    connect(&fiveTimer_, &QTimer::timeout, this, &PageView::exitRequested);
+
+    if (!pen_.start(this, [this](const PenSnapshot &s) { onPen(s); }))
+        qWarning() << "pen: no device, touch only";
+}
+
+PageView::~PageView()
+{
+    pen_.stop();  // join the reader thread before the item goes away
+}
+
+void PageView::setPenThresholds(int penDown, int penUp)
+{
+    penDown_ = penDown;
+    penUp_ = penUp;
+    qInfo() << "pen: thresholds down" << penDown_ << "up" << penUp_;
+}
+
+void PageView::attachCore(CoreLink *core)
+{
+    core_ = core;
+    connect(core_, &CoreLink::presentRequested, this, &PageView::onPresent);
+    connect(core_, &CoreLink::inkChanged, this, &PageView::onInk);
+}
+
+void PageView::paint(QPainter *painter)
+{
+    const QRect all = page_.rect();
+    const QRect dirty = painter->hasClipping()
+        ? painter->clipBoundingRect().toAlignedRect().intersected(all) : all;
+    painter->drawImage(dirty, page_, dirty);
+}
+
+void PageView::onPresent(int seq, int x, int y, int w, int h, int mode)
+{
+    if (mode < folio::kModeContent || mode > folio::kModeFastUi)
+        qWarning() << "present: unknown mode" << mode;
+    const QRect r = QRect(x, y, w, h).intersected(page_.rect());
+    if (r.isEmpty()) {
+        qInfo() << "present: seq" << seq << "empty after clipping, nothing copied";
+    } else {
+        // Copy the rectangle out of the shared frame: after this the core may reuse it.
+        const uint8_t *src = core_->frame();
+        for (int row = r.top(); row <= r.bottom(); ++row)
+            memcpy(page_.scanLine(row) + r.left(), src + size_t(row) * folio::kPageW + r.left(),
+                   size_t(r.width()));
+        refreshFor(mode, r);
+        update(r);
+    }
+    // PRESENTED means "copied", not "on the panel" (ARCHITECTURE.md, frame rule).
+    core_->sendPresented(seq);
+}
+
+void PageView::refreshFor(int mode, const QRect &r)
+{
+    // Where the EPScreenModeItem refresh mode goes once it is known (see FACTS.md).
+    // Until then the mode is only logged.
+    qInfo() << "present: mode" << mode << "rect" << r;
+}
+
+void PageView::onInk(bool on, int x, int y, int w, int h)
+{
+    inkOn_ = on;
+    inkRect_ = QRect(x, y, w, h).intersected(page_.rect());
+    qInfo() << "ink: enabled" << inkOn_ << "rect" << inkRect_;
+}
+
+void PageView::onPen(const PenSnapshot &s)
+{
+    const qint64 now = nowMs();
+    if (s.inRange)
+        cancelTouches();  // the palm: any touch in progress is cancelled
+    if (inRange_ && !s.inRange)
+        lastLeftMs_ = now;
+    inRange_ = s.inRange;
+
+    // Resync after SYN_DROPPED: the stroke ends; the re-read state may start a new one.
+    if (s.resync && contact_) {
+        qInfo() << "pen: resync, ending stroke";
+        penUpAt();
+    }
+    if (!contact_) {
+        if (s.inRange && s.touch && s.pressure >= penDown_)
+            penDownAt(s);
+    } else if (s.inRange && s.touch && s.pressure >= penUp_) {
+        penMoveTo(s);
+    } else {
+        penUpAt();
+    }
+}
+
+void PageView::penDownAt(const PenSnapshot &s)
+{
+    contact_ = true;
+    last_ = s;
+    qInfo() << "pen: down" << s.x << s.y << "pressure" << s.pressure;
+    if (core_)
+        core_->sendPen(folio::kDown, s.x, s.y, s.pressure, timeField(s.tMs));
+    if (inkOn_)
+        drawInk(QPoint(s.x, s.y), QPoint(s.x, s.y));
+}
+
+void PageView::penMoveTo(const PenSnapshot &s)
+{
+    if (core_)
+        core_->sendPen(folio::kMove, s.x, s.y, s.pressure, timeField(s.tMs));
+    if (inkOn_)
+        drawInk(QPoint(last_.x, last_.y), QPoint(s.x, s.y));
+    last_ = s;
+}
+
+void PageView::penUpAt()
+{
+    contact_ = false;
+    qInfo() << "pen: up" << last_.x << last_.y;
+    if (core_)
+        core_->sendPen(folio::kUp, last_.x, last_.y, 0, timeField(last_.tMs));
+}
+
+void PageView::drawInk(QPoint from, QPoint to)
+{
+    // A 4x4 square along the segment, clipped to the INK rectangle.
+    const int dx = to.x() - from.x();
+    const int dy = to.y() - from.y();
+    const int steps = std::max(std::abs(dx), std::abs(dy));
+    for (int i = 0; i <= steps; ++i) {
+        const int cx = steps ? from.x() + dx * i / steps : from.x();
+        const int cy = steps ? from.y() + dy * i / steps : from.y();
+        for (int py = cy - 2; py < cy + 2; ++py)
+            for (int px = cx - 2; px < cx + 2; ++px)
+                if (inkRect_.contains(px, py))
+                    page_.scanLine(py)[px] = 0;
+    }
+    const QRect box = QRect(from, to).normalized().adjusted(-2, -2, 2, 2).intersected(inkRect_);
+    update(box);
+}
+
+bool PageView::penNear(qint64 t) const
+{
+    return inRange_ || t - lastLeftMs_ < kPenQuietMs;
+}
+
+void PageView::cancelTouches()
+{
+    const qint64 now = nowMs();
+    for (auto it = touches_.cbegin(); it != touches_.cend(); ++it) {
+        qInfo() << "touch: cancel id" << it.key() << "(pen arrived)";
+        if (core_)
+            core_->sendTouch(folio::kCancel, it.key(), it.value().x(), it.value().y(),
+                             timeField(now));
+    }
+    touches_.clear();
+}
+
+void PageView::touchEvent(QTouchEvent *event)
+{
+    // Touch screens only. A pen that Qt reports as a touch point is not one.
+    if (!event->device() || event->device()->type() != QInputDevice::DeviceType::TouchScreen) {
+        event->ignore();
+        return;
+    }
+    event->accept();
+    const qint64 now = nowMs();
+    if (event->type() == QEvent::TouchCancel) {
+        cancelTouches();
+        fiveTimer_.stop();
+        return;
+    }
+
+    // Five fingers held: the way out that never depends on the core.
+    int fingers = 0;
+    for (const QEventPoint &pt : event->points())
+        if (pt.state() != QEventPoint::State::Released)
+            ++fingers;
+    if (fingers >= kFingersToQuit) {
+        if (!fiveTimer_.isActive())
+            fiveTimer_.start();
+    } else {
+        fiveTimer_.stop();
+    }
+
+    const double sx = width() > 0 ? folio::kPageW / width() : 1.0;
+    const double sy = height() > 0 ? folio::kPageH / height() : 1.0;
+    for (const QEventPoint &pt : event->points()) {
+        const int id = pt.id();
+        const QPointF p = pt.position();
+        const QPoint q(std::clamp(int(p.x() * sx + 0.5), 0, folio::kPageW - 1),
+                       std::clamp(int(p.y() * sy + 0.5), 0, folio::kPageH - 1));
+        switch (pt.state()) {
+        case QEventPoint::State::Pressed:
+            if (penNear(now))
+                break;  // palm rejection: no new touch down while the pen is near
+            touches_.insert(id, q);
+            if (core_)
+                core_->sendTouch(folio::kDown, id, q.x(), q.y(), timeField(now));
+            break;
+        case QEventPoint::State::Updated:
+            if (touches_.contains(id)) {
+                touches_[id] = q;
+                if (core_)
+                    core_->sendTouch(folio::kMove, id, q.x(), q.y(), timeField(now));
+            }
+            break;
+        case QEventPoint::State::Released:
+            if (touches_.remove(id) && core_)
+                core_->sendTouch(folio::kUp, id, q.x(), q.y(), timeField(now));
+            break;
+        default:
+            break;
+        }
+    }
+}
