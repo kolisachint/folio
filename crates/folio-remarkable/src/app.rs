@@ -2471,6 +2471,22 @@ pub fn run_check(root: &Path, out: &Path) -> i32 {
             println!("{n:03} {e}");
         }
     }
+    // Every shelf, from the top, by touch areas.
+    let mut lists = Vec::new();
+    let mut todo = vec![String::new()];
+    while let Some(path) = todo.pop() {
+        app.shelf = path;
+        if app.act(crate::screens::Action::AllBooks).is_err() {
+            return 1;
+        }
+        todo.extend(app.shelves.iter().cloned());
+        lists.extend(app.shown.clone());
+    }
+    let _ = contact_sheet(&lists).save(out.join("shelves.png"));
+    for (i, c) in lists.iter().take(3).enumerate() {
+        let img = image::GrayImage::from_raw(c.width, c.height, c.pixels.clone());
+        let _ = img.map(|g| g.save(out.join(format!("shelf-{i}.png"))));
+    }
     println!("checked {} books", rels.len());
     0
 }
@@ -4215,6 +4231,71 @@ mod tests {
         check(&mut app, "one page");
         assert!(app.spread().is_none());
         assert_eq!(at(&app), (1, (0, 0)));
+    }
+
+    #[test]
+    fn shelves_open_go_up_and_are_remembered() {
+        let d = tempdir().unwrap();
+        for rel in [
+            "Hindi/Stories/a.txt",
+            "Hindi/b.txt",
+            "English/c.txt",
+            "d.txt",
+        ] {
+            let p = d.path().join("books").join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, long_text(3)).unwrap();
+        }
+        let link = MemoryLink::new(1404, 1872);
+        let mut app = App::new(link, d.path(), 1404, 1872, State::default());
+        app.show_home(MODE_FULL).unwrap();
+        tap_action(&mut app, |a| *a == Action::AllBooks);
+        assert_eq!(app.shelves, ["English", "Hindi"]);
+        assert_eq!(app.books_order.len(), 3, "two shelves and one book");
+        tap_action(&mut app, |a| *a == Action::OpenShelf(1));
+        tap_action(&mut app, |a| *a == Action::OpenShelf(0));
+        assert_eq!(app.shelf, "Hindi/Stories");
+        tap_action(&mut app, |a| *a == Action::SortTitle);
+        assert_eq!(app.shelf, "Hindi/Stories", "sorting stays inside");
+        tap_action(&mut app, |a| matches!(a, Action::OpenBook(_)));
+        assert!(matches!(&app.screen, Screen::Reading(r) if r.rel == "Hindi/Stories/a.txt"));
+        app.show_home(MODE_FULL).unwrap();
+        tap_action(&mut app, |a| *a == Action::AllBooks);
+        assert_eq!(app.shelf, "Hindi/Stories", "remembered");
+        tap_action(&mut app, |a| *a == Action::ShelfUp);
+        assert_eq!(app.shelf, "Hindi");
+        tap_action(&mut app, |a| *a == Action::ShelfUp);
+        assert_eq!(app.shelf, "");
+        assert!(app.hits.iter().all(|h| h.action != Action::ShelfUp));
+        // A shelf that is gone falls back to the top.
+        app.shelf = "Gone".into();
+        app.show_books().unwrap();
+        assert_eq!((app.shelf.as_str(), app.books_order.len()), ("", 3));
+    }
+
+    #[test]
+    fn the_open_book_on_home_is_never_empty() {
+        let d = tempdir().unwrap();
+        let books = d.path().join("books");
+        fs::create_dir_all(&books).unwrap();
+        let img = image::GrayImage::from_pixel(600, 800, image::Luma([90]));
+        img.save(books.join("pic.png")).unwrap();
+        fs::write(books.join("cover.md"), "![](pic.png)\n").unwrap();
+        fs::write(books.join("empty.md"), "![](none.png)\n").unwrap();
+        fs::write(books.join("bad.epub"), "junk").unwrap();
+        let link = MemoryLink::new(1404, 1872);
+        let mut app = App::new(link, d.path(), 1404, 1872, State::default());
+        for rel in ["cover.md", "empty.md", "bad.epub"] {
+            app.state.record_opened(rel);
+            app.show_home(MODE_FULL).unwrap();
+            let c = app.shown.as_ref().unwrap();
+            // Inside the left page of the open book.
+            let ink = (640..1100)
+                .flat_map(|y| &c.pixels[y * 1404 + 150..y * 1404 + 440])
+                .filter(|&&v| v < 150)
+                .count();
+            assert!(ink > 100, "{rel}: {ink}");
+        }
     }
 
     #[test]

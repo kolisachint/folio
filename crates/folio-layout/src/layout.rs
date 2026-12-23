@@ -461,6 +461,8 @@ struct Ctx<'a> {
     /// Setting on, size at most [`JUSTIFY_MAX_PX`], and not Kids.
     justify: bool,
     style: PageStyle,
+    /// Tallest image; less for the logos on a picture page.
+    image_h: f32,
 }
 
 impl<'a> Ctx<'a> {
@@ -496,6 +498,7 @@ impl<'a> Ctx<'a> {
                 && s.family != Family::Kids
                 && (style.justify_all_sizes || s.size_px <= JUSTIFY_MAX_PX),
             style,
+            image_h: s.content_h(),
         }
     }
 
@@ -1203,7 +1206,7 @@ fn flatten(
                     scale_image(&img, w, ctx.content_h)
                 } else {
                     let most = if img.w.max(img.h) <= small { 1.0 } else { 2.0 };
-                    smooth_image(&img, w, ctx.content_h, most)
+                    smooth_image(&img, w, ctx.image_h, most)
                 };
                 let x = x0 + ((w - img.w as f32) / 2.0).max(0.0);
                 out.push(Line {
@@ -1338,6 +1341,9 @@ fn opening_lines(ctx: &mut Ctx, runs: &[Run], name: bool, last: bool) -> Vec<Lin
 
 /// Most text on a picture page, in chars.
 const PICTURE_TEXT: usize = 600;
+
+/// Tallest other image on a picture page, as a share of its height.
+const PICTURE_LOGO: f32 = 0.1;
 
 /// How a picture page is laid out: the picture's block, its line, and
 /// the y the page starts at.
@@ -1526,7 +1532,13 @@ fn paginate_with(
     let mut prev_after = 0.0f32;
     let origin = (0.0, s.top_px as f32);
     let mut picture = if start == (0, 0) {
-        picture_page(&mut ctx, ch)
+        // Beside the picture itself, images are publishers' logos.
+        ctx.image_h = PICTURE_LOGO * content_h;
+        let plan = picture_page(&mut ctx, ch);
+        if plan.is_none() {
+            ctx.image_h = content_h;
+        }
+        plan
     } else {
         None
     };
