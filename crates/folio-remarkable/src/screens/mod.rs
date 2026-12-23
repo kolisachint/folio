@@ -14,6 +14,7 @@ use folio_layout::{wrap_lines, Canvas, Face, Fonts};
 use crate::draw::{self, P};
 use crate::ui::Rect;
 
+pub mod add;
 pub mod books;
 pub mod contents;
 pub mod home;
@@ -71,6 +72,12 @@ pub enum Action {
     PrevPage,
     NextPage,
     LookAgain,
+    /// Opens Add books; Done leaves it; Retry starts the server again.
+    AddBooks,
+    AddDone,
+    Retry,
+    /// Index of a row in "Just arrived".
+    OpenArrived(usize),
 }
 
 /// A touch area and what it does.
@@ -331,6 +338,9 @@ pub enum Icon {
     List,
     ChevronLeft,
     ChevronRight,
+    Plus,
+    Check,
+    Shelf,
 }
 
 pub fn icon(c: &mut Canvas, kind: Icon, x: f32, y: f32, size: f32) {
@@ -380,6 +390,38 @@ pub fn icon(c: &mut Canvas, kind: Icon, x: f32, y: f32, size: f32) {
                 let d = at(&[(4.0, py)])[0];
                 draw::circle_fill(c, d.0, d.1, 1.5 * u, INK);
                 draw::line(c, at(&[(9.0, py)])[0], at(&[(21.0, py)])[0], stroke, INK);
+            }
+        }
+        Icon::Plus => {
+            draw::line(
+                c,
+                at(&[(12.0, 5.0)])[0],
+                at(&[(12.0, 19.0)])[0],
+                stroke,
+                INK,
+            );
+            draw::line(
+                c,
+                at(&[(5.0, 12.0)])[0],
+                at(&[(19.0, 12.0)])[0],
+                stroke,
+                INK,
+            );
+        }
+        Icon::Check => draw::polyline(
+            c,
+            &at(&[(4.0, 12.5), (9.5, 18.0), (20.0, 6.5)]),
+            stroke,
+            INK,
+        ),
+        Icon::Shelf => {
+            for pts in [
+                &[(3.0, 20.0), (21.0, 20.0)][..],
+                &[(6.0, 20.0), (6.0, 6.0), (10.0, 6.0), (10.0, 20.0)],
+                &[(10.0, 9.0), (14.0, 9.0), (14.0, 20.0)],
+                &[(14.0, 20.0), (14.0, 4.0), (18.0, 4.0), (18.0, 20.0)],
+            ] {
+                draw::polyline(c, &at(pts), stroke, INK);
             }
         }
         Icon::ChevronLeft => draw::polyline(

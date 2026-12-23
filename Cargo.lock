@@ -253,6 +253,7 @@ dependencies = [
  "folio-pdf",
  "image",
  "libc",
+ "qrcode",
  "serde",
  "serde_json",
  "tempfile",

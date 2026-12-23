@@ -29,6 +29,7 @@ use crate::spread::{self, SpreadGeometry, Turn};
 use crate::state::{Place, State};
 use crate::ui::{self, TapTracker};
 
+mod add;
 mod desk;
 
 const PRESENT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1129,6 +1130,8 @@ fn place_of(reader: &Reader) -> (String, Place) {
 // ------------------------------------------------------------------- app
 
 enum Screen {
+    /// Add books. Holds the running server: replacing the screen stops it.
+    Add(Box<add::AddBooks>),
     Home,
     Books,
     Contents,
@@ -1205,6 +1208,9 @@ pub struct App<L: Link> {
     taps: TapTracker,
     dirty: bool,
     last_save: Instant,
+    /// The book server for Add books, and the clock its limit uses.
+    receiver: Box<dyn crate::receiver::Receiver>,
+    clock: Box<dyn Fn() -> Instant>,
     /// Set by the Close button; the run loop then saves and quits.
     quit: bool,
 }
@@ -1247,6 +1253,8 @@ impl<L: Link> App<L> {
             last_save: Instant::now()
                 .checked_sub(SAVE_INTERVAL)
                 .unwrap_or_else(Instant::now),
+            receiver: crate::receiver::server(),
+            clock: Box::new(Instant::now),
             quit: false,
         }
     }
@@ -1312,6 +1320,10 @@ impl<L: Link> App<L> {
     /// rectangle, plus the live ink. Callers never name what they drew,
     /// so nothing drawn can be left off the panel.
     fn present_changes(&mut self, canvas: Canvas) -> io::Result<()> {
+        self.present_changes_in(canvas, MODE_CONTENT)
+    }
+
+    fn present_changes_in(&mut self, canvas: Canvas, mode: i32) -> io::Result<()> {
         let changed = match &self.shown {
             Some(old) if old.width == canvas.width && old.height == canvas.height => {
                 diff_rect(old, &canvas)
@@ -1324,7 +1336,9 @@ impl<L: Link> App<L> {
             (None, None) => return Ok(()),
         };
         self.shown = Some(canvas.clone());
-        self.presenter.present(PendingScreen::partial(canvas, rect))
+        let mut screen = PendingScreen::partial(canvas, rect);
+        screen.mode = mode;
+        self.presenter.present(screen)
     }
 
     /// Takes the ink of a stroke that marked nothing off the panel.
@@ -1439,17 +1453,11 @@ impl<L: Link> App<L> {
         }
         let started = Instant::now();
         let mut filled = false;
-        let books = self.books_dir();
         while let Some(idx) = self.lib_pending.pop_front() {
-            let Some(entry) = self.entries.get_mut(idx) else {
+            if idx >= self.entries.len() {
                 continue;
-            };
-            let rel = entry.rel.clone();
-            let fp = crate::libmeta::fingerprint(&books, &rel);
-            library::fill_title(&books, entry);
-            let entry = &self.entries[idx];
-            self.lib_cache
-                .put(&rel, fp.0, fp.1, entry.title.clone(), entry.author.clone());
+            }
+            self.fill_entry(idx);
             filled = true;
             if started.elapsed() >= Duration::from_millis(20) {
                 break;
@@ -1464,6 +1472,21 @@ impl<L: Link> App<L> {
             }
         }
         filled
+    }
+
+    /// Reads one book's title and author, and remembers them.
+    fn fill_entry(&mut self, idx: usize) {
+        let books = self.books_dir();
+        let entry = &mut self.entries[idx];
+        let fp = crate::libmeta::fingerprint(&books, &entry.rel);
+        library::fill_title(&books, entry);
+        self.lib_cache.put(
+            &entry.rel,
+            fp.0,
+            fp.1,
+            entry.title.clone(),
+            entry.author.clone(),
+        );
     }
 
     fn show_error(&mut self, message: String) -> io::Result<()> {
@@ -1955,6 +1978,7 @@ impl<L: Link> App<L> {
     /// warm the next PDF view (only when `quiet`: nothing waits on the
     /// socket). Presents what changed, never while the pen is down.
     fn idle(&mut self, quiet: bool) -> io::Result<()> {
+        self.add_slice()?;
         let settings = self.settings();
         let reader = match (&mut self.screen, &mut self.held) {
             (Screen::Reading(r), _) | (_, Some(Held::Text(r))) => Some(r),
@@ -2004,7 +2028,7 @@ impl<L: Link> App<L> {
         }
         match &self.screen {
             Screen::Error => self.show_home(MODE_FULL),
-            Screen::Home | Screen::Books | Screen::Contents | Screen::Notes => {
+            Screen::Home | Screen::Books | Screen::Contents | Screen::Notes | Screen::Add(_) => {
                 let hit = self.hits.iter().find(|h| h.rect.contains(x, y));
                 match hit.map(|h| h.action.clone()) {
                     Some(action) => self.act(action),
@@ -2177,6 +2201,7 @@ pub fn run_with_link<L: Link>(mut link: L, root: &Path) -> i32 {
     loop {
         if SIGTERM.load(std::sync::atomic::Ordering::SeqCst) {
             app.save_now();
+            app.stop_receiving();
             let _ = app.presenter.link.send_msg(&Msg::quit());
             return 0;
         }
@@ -2225,6 +2250,7 @@ pub fn run_with_link<L: Link>(mut link: L, root: &Path) -> i32 {
                             Ok(Ok(())) => {
                                 if app.quit {
                                     app.save_now();
+                                    app.stop_receiving();
                                     let _ = app.presenter.link.send_msg(&Msg::quit());
                                     return 0;
                                 }
@@ -2295,6 +2321,7 @@ pub fn run_with_link<L: Link>(mut link: L, root: &Path) -> i32 {
                 }
                 STOP => {
                     app.save_now();
+                    app.stop_receiving();
                     let _ = app.presenter.link.send_msg(&Msg::quit());
                     return 0;
                 }
@@ -2312,6 +2339,7 @@ fn screen_kind<L: Link>(app: &App<L>) -> u8 {
         Screen::Books => 3,
         Screen::Contents => 4,
         Screen::Notes => 5,
+        Screen::Add(_) => 6,
     }
 }
 
@@ -2338,6 +2366,7 @@ fn drain_queued_touches<L: Link>(app: &mut App<L>) -> Option<i32> {
                 }
                 STOP => {
                     app.save_now();
+                    app.stop_receiving();
                     let _ = app.presenter.link.send_msg(&Msg::quit());
                     return Some(0);
                 }
@@ -2749,6 +2778,79 @@ impl Walk<'_> {
         }
     }
 
+    /// Every state of Add books, with a scripted server.
+    fn add_books(&mut self) -> io::Result<()> {
+        use crate::receiver::{Event, Script};
+        use crate::screens::Action;
+        let script = Script::default();
+        self.app.receiver = Box::new(script.clone());
+        let books = self.app.books_dir();
+        let from: Vec<String> = self.app.entries.iter().map(|e| e.rel.clone()).collect();
+        let arrive = |id: u64, shelf: &str| -> io::Result<()> {
+            let src = &from[id as usize % from.len()];
+            let name = src.rsplit('/').next().unwrap_or(src);
+            let rel = format!("{shelf}/new{id}-{name}");
+            fs::create_dir_all(books.join(shelf))?;
+            fs::copy(books.join(src), books.join(&rel))?;
+            let shelf = Some(shelf.to_string());
+            script.send(Event::Arrived { id, rel, shelf });
+            Ok(())
+        };
+        self.app.act(Action::AddBooks)?;
+        self.shot("add-starting")?;
+        self.app.idle(false)?;
+        self.shot("add-ready")?;
+        arrive(1, "Hindi/Stories")?;
+        self.app.idle(false)?;
+        self.shot("add-arrived-1")?;
+        let name = "Heidi".to_string();
+        script.send(Event::Progress {
+            id: 90,
+            name,
+            percent: 60,
+        });
+        self.app.idle(false)?;
+        self.shot("add-receiving")?;
+        script.send(Event::Refused {
+            id: 90,
+            name: "damaged.epub".into(),
+            reason: "This file is damaged or locked".into(),
+        });
+        self.app.idle(false)?;
+        self.shot("add-refused")?;
+        for (id, shelf) in [
+            (2, "English/Classics"),
+            (3, "Marathi/Stories"),
+            (4, "मराठी"),
+        ] {
+            arrive(id, shelf)?;
+        }
+        arrive(5, "English/Classics")?;
+        self.app.idle(false)?;
+        self.shot("add-arrived-many")?;
+        for (reason, name) in [
+            ("No space left", "add-no-space"),
+            ("Nothing came for 10 minutes", "add-closed"),
+            ("The port is in use.", "add-failed"),
+        ] {
+            script.send(Event::Closed {
+                reason: reason.into(),
+            });
+            self.app.idle(false)?;
+            self.shot(name)?;
+            self.app.act(Action::Retry)?;
+            self.app.idle(false)?;
+        }
+        script.set_wifi(false);
+        self.app.act(Action::Retry)?;
+        self.app.idle(false)?;
+        self.shot("add-no-wifi")?;
+        self.app.act(Action::AddDone)?;
+        self.app.shelf.clear();
+        self.act(Action::AllBooks)?;
+        self.shot("books-shelves")
+    }
+
     fn pdf_book(&mut self) -> io::Result<()> {
         self.shot("pdf-fit")?;
         self.tap_rect(self.app.pdf_hits.map(|h| h.trim))?;
@@ -2815,6 +2917,7 @@ fn walk_screens(root: &Path, out: &Path) -> io::Result<usize> {
     walk.shot("books-title")?;
     walk.act(Action::SortAuthor)?;
     walk.shot("books-author")?;
+    walk.add_books()?;
     walk.app
         .show_error("Can't open Broken: the file is damaged.".into())?;
     walk.shot("error")?;
@@ -4231,6 +4334,249 @@ mod tests {
         check(&mut app, "one page");
         assert!(app.spread().is_none());
         assert_eq!(at(&app), (1, (0, 0)));
+    }
+
+    use crate::receiver::{Event, Script};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// An app on Add books with a scripted server and a clock moved by
+    /// hand (seconds). `from_books`: opened from All books.
+    fn add_app(d: &Path, from_books: bool) -> (App<MemoryLink>, Script, Rc<Cell<u64>>) {
+        let shelf = d.join("books/Hindi/Stories");
+        fs::create_dir_all(&shelf).unwrap();
+        fs::write(d.join("books/old.txt"), long_text(3)).unwrap();
+        let link = MemoryLink::new(1404, 1872);
+        let mut app = App::new(link, d, 1404, 1872, State::default());
+        let script = Script::default();
+        app.receiver = Box::new(script.clone());
+        let secs = Rc::new(Cell::new(0));
+        let (t0, s) = (Instant::now(), secs.clone());
+        app.clock = Box::new(move || t0 + Duration::from_secs(s.get()));
+        app.show_home(MODE_FULL).unwrap();
+        if from_books {
+            tap_action(&mut app, |a| *a == Action::AllBooks);
+        }
+        tap_action(&mut app, |a| *a == Action::AddBooks);
+        assert_eq!(script.running(), 0, "Getting ready is shown first");
+        app.idle(true).unwrap();
+        assert_eq!(script.running(), 1);
+        (app, script, secs)
+    }
+
+    fn arrive(d: &Path, script: &Script, id: u64, rel: &str) {
+        fs::write(
+            d.join("books").join(rel),
+            "# The Real Title\n\nSome text.\n",
+        )
+        .unwrap();
+        script.send(Event::Arrived {
+            id,
+            rel: rel.into(),
+            shelf: rel.rsplit_once('/').map(|(s, _)| s.to_string()),
+        });
+    }
+
+    fn progress(id: u64, percent: u8) -> Event {
+        Event::Progress {
+            id,
+            name: "Heidi".into(),
+            percent,
+        }
+    }
+
+    #[test]
+    fn the_server_stops_on_every_way_out() {
+        for way in 0..7 {
+            let d = tempdir().unwrap();
+            let (mut app, script, _) = add_app(d.path(), way == 1);
+            assert_eq!(script.started()[0].root, d.path());
+            assert_eq!(last_ink(&app).f[0], 0, "no ink here");
+            arrive(d.path(), &script, 1, "Hindi/Stories/n.md");
+            app.idle(true).unwrap();
+            match way {
+                0 | 1 => {
+                    tap_action(&mut app, |a| *a == Action::AddDone);
+                    assert_eq!(matches!(app.screen, Screen::Books), way == 1);
+                }
+                2 => tap_action(&mut app, |a| *a == Action::AllBooks),
+                3 => {
+                    tap_action(&mut app, |a| *a == Action::OpenArrived(0));
+                    assert!(
+                        matches!(&app.screen, Screen::Reading(r) if r.rel == "Hindi/Stories/n.md")
+                    );
+                }
+                4 => app.show_error("Something went wrong.".into()).unwrap(),
+                5 => app.show_home(MODE_FULL).unwrap(),
+                _ => {
+                    drop(app);
+                    assert_eq!(script.running(), 0, "the app ends");
+                    continue;
+                }
+            }
+            assert_eq!(script.running(), 0, "way {way}");
+        }
+    }
+
+    #[test]
+    fn an_arrival_is_listed_titled_and_on_its_shelf_at_once() {
+        let d = tempdir().unwrap();
+        let (mut app, script, _) = add_app(d.path(), false);
+        arrive(d.path(), &script, 7, "Hindi/Stories/n.md");
+        app.idle(true).unwrap();
+        let row = app.add_data().unwrap().rows[0].clone();
+        assert_eq!(row.title, "The Real Title");
+        let on = crate::screens::add::What::Arrived {
+            author: String::new(),
+            shelf: "Hindi, Stories".into(),
+        };
+        assert_eq!(row.what, on);
+        let cached = LibMetaCache::load(d.path());
+        assert!(!cached.is_empty(), "saved");
+        tap_action(&mut app, |a| *a == Action::AllBooks);
+        tap_action(&mut app, |a| *a == Action::OpenShelf(0));
+        tap_action(&mut app, |a| *a == Action::OpenShelf(0));
+        assert_eq!(app.shelf, "Hindi/Stories");
+        assert_eq!(app.books_order.len(), 1);
+    }
+
+    #[test]
+    fn progress_redraws_its_row_only_at_steps_and_once_a_second() {
+        let d = tempdir().unwrap();
+        let (mut app, script, secs) = add_app(d.path(), false);
+        let mut panel = vec![255u8; 1404 * 1872];
+        let mut seen = 0;
+        copy_presents(&mut app, &mut panel, &mut seen);
+        script.send(progress(1, 0));
+        app.idle(true).unwrap();
+        copy_presents(&mut app, &mut panel, &mut seen);
+        let count = |app: &App<MemoryLink>| {
+            let sent = app.presenter.link.sent.iter();
+            sent.filter(|m| m.ty == crate::proto::PRESENT).count()
+        };
+        let before = count(&app);
+        // 100 percents in half a second: nothing. Then one step a second.
+        for p in 1..=50 {
+            script.send(progress(1, p));
+            app.idle(true).unwrap();
+        }
+        assert_eq!(count(&app), before);
+        for (sec, p, drawn) in [(1, 51, 1), (2, 55, 1), (3, 61, 2), (3, 85, 2), (4, 86, 3)] {
+            secs.set(sec);
+            script.send(progress(1, p));
+            app.idle(true).unwrap();
+            assert_eq!(count(&app) - before, drawn, "{p}% at {sec} s");
+            copy_presents(&mut app, &mut panel, &mut seen);
+        }
+        let sent = app.presenter.link.sent.iter().rev();
+        let last = sent
+            .clone()
+            .find(|m| m.ty == crate::proto::PRESENT)
+            .unwrap();
+        assert_eq!(last.f[5], MODE_UI);
+        assert!(
+            last.f[2] >= 1050 && last.f[2] + last.f[4] <= 1178,
+            "{last:?}"
+        );
+    }
+
+    #[test]
+    fn ten_quiet_minutes_close_it_and_open_again_starts_it() {
+        use crate::screens::add::Card;
+        let d = tempdir().unwrap();
+        let (mut app, script, secs) = add_app(d.path(), false);
+        let card = |app: &mut App<MemoryLink>| app.add_data().unwrap().card;
+        for (at, e) in [(590, Event::Active), (1180, progress(1, 5))] {
+            secs.set(at);
+            script.send(e);
+            app.idle(true).unwrap();
+        }
+        secs.set(1779);
+        app.idle(true).unwrap();
+        assert_eq!(script.running(), 1, "both count as activity");
+        secs.set(1780);
+        app.idle(true).unwrap();
+        assert_eq!((script.running(), card(&mut app)), (0, Card::Closed));
+        assert!(app.add_data().unwrap().rows.is_empty(), "the cut file goes");
+        tap_action(&mut app, |a| *a == Action::Retry);
+        app.idle(true).unwrap();
+        assert_eq!(script.running(), 1);
+        // The server's own reasons.
+        for (reason, want) in [
+            ("No space left", Card::NoSpace),
+            ("Nothing came for 10 minutes", Card::Closed),
+            ("It broke.", Card::Failed("It broke.".into())),
+        ] {
+            script.send(Event::Closed {
+                reason: reason.into(),
+            });
+            app.idle(true).unwrap();
+            assert_eq!((script.running(), card(&mut app)), (0, want));
+            tap_action(&mut app, |a| *a == Action::Retry);
+            app.idle(true).unwrap();
+        }
+        script.set_busy(Some("The port is in use."));
+        tap_retry(&mut app);
+        assert_eq!(card(&mut app), Card::Failed("The port is in use.".into()));
+        script.set_wifi(false);
+        tap_retry(&mut app);
+        assert_eq!((script.running(), card(&mut app)), (0, Card::NoWifi));
+    }
+
+    fn tap_retry(app: &mut App<MemoryLink>) {
+        app.act(Action::Retry).unwrap();
+        app.idle(true).unwrap();
+    }
+
+    #[test]
+    fn the_panel_shows_every_change_of_add_books() {
+        let d = tempdir().unwrap();
+        let (mut app, script, secs) = add_app(d.path(), false);
+        let mut panel = vec![255u8; 1404 * 1872];
+        let mut seen = 0;
+        let mut check = |app: &mut App<MemoryLink>, what: &str| {
+            copy_presents(app, &mut panel, &mut seen);
+            let data = app.add_data().unwrap();
+            let (want, _) = crate::screens::add::draw(&mut app.fonts, &data);
+            assert!(panel == want.pixels, "after {what}");
+        };
+        check(&mut app, "start");
+        for id in 0..8u64 {
+            for p in [0, 30, 70] {
+                secs.set(secs.get() + 2);
+                script.send(progress(id, p));
+                app.idle(true).unwrap();
+                check(&mut app, "progress");
+            }
+            if id % 3 == 2 {
+                script.send(Event::Refused {
+                    id,
+                    name: "x.epub".into(),
+                    reason: "This file is damaged or locked".into(),
+                });
+            } else {
+                arrive(d.path(), &script, id, &format!("Hindi/Stories/{id}.md"));
+            }
+            app.idle(true).unwrap();
+            check(&mut app, "end of a file");
+        }
+        tap_action(&mut app, |a| *a == Action::NextPage);
+        check(&mut app, "next page");
+        assert_eq!(app.add_data().unwrap().rows.len(), 3);
+        secs.set(secs.get() + 700);
+        app.idle(true).unwrap();
+        check(&mut app, "closed");
+    }
+
+    #[test]
+    fn stop_and_eof_stop_the_server_too() {
+        // The run loop owns the app, so ending it drops the session; a
+        // STOP does it before QUIT is sent.
+        let d = tempdir().unwrap();
+        let (mut app, script, _) = add_app(d.path(), false);
+        app.presenter.link.push(Msg::new(STOP));
+        assert_eq!(drain_queued_touches(&mut app), Some(0));
+        assert_eq!(script.running(), 0);
     }
 
     #[test]

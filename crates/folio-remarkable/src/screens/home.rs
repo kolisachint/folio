@@ -8,8 +8,8 @@ use folio_layout::fonts::has_devanagari;
 use folio_layout::{Canvas, Face, Fonts, GrayImage};
 
 use super::{
-    block, fit_line, hit, lines, measure, new_page, text, text_centre, text_mid, title_lines,
-    without_brackets, Action, Hit, INK, RULE,
+    block, fit_line, hit, lines, measure, new_page, text, text_centre, text_mid, text_right,
+    title_lines, without_brackets, Action, Hit, INK, RULE,
 };
 use crate::draw;
 use crate::screens::home_book;
@@ -79,7 +79,7 @@ pub struct HomeData {
 /// Shown when nothing is marked yet.
 pub const NO_MARKS_HELP: &str = "Draw over any line with the pen, and it will be kept here.";
 /// Shown on the first run.
-pub const FIRST_RUN_HELP: &str = "Copy EPUB, PDF, Markdown or text files into Folio's books folder from your computer. Then tap Look again.";
+pub const FIRST_RUN_HELP: &str = "Send it from your phone over Wi-Fi. Or copy an EPUB or PDF file into the books folder over USB, then tap Look again.";
 
 pub fn draw(fonts: &mut Fonts, data: &HomeData) -> (Canvas, Vec<Hit>) {
     let mut c = new_page();
@@ -320,18 +320,12 @@ fn also_reading(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, data: &H
     } else {
         format!("All {total} books")
     };
-    hits.push(hit(402, 1706, 600, 110, Action::AllBooks));
-    text_centre(
-        fonts,
-        c,
-        Face::SerifItalic,
-        44.0,
-        702.0,
-        1706.0,
-        110.0,
-        &label,
-        INK,
-    );
+    let face = Face::SerifItalic;
+    hits.push(hit(64, 1706, 560, 110, Action::AllBooks));
+    text(fonts, c, face, 44.0, 64.0, 1706.0, 110.0, &label, INK);
+    hits.push(hit(780, 1706, 560, 110, Action::AddBooks));
+    let add = "Add books";
+    text_right(fonts, c, face, 44.0, 1340.0, 1706.0, 110.0, add, INK);
 }
 
 fn first_run(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>) {
@@ -346,35 +340,43 @@ fn first_run(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>) {
         "Your first book goes here",
         INK,
     );
-    block(
-        fonts,
-        c,
-        Face::Serif,
-        36.0,
-        64.0,
-        470.0,
-        54.0,
-        816.0,
-        4,
-        FIRST_RUN_HELP,
-        INK,
-    );
+    let help = lines(fonts, Face::Serif, 36.0, FIRST_RUN_HELP, 816.0, 4);
+    for (i, line) in help.iter().enumerate() {
+        // The folder's name is bold.
+        let mut x = 64.0;
+        let mut rest = line.as_str();
+        while !rest.is_empty() {
+            let at = rest
+                .find("books folder")
+                .filter(|_| !rest.starts_with("books folder"));
+            let (part, face) = match at {
+                Some(at) => (&rest[..at], Face::Serif),
+                None if rest.starts_with("books folder") => (&rest[..5], Face::SerifBold),
+                None => (rest, Face::Serif),
+            };
+            let top = 470.0 + i as f32 * 54.0;
+            x += text(fonts, c, face, 36.0, x, top, 54.0, part, INK);
+            rest = &rest[part.len()..];
+        }
+    }
     home_book::draw(fonts, c, 294.0, 720.0, &[]);
-    // The label keeps 40 px of padding on each side.
-    let w = measure(fonts, Face::SansBold, 36.0, "Look again") + 80.0;
-    draw::rect_fill(c, 64.0, 1480.0, w, 100.0, INK);
+    let w = super::add::black_button(fonts, c, 64.0, 1480.0, "Add books");
+    hits.push(hit(64, 1480, w as i32, 100, Action::AddBooks));
+    let w = (measure(fonts, Face::SansBold, 36.0, "Look again") + 80.0).ceil();
+    let x = 330.0;
+    draw::rect_outline(c, x + 1.5, 1481.5, w - 3.0, 97.0, 3.0, INK);
     text_centre(
         fonts,
         c,
         Face::SansBold,
         36.0,
-        64.0 + w / 2.0,
+        x + w / 2.0,
         1480.0,
         100.0,
         "Look again",
-        255,
+        INK,
     );
-    hits.push(hit(64, 1480, w.ceil() as i32, 100, Action::LookAgain));
+    hits.push(hit(x as i32, 1480, w as i32, 100, Action::LookAgain));
 }
 
 #[cfg(test)]
@@ -487,13 +489,13 @@ mod tests {
     }
 
     #[test]
-    fn first_run_has_one_button() {
+    fn first_run_has_two_buttons() {
         let (_, hits) = draw(&mut Fonts::new(), &data(None, vec![]));
         assert_hits(&hits);
-        assert_eq!(hits.len(), 2);
-        assert_eq!(hits.last().unwrap().action, Action::LookAgain);
-        assert_eq!(hits.last().unwrap().rect.x, 64);
-        assert!(hits.last().unwrap().rect.w >= 80);
+        let find = |a: Action| hits.iter().find(|h| h.action == a).map(|h| h.rect);
+        assert_eq!(hits.len(), 3);
+        assert_eq!(find(Action::AddBooks).map(|r| r.x), Some(64));
+        assert_eq!(find(Action::LookAgain).map(|r| r.x), Some(330));
     }
 
     #[test]

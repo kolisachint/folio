@@ -19,6 +19,7 @@ pub mod pdf_reader;
 pub mod proto;
 pub mod reader_view;
 pub mod receive;
+pub mod receiver;
 pub mod screens;
 pub mod spread;
 pub mod state;

@@ -15,7 +15,7 @@ use crate::library::{self, natural_cmp, LibEntry};
 use crate::link::Link;
 use crate::proto::{MODE_CONTENT, MODE_FULL};
 use crate::screens::home::{BookLine, HomeData, Lead, Paragraph, Quote};
-use crate::screens::{books, contents, home, home_book, notes, Action, Hit, PAGE_H, PAGE_W};
+use crate::screens::{add, books, contents, home, home_book, notes, Action, Hit, PAGE_H, PAGE_W};
 use crate::ui::Rect;
 
 /// Chars of the current page's text given to the open book on Home; it
@@ -60,7 +60,7 @@ impl<L: Link> App<L> {
         self.redraw_desk(Some(mode))
     }
 
-    fn rescan(&mut self) {
+    pub(super) fn rescan(&mut self) {
         let (entries, pending) =
             library::scan_cached(&self.books_dir(), &self.state, &self.lib_cache);
         let rels = entries.iter().map(|e| e.rel.clone()).collect();
@@ -134,6 +134,11 @@ impl<L: Link> App<L> {
 
     /// Draws the screen again. With no `mode`, presents only what changed.
     pub(super) fn redraw_desk(&mut self, mode: Option<i32>) -> io::Result<()> {
+        self.redraw_desk_as(mode, MODE_CONTENT)
+    }
+
+    /// [`Self::redraw_desk`] with the mode for a change alone.
+    pub(super) fn redraw_desk_as(&mut self, mode: Option<i32>, change: i32) -> io::Result<()> {
         let (canvas, hits) = match self.screen {
             Screen::Home => {
                 let data = self.home_data();
@@ -151,6 +156,10 @@ impl<L: Link> App<L> {
                 Some(data) => notes::draw(&mut self.fonts, &data),
                 None => return Ok(()),
             },
+            Screen::Add(_) => match self.add_data() {
+                Some(data) => add::draw(&mut self.fonts, &data),
+                None => return Ok(()),
+            },
             _ => return Ok(()),
         };
         let (canvas, hits) = fit_screen(canvas, hits, self.w, self.h);
@@ -158,7 +167,7 @@ impl<L: Link> App<L> {
         self.lib_last_present = std::time::Instant::now();
         let r = match mode {
             Some(m) => self.present_canvas(canvas, m),
-            None => self.present_changes(canvas),
+            None => self.present_changes_in(canvas, change),
         };
         self.sync_ink();
         r
@@ -178,6 +187,10 @@ impl<L: Link> App<L> {
             Action::OpenBook(i) => self.open_book(i),
             Action::GoTo { spine, block, ch } => self.go_to(spine, (block as u32, ch as u32)),
             Action::AllBooks => self.show_books(),
+            Action::AddBooks => self.show_add(),
+            Action::AddDone => self.add_done(),
+            Action::Retry => self.add_retry(),
+            Action::OpenArrived(i) => self.open_arrived(i),
             Action::OpenShelf(i) => match self.shelves.get(i).cloned() {
                 Some(path) => self.open_shelf(path),
                 None => Ok(()),
@@ -209,10 +222,11 @@ impl<L: Link> App<L> {
     }
 
     fn turn_list(&mut self, by: isize) -> io::Result<()> {
-        let page = match self.screen {
+        let page = match &mut self.screen {
             Screen::Books => &mut self.books_page,
             Screen::Contents => &mut self.contents_page,
             Screen::Notes => &mut self.notes_page,
+            Screen::Add(a) => &mut a.page,
             _ => return Ok(()),
         };
         *page = page.saturating_add_signed(by);
@@ -338,12 +352,12 @@ impl<L: Link> App<L> {
     /// Works out the rows of the open shelf once; titles that land later
     /// never move a row under a finger. Shelves come first, by name.
     fn sort_books(&mut self) {
-        let (mut shelves, mut order) = shelf_rows(&self.entries, &self.shelf);
-        if shelves.is_empty() && order.is_empty() {
+        if !self.shelf.is_empty() && !self.books_dir().join(&self.shelf).is_dir() {
             // The folder is gone.
             self.shelf.clear();
-            (shelves, order) = shelf_rows(&self.entries, "");
         }
+        let (_, mut order) = shelf_rows(&self.entries, &self.shelf);
+        let mut shelves = self.shelves_in(&self.shelf);
         shelves.sort_by(|a, b| by_text(shelf_name(a), shelf_name(b)));
         // `entries` are already in recent order, and the sort is stable.
         match self.sort() {
@@ -363,25 +377,44 @@ impl<L: Link> App<L> {
         self.shelves = shelves;
     }
 
+    /// The shelves right inside `path`, empty folders too.
+    fn shelves_in(&self, path: &str) -> Vec<String> {
+        let (mut shelves, _) = shelf_rows(&self.entries, path);
+        let dirs = std::fs::read_dir(self.books_dir().join(path));
+        for e in dirs.into_iter().flatten().filter_map(|e| e.ok()) {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let hidden = name.starts_with('.') || name == "__MACOSX";
+            if hidden || !e.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let full = if path.is_empty() {
+                name
+            } else {
+                format!("{path}/{name}")
+            };
+            // A folder can also be a book.
+            let book = self.entries.iter().any(|e| e.rel == full);
+            if !book && !shelves.contains(&full) {
+                shelves.push(full);
+            }
+        }
+        shelves
+    }
+
     fn row(&self, row: Row) -> Option<books::BookRow> {
         match row {
             Row::Shelf(index) => {
                 let path = self.shelves.get(index)?;
-                let n = self
-                    .entries
-                    .iter()
-                    .filter(|e| in_shelf(&e.rel, path).is_some())
-                    .count();
+                let under = |e: &&LibEntry| in_shelf(&e.rel, path).is_some();
+                let mut inside = self.shelves_in(path);
+                inside.sort_by(|a, b| by_text(shelf_name(a), shelf_name(b)));
+                let inside: Vec<&str> = inside.iter().map(|p| shelf_name(p)).collect();
                 Some(books::BookRow {
                     index,
                     title: shelf_name(path).to_string(),
-                    author: if n == 1 {
-                        "1 book".to_string()
-                    } else {
-                        format!("{n} books")
-                    },
+                    author: inside.join(", "),
                     status: String::new(),
-                    shelf: true,
+                    shelf: Some(self.entries.iter().filter(under).count()),
                 })
             }
             Row::Book(index) => {
@@ -391,7 +424,7 @@ impl<L: Link> App<L> {
                     title: e.title.clone(),
                     author: e.author.clone().unwrap_or_default(),
                     status: self.status(e),
-                    shelf: false,
+                    shelf: None,
                 })
             }
         }

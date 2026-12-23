@@ -268,7 +268,7 @@ fn main() -> std::io::Result<()> {
         title: t.into(),
         author: a.into(),
         status: s.into(),
-        shelf: false,
+        shelf: None,
     })
     .collect();
     let page = |sort, rows: Vec<BookRow>, page, pages| BooksData {

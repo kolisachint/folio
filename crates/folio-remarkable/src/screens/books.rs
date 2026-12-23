@@ -7,8 +7,8 @@
 use folio_layout::{Canvas, Face, Fonts};
 
 use super::{
-    bottom_strip, fit_line, fit_title, hit, icon, measure, new_page, text, text_mid, Action, Hit,
-    Icon, StripItem, INK, RULE, SECOND,
+    bottom_strip, fit_line, fit_title, hit, measure, new_page, text, text_mid, Action, Hit, Icon,
+    StripItem, INK, MARK, PAPER, RULE, SECOND,
 };
 use crate::draw;
 
@@ -30,9 +30,9 @@ pub struct BookRow {
     pub title: String,
     pub author: String,
     pub status: String,
-    /// A shelf (folder): `index` is its place in the app's list of
-    /// shelves, `author` the count, and a chevron stands for `status`.
-    pub shelf: bool,
+    /// A shelf (folder) and how many books are under it: `index` is its
+    /// place in the app's list of shelves, `author` the shelves inside.
+    pub shelf: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +52,38 @@ const ROW_TOP: f32 = 199.0;
 const ROW_H: f32 = 136.0;
 const LEFT: f32 = 112.0;
 const WIDTH: f32 = 1180.0;
+/// Width kept for "25 books", and of a shelf's drawing.
+const COUNT_W: f32 = 130.0;
+const SPINES_W: f32 = 350.0;
+/// Most books drawn on a shelf.
+const MAX_SPINES: usize = 32;
+
+/// A shelf's drawing, 350x92: a board and one spine for each book. Only
+/// the count decides it, so a shelf always looks the same.
+fn spines(c: &mut Canvas, x: f32, y: f32, books: usize) {
+    const WIDTHS: [f32; 7] = [9.0, 12.0, 8.0, 10.0, 14.0, 8.0, 11.0];
+    const HEIGHTS: [f32; 11] = [
+        62.0, 54.0, 70.0, 58.0, 66.0, 50.0, 74.0, 60.0, 68.0, 56.0, 64.0,
+    ];
+    let n = books.min(MAX_SPINES);
+    let total: f32 = (0..n).map(|i| WIDTHS[i % 7]).sum();
+    let mut at = x + SPINES_W - 6.0 - total;
+    for i in 0..n {
+        let (w, h) = (WIDTHS[i % 7], HEIGHTS[i % 11]);
+        let fill = if i % 5 == 3 {
+            SECOND
+        } else if i % 7 == 5 {
+            MARK
+        } else {
+            PAPER
+        };
+        // Neighbours share an outline.
+        draw::rect_fill(c, at - 1.0, y + 83.0 - h, w + 2.0, h + 2.0, INK);
+        draw::rect_fill(c, at + 1.0, y + 85.0 - h, w - 2.0, h - 2.0, fill);
+        at += w;
+    }
+    draw::rect_fill(c, x, y + 84.0, SPINES_W, 4.0, INK);
+}
 
 pub fn draw(fonts: &mut Fonts, data: &BooksData) -> (Canvas, Vec<Hit>) {
     let mut c = new_page();
@@ -75,18 +107,17 @@ pub fn draw(fonts: &mut Fonts, data: &BooksData) -> (Canvas, Vec<Hit>) {
     for (i, row) in data.rows.iter().take(ROWS_PER_PAGE).enumerate() {
         row_at(fonts, &mut c, &mut hits, row, ROW_TOP + ROW_H * i as f32);
     }
-    let mut items = vec![StripItem::Tool {
-        icon: Icon::Home,
-        label: "Home".into(),
-        action: Some(Action::Home),
-    }];
+    let tool = |icon, label: &str, action| StripItem::Tool {
+        icon,
+        label: label.into(),
+        action: Some(action),
+    };
+    let mut items = Vec::new();
     if data.in_shelf {
-        items.push(StripItem::Tool {
-            icon: Icon::ChevronLeft,
-            label: "Back".into(),
-            action: Some(Action::ShelfUp),
-        });
+        items.push(tool(Icon::ChevronLeft, "Back", Action::ShelfUp));
     }
+    items.push(tool(Icon::Home, "Home", Action::Home));
+    items.push(tool(Icon::Plus, "Add books", Action::AddBooks));
     if data.pages > 1 {
         items.push(StripItem::Tool {
             icon: Icon::ChevronLeft,
@@ -134,39 +165,38 @@ fn sort_words(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, sort: Sort
 }
 
 fn row_at(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, row: &BookRow, top: f32) {
-    let status_w = measure(fonts, Face::Serif, 29.0, &row.status);
-    let title_w = (WIDTH - status_w - 40.0).max(80.0);
-    let title = fit_title(fonts, Face::Serif, 40.0, &row.title, title_w);
-    text(
-        fonts,
-        c,
-        Face::Serif,
-        40.0,
-        LEFT,
-        top + 20.0,
-        58.0,
-        &title,
-        INK,
-    );
+    let (status, face) = match row.shelf {
+        Some(1) => ("1 book".to_string(), Face::SerifBold),
+        Some(n) => (format!("{n} books"), Face::SerifBold),
+        None => (row.status.clone(), Face::Serif),
+    };
+    let status_w = measure(fonts, Face::Serif, 29.0, &status);
+    // A shelf's drawing stands left of its count.
+    let room = match row.shelf {
+        Some(_) => WIDTH - COUNT_W - 40.0 - SPINES_W - 40.0,
+        None => (WIDTH - status_w - 40.0).max(80.0),
+    };
+    if let Some(n) = row.shelf {
+        let x = LEFT + WIDTH - COUNT_W - 40.0 - SPINES_W;
+        spines(c, x, top + 21.0, n);
+    }
+    let title = fit_title(fonts, face, 40.0, &row.title, room);
+    text(fonts, c, face, 40.0, LEFT, top + 16.0, 58.0, &title, INK);
     if !row.author.is_empty() {
-        let author = fit_line(fonts, Face::SerifItalic, 29.0, &row.author, WIDTH);
+        let author = fit_line(fonts, Face::SerifItalic, 29.0, &row.author, room);
         text(
             fonts,
             c,
-            if row.shelf {
-                Face::Serif
-            } else {
-                Face::SerifItalic
-            },
+            Face::SerifItalic,
             29.0,
             LEFT,
-            top + 78.0,
+            top + 74.0,
             44.0,
             &author,
             SECOND,
         );
     }
-    if !row.status.is_empty() {
+    if !status.is_empty() {
         text_mid(
             fonts,
             c,
@@ -174,12 +204,9 @@ fn row_at(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, row: &BookRow,
             29.0,
             1292.0 - status_w,
             top + 68.0,
-            &row.status,
+            &status,
             INK,
         );
-    }
-    if row.shelf {
-        icon(c, Icon::ChevronRight, 1252.0, top + 48.0, 40.0);
     }
     draw::rect_fill(c, LEFT, top + ROW_H - 2.0, WIDTH, 2.0, RULE);
     hits.push(hit(
@@ -187,7 +214,7 @@ fn row_at(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, row: &BookRow,
         top as i32,
         WIDTH as i32,
         ROW_H as i32,
-        if row.shelf {
+        if row.shelf.is_some() {
             Action::OpenShelf(row.index)
         } else {
             Action::OpenBook(row.index)
@@ -206,7 +233,7 @@ mod tests {
             title: title.into(),
             author: "Herman Melville".into(),
             status: "38%".into(),
-            shelf: false,
+            shelf: None,
         }
     }
 
@@ -260,6 +287,55 @@ mod tests {
     }
 
     #[test]
+    fn a_shelf_is_drawn_by_its_count_alone() {
+        let mut f = Fonts::new();
+        let page = |f: &mut Fonts, n| {
+            let shelf = |title: &str| BookRow {
+                shelf: Some(n),
+                status: String::new(),
+                author: "गोष्टी, Picture Books, Stories ".repeat(9),
+                ..row(0, title)
+            };
+            let data = BooksData {
+                title: "मराठी, गोष्टी".into(),
+                in_shelf: true,
+                sort: Sort::Recent,
+                rows: vec![
+                    shelf("मराठी"),
+                    shelf("English and a very long name indeed ok"),
+                ],
+                page: 0,
+                pages: 1,
+            };
+            let (c, hits) = draw(f, &data);
+            assert_hits(&hits);
+            assert!(hits.iter().any(|h| h.action == Action::OpenShelf(0)));
+            assert!(hits.iter().any(|h| h.action == Action::AddBooks));
+            let part = |top: usize| -> Vec<u8> {
+                (top..top + 130)
+                    .flat_map(|y| c.pixels[y * 1404 + 772..y * 1404 + 1292].to_vec())
+                    .collect()
+            };
+            let (a, b) = (part(199), part(335));
+            assert!(a == b, "the name does not matter");
+            a
+        };
+        let (none, two, many, more) = (
+            page(&mut f, 0),
+            page(&mut f, 2),
+            page(&mut f, 32),
+            page(&mut f, 500),
+        );
+        assert!(none != two && two != many);
+        let ink = |v: &[u8]| v.iter().filter(|&&p| p < 128).count();
+        assert!(ink(&none) < ink(&two) && ink(&two) < ink(&many));
+        // 32 spines at most; only the count's text differs.
+        let left =
+            |v: &[u8]| -> Vec<u8> { v.chunks(520).flat_map(|r| r[..350].to_vec()).collect() };
+        assert!(left(&many) == left(&more));
+    }
+
+    #[test]
     fn empty_list_and_odd_text_do_not_panic() {
         let mut f = Fonts::new();
         let data = BooksData {
@@ -281,7 +357,7 @@ mod tests {
                 title: "x".repeat(900),
                 author: String::new(),
                 status: String::new(),
-                shelf: false,
+                shelf: None,
             }],
             page: 0,
             pages: 1,
