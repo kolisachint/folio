@@ -1,8 +1,10 @@
 name: remarkable-probe
 
-# Builds the reMarkable 2 probe (remarkable/probe/) with the official SDK.
-# Only folio-probe and run-on-tablet.sh are uploaded. No reMarkable library
-# is ever uploaded or committed: those are proprietary.
+# Builds the reMarkable 2 probe (remarkable/probe/) and the folio shell
+# (remarkable/shell/) with the official SDK.
+# Only folio-probe and run-on-tablet.sh (probe), and folio-shell and
+# run-on-tablet.sh (shell), are uploaded. No reMarkable library is ever
+# uploaded or committed: those are proprietary.
 # Not verified on a device yet.
 
 on:
@@ -11,6 +13,7 @@ on:
     branches: [folio-remarkable]
     paths:
       - "remarkable/probe/**"
+      - "remarkable/shell/**"
       - ".github/workflows/remarkable-probe.yml"
 
 permissions:
@@ -27,7 +30,7 @@ env:
 
 jobs:
   build:
-    name: build folio-probe (armv7 hard-float)
+    name: build folio-probe and folio-shell (armv7 hard-float)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -113,4 +116,47 @@ jobs:
         with:
           name: folio-probe-rm2
           path: dist/
+          if-no-files-found: error
+
+      - name: Build shell
+        shell: bash
+        working-directory: remarkable/shell
+        run: |
+          source "$SDK_DIR/environment-setup-cortexa7hf-neon-remarkable-linux-gnueabi"
+          tc=${CMAKE_TOOLCHAIN_FILE:-${OE_CMAKE_TOOLCHAIN_FILE:-}}
+          cmake . -B build ${tc:+-DCMAKE_TOOLCHAIN_FILE="$tc"}
+          cmake --build build
+
+      # Same checks as the probe: 32-bit ARM, hard-float (VFP) ABI.
+      - name: Verify ARM hard-float shell binary
+        run: |
+          bin=remarkable/shell/build/folio-shell
+          test -f "$bin" || { echo "no binary"; exit 1; }
+          file "$bin"
+          file "$bin" | grep -q 'ELF 32-bit LSB.*ARM' || { echo "not 32-bit ARM"; exit 1; }
+          readelf -h "$bin" | grep -q 'Machine:.*ARM' || { echo "wrong machine"; exit 1; }
+          readelf -A "$bin" | grep -q 'Tag_ABI_VFP_args: VFP registers' \
+            || { echo "not hard-float (no VFP args tag)"; exit 1; }
+          readelf -d "$bin"
+
+      - name: Stage and check shell upload files
+        run: |
+          set -e
+          rm -rf dist-shell && mkdir dist-shell
+          cp remarkable/shell/build/folio-shell remarkable/shell/run-on-tablet.sh dist-shell/
+          sh -n dist-shell/run-on-tablet.sh
+          sha256sum dist-shell/folio-shell dist-shell/run-on-tablet.sh | tee dist-shell/SHA256SUMS
+          {
+            echo "## folio-shell (reMarkable 2)"
+            echo
+            echo "- commit: \`$GITHUB_SHA\`"
+            echo "- SDK md5: \`$SDK_MD5\` (ETag; no SHA-256 published)"
+            echo
+            cat dist-shell/SHA256SUMS
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: folio-shell-rm2
+          path: dist-shell/
           if-no-files-found: error
