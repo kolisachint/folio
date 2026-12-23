@@ -134,6 +134,8 @@ bash remarkable/scripts/fetch-build.sh         # newest good CI build
 bash remarkable/scripts/install.sh             # copy it to the tablet
 python3 remarkable/scripts/drive.py shot a.png          # screenshot
 python3 remarkable/scripts/drive.py tap 1100 900 b.png  # tap, then screenshot
+python3 remarkable/scripts/drive.py drag 900 900 300 900 d.png  # drag (PDF pan/swipe)
+python3 remarkable/scripts/drive.py pinch 700 900 300 900 e.png  # pinch zoom about centre
 python3 remarkable/scripts/drive.py pen 200 460 1000 462 c.png  # pen stroke
 python3 remarkable/scripts/drive.py log 40
 ```

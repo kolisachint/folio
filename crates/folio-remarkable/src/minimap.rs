@@ -135,6 +135,14 @@ impl Default for MinimapState {
 }
 
 impl MinimapState {
+    pub fn new(enabled: bool) -> Self {
+        MinimapState {
+            enabled,
+            dragging: false,
+            last_move_ms: None,
+        }
+    }
+
     /// Records view movement at `now_ms` (any clock, used
     /// consistently by the caller).
     pub fn note_movement(&mut self, now_ms: u64) {
