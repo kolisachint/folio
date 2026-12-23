@@ -189,18 +189,15 @@ root_mounted() {
 }
 
 FINALIZED=0
-LOG_TARGET=$TMP_LOG
 flush_log() {
     [ "$FINALIZED" = 1 ] && return 0
     FINALIZED=1
     [ -f "$TMP_LOG" ] || return 0
-    LOG_TARGET=$TMP_LOG
     if root_mounted; then
         mkdir -p "$FOLIO_ROOT/folio" 2>/dev/null || :
         if [ -d "$FOLIO_ROOT/folio" ] && [ -w "$FOLIO_ROOT/folio" ]; then
             if cat "$TMP_LOG" > "$OUT" 2>/dev/null; then
                 sync 2>/dev/null || :
-                LOG_TARGET=$OUT
                 rm -f "$TMP_LOG" 2>/dev/null || :
             fi
         fi

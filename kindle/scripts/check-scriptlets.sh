@@ -82,8 +82,15 @@ rm -f /tmp/check-scriptlets-err.$$
 # --- 2. ShellCheck (launchers only, busybox ash) ------------------------------
 echo "== shellcheck (launchers, -s sh)"
 if command -v shellcheck >/dev/null 2>&1; then
+    # Warnings and errors only: what is reported must not depend on which
+    # info-level hints a given shellcheck version adds. Excluded, checked by
+    # hand and harmless here:
+    #   SC2097/SC2098: `FOLIO_ROOT="$FOLIO_ROOT" ... exec sh "$FOLIO_TMP/..."`
+    #     passes values on and expands the current ones, as intended.
+    #   SC2320: `$?` after a `{ ...; } > "$OUT"` group, to catch a failed
+    #     redirect.
     # shellcheck disable=SC2046  # word splitting of the file list is intended
-    if ! shellcheck -s sh $(find kindle/launchers -name '*.sh' -type f | LC_ALL=C sort); then
+    if ! shellcheck -s sh -S warning -e SC2097,SC2098,SC2320 $(find kindle/launchers -name '*.sh' -type f | LC_ALL=C sort); then
         say_fail "shellcheck reported problems in kindle/launchers/"
     fi
 else
