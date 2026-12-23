@@ -448,6 +448,9 @@ fn a_phone_page_request_renews_the_idle_limit() {
     app.wifi_idle_after = Duration::from_secs(60);
     app.start().unwrap();
     let port = open_upload(&mut app);
+    // Stale activity: only the page load below can renew it.
+    let stale = Instant::now() - Duration::from_secs(300);
+    app.upload_activity = Some(stale);
     // Opening the page from the phone.
     {
         use std::io::{Read as _, Write as _};
@@ -461,6 +464,7 @@ fn a_phone_page_request_renews_the_idle_limit() {
     }
     app.on_tick(); // drains the Active event
     let at = app.upload_activity.expect("page load renewed activity");
+    assert!(at > stale, "the page load renewed the limit");
     app.upload_idle_tick_at(at + Duration::from_secs(59));
     assert!(
         matches!(app.upload_state, UploadState::Ready { .. }),

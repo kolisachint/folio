@@ -945,6 +945,8 @@ mod tests {
         for (w, h) in [(600u32, 800u32), (800, 600)] {
             let mut c = Canvas::new(w, h);
             let cw = content_w(&c) as f32;
+            assert!(NOWIFI_BODY.contains("airplane mode off"), "{NOWIFI_BODY}");
+            assert!(IDLE_OFF_BODY.contains("save battery"), "{IDLE_OFF_BODY}");
             for body in [NOWIFI_BODY, IDLE_OFF_BODY] {
                 let lines = crate::kit::widgets::wrap(&mut f, Face::Sans, BODY_PX, body, cw, 4);
                 assert!(
