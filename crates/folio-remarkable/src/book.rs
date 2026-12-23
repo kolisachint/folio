@@ -655,9 +655,8 @@ mod tests {
         for (i, bytes) in junk.drain(..).enumerate() {
             let rel = format!("bad{i}.pdf");
             write(d.path(), &rel, &bytes);
-            match Book::open_safe(d.path(), &rel) {
-                Ok(mut b) => assert!(b.cover_image().is_none(), "{rel}"),
-                Err(_) => {}
+            if let Ok(mut b) = Book::open_safe(d.path(), &rel) {
+                assert!(b.cover_image().is_none(), "{rel}");
             }
         }
     }

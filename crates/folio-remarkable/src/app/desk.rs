@@ -13,7 +13,7 @@ use crate::highlights::Highlight;
 use crate::library::{self, natural_cmp, LibEntry};
 use crate::link::Link;
 use crate::proto::{MODE_CONTENT, MODE_FULL};
-use crate::screens::home::{BookLine, HomeData, Lead, Quote};
+use crate::screens::home::{BookLine, HomeData, Lead};
 use crate::screens::{add, books, contents, home, notes, Action, Hit, PAGE_H, PAGE_W};
 use crate::ui::Rect;
 
@@ -34,6 +34,10 @@ impl<L: Link> App<L> {
         self.rescan();
         self.hold_lead();
         self.screen = Screen::Home;
+        // Covers are filled one at a time from the idle path (see
+        // `cover_idle_slice`); Home draws at once with generated
+        // covers for anything not loaded yet.
+        self.queue_home_covers();
         self.redraw_desk(Some(mode))
     }
 
@@ -261,35 +265,21 @@ impl<L: Link> App<L> {
         });
         // Up to five other recent books: opened ones first (entries
         // are recent-first), then unopened ones to fill the shelf.
+        // Covers come only from what the idle fill already loaded:
+        // this draw never opens a book.
         let mut also: Vec<BookLine> = Vec::new();
-        for opened in [true, false] {
-            for (i, e) in self.entries.iter().enumerate() {
-                if Some(i) == lead_at || (e.opened > 0) != opened || also.len() >= 5 {
-                    continue;
-                }
-                also.push(BookLine {
-                    index: i,
-                    title: e.title.clone(),
-                    author: e.author.clone().unwrap_or_default(),
-                    progress: self.state.read_fraction(&e.rel),
-                    cover: None,
-                });
-            }
+        for i in self.shelf_indices(lead_at) {
+            let e = &self.entries[i];
+            also.push(BookLine {
+                index: i,
+                title: e.title.clone(),
+                author: e.author.clone().unwrap_or_default(),
+                progress: self.state.read_fraction(&e.rel),
+                cover: loaded_cover(&e.rel),
+            });
         }
-        // Covers last, from the cache: opening a book only to read
-        // its cover happens once per file (until it changes).
-        let dir = self.books_dir();
         if let (Some(lead), Some(i)) = (lead.as_mut(), lead_at) {
-            if !is_pdf(&self.entries[i]) {
-                lead.cover = cached_cover(&dir, &self.entries[i].rel);
-            }
-        }
-        let rels: Vec<String> = also
-            .iter()
-            .map(|b| self.entries[b.index].rel.clone())
-            .collect();
-        for (b, rel) in also.iter_mut().zip(&rels) {
-            b.cover = cached_cover(&dir, rel);
+            lead.cover = loaded_cover(&self.entries[i].rel);
         }
         HomeData {
             morning: is_morning_hour(local_hour()),
@@ -297,6 +287,72 @@ impl<L: Link> App<L> {
             also,
             total_books: self.entries.len(),
         }
+    }
+
+    /// Indices of the shelf books: up to five others, opened first.
+    fn shelf_indices(&self, lead_at: Option<usize>) -> Vec<usize> {
+        let mut out = Vec::new();
+        for opened in [true, false] {
+            for (i, e) in self.entries.iter().enumerate() {
+                if Some(i) == lead_at || (e.opened > 0) != opened || out.len() >= 5 {
+                    continue;
+                }
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    /// Queues the covers Home needs (lead first, then the shelf).
+    /// Books whose cover is already loaded are skipped.
+    fn queue_home_covers(&self) {
+        let lead_at = self.lead_index();
+        let mut rels: Vec<String> = Vec::new();
+        if let Some(i) = lead_at {
+            rels.push(self.entries[i].rel.clone());
+        }
+        for i in self.shelf_indices(lead_at) {
+            rels.push(self.entries[i].rel.clone());
+        }
+        COVER_STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.wanted = rels
+                .into_iter()
+                .filter(|r| !s.loaded.contains_key(r))
+                .collect();
+            s.filled_any = false;
+        });
+    }
+
+    /// One idle slice of cover filling: loads at most one cover.
+    /// Returns true when the last queued cover just landed, so the
+    /// caller can present Home once more. Never while the pen is
+    /// down, and only while Home is showing.
+    pub(super) fn cover_idle_slice(&mut self) -> bool {
+        if !matches!(self.screen, Screen::Home) || self.pen.is_active() {
+            return false;
+        }
+        let rel = COVER_STATE.with(|s| s.borrow_mut().wanted.pop_front());
+        let Some(rel) = rel else {
+            return false;
+        };
+        let cover = load_cover(&self.books_dir(), &self.root.join("state"), &rel);
+        COVER_STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            while s.loaded.len() > 64 {
+                let Some(k) = s.loaded.keys().next().cloned() else {
+                    break;
+                };
+                s.loaded.remove(&k);
+            }
+            s.loaded.insert(rel, cover);
+            s.filled_any = true;
+            let done = s.wanted.is_empty() && s.filled_any;
+            if done {
+                s.filled_any = false;
+            }
+            done
+        })
     }
 
     // ------------------------------------------------------- All books
@@ -557,14 +613,14 @@ fn stop_at(stops: &[Stop], at: u64) -> usize {
 
 /// The last `n` marks made, newest first.
 #[cfg(test)] // Home no longer shows quotes; the app tests pin their order
-pub(super) fn last_quotes(r: &Reader, n: usize) -> Vec<Quote> {
+pub(super) fn last_quotes(r: &Reader, n: usize) -> Vec<crate::screens::home::Quote> {
     let hs = &r.highlights.highlights;
     let mut order: Vec<usize> = (0..hs.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse((hs[i].created_ms, i)));
     order
         .into_iter()
         .take(n)
-        .map(|i| Quote {
+        .map(|i| crate::screens::home::Quote {
             text: one_line(&hs[i].quote),
             page_label: r.mark_page_label(i),
             target: target_of(&hs[i]),
@@ -680,46 +736,223 @@ fn is_morning_hour(hour: u32) -> bool {
 }
 
 // ------------------------------------------------------------- covers
+//
+// Scaled grayscale covers, cached on disk in the state folder so
+// opening Home on the tablet never opens six books at once. Home
+// draws generated covers for anything not loaded yet; the idle
+// path (`cover_idle_slice`) fills one cover per slice and Home is
+// presented once more when the queue empties.
 
-thread_local! {
-    /// Decoded covers by rel + file stamp, kept across Home draws so
-    /// opening a book for its cover happens once. `None` is a book
-    /// with no cover (a generated one is drawn).
-    static COVER_CACHE: std::cell::RefCell<
-        std::collections::HashMap<String, Option<GrayImage>>,
-    > = std::cell::RefCell::new(std::collections::HashMap::new());
+/// A book's file stamp: length, mtime seconds and nanoseconds.
+type Stamp = (u64, u64, u32);
+
+fn stamp_of(path: &std::path::Path) -> Stamp {
+    match std::fs::metadata(path) {
+        Ok(m) => {
+            let (sec, nanos) = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or((0, 0), |d| (d.as_secs(), d.subsec_nanos()));
+            (m.len(), sec, nanos)
+        }
+        Err(_) => (0, 0, 0),
+    }
 }
 
-/// The cover of `rel`, decoded once and remembered until the file
-/// changes (size or mtime). Opening is panic-safe via `Book`.
-fn cached_cover(books_dir: &std::path::Path, rel: &str) -> Option<GrayImage> {
-    let stamp = std::fs::metadata(books_dir.join(rel)).ok().map(|m| {
-        let mt = m
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| (d.as_secs(), d.subsec_nanos()))
-            .unwrap_or((0, 0));
-        format!("{}:{}:{:?}", m.len(), mt.0, mt.1)
-    });
-    let key = format!("{rel}|{}", stamp.as_deref().unwrap_or(""));
-    let hit = COVER_CACHE.with(|c| c.borrow().get(&key).cloned());
-    if let Some(v) = hit {
-        return v;
+/// Total budget for the cover cache directory.
+const COVER_CACHE_MAX_BYTES: u64 = 6 * 1024 * 1024;
+const COVER_CACHE_MAX_FILES: usize = 32;
+
+#[derive(Default)]
+struct CoverState {
+    wanted: std::collections::VecDeque<String>,
+    loaded: std::collections::HashMap<String, Option<GrayImage>>,
+    filled_any: bool,
+}
+
+thread_local! {
+    static COVER_STATE: std::cell::RefCell<CoverState> = std::cell::RefCell::new(CoverState::default());
+}
+
+/// The loaded cover of `rel`, if the idle fill has been to it.
+pub(super) fn loaded_cover(rel: &str) -> Option<GrayImage> {
+    COVER_STATE.with(|s| s.borrow().loaded.get(rel).cloned().flatten())
+}
+
+fn fnv1a(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
+
+fn cover_cache_file(state_dir: &std::path::Path, rel: &str) -> std::path::PathBuf {
+    state_dir
+        .join("covers")
+        .join(format!("{:016x}.gray", fnv1a(rel)))
+}
+
+fn put_u32(buf: &mut Vec<u8>, v: u32) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+fn put_u64(buf: &mut Vec<u8>, v: u64) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+
+/// Reads a cached cover. `Some(None)` means the book is known to
+/// have no cover; `None` is a miss (no file, corrupt, or the book
+/// changed since). Never panics on bad bytes.
+fn read_cover_cache(
+    state_dir: &std::path::Path,
+    rel: &str,
+    stamp: Stamp,
+) -> Option<Option<GrayImage>> {
+    let bytes = std::fs::read(cover_cache_file(state_dir, rel)).ok()?;
+    let mut at = 0usize;
+    let take = |at: &mut usize, n: usize| -> Option<&[u8]> {
+        let s = bytes.get(*at..*at + n)?;
+        *at += n;
+        Some(s)
+    };
+    if take(&mut at, 8)? != b"FLCOV001" {
+        return None;
+    }
+    let u32v =
+        |at: &mut usize| -> Option<u32> { Some(u32::from_le_bytes(take(at, 4)?.try_into().ok()?)) };
+    let u64v =
+        |at: &mut usize| -> Option<u64> { Some(u64::from_le_bytes(take(at, 8)?.try_into().ok()?)) };
+    let rel_len = u32v(&mut at)? as usize;
+    if take(&mut at, rel_len)? != rel.as_bytes() {
+        return None;
+    }
+    if (u64v(&mut at)?, u64v(&mut at)?, u32v(&mut at)?) != stamp {
+        return None;
+    }
+    let (w, h) = (u32v(&mut at)?, u32v(&mut at)?);
+    if w == 0 || h == 0 {
+        return (w == 0 && h == 0 && at == bytes.len()).then_some(None);
+    }
+    if w > 2000 || h > 2000 || (w as usize) * (h as usize) != bytes.len() - at {
+        return None;
+    }
+    Some(Some(GrayImage {
+        w,
+        h,
+        pixels: bytes[at..].to_vec(),
+    }))
+}
+
+/// Writes a cover (or the known-no-cover marker) atomically:
+/// a temp file in the same directory, then a rename. Evicts the
+/// oldest cache files past the size/count budget.
+fn write_cover_cache(
+    state_dir: &std::path::Path,
+    rel: &str,
+    stamp: Stamp,
+    cover: &Option<GrayImage>,
+) {
+    write_cover_cache_limited(
+        state_dir,
+        rel,
+        stamp,
+        cover,
+        COVER_CACHE_MAX_BYTES,
+        COVER_CACHE_MAX_FILES,
+    );
+}
+
+fn write_cover_cache_limited(
+    state_dir: &std::path::Path,
+    rel: &str,
+    stamp: Stamp,
+    cover: &Option<GrayImage>,
+    max_bytes: u64,
+    max_files: usize,
+) {
+    let dir = state_dir.join("covers");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"FLCOV001");
+    put_u32(&mut buf, rel.len() as u32);
+    buf.extend_from_slice(rel.as_bytes());
+    put_u64(&mut buf, stamp.0);
+    put_u64(&mut buf, stamp.1);
+    put_u32(&mut buf, stamp.2);
+    match cover {
+        Some(g) => {
+            put_u32(&mut buf, g.w);
+            put_u32(&mut buf, g.h);
+            buf.extend_from_slice(&g.pixels);
+        }
+        None => {
+            put_u32(&mut buf, 0);
+            put_u32(&mut buf, 0);
+        }
+    }
+    let file = cover_cache_file(state_dir, rel);
+    let tmp = dir.join(format!(
+        "{}.tmp{}",
+        file.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id()
+    ));
+    if std::fs::write(&tmp, &buf).is_err() {
+        return;
+    }
+    if std::fs::rename(&tmp, &file).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    evict_cover_cache(&dir, max_bytes, max_files);
+}
+
+fn evict_cover_cache(dir: &std::path::Path, max_bytes: u64, max_files: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = Vec::new();
+    for e in rd.flatten() {
+        let path = e.path();
+        if path.extension().is_some_and(|x| x == "gray") {
+            if let Ok(m) = e.metadata() {
+                files.push((
+                    m.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+                    m.len(),
+                    path,
+                ));
+            }
+        }
+    }
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    let mut kept_bytes: u64 = 0;
+    for (i, (_, len, path)) in files.iter().enumerate() {
+        kept_bytes += len;
+        if i >= max_files || kept_bytes > max_bytes {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// One cover, from the disk cache or by opening the book once.
+/// The result (including "no cover") is remembered on disk.
+fn load_cover(
+    books_dir: &std::path::Path,
+    state_dir: &std::path::Path,
+    rel: &str,
+) -> Option<GrayImage> {
+    let stamp = stamp_of(&books_dir.join(rel));
+    if let Some(cached) = read_cover_cache(state_dir, rel, stamp) {
+        return cached;
     }
     let cover = crate::book::Book::open_safe(books_dir, rel)
         .ok()
-        .and_then(|mut b| b.cover_image());
-    // Keep the fitted decode bounded: covers past the lead box are
-    // only ever drawn smaller.
-    let cover = cover.map(|g| folio_layout::smooth_image(&g, 560.0, 462.0, 4.0));
-    COVER_CACHE.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.len() > 64 {
-            c.clear();
-        }
-        c.insert(key, cover.clone());
-    });
+        .and_then(|mut b| b.cover_image())
+        .map(|g| folio_layout::smooth_image(&g, 560.0, 462.0, 4.0));
+    write_cover_cache(state_dir, rel, stamp, &cover);
     cover
 }
 
@@ -802,6 +1035,63 @@ mod tests {
         let (s, b) = shelf_rows(&v, "मराठी/गोष्टी");
         assert_eq!((s.len(), b), (0, vec![5]));
         assert_eq!(shelf_name("मराठी/गोष्टी"), "गोष्टी");
+    }
+
+    #[test]
+    fn cover_cache_roundtrip_no_cover_corrupt_and_stale() {
+        let d = tempfile::tempdir().unwrap();
+        let state = d.path();
+        let stamp: Stamp = (1234, 1700000000, 42);
+        let img = GrayImage {
+            w: 4,
+            h: 3,
+            pixels: (0..12).map(|i| i as u8 * 9).collect(),
+        };
+        write_cover_cache(state, "Hindi/story.epub", stamp, &Some(img.clone()));
+        assert_eq!(
+            read_cover_cache(state, "Hindi/story.epub", stamp),
+            Some(Some(img))
+        );
+        // A known no-cover is remembered, distinctly from a miss.
+        write_cover_cache(state, "plain.txt", stamp, &None);
+        assert_eq!(read_cover_cache(state, "plain.txt", stamp), Some(None));
+        assert_eq!(read_cover_cache(state, "missing.epub", stamp), None);
+        // Stale: the book changed size/mtime since.
+        assert_eq!(
+            read_cover_cache(state, "Hindi/story.epub", (999, stamp.1, stamp.2)),
+            None
+        );
+        // Corrupt: truncated and garbage files are misses, not panics.
+        let f = cover_cache_file(state, "Hindi/story.epub");
+        let bytes = std::fs::read(&f).unwrap();
+        std::fs::write(&f, &bytes[..bytes.len() / 2]).unwrap();
+        assert_eq!(read_cover_cache(state, "Hindi/story.epub", stamp), None);
+        std::fs::write(&f, b"garbage!!!").unwrap();
+        assert_eq!(read_cover_cache(state, "Hindi/story.epub", stamp), None);
+    }
+
+    #[test]
+    fn cover_cache_evicts_oldest_past_the_budget() {
+        let d = tempfile::tempdir().unwrap();
+        let state = d.path();
+        let stamp: Stamp = (7, 1700000000, 0);
+        let img = GrayImage {
+            w: 30,
+            h: 30,
+            pixels: vec![120; 900],
+        };
+        for rel in ["a.epub", "b.epub", "c.epub", "d.epub"] {
+            write_cover_cache_limited(state, rel, stamp, &Some(img.clone()), 2000, 2);
+        }
+        let kept: Vec<String> = std::fs::read_dir(state.join("covers"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".gray"))
+            .collect();
+        assert_eq!(kept.len(), 2, "at most 2 files kept: {kept:?}");
+        assert!(read_cover_cache(state, "d.epub", stamp).is_some());
+        assert!(read_cover_cache(state, "a.epub", stamp).is_none());
     }
 
     #[test]

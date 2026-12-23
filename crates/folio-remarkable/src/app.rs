@@ -2085,6 +2085,9 @@ impl<L: Link> App<L> {
         if quiet {
             self.pdf_idle_prefetch()?;
         }
+        if self.cover_idle_slice() {
+            self.redraw_pending = true;
+        }
         if self.fill_library_slice() || self.lib_filled_since_present {
             let done = self.lib_pending.is_empty();
             if done || self.lib_last_present.elapsed() >= Duration::from_secs(1) {
@@ -3863,6 +3866,63 @@ mod tests {
             Screen::Reading(r) => r.highlights.highlights.len(),
             _ => 0,
         }
+    }
+
+    #[test]
+    fn home_covers_fill_one_at_a_time_from_idle_not_at_draw() {
+        let d = tempdir().unwrap();
+        let books = d.path().join("books");
+        fs::create_dir_all(&books).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../folio-app/tests/fixtures/three-page.pdf");
+        fs::copy(&fixture, books.join("cover-fill-doc.pdf")).unwrap();
+        fs::write(books.join("cover-fill-notes.txt"), long_text(5)).unwrap();
+        let mut app = App::new(
+            MemoryLink::new(1404, 1872),
+            d.path(),
+            1404,
+            1872,
+            State::default(),
+        );
+        app.show_home(MODE_FULL).unwrap();
+        // Home drew at once: nothing loaded synchronously.
+        assert!(
+            desk::loaded_cover("cover-fill-doc.pdf").is_none(),
+            "no cover loaded at draw time"
+        );
+        // While the pen is down, an idle slice fills nothing.
+        app.pen.feed(PHASE_DOWN, 100, 100);
+        assert!(!app.cover_idle_slice());
+        assert!(desk::loaded_cover("cover-fill-doc.pdf").is_none());
+        app.pen.feed(PHASE_UP, 100, 100);
+        // One cover per slice; the slice that lands the last one
+        // reports completion (the caller presents Home once more).
+        let mut done_at = None;
+        for i in 0..8 {
+            if app.cover_idle_slice() {
+                done_at = Some(i);
+                break;
+            }
+        }
+        let done_at = done_at.expect("queue drains");
+        assert_eq!(
+            done_at, 1,
+            "two books: first slice fills one, second the last"
+        );
+        let cover = desk::loaded_cover("cover-fill-doc.pdf").expect("pdf cover filled");
+        assert!(cover.w > 0 && cover.h > 0 && cover.w <= 560 && cover.h <= 462);
+        // The txt book is remembered as having no cover (loaded, None).
+        assert!(desk::loaded_cover("cover-fill-notes.txt").is_none());
+        // And both outcomes are on disk in the state folder.
+        let dir = d.path().join("state/covers");
+        let n = std::fs::read_dir(&dir)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "gray"))
+                    .count()
+            })
+            .unwrap_or(0);
+        assert_eq!(n, 2, "one cache file per book");
     }
 
     #[test]
