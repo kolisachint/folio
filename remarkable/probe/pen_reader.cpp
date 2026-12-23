@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstring>
 #include <ctime>
@@ -109,7 +110,11 @@ void PenReader::run(QObject *target, Sink sink, std::string path)
 
     const PenOptions opt = g_pen_options;
     int rawX = 0, rawY = 0;
-    bool touch = false, lastTouch = false;
+    bool btn = false, touch = false, lastTouch = false;
+    int pressure = 0, distance = 0;
+    // Pressure counts in steps of 50, split by BTN_TOUCH, to choose thresholds.
+    std::array<int, 82> histOff{}, histOn{};
+    int maxDistOn = 0;
     struct pollfd pfd = {fd, POLLIN, 0};
 
     while (!stop_) {
@@ -122,8 +127,20 @@ void PenReader::run(QObject *target, Sink sink, std::string path)
             } else if (ev.type == EV_ABS && ev.code == ABS_Y) {
                 rawY = ev.value;
             } else if (ev.type == EV_KEY && ev.code == BTN_TOUCH) {
-                touch = ev.value != 0;  // hover (BTN_TOOL_PEN only) never sets this
+                btn = ev.value != 0;
+                qInfo() << "pen: BTN_TOUCH" << ev.value << "pressure" << pressure
+                        << "distance" << distance;
+            } else if (ev.type == EV_KEY && ev.code == BTN_TOOL_PEN) {
+                qInfo() << "pen:" << (ev.value ? "in range" : "out of range");
+            } else if (ev.type == EV_ABS && ev.code == ABS_PRESSURE) {
+                pressure = ev.value;
+            } else if (ev.type == EV_ABS && ev.code == ABS_DISTANCE) {
+                distance = ev.value;
             } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
+                (btn ? histOn : histOff)[std::clamp(pressure / 50, 0, 81)]++;
+                if (btn)
+                    maxDistOn = std::max(maxDistOn, distance);
+                touch = btn && pressure >= (lastTouch ? opt.penUp : opt.penDown);
                 if (!touch && !lastTouch)
                     continue;  // hover: drop
                 PenSample s;
@@ -142,7 +159,8 @@ void PenReader::run(QObject *target, Sink sink, std::string path)
                 s.down = touch;
                 s.tNs = qint64(ev.input_event_sec) * 1000000000LL + qint64(ev.input_event_usec) * 1000LL;
                 if (touch != lastTouch)
-                    qInfo() << "pen:" << (touch ? "down" : "up") << "raw" << rawX << rawY
+                    qInfo() << "pen:" << (touch ? "down" : "up") << "pressure" << pressure
+                            << "distance" << distance << "raw" << rawX << rawY
                             << "mapped" << s.x << s.y;
                 lastTouch = touch;
                 // Hand the sample to the GUI thread; the functor runs on target's thread.
@@ -151,5 +169,10 @@ void PenReader::run(QObject *target, Sink sink, std::string path)
             }
         }
     }
+    for (int i = 0; i < 82; ++i)
+        if (histOff[i] || histOn[i])
+            qInfo() << "pen: pressure" << i * 50 << "+ reports: BTN_TOUCH off" << histOff[i]
+                    << "on" << histOn[i];
+    qInfo() << "pen: largest distance while BTN_TOUCH on" << maxDistOn;
     close(fd);
 }

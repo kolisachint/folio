@@ -94,6 +94,10 @@ int main(int argc, char *argv[])
             g_pen_options.invertX = true;
         else if (a == "--invert-y")
             g_pen_options.invertY = true;
+        else if (a == "--pen-down" && i + 1 < argc)
+            g_pen_options.penDown = atoi(argv[++i]);
+        else if (a == "--pen-up" && i + 1 < argc)
+            g_pen_options.penUp = atoi(argv[++i]);
         else if (a == "--seconds" && i + 1 < argc)
             seconds = atoi(argv[++i]);
         else if (a.rfind("--seconds=", 0) == 0)
@@ -105,7 +109,8 @@ int main(int argc, char *argv[])
     qInfo() << "probe: run for" << seconds << "s (default 120, clamp 5..600)";
     qInfo() << "probe: pen options swap-xy" << g_pen_options.swapXY
             << "invert-x" << g_pen_options.invertX << "invert-y" << g_pen_options.invertY;
-    qInfo() << "probe: only BTN_TOUCH contact draws; hover draws nothing";
+    qInfo() << "probe: contact needs pressure" << g_pen_options.penDown
+            << "and ends below" << g_pen_options.penUp;
     logEpMeta();
 
     // Signals go through a pipe into the Qt loop; Qt is never called in the handler.

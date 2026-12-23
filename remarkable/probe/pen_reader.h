@@ -2,8 +2,8 @@
 
 // Reads the Wacom pen on a dedicated thread (evdev, poll + read).
 // Samples are handed to the GUI thread with a queued invokeMethod.
-// Only contact (BTN_TOUCH) samples are sent down; hover is dropped
-// in the reader thread.
+// Only contact samples are sent: BTN_TOUCH and enough pressure. BTN_TOUCH
+// alone drew while hovering on the first run. Hover is dropped here.
 
 #include <QtGlobal>
 
@@ -18,6 +18,8 @@ struct PenOptions {
     bool swapXY = false;
     bool invertX = false;
     bool invertY = false;
+    int penDown = 200;  // contact starts at this pressure (0..4095)
+    int penUp = 100;    // and ends below this one
 };
 
 // Set by main.cpp from the command line before the pen starts.

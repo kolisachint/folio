@@ -38,7 +38,8 @@ To build by hand, on Linux, with the SDK installed:
     sh run-on-tablet.sh --seconds 60
 
 Options: `--seconds N` (5..600, default 120), `--swap-xy`, `--invert-x`,
-`--invert-y`. Pick the pen mapping that matches the drawn stroke. The first
+`--invert-y`, `--pen-down N`, `--pen-up N` (pressure, 0..4095). On this
+tablet use `--swap-xy --invert-y`. Pick the pen mapping that matches the drawn stroke. The first
 run may need a different combination (verify).
 
 The script refuses to run unless the model is reMarkable 2 and the binary is
