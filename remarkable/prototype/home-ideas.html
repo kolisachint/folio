@@ -146,7 +146,7 @@ const STR={home:[['Close','exit'],null,[['All books','shelf'],['Add books','plus
  pdf:[['Home','home'],null,[['Full page','page'],['Minimap','map','chosen']],[['','minus'],'150%',['','plus']],['Reading a Tide Table','Page 1 of 3']],
  contents:[['Home','home'],['Page','back'],[['Notes','pen']],[['Previous','left','off'],'1 of 14',['Next','right','',1]],['Contents','']]};
 function strip(k,o,y=1724){const[a,b,mid,right,say]=STR[k],L=40,W=1364,g=14,by=y+(o.h>100?36:o.h>90?42:42);let s=R(0,y,1404,148,'#fff')+R(0,y,1404,3),x=L;
- const cnt=k==='home'?(S.one?'1 book':'159 books'):say[1];s+=X(52,y+29,24,say[0],{u:1,f:'#444'})+X(1352,y+29,24,cnt,{u:1,f:'#444',a:'e'});
+ const cnt=k==='home'?(S.one?'1 book':'100 books'):say[1];s+=X(52,y+29,24,say[0],{u:1,f:'#444'})+X(1352,y+29,24,cnt,{u:1,f:'#444',a:'e'});
  s+=bt(x,by,a[0],a[1],o);x+=bw(a[0],a[1],o)+g;if(b){s+=bt(x,by,b[0],b[1],o);x+=bw(b[0],b[1],o)+g}
  const vw=v=>Math.round(meas(v,o.fs,{b:1,u:1}))+28;let rx=W;for(const r of[...right].reverse()){if(typeof r==='string'){rx-=vw(r);s+=X(rx+vw(r)/2,by+o.h/2+o.fs*.36,o.fs,r,{b:1,u:1,a:'m'})}else{const w=bw(r[0],r[1],o);rx-=w;s+=bt(rx,by,r[0],r[1],o,r[2]||'normal',r[3])}}
  const mw=mid.reduce((n,m)=>n+bw(m[0],m[1],o)+g,-g),end=right.length?rx-g:W;let mx=Math.max(x,Math.min(end-mw,k==='home'?(1404-mw)/2:x+(end-x-mw)/2));if(x+mw>end)s+=`<!--tight-->`;for(const m of mid){s+=bt(mx,by,m[0],m[1],o,m[2]||'normal');mx+=bw(m[0],m[1],o)+g}return s}
@@ -209,7 +209,7 @@ function titlepage(x,y,w,h){const f=F(),m=x+w/2,t=box(x+40,y+6,w-80,h*.32,f.t,f.
  return s+D(`M${x} ${yy-6}H${x+w}M${x} ${yy+ch+6}H${x+w}`,'none','#000',4)+X(m,cy+42,30,f.where,{a:'m'})+bar(m-300,cy+62,600,f.p)+go(m-goW()/2,cy+94)}
 /* Flaps: one for each word (Devanagari cannot be cut into letters), one for each digit in the last column. */
 function flap(x,y,w,h,t,s,inv){return R(x,y,w,h,inv?'#fff':'#333',inv?'':'#000',2,6)+R(x,y+h/2-1.5,w,3,inv?'#bbb':'#000')+R(x,y+h/2-7,4,14,'#000')+R(x+w-4,y+h/2-7,4,14,'#000')+X(x+w/2,y+h/2+s*.34,s,t,{b:1,u:1,a:'m',f:inv?'#000':'#fff'})}
-function board(x,y,w,h,n){const f=F(),rows=[S.book,...rest(n-1)];let s=R(x,y,w,h,'#000','',0,18),rowH=92,big=h-(rows.length-1)*104-80;big=Math.min(big,350);
+function board(x,y,w,h,n){const f=F(),rows=[S.book,...rest(n-1)];if(rows.length<n)h-=Math.max(0,n-rows.length-1)*104;let s=R(x,y,w,h,'#000','',0,18),rowH=92,big=h-(rows.length-1+(rows.length<n?1:0))*104-80;big=Math.min(big,350);
  const hd=(t,a,e)=>X(a,y+52,28,t,{u:1,b:1,f:'#fff',a:e});s+=hd('Now reading',x+34)+hd('Pages left',x+w-34,'e');let yy=y+76;
  rows.forEach((k,i)=>{const b=BK[k],H=i?rowH:big-10,fs=i?44:0,num=String(b.left).padStart(3,' ');if(!i){const cw=Math.min(210,(H-10)*.7);s+=cov(k,x+30,yy,cw,H-6,1,0);const tx=x+30+cw+24,tw=w-cw-330,S2=[96,88,80,72,64,56,48,42].find(z=>{const l=fold(b.t,z+0,tw-60,{b:1,u:1});return l.length*(z*1.42+8)<=H-(H>230?110:0)&&Math.max(...l.map(q=>meas(q,z,{b:1,u:1})+q.split(' ').length*30))<=tw})||42,l=fold(b.t,S2,tw-60,{b:1,u:1});
    l.forEach((q,j)=>{let a=tx;for(const v of q.split(' ')){const W=meas(v,S2,{b:1,u:1})+24;s+=flap(a,yy+j*(S2*1.42+8),W,S2*1.42,v,S2,1);a+=W+8}});if(H>230)s+=go(tx,yy+H-102,1)+X(tx+goW()+26,yy+H-42,28,f.where,{u:1,f:'#fff'});
