@@ -1,0 +1,14 @@
+[package]
+name = "folio-pdf"
+description = "PDF pages as 8-bit gray images for the reMarkable 2 e-ink screen (1404x1872, 226 ppi, 16 gray levels)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+folio-layout = { workspace = true }
+folio-parse = { workspace = true }
+
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif"] }

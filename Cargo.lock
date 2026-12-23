@@ -228,6 +228,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "folio-pdf"
+version = "0.1.0"
+dependencies = [
+ "folio-layout",
+ "folio-parse",
+ "image",
+]
+
+[[package]]
 name = "folio-remarkable"
 version = "0.1.0"
 dependencies = [
