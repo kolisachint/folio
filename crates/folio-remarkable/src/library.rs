@@ -23,6 +23,8 @@ pub struct LibEntry {
     pub opened: u64,
     /// Saved place label ("" when never opened).
     pub place_label: String,
+    /// Pen highlights stored for this book (0 when none).
+    pub highlights: usize,
 }
 
 /// Scans `books_dir`, annotates with state, and sorts most-recently
@@ -31,12 +33,14 @@ pub struct LibEntry {
 pub fn scan(books_dir: &Path, state: &State) -> Vec<LibEntry> {
     let mut rels = Vec::new();
     collect(books_dir, "", 0, &mut rels);
+    let root = books_dir.parent().unwrap_or(books_dir);
     let mut out: Vec<LibEntry> = rels
         .into_iter()
         .map(|rel| {
             let (title, author) = title_author(books_dir, &rel);
             LibEntry {
                 place_label: state.place(&rel).label,
+                highlights: crate::highlights::HighlightStore::count_for(root, &rel),
                 opened: state.opened_seq(&rel),
                 title,
                 author,
