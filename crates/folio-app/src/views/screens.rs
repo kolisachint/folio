@@ -77,6 +77,14 @@ const INK_GOT: u8 = 0x33;
 const INK_WHITE: u8 = 255;
 
 /// Full-screen Wi-Fi state: the header, then one of the states.
+/// The NoWifi explanation: joining Wi-Fi is the owner's settings task;
+/// Folio never touches airplane mode, it only says to check it.
+pub const NOWIFI_BODY: &str =
+    "Join a Wi-Fi network in Kindle settings, with airplane mode off. Then try again.";
+/// The idle-off explanation after 3 minutes without activity.
+pub const IDLE_OFF_BODY: &str =
+    "Wi-Fi is off to save battery. Tap Try again when you are ready for more books.";
+
 pub fn draw_wifi(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene, st: &Status, v: &WifiView) {
     let (w, h) = (c.width as i32, c.height as i32);
     fill(c, full(c), 255);
@@ -112,14 +120,8 @@ pub fn draw_wifi(fonts: &mut Fonts, c: &mut Canvas, s: &mut Scene, st: &Status, 
             let y = top + WIFI_ICON as i32 + MSG_GAP;
             draw_lines(fonts, c, &heads, Face::SansBold, HEAD_PX, HEAD_LINE, y, 0);
         }
-        WifiView::NoWifi => retry_message(
-            fonts,
-            c,
-            s,
-            (y0, area_h),
-            "No Wi-Fi here",
-            "Join a Wi-Fi network in Kindle settings. Then try again.",
-        ),
+        WifiView::NoWifi => retry_message(fonts, c, s, (y0, area_h), "No Wi-Fi here", NOWIFI_BODY),
+        WifiView::IdleOff => retry_message(fonts, c, s, (y0, area_h), "Wi-Fi off", IDLE_OFF_BODY),
         WifiView::Failed(msg) => retry_message(fonts, c, s, (y0, area_h), "That did not work", msg),
         WifiView::Ready { url, count, names } => {
             ready(fonts, c, (y0, area_h), url, *count, names);
@@ -746,7 +748,7 @@ mod tests {
                 assert!(done.rect.w.min(done.rect.h) >= 46);
                 let retry = s.find(&Action::Retry);
                 match v {
-                    WifiView::NoWifi | WifiView::Failed(_) => {
+                    WifiView::NoWifi | WifiView::IdleOff | WifiView::Failed(_) => {
                         let r = retry.expect("Retry");
                         let (x, y) = centre_of(r);
                         assert_eq!(s.at(x, y).unwrap().action, Action::Retry);
@@ -933,6 +935,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn wifi_retry_texts_fit_both_orientations() {
+        use folio_layout::Face;
+        let mut f = Fonts::new();
+        // Portrait (600 wide) and landscape (the side-bar layout,
+        // 210-ish content width): `retry_message` wraps bodies to at
+        // most 4 lines, so nothing may need a 5th (which would cut).
+        for (w, h) in [(600u32, 800u32), (800, 600)] {
+            let mut c = Canvas::new(w, h);
+            let cw = content_w(&c) as f32;
+            for body in [NOWIFI_BODY, IDLE_OFF_BODY] {
+                let lines = crate::kit::widgets::wrap(&mut f, Face::Sans, BODY_PX, body, cw, 4);
+                assert!(
+                    lines.len() <= 4 && lines.iter().all(|l| !l.ends_with('\u{2026}')),
+                    "{body:?} at {w}x{h} wraps to {}: {lines:?}",
+                    lines.len()
+                );
+            }
+        }
+    }
+
     /// Renders every state of the views in both orientations to PNG, to
     /// compare with the prototype's screenshots. Writes to
     /// `FOLIO_VIEWS_SHEETS`, or the temp directory. Run with `--ignored`.
@@ -958,6 +981,7 @@ mod tests {
             for (name, v) in [
                 ("wifi_wait", WifiView::TurningOn),
                 ("wifi_none", WifiView::NoWifi),
+                ("wifi_idleoff", WifiView::IdleOff),
                 (
                     "wifi_fail",
                     WifiView::Failed("The upload page did not start. Try again."),

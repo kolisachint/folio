@@ -280,6 +280,13 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     pub wifi_iface: String,
     /// How long to wait for an address before the Upload screen shows NoWifi.
     pub wifi_timeout: Duration,
+    /// How long the ready Get books server may sit without activity
+    /// (touch, page load, upload bytes, finished upload) before Wi-Fi
+    /// turns itself off to save battery. Injectable for tests.
+    pub wifi_idle_after: Duration,
+    /// When the phone last did something on the Upload screen (or the
+    /// server became ready). `None` outside a Ready session.
+    pub(super) upload_activity: Option<Instant>,
     /// Index into `FONT_STEPS` for the reader's text size.
     font_step: usize,
     /// Portrait or landscape (`[display] orientation`). The app draws in the
@@ -621,6 +628,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             upload_addr: "0.0.0.0:8080".to_string(),
             wifi_iface: "wlan0".to_string(),
             wifi_timeout: Duration::from_secs(30),
+            wifi_idle_after: Duration::from_secs(3 * 60),
+            upload_activity: None,
             font_step,
             orientation,
             present_failures: 0,
@@ -812,6 +821,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         }
         let now = Instant::now();
         self.last_input = now;
+        // A touch on the Get books screen renews its Wi-Fi idle limit.
+        if matches!(self.screen, Screen::Upload) {
+            self.upload_activity = Some(now);
+        }
         self.gesture_at = Some(now);
         // Any touch but a release ends a toast (it shows until the next touch).
         let touch = !matches!(
@@ -1296,6 +1309,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     UploadState::TurningOn => WifiView::TurningOn,
                     UploadState::NoWifi => WifiView::NoWifi,
                     UploadState::Error(msg) => WifiView::Failed(msg),
+                    UploadState::IdleOff => WifiView::IdleOff,
                     UploadState::Ready { url, total, .. } => WifiView::Ready {
                         url,
                         count: *total,
@@ -1467,6 +1481,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             self.try_ready();
         }
         self.drain_uploads();
+        // After the drain: an upload finishing at the idle limit has
+        // just renewed the activity and must not be cut here.
+        self.upload_idle_tick_at(Instant::now());
         // Covers that arrived since the last poll redraw the tiles once.
         if self.covers.poll() && matches!(self.screen, Screen::Home) && self.sheet.is_none() {
             self.present();

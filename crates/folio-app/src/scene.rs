@@ -279,6 +279,8 @@ pub struct ReadMenuView<'a> {
 pub enum WifiView<'a> {
     TurningOn,
     NoWifi,
+    /// Wi-Fi turned itself off after 3 minutes without activity.
+    IdleOff,
     Failed(&'a str),
     Ready {
         url: &'a str,

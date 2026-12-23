@@ -20,6 +20,9 @@ pub(super) enum UploadState {
         received: Vec<String>,
         total: usize,
     },
+    /// Wi-Fi turned itself off after 3 minutes without activity, to save
+    /// battery. The server is stopped; Try again turns Wi-Fi back on.
+    IdleOff,
 }
 
 impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
@@ -34,13 +37,32 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.sheet = None;
         self.screen = Screen::Upload;
         self.upload_state = UploadState::TurningOn;
+        self.upload_activity = None;
         self.present_full();
-        if let Err(e) = self.wifi.set_enabled(true) {
-            self.set_upload_state(UploadState::Error(e.to_string()));
-            return;
+        match self.wifi.set_enabled(true) {
+            Ok(()) => self.log("wifi: on requested"),
+            Err(e) => {
+                let msg = e.to_string();
+                self.fail_upload(
+                    UploadState::Error(msg.clone()),
+                    &format!("wifi: error: {msg}"),
+                );
+                return;
+            }
         }
         self.upload_since = Some(Instant::now());
         self.try_ready();
+    }
+
+    /// A failed step (Wi-Fi would not start, or the server would not):
+    /// log it once with its reason, turn Wi-Fi off at once, then show
+    /// the failure. The state is terminal for this attempt, so a later
+    /// tick neither restarts anything nor asks for Wi-Fi off again;
+    /// Try again (`enter_upload`) is the way back.
+    fn fail_upload(&mut self, state: UploadState, log_line: &str) {
+        self.log(log_line);
+        self.stop_upload();
+        self.set_upload_state(state);
     }
 
     /// Starts the server once Wi-Fi has an address. Gives up with NoWifi after `wifi_timeout`.
@@ -61,6 +83,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 Ok(server) => {
                     let url = format!("http://{ip}:{}", server.local_port());
                     self.upload = Some(server);
+                    self.upload_activity = Some(Instant::now());
+                    self.log(&format!("wifi: server ready at {url}"));
                     self.set_upload_state(UploadState::Ready {
                         url,
                         received: Vec::new(),
@@ -68,11 +92,15 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     });
                 }
                 Err(e) => {
-                    self.set_upload_state(UploadState::Error(format!("Upload server: {e}")));
+                    let msg = format!("Upload server: {e}");
+                    self.fail_upload(
+                        UploadState::Error(msg.clone()),
+                        &format!("wifi: error: {msg}"),
+                    );
                 }
             }
         } else if timed_out {
-            self.set_upload_state(UploadState::NoWifi);
+            self.fail_upload(UploadState::NoWifi, "wifi: no address in time");
         }
     }
 
@@ -100,14 +128,19 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             for event in server.events().try_iter() {
                 match event {
                     UploadEvent::Received(name) => names.push(name),
+                    // A page load or more upload bytes: phone activity
+                    // for the Wi-Fi idle limit (not for soft sleep).
+                    UploadEvent::Active => self.upload_activity = Some(Instant::now()),
                 }
             }
         }
         if names.is_empty() {
             return false;
         }
-        // An upload is activity: it keeps the idle soft sleep away.
+        // An upload is activity: it keeps the idle soft sleep away and
+        // renews the Wi-Fi idle limit.
         self.last_input = Instant::now();
+        self.upload_activity = Some(Instant::now());
         for name in &names {
             self.log(&format!("uploaded: {name}"));
             if let UploadState::Ready {
@@ -126,6 +159,34 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             format!("Uploaded {} books", names.len())
         });
         true
+    }
+
+    /// The Wi-Fi idle limit: with the server ready, `wifi_idle_after`
+    /// (3 min) without activity stops the server and turns Wi-Fi off,
+    /// staying on Get books with a Try again. Called from `on_tick`
+    /// after `drain_uploads`, so an upload finishing at the limit has
+    /// already renewed the activity and is never cut here; a slow
+    /// upload renews it per chunk, a stalled one goes quiet and is
+    /// stopped after the same bound. Does not touch `last_input`: the
+    /// 10-minute soft sleep still counts from the last input or
+    /// finished upload.
+    pub(super) fn upload_idle_tick_at(&mut self, now: Instant) {
+        if !matches!(self.upload_state, UploadState::Ready { .. }) || self.upload.is_none() {
+            return;
+        }
+        let Some(at) = self.upload_activity else {
+            return;
+        };
+        if now.saturating_duration_since(at) < self.wifi_idle_after {
+            return;
+        }
+        self.log(&format!(
+            "wifi: idle off after {} s without activity",
+            self.wifi_idle_after.as_secs()
+        ));
+        self.stop_upload();
+        self.upload_activity = None;
+        self.set_upload_state(UploadState::IdleOff);
     }
 
     /// Done on the Upload screen: Wi-Fi off, server stopped, and back to
