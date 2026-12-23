@@ -956,9 +956,27 @@ fn draw_tools(
         let mut x = r.x + (r.w - inner[i]) / 2;
         if icon {
             match i {
-                0 => icons::home(canvas, x + 4, y + 34, 32, INK),
-                1 => icons::contents(canvas, x + 4, y + 34, 32, INK),
-                2 => icons::notes(canvas, x + 4, y + 34, 32, INK),
+                0 => crate::screens::icon(
+                    canvas,
+                    crate::screens::Icon::Home,
+                    x as f32,
+                    (y + 30) as f32,
+                    40.0,
+                ),
+                1 => crate::screens::icon(
+                    canvas,
+                    crate::screens::Icon::List,
+                    x as f32,
+                    (y + 30) as f32,
+                    40.0,
+                ),
+                2 => crate::screens::icon(
+                    canvas,
+                    crate::screens::Icon::Pencil,
+                    x as f32,
+                    (y + 30) as f32,
+                    40.0,
+                ),
                 _ => page_icon(canvas, x, y + 30),
             }
             x += 52;
