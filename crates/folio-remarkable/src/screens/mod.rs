@@ -14,6 +14,7 @@ use folio_layout::{wrap_lines, Canvas, Face, Fonts};
 use crate::draw::{self, P};
 use crate::ui::Rect;
 
+pub mod books;
 pub mod home;
 mod home_book;
 
