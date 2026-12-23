@@ -8,14 +8,16 @@
 //! unix socket.
 
 pub mod app;
-pub mod draw;
 pub mod book;
+pub mod draw;
 pub mod highlights;
+pub mod icons;
 pub mod libmeta;
 pub mod library;
 pub mod link;
 pub mod pdf_reader;
 pub mod proto;
+pub mod reader_view;
 pub mod screens;
 pub mod state;
 pub mod ui;

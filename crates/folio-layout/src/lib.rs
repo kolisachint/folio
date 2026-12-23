@@ -9,9 +9,9 @@ pub mod layout;
 pub mod linebreak;
 
 pub use layout::{
-    draw_footer, fit, page_index_for, page_starts, page_starts_from, paginate_from, render,
-    render_clipped, wrap_lines, GrayImage, ImageSource, NoImages, Page, PageTextLine, Pos,
-    Settings, TextSpan, FOOTER_PX,
+    draw_footer, drop_initial, fit, page_index_for, page_starts, page_starts_from, paginate_from,
+    paginate_from_styled, render, render_clipped, wrap_lines, GrayImage, ImageSource, NoImages,
+    Page, PageStyle, PageTextLine, Pos, Settings, TextSpan, FOOTER_PX,
 };
 #[cfg(test)]
 mod pagination_tests;

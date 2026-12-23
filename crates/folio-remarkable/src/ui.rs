@@ -26,12 +26,17 @@ pub fn pt_to_px(pt: f32) -> f32 {
 /// is about 65 characters. Our own footer band replaces the Kindle's
 /// fixed 30 px `FOOTER_PX`.
 pub fn reader_settings(w: u32, h: u32, font_pt: u32) -> Settings {
-    let s = (w as f32 / 1404.0).clamp(0.25, 1.0);
+    let s = (w as f32 / 1404.0).clamp(0.25, 1.25);
+    // v2 reading geometry: body 34 px at 11 pt (A-/A+ step the pt,
+    // clamped to the spec's 28..49 px at full size), text starts at
+    // y 120 and runs within 1580 px; the 1080 px measure itself is
+    // set by the PageStyle in the reader (see Reader::rm_style).
+    let size_px = (pt_to_px(font_pt as f32) * s).clamp(28.0 * s, 49.0 * s);
     Settings {
-        size_px: pt_to_px(font_pt as f32),
-        margin_px: (150.0 * s).max(24.0) as u32,
-        top_px: (88.0 * s).max(20.0) as u32,
-        bottom_px: footer_h(w),
+        size_px,
+        margin_px: (162.0 * s).max(24.0) as u32,
+        top_px: (120.0 * s).max(20.0) as u32,
+        bottom_px: (172.0 * s).max(28.0) as u32,
         width: w,
         height: h,
         family: Family::Book,
@@ -826,7 +831,7 @@ mod tests {
     fn reader_settings_centred_measure_about_65_chars_at_default() {
         let s = reader_settings(1404, 1872, 11);
         assert_eq!(s.width, 1404);
-        assert_eq!(s.margin_px, 150);
+        assert_eq!(s.margin_px, 162);
         assert!(
             s.bottom_px > folio_layout::FOOTER_PX,
             "own footer band, not the Kindle 30px"

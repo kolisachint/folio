@@ -21,7 +21,7 @@ use crate::ui::Rect;
 
 /// Gray of the highlight band: drawn darken-only, so black text stays
 /// black on top of it.
-pub const HIGHLIGHT_GRAY: u8 = 200;
+pub const HIGHLIGHT_GRAY: u8 = 204;
 /// A stroke whose total movement is under this many pixels does
 /// nothing (a resting or slipping worn pen tip). Below
 /// [`MIN_FULL_STROKE_PX`] a stroke is kept only when it joins an
@@ -1120,7 +1120,7 @@ mod tests {
         c.fill(255);
         let rects = vec![(0, Rect::new(1, 0, 2, 2))];
         draw_bands(&mut c, &rects);
-        assert_eq!(c.pixels[1], 200);
+        assert_eq!(c.pixels[1], 204);
         assert_eq!(c.pixels[0], 255);
         // Black pixels inside the band stay black (min, not overwrite).
         c.pixels[1] = 0;
