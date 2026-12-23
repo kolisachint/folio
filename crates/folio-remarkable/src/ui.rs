@@ -560,11 +560,22 @@ fn layout_row_labels(
     let mut mode = 2u8;
     let mut widths = widths_for(2, fonts);
     let mut gap_eff = gap as f32;
-    for m in 0..=2u8 {
+    // Full labels first (at the full gap, then a narrower one),
+    // then short labels, then icons alone: keeping the real label
+    // matters more than the gap width.
+    let small_gap = (gap as f32 * 0.6).clamp(10.0 * s, gap as f32);
+    for (m, g) in [
+        (0u8, gap as f32),
+        (0, small_gap),
+        (1, gap as f32),
+        (1, small_gap),
+        (2, gap as f32),
+    ] {
         let ws = widths_for(m, fonts);
-        if total(&ws, gap_eff) <= w as f32 {
+        if total(&ws, g) <= w as f32 {
             mode = m;
             widths = ws;
+            gap_eff = g;
             break;
         }
     }

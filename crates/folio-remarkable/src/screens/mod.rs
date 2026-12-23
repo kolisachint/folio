@@ -371,20 +371,9 @@ pub fn icon_ink(c: &mut Canvas, kind: Icon, x: f32, y: f32, size: f32, v: u8) {
     };
     match kind {
         Icon::Home => {
-            draw::polygon_fill(
-                c,
-                &at(&[
-                    (12.0, 3.0),
-                    (21.5, 11.0),
-                    (18.5, 11.0),
-                    (18.5, 21.0),
-                    (5.5, 21.0),
-                    (5.5, 11.0),
-                    (2.5, 11.0),
-                ]),
-                v,
-            );
-            rect(c, 10.0, 14.5, 14.0, 21.0, bg);
+            draw::polygon_fill(c, &at(&[(12.0, 2.5), (22.0, 11.0), (2.0, 11.0)]), v);
+            rect(c, 4.5, 10.0, 19.5, 21.0, v);
+            rect(c, 9.2, 13.5, 14.8, 21.0, bg);
         }
         Icon::Pencil => {
             draw::polygon_fill(
