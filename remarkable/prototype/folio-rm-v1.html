@@ -22,13 +22,14 @@ body{margin:0;background:#c9c7c1;color:#222;font:14px Ui,UiHi,sans-serif}
 #case{margin:0 auto;background:#f4f3ef;border:1px solid #888;position:relative}
 #t{position:absolute;transform-origin:0 0;background:#fff;color:#000;overflow:hidden;user-select:none;-webkit-user-select:none;font:30px/42px Ui,UiHi,sans-serif;font-synthesis:none}
 body.bare{background:#fff;overflow:hidden}.bare #strip{display:none}.bare #case{border:0;margin:0}
-#t button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;text-align:left;cursor:pointer}
+#t :where(button){font:inherit}
+#t button{font-size:inherit;line-height:inherit;color:inherit;background:none;border:0;padding:0;margin:0;text-align:left;cursor:pointer}
 #t svg{display:block}
-.abs{position:absolute}.serif{font-family:Book,BookHi,serif}.it{font-family:Book,BookHi,serif;font-style:italic}
-.soft{color:var(--soft)}
-:lang(hi){font-style:normal!important}
+.abs{position:absolute}#t .serif{font-family:Book,BookHi,serif}#t .it{font-family:Book,BookHi,serif;font-style:italic}
+#t .soft{color:var(--soft)}
+#t :lang(hi){font-style:normal!important}
 #t .tool{height:110px;min-width:110px;display:flex;align-items:center;justify-content:center;gap:14px;padding:0 20px;font-size:29px;white-space:nowrap}
-.tool svg{width:42px;height:42px;flex:none}
+.tool svg,.line svg{width:42px;height:42px;flex:none}
 #t .line{border:2px solid #000;height:100px;padding:0 34px;display:inline-flex;align-items:center;justify-content:center;gap:14px;background:#fff;font-size:30px;font-weight:700;white-space:nowrap}
 #t .line.k{background:#000;color:#fff}
 .clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:var(--n,4);overflow:hidden}
@@ -67,9 +68,9 @@ const wave=(y,a,c)=>`<path d="M0 ${y}${'q25 -14 50 0t50 0'.repeat(3)}" fill="non
 const T=(x,y,s,t,o='')=>`<text x="${x}" y="${y}" font-size="${s}" ${o}>${t}</text>`;
 const BOOKS={
 alice:{t:'Alice’s Adventures in Wonderland',s:'Alice in Wonderland',a:'Lewis Carroll',g:'Novels',
- cover:`<rect width="300" height="420" fill="#fff"/><circle cx="196" cy="318" r="64"/><circle cx="196" cy="318" r="76" fill="none" stroke="#000" stroke-width="2"/><circle cx="196" cy="318" r="90" fill="none" stroke="#777"/>`+
-  [['A',30,112,112,0],['L',112,128,88,9],['I',172,158,70,20],['C',200,202,56,36],['E',214,252,42,60]].map(([c,x,y,s,r])=>T(0,0,s,c,`transform="translate(${x} ${y}) rotate(${r})" font-weight="700"`)).join('')+
-  T(30,300,17,'in')+T(30,324,17,'Wonder-')+T(30,346,17,'land')+T(30,392,13,'LEWIS CARROLL','letter-spacing="1.500"'),
+ cover:`<rect width="300" height="420" fill="#fff"/><circle cx="206" cy="306" r="58"/><circle cx="206" cy="306" r="68" fill="none" stroke="#000" stroke-width="2"/><circle cx="206" cy="306" r="80" fill="none" stroke="#777"/>`+
+  [['A',30,112,112,0],['L',112,128,88,9],['I',172,158,70,20],['C',200,202,56,36],['E',198,292,42,62]].map(([c,x,y,s,r])=>T(0,0,s,c,`transform="translate(${x} ${y}) rotate(${r})" font-weight="700"${c==='E'?' fill="#fff"':''}`)).join('')+
+  T(30,290,17,'in')+T(30,314,17,'Wonder-')+T(30,336,17,'land')+T(30,398,13,'LEWIS CARROLL','letter-spacing="1.500"'),
  ch:[['Chapter One','Down the Rabbit-Hole',`Alice was beginning to get very tired of sitting by her sister on the bank, and of having nothing to do: once or twice she had peeped into the book her sister was reading, but it had no pictures or conversations in it, “and what is the use of a book,” thought Alice “without pictures or conversations?”
 So she was considering in her own mind (as well as she could, for the hot day made her feel very sleepy and stupid), whether the pleasure of making a daisy-chain would be worth the trouble of getting up and picking the daisies, when suddenly a White Rabbit with pink eyes ran close by her.
 There was nothing so very remarkable in that; nor did Alice think it so very much out of the way to hear the Rabbit say to itself, “Oh dear! Oh dear! I shall be late!” (when she thought it over afterwards, it occurred to her that she ought to have wondered at this, but at the time it all seemed quite natural); but when the Rabbit actually took a watch out of its waistcoat-pocket, and looked at it, and then hurried on, Alice started to her feet, for it flashed across her mind that she had never before seen a rabbit with either a waistcoat-pocket, or a watch to take out of it, and burning with curiosity, she ran across the field after it, and fortunately was just in time to see it pop down a large rabbit-hole under the hedge.
@@ -92,7 +93,7 @@ Alice felt that this could not be denied, so she tried another question. “What
 “In that direction,” the Cat said, waving its right paw round, “lives a Hatter: and in that direction,” waving the other paw, “lives a March Hare. Visit either you like: they’re both mad.”
 “But I don’t want to go among mad people,” Alice remarked.
 “Oh, you can’t help that,” said the Cat: “we’re all mad here. I’m mad. You’re mad.”`]],
- hl:['“and what is the use of a book,” thought Alice “without pictures or conversations?”','burning with curiosity, she ran across the field after it,','never once considering how in the world she was to get out again.','she had plenty of time as she went down to look about her and to wonder what was going to happen next.','Who in the world am I? Ah, that’s the great puzzle!”','“Then it doesn’t matter which way you go,” said the Cat.'],start:'“Curiouser and'},
+ hl:['Who in the world am I? Ah, that’s the great puzzle!”','“Then it doesn’t matter which way you go,” said the Cat.','“and what is the use of a book,” thought Alice “without pictures or conversations?”','burning with curiosity, she ran across the field after it,','never once considering how in the world she was to get out again.','she had plenty of time as she went down to look about her and to wonder what was going to happen next.'],start:'“Curiouser and'},
 moby:{t:'Moby-Dick; or, The Whale',s:'Moby-Dick',a:'Herman Melville',g:'Novels',dark:1,
  cover:`<rect width="300" height="420" fill="#111"/><path d="M-10 300C40 150 190 130 310 190V340H-10z" fill="#fff"/><circle cx="66" cy="266" r="5"/><path d="M0 306q70 0 110-24" fill="none" stroke="#000" stroke-width="2.500"/><path d="M0 330${'q25 -14 50 0t50 0'.repeat(3)}V420H0z" fill="#111"/>${wave(352,2,'#fff')}${wave(376,1.5,'#aaa')}`+T(26,72,50,'MOBY-','fill="#fff" font-weight="700"')+T(26,120,50,'DICK','fill="#fff" font-weight="700"')+T(26,404,13,'HERMAN MELVILLE','fill="#fff" letter-spacing="1.500"'),
  ch:[['Chapter 1','Loomings',`Call me Ishmael. Some years ago—never mind how long precisely—having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little and see the watery part of the world. It is a way I have of driving off the spleen and regulating the circulation. Whenever I find myself growing grim about the mouth; whenever it is a damp, drizzly November in my soul; whenever I find myself involuntarily pausing before coffin warehouses, and bringing up the rear of every funeral I meet; and especially whenever my hypos get such an upper hand of me, that it requires a strong moral principle to prevent me from deliberately stepping into the street, and methodically knocking people’s hats off—then, I account it high time to get to sea as soon as I can. This is my substitute for pistol and ball. With a philosophical flourish Cato throws himself upon his sword; I quietly take to the ship. There is nothing surprising in this. If they but knew it, almost all men in their degree, some time or other, cherish very nearly the same feelings towards the ocean with me.
@@ -110,7 +111,7 @@ hindi:{t:'खिड़की की रोशनी',s:'खिड़की क�
  ['दूसरा भाग','कॉपी के पन्ने',`पहले पन्ने पर लिखा था कि आज नीम के पेड़ पर पहला पत्ता आया। दूसरे पर लिखा था कि डाकिया बिना चिट्ठी के भी मुस्कुराकर गया। मीरा पढ़ती गई और उसे लगा कि वह अपनी ही गली को पहली बार देख रही है।
 “इतनी छोटी बातें कौन याद रखता है?” उसने पूछा।
 “बड़ी बातें तो सब याद रखते हैं,” जवाब मिला, “छोटी बातों को ही एक खिड़की की ज़रूरत होती है।”
-उस रात जब बिजली लौटी, तो किसी ने ध्यान नहीं दिया कि गली में अब दो खिड़कियाँ देर तक जल रही थीं।`]],hl:['किताब के बिना रात इतनी लंबी नहीं हो सकती।','छोटी बातों को ही एक खिड़की की ज़रूरत होती है।”'],start:'गली'},
+उस रात जब बिजली लौटी, तो किसी ने ध्यान नहीं दिया कि गली में अब दो खिड़कियाँ देर तक जल रही थीं।`]],hl:['किताब के बिना रात इतनी लंबी नहीं हो सकती।','“छोटी बातों को ही एक खिड़की की ज़रूरत होती है।”'],start:'गली'},
 pride:{t:'Pride and Prejudice',s:'Pride and Prejudice',a:'Jane Austen',g:'Novels',
  cover:`<rect width="300" height="420" fill="#eee"/><rect x="14" y="14" width="272" height="392" fill="none" stroke="#000" stroke-width="2"/>`+T(150,290,250,'&amp;','text-anchor="middle" font-style="italic" fill="#777"')+T(150,82,44,'Pride','text-anchor="middle" font-weight="700"')+T(150,346,40,'Prejudice','text-anchor="middle" font-weight="700"')+T(150,386,13,'JANE AUSTEN','text-anchor="middle" letter-spacing="1.500"'),
  ch:[['Chapter 1','The news of Netherfield',`It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife.
@@ -135,7 +136,7 @@ for(const id in BOOKS){const b=BOOKS[id];b.w=[];b.html='';b.starts=[];if(b.pdf){
   x.split('\n').forEach(p=>b.html+='<p>'+p.split(' ').map(w=>`<w id="w${b.w.push(w)-1}">${w}</w>`).join(' ')+'</p>')});
  const find=q=>{const n=q.split(' ').length;for(let i=0;i<b.w.length;i++)if(b.w.slice(i,i+n).join(' ')===q)return[i,i+n-1];console.warn('not found',q);return null};
  b.hl.forEach(q=>{const f=find(q);if(f)HL.push({b:id,a:f[0],z:f[1]})});b.pos=(find(b.start)||[0])[0]}
-BOOKS.alice.pos=0;BOOKS.moby.pos=60;
+BOOKS.alice.pos=BOOKS.alice.starts[1]-340;BOOKS.moby.pos=60;
 
 /* ---------- state ---------- */
 const S={screen:'desk',style:'A',book:'alice',size:35,menu:0,pop:null,undo:null,fit:1,bare:0,np:0,pp:0,zoom:0,trim:1,vx:0,vy:0,from:'read'};
@@ -168,15 +169,15 @@ B(){const b=B(),h=last(S.book),gs=['Novels','हिन्दी','Papers'];
  ${h?`<button data-do="screen:notes" class="it" ${la(b)} style="display:block;margin:44px 0 0 120px;font-size:36px;line-height:54px;width:860px"><div class="clamp" style="--n:3">${quote(h)}</div></button>`:''}</div>
  <div class="abs serif" style="left:150px;right:150px;top:880px;border-top:3px solid #000">${gs.map(g=>{const l=others().filter(k=>BOOKS[k].g===g);return l.length?`<div style="display:flex;padding:26px 0 20px;border-bottom:1px solid #777"><div class="soft" style="width:200px;line-height:100px;font-size:32px">${g}</div><div style="flex:1">${l.map(k=>{const o=BOOKS[k];return `<button data-do="book:${k}" class="row" style="height:112px;padding-top:12px!important;align-items:flex-start"><span ${la(o)}><span style="display:block;font-size:42px;line-height:54px">${o.t}</span>${o.pdf?'':`<span class="it soft" ${la(o)} style="font-size:29px;line-height:40px">${o.a}</span>`}</span><i class="dots" style="height:40px"></i><span style="font-size:31px;line-height:54px">${place(o)}</span></button>`}).join('')}</div></div>`:''}).join('')}</div>`},
 C(){const b=B(),h=last(S.book),H={alice:560,moby:640,hindi:540,pride:590,time:510,tides:470},W={alice:120,moby:156,hindi:124,pride:134,time:112,tides:100},F={alice:'#fff',moby:'#111',hindi:'#ddd',pride:'#eee',time:'#444',tides:'#fff'};
- let x=110;const base=810,sp=Object.keys(BOOKS).map(id=>{const o=BOOKS[id],w=W[id],hh=H[id],X=x;x+=w+(id===S.book?30:0);
-  if(id===S.book)return `<div class="abs" style="left:${X}px;top:${base-14}px;width:${w+30}px;height:14px;background:#777"></div>`;
-  return `<button class="abs serif" data-do="book:${id}" style="left:${X}px;top:${base-hh}px;width:${w+3}px;height:${hh}px;background:${F[id]};color:${o.dark?'#fff':'#000'};border:3px solid #000"><span class="abs" style="left:0;right:0;top:22px;height:8px;border:solid currentColor;border-width:2px 0"></span><span class="abs" style="left:0;right:0;bottom:22px;height:8px;border:solid currentColor;border-width:2px 0"></span><span class="abs" ${la(o)} style="inset:44px 0;writing-mode:vertical-rl;display:flex;align-items:center;justify-content:center;line-height:${w}px;font-size:${id==='moby'?58:id==='pride'?44:38}px;font-weight:700;white-space:nowrap">${o.s}</span></button>`}).join('');
+ let x=110;const base=810,sp=Object.keys(BOOKS).map(id=>{const o=BOOKS[id],w=Math.round(W[id]*1.42),hh=H[id],X=x;x+=w+(id===S.book?30:0);
+  if(id===S.book)return '';
+  return `<button class="abs serif" data-do="book:${id}" style="left:${X}px;top:${base-hh}px;width:${w+3}px;height:${hh}px;background:${F[id]};color:${o.dark?'#fff':'#000'};border:3px solid #000"><span class="abs" style="left:0;right:0;top:22px;height:8px;border:solid currentColor;border-width:2px 0"></span><span class="abs" style="left:0;right:0;bottom:22px;height:8px;border:solid currentColor;border-width:2px 0"></span><span class="abs" ${la(o)} style="inset:44px 0;display:flex;align-items:center;justify-content:center;font-size:${id==='moby'?76:id==='hindi'?56:id==='pride'?50:46}px;font-weight:700;white-space:nowrap"><span style="transform:rotate(90deg);line-height:1.5">${o.s}</span></span></button>`}).join('');
  return `<div class="abs serif" style="left:110px;top:62px;font-size:40px">Folio</div>${closeBtn('right:90px;top:28px')}${sp}
  <div class="abs" style="left:70px;right:70px;top:${base}px;height:26px;border:3px solid #000;background:#ddd"></div>
  <button class="abs" data-do="screen:notes" style="left:560px;top:940px;width:734px;height:560px;border:2px solid #000;background:#fff;padding:52px 56px 40px 130px!important"><div class="it clamp" ${la(b)} style="--n:6;font-size:38px;line-height:58px">${h?quote(h):'Nothing marked yet. Draw over a line with the pen and it will show here.'}</div><div class="soft abs" style="bottom:36px;left:130px;font-size:28px">${h?'Last marked. All notes':'Notes'}</div></button>
  <button class="abs" data-do="book:${S.book}" style="left:110px;top:900px">${cover(S.book,540)}</button>
  <div class="abs" style="left:700px;right:110px;top:1534px"><div class="soft">${place(b)}</div></div>
- <button class="line k abs" data-do="book:${S.book}" style="right:110px;top:1596px">Continue reading</button>
+ <button class="line k abs" data-do="book:${S.book}" style="left:700px;top:1594px">Continue reading</button>
  <div class="abs serif" ${la(b)} style="left:110px;top:1700px;font-size:40px;line-height:58px;width:760px">${b.t}<div class="soft" style="font-size:30px;line-height:44px">${b.a}</div></div>`}};
 
 /* ---------- reading ---------- */
@@ -194,7 +195,7 @@ function place2(){ /* after insertion: find the page, then draw furniture that d
  const n=col(b.w.length-1)+1;let p=col(b.pos);if(g.n===2)p-=p%2;
  f.style.left=-p*step+'px';PG={p,n,col,step};
  const c=chap(b,b.pos),[cn,ct]=b.ch[c],land=g.n===2,end=Math.min(n,p+g.n),pct=Math.round(end/n*100);
- const mine=HL.filter(h=>h.b===S.book&&col(h.a)>=p&&col(h.a)<p+g.n),K=S.scale;
+ const mine=HL.filter(h=>h.b===S.book&&col(h.a)>=p&&col(h.a)<p+g.n).sort((x,y)=>x.a-y.a),K=S.scale;
  const tool=(d,i,t)=>`<button class="tool" data-do="${d}">${i}${t}</button>`;
  const size=`<button class="tool serif" data-do="size:-3" style="font-size:32px" aria-label="Smaller text">A−</button><button class="tool serif" data-do="size:3" style="font-size:46px" aria-label="Larger text">A+</button>`;
  const tools=tool('screen:desk',IC.books,'Library')+tool('screen:contents',IC.list,'Contents')+tool('screen:notes',IC.pen,'Notes')+tool('screen:'+(land?'read':'spread'),land?IC.page:IC.open,land?'One page':'Two pages')+size;
@@ -212,8 +213,8 @@ function place2(){ /* after insertion: find the page, then draw furniture that d
   o=`<div class="abs" style="left:1040px;top:104px;bottom:104px;border-left:1px solid #777"></div>`+
   (S.menu?`<div class="abs" style="left:1050px;right:0;top:110px">${tools.replace(/class="tool/g,'style="width:330px;justify-content:flex-start" class="tool').replace(/(<button )style="width:330px;justify-content:flex-start" (class="tool serif" data-do="size:-?3") style="/g,'$1$2 style="float:left;')}</div>`
   :`<div class="abs" style="left:1072px;width:270px;top:120px"><div class="it" ${la(b)} style="font-size:32px;line-height:44px">${ct}</div><div class="soft" style="font-size:27px;margin-top:10px">${p+1} of ${n}</div></div>`+
-  mine.map(h=>{const y=Math.max(y0-140,top($('#w'+h.a)));y0=y+140+190;return y>1640?'':`<button class="abs it" data-do="pop:${HL.indexOf(h)}" ${la(b)} style="left:1041px;width:310px;top:${y}px;border-left:7px solid #000;padding-left:26px;font-size:27px;line-height:38px"><span class="clamp" style="--n:4">${quote(h)}</span></button>`}).join(''))+
-  (undo?`<div class="abs" style="left:1072px;top:1670px">${undo}</div>`:'')}
+  mine.map(h=>{const y=Math.max(y0,top($('#w'+h.a)));y0=y+176;return y>1640?'':`<button class="abs it" data-do="pop:${HL.indexOf(h)}" ${la(b)} style="left:1041px;width:310px;top:${y}px;border-left:7px solid #000;padding-left:26px;font-size:27px;line-height:38px"><span class="clamp" style="--n:4">${quote(h)}</span></button>`}).join(''))+
+  (undo?`<div class="abs" style="left:1072px;top:290px">${undo}</div>`:'')}
  else{o=(S.menu?`<div class="bar" style="left:0;right:0;bottom:0;height:262px;border-top:3px solid #000;display:block"><div style="padding:30px 142px 0"><div class="prog"><i style="width:${pct}%"></i></div><div class="row" style="margin-top:18px;font-size:28px"><span ${la(b)}>${ct}</span><i style="flex:1"></i><span>Page ${p+1} of ${n}</span></div></div><div style="display:flex;justify-content:space-between;padding:12px 20px 0">${tools}</div></div>`
   :`<div class="abs" style="left:142px;right:142px;top:1836px"><div style="height:3px;background:#aaa"><div style="height:3px;width:${pct}%;background:#000"></div></div></div>`)+(undo&&!S.menu?`<div class="abs" style="right:142px;top:1690px">${undo}</div>`:'')}
  if(S.pop!=null&&HL[S.pop]){const h=HL[S.pop];o+=`<div class="pop" style="bottom:${land?90:150}px"><div class="it clamp" ${la(b)} style="--n:6;font-size:38px;line-height:58px">${quote(h)}</div><div class="soft" style="margin:18px 0 32px">${ct}, page ${col(h.a)+1}</div><div style="display:flex;gap:24px"><button class="line" data-do="remove">Remove</button><button class="line" data-do="screen:notes">All notes</button><i style="flex:1"></i><button class="line k" data-do="shut">Done</button></div></div>`}
@@ -261,7 +262,7 @@ function contents(){const b=B();return head('Contents')+`<div class="abs serif" 
 
 /* ---------- PDF ---------- */
 const PW=1240,PH=1605,TR={x:112,y:180,w:1016,h:1240};
-const curve=(h,f)=>`<svg viewBox="0 0 1000 ${h}" width="1000" height="${h}" style="margin:26px 0 10px"><path d="M40 10V${h-40}H990" fill="none" stroke="#000" stroke-width="3"/>${[1,2,3,4].map(i=>`<path d="M40 ${(h-40)*i/5}H990" stroke="#aaa"/>`).join('')}<path d="M40 ${h/2} ${Array.from({length:96},(_,i)=>`L${40+i*10} ${(h/2-20-f(i)*(h/2-50)).toFixed(1)}`).join(' ')}" fill="none" stroke="#000" stroke-width="5"/>${[0,6,12,18,24].map(t=>`<text x="${40+t*38}" y="${h-6}" font-size="22" font-family="Ui">${t}:00</text>`).join('')}</svg>`;
+const curve=(h,f)=>`<svg viewBox="0 0 1000 ${h}" width="1000" height="${h}" style="margin:26px 0 10px"><path d="M40 10V${h-40}H990" fill="none" stroke="#000" stroke-width="3"/>${[1,2,3,4].map(i=>`<path d="M40 ${(h-40)*i/5}H990" stroke="#aaa"/>`).join('')}<path d="M40 ${h/2} ${Array.from({length:96},(_,i)=>`L${40+i*10} ${(h/2-20-f(i)*(h/2-50)).toFixed(1)}`).join(' ')}" fill="none" stroke="#000" stroke-width="5"/>${[0,6,12,18,24].map(t=>`<text x="${40+t*38}" y="${h-6}" font-size="22" font-family="Ui" text-anchor="${t?t>23?'end':'middle':'start'}">${t}:00</text>`).join('')}</svg>`;
 const two=(a)=>`<div style="columns:2;column-gap:40px;text-align:justify;hyphens:auto">${a.map(p=>`<p style="margin:0 0 14px">${p}</p>`).join('')}</div>`;
 const PDF=[
 `<div style="font-size:54px;line-height:66px;font-weight:700">Reading a Tide Table</div><div style="font-size:24px;margin:10px 0 28px">A short guide for people who walk on beaches</div>`+two(['A tide table answers one question: how much water will be here, and when? It lists the times of high and low water for one harbour, with the height of each above a fixed level called the chart datum.','Most coasts see two high waters and two low waters in a little more than a day. Each high water comes about fifty minutes later than it did the day before, because the moon has moved on in its orbit while the earth was turning.','The height is not the depth. To find the depth at a place, add the height of the tide to the depth printed on the chart. On a drying bank, take the printed height away instead.','The difference between a high water and the next low water is the range. A large range means that the water moves far and fast; a small range means a quiet day.'])+curve(330,i=>Math.sin(i/95*Math.PI*4-.6)*.9)+`<div style="font-size:22px">Figure 1. Height of the tide over one day. Two high waters, two low waters.</div>`,
