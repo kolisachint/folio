@@ -10,11 +10,13 @@
 pub mod app;
 pub mod book;
 pub mod draw;
+pub mod gesture;
 pub mod highlights;
 pub mod icons;
 pub mod libmeta;
 pub mod library;
 pub mod link;
+pub mod minimap;
 pub mod pdf_reader;
 pub mod proto;
 pub mod reader_view;
