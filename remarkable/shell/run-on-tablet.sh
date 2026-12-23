@@ -115,7 +115,9 @@ echo "== $(date) folio-shell start: $*" >> "$LOG"
 # WatchdogSec=60: the shell pings every 15 s from its GUI thread; if it hangs,
 # systemd kills it and still runs ExecStopPost. Type exec, not notify: a late
 # READY=1 must not fail the start (see launch/folio-app.service).
-# sh -c: stop xochitl, then exec the shell with its output in the log.
+# sh -c: wait until xochitl has been up for 15 s (stopped while still
+# starting, it crashes and its failure handler REBOOTS the tablet), stop
+# it, then exec the shell with its output in the log.
 "$SYSTEMD_RUN" --unit="$UNIT" --collect --wait \
   --service-type=exec \
   --property=NotifyAccess=main \
@@ -129,7 +131,7 @@ echo "== $(date) folio-shell start: $*" >> "$LOG"
   --setenv=QT_QUICK_BACKEND=epaper \
   --setenv=QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS=rotate=180:invertx \
   --setenv=QT_FORCE_STDERR_LOGGING=1 \
-  /bin/sh -c 'systemctl stop xochitl || exit 1; log=$1; shift; exec "$@" >>"$log" 2>&1' \
+  /bin/sh -c 'i=0; while [ $i -lt 15 ]; do a=$(systemctl show -P ActiveEnterTimestampMonotonic xochitl); u=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 999); [ $((u - a / 1000000)) -ge 15 ] && break; sleep 1; i=$((i + 1)); done; systemctl stop xochitl || exit 1; log=$1; shift; exec "$@" >>"$log" 2>&1' \
   sh "$LOG" "$SHELL_BIN" -platform epaper \
      --core "$CORE_BIN" --root "$DIR" "$@"
 rc=$?

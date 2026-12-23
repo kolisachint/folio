@@ -155,6 +155,8 @@ python3 remarkable/scripts/drive.py log 40
   only through `run-on-tablet.sh` (or `scripts/run.sh`), which clears that
   counter. If the stock UI is ever down:
   `systemctl reset-failed xochitl && systemctl start xochitl`.
+- Never stop xochitl within 15 s of its start: it crashes while starting, and
+  its failure handler REBOOTS the tablet. The launchers wait for this.
 - Remove test highlights and restore the owner's reading place when done.
 - The Kindle has none of this; its power rules above still apply in full.
 
