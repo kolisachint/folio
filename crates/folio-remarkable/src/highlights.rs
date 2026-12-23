@@ -101,7 +101,7 @@ pub struct HighlightStore {
 }
 
 /// File-safe name for a book's relative path: separators and odd
-/// characters become `_`; over-long names are truncated with a hash.
+/// characters become `_`; changed or over-long names end in a hash.
 pub fn safe_file_name(rel: &str) -> String {
     let mut s: String = rel
         .chars()
@@ -116,13 +116,19 @@ pub fn safe_file_name(rel: &str) -> String {
     if s.is_empty() {
         s = "book".to_string();
     }
-    if s.len() > 100 {
+    // A changed name also gets the hash: two titles that differ only in
+    // replaced characters must not share one file.
+    if s != rel || s.len() > 100 {
         let mut h: u32 = 0x811c_9dc5;
         for b in rel.bytes() {
             h ^= u32::from(b);
             h = h.wrapping_mul(0x0100_0193);
         }
-        s = format!("{}-{h:08x}", &s[..80]);
+        let mut end = s.len().min(80);
+        while !s.is_char_boundary(end) {
+            end -= 1; // Devanagari letters take 3 bytes
+        }
+        s = format!("{}-{h:08x}", &s[..end]);
     }
     s
 }
@@ -829,6 +835,22 @@ mod tests {
     }
 
     #[test]
+    fn long_hindi_names_are_cut_between_letters_and_stay_distinct() {
+        // Crashed on the tablet: byte 80 fell inside a letter.
+        for n in 1..60 {
+            let rel = format!(
+                "Hindi/Picture Books/{}{}.epub",
+                "x".repeat(n % 3),
+                "की".repeat(n)
+            );
+            let name = safe_file_name(&rel);
+            assert!(name.len() <= 100 && !name.contains('/'), "{name}");
+        }
+        assert_ne!(safe_file_name("a b.epub"), safe_file_name("a?b.epub"));
+        assert_eq!(safe_file_name("sample.md"), "sample.md");
+    }
+
+    #[test]
     fn hit_test_english_finds_the_word_at_the_pixel() {
         let ch = chapter_of(vec![para(EN)]);
         let (mut fonts, lines) = setup(&ch);
@@ -1099,7 +1121,8 @@ mod tests {
                 .len(),
             0
         );
-        assert!(dir.join("Sub_dir_My_Book.epub.json.corrupt").exists());
+        let name = safe_file_name("Sub dir/My Book.epub");
+        assert!(dir.join(format!("{name}.json.corrupt")).exists());
         // Saving again after the set-aside works.
         store.save(d.path(), "Sub dir/My Book.epub").unwrap();
         assert_eq!(
@@ -1141,8 +1164,8 @@ mod tests {
     #[test]
     fn safe_file_names_are_flat_and_stable() {
         assert_eq!(safe_file_name("alice.epub"), "alice.epub");
-        assert_eq!(safe_file_name("a/b c.epub"), "a_b_c.epub");
-        assert_eq!(safe_file_name(""), "book");
+        assert!(safe_file_name("a/b c.epub").starts_with("a_b_c.epub-"));
+        assert!(safe_file_name("").starts_with("book"));
         let long = format!("{}.epub", "x".repeat(200));
         let s = safe_file_name(&long);
         assert!(s.len() <= 110 && !s.contains('/'), "{s}");
