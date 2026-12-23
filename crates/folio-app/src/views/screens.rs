@@ -943,7 +943,7 @@ mod tests {
         // 210-ish content width): `retry_message` wraps bodies to at
         // most 4 lines, so nothing may need a 5th (which would cut).
         for (w, h) in [(600u32, 800u32), (800, 600)] {
-            let mut c = Canvas::new(w, h);
+            let c = Canvas::new(w, h);
             let cw = content_w(&c) as f32;
             assert!(NOWIFI_BODY.contains("airplane mode off"), "{NOWIFI_BODY}");
             assert!(IDLE_OFF_BODY.contains("save battery"), "{IDLE_OFF_BODY}");

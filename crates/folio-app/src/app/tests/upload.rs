@@ -249,7 +249,7 @@ fn a_file_that_arrives_as_done_is_pressed_is_logged_and_toasted() {
 
 /// One multipart POST sent in slices, so a test can tick the app
 /// between the slices (a slow upload in progress).
-fn slow_post(port: u16, name: &str, slices: &[&str], pause: Duration, app: &mut TestApp) {
+fn slow_post(port: u16, slices: &[&str], pause: Duration, app: &mut TestApp) {
     use std::io::{Read as _, Write as _};
     const B: &str = "folioSlowBoundary";
     let body: String = slices.concat();
@@ -488,13 +488,7 @@ fn a_slow_upload_past_the_idle_limit_is_never_cut_off() {
     let refs: Vec<&str> = slices.iter().map(String::as_str).collect();
     // Three slices 150 ms apart: past the 300 ms limit from the start,
     // but bytes keep landing, so the limit keeps renewing.
-    slow_post(
-        port,
-        "slow.txt",
-        &refs,
-        Duration::from_millis(150),
-        &mut app,
-    );
+    slow_post(port, &refs, Duration::from_millis(150), &mut app);
     assert!(
         matches!(app.upload_state, UploadState::Ready { .. }),
         "still ready after the slow upload"
@@ -523,10 +517,8 @@ fn a_stalled_upload_is_turned_off_after_the_idle_limit() {
     let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let slices = multipart_slices("stuck.txt", "never finished");
-    let head = format!(
-        "POST /upload HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\
-         Content-Type: multipart/form-data; boundary=folioSlowBoundary\r\nContent-Length: 9999\r\n\r\n"
-    );
+    let head = "POST /upload HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\
+         Content-Type: multipart/form-data; boundary=folioSlowBoundary\r\nContent-Length: 9999\r\n\r\n";
     s.write_all(head.as_bytes()).unwrap();
     s.write_all(slices[0].as_bytes()).unwrap();
     s.flush().unwrap();
