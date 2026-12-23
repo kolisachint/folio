@@ -154,7 +154,7 @@ void PageItem::swapPage()
     qInfo() << "tap: full page";
     // A whole new page, redrawn clean: ink and tap squares are gone.
     page_ = 1 - page_;
-    pages_[page_] = makePage(page_);
+    pages_[page_] = makePage(page_, mode_, ab_);
     drawing_ = false;
     update();
 }
@@ -259,7 +259,8 @@ void PageItem::setupModeItems()
             return;
         }
         auto *item = static_cast<QQuickItem *>(self);
-        item->setGeometry(qreal(geo.x()), qreal(geo.y()), qreal(geo.width()), qreal(geo.height()));
+        item->setPosition(QPointF(geo.topLeft()));
+        item->setSize(QSizeF(geo.size()));
         item->setZ(1000);  // top of this item's children; it paints nothing itself
         const int want = mode_;
         syms.setMode(self, want);

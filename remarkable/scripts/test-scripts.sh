@@ -413,7 +413,7 @@ grep -q 'systemctl start xochitl' "$FAKE_LOG" && ok "start xochitl runs" || bad 
 expect_out "stop reports xochitl active after start" "xochitl: active"
 
 new_tablet stop-dead
-FAKE_XO_FILE= FAKE_XOCHITL_STATE=inactive FOLIO_STOP_WAIT_SECS=2 run_stop
+FAKE_XO_FILE='' FAKE_XOCHITL_STATE=inactive FOLIO_STOP_WAIT_SECS=2 run_stop
 expect_rc "xochitl that will not start exits 1" 1
 expect_out "dead xochitl is reported" "still not active"
 
