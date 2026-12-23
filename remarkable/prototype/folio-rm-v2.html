@@ -21,8 +21,8 @@ body{margin:0;background:#c9c7c1;color:#222;font:14px Ui,UiHi,sans-serif}
 body.bare{background:#fff;overflow:hidden}.bare #strip{display:none}.bare #case{border:0;margin:0}
 #t :where(button){font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;text-align:left;cursor:pointer}
 #t svg{display:block}
-.abs{position:absolute}.ui{font-family:Ui,UiHi,sans-serif}.it{font-style:italic}.b{font-weight:700}.soft{color:#444}
-#t :lang(hi){font-style:normal}
+.abs{position:absolute}#t .ui{font-family:Ui,UiHi,sans-serif}#t .it{font-style:italic}#t .b{font-weight:700}.soft{color:#444}
+#t :lang(hi){font-style:normal!important}
 .one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:var(--n,4);overflow:hidden}
 .line{border:3px solid #000!important;height:100px;padding:0 30px!important;display:inline-flex;align-items:center;justify-content:center;gap:14px;background:#fff!important;font:700 29px Ui,UiHi,sans-serif!important;white-space:nowrap}
@@ -205,14 +205,14 @@ function home(){
  const b=B(),long=b.t.length>44,l=HL.filter(h=>h.b===S.book).slice(-3).reverse(),al=S.recent.filter(k=>k!==S.book&&!BOOKS[k].pdf).slice(0,3),c=b.ch[chap(b,b.pos)];
  return hd+`<button class="abs" data-do="book:${S.book}" style="left:64px;top:296px;width:816px;height:976px">
  <div class="abs b clamp" ${la(b)} style="--n:${long?3:2};left:0;top:0;width:816px;font-size:${long?50:74}px;line-height:${long?62:b.hi?100:88}px">${b.t}</div>
- <div class="abs one it" ${la(b)} id="by" style="left:0;top:${long||b.t.length>20?196:112}px;width:816px;font-size:36px;line-height:52px">${b.a}, ${c[0].replace('Chapter','chapter')}</div>
+ <div class="abs one it" ${la(b)} id="by" style="left:0;top:${long||b.t.length>20?196:112}px;width:816px;font-size:36px;line-height:52px">${b.a}, ${/[IVX]$/.test(c[0])?c[0].replace('C','c'):c[0].toLowerCase()}</div>
  <div class="abs" style="left:0;top:284px;width:816px;height:680px">${openBook(b)}</div></button>
  <div class="abs" style="left:920px;top:300px;height:960px;border-left:2px solid #000"></div>
  <div class="abs b" style="left:956px;top:292px;font-size:52px;line-height:70px">Marked</div>
  <div class="abs" style="left:956px;top:384px;width:384px">${l.map(h=>`<button data-do="goto:${h.a}" style="display:block;width:384px;margin-bottom:34px"><span class="it clamp" ${la(b)} style="--n:4;font-size:31px;line-height:44px">${quote(h)}</span><span style="display:block;font-size:26px;line-height:42px">page ${pageOf(h.a)}</span></button>`).join('')||`<div style="font-size:32px;line-height:48px">Draw over any line with the pen, and it will be kept here.</div>`}</div>
  ${l.length?`<button class="abs" data-do="screen:notes" style="left:956px;top:1172px;width:384px;height:100px;font-size:34px">All notes</button>`:''}
  <div class="abs" style="left:64px;right:64px;top:1300px;border-top:3px solid #000"></div><div class="abs b" style="left:64px;top:1318px;font-size:52px;line-height:70px">Also reading</div>
- ${al.map((k,i)=>{const o=BOOKS[k],x=64+i*438;return `${i?`<div class="abs" style="left:${x-32}px;top:1412px;height:236px;border-left:2px solid #000"></div>`:''}<button class="abs" data-do="book:${k}" style="left:${x}px;top:1404px;width:${i<2?376:400}px;height:250px"><span class="abs b clamp" ${la(o)} style="--n:2;left:0;right:0;top:0;font-size:40px;line-height:52px">${o.t}</span><span class="abs one it" ${la(o)} style="left:0;right:0;top:118px;font-size:31px;line-height:50px">${o.a}</span><span class="abs" style="left:0;right:0;top:207px;height:2px;background:#555"></span><span class="abs" style="left:0;top:204px;height:8px;width:${pct(o)*100}%;background:#000"></span></button>`}).join('')}
+ ${al.map((k,i)=>{const o=BOOKS[k],x=64+i*438;return `${i?`<div class="abs" style="left:${x-32}px;top:1412px;height:236px;border-left:2px solid #000"></div>`:''}<button class="abs" data-do="book:${k}" style="left:${x}px;top:1404px;width:${i<2?376:400}px;height:250px"><span class="abs b clamp" ${la(o)} style="--n:2;left:0;right:0;top:0;font-size:35px;line-height:50px">${o.t}</span><span class="abs one it" ${la(o)} style="left:0;right:0;top:118px;font-size:31px;line-height:50px">${o.a}</span><span class="abs" style="left:0;right:0;top:207px;height:2px;background:#555"></span><span class="abs" style="left:0;top:204px;height:8px;width:${pct(o)*100}%;background:#000"></span></button>`}).join('')}
  <button class="abs it" data-do="screen:books" style="left:402px;top:1706px;width:600px;height:110px;text-align:center;font-size:44px">All ${Object.keys(BOOKS).length} books</button>`}
 const openBookEmpty=()=>{const b=BOOKS.alice,s=S.book;S.book='alice';const o=openBook(b).replace(/<div class="mini"[\s\S]*$/,'');S.book=s;return o};
 
@@ -233,7 +233,7 @@ function reader(){const land=S.screen==='spread',b=B(),g=geo(land),P=pages(land)
 /* The journey of the whole book: a 2 px line, a tick at each chapter, 8 px for what is read. */
 function progress(land){const b=B(),x=land?112:X_CENTRE,w=land?1648:W,y=land?1318:1796,at=i=>x+w*PG.at[i]/PG.n,end=x+w*Math.min(PG.n,PG.p+PG.g.n)/PG.n;
  return `<div class="abs" style="left:${x}px;top:${y}px;width:${w}px;height:2px;background:#555"></div><div class="abs" style="left:${x}px;top:${y-3}px;width:${end-x}px;height:8px;background:#000"></div>`+
-  b.starts.slice(1).map(s=>`<div class="abs" style="left:${at(s)-1}px;top:${y-11}px;width:2px;height:24px;background:#000"></div>`).join('')}
+  (b.starts.length>60?[]:b.starts.slice(1)).map(s=>`<div class="abs" style="left:${at(s)-1}px;top:${y-11}px;width:2px;height:24px;background:#000"></div>`).join('')}
 function over(){const b=B(),{p,n,at,g}=PG,land=g.land,c=chap(b,PG.first[p]),k=S.scale,T0=$('#t').getBoundingClientRect().top;
  const top=i=>{const r=$('#w'+i).getClientRects();return(r[r.length-1].top-T0)/k};
  let o=S.menu?bottom(readTools(land),`<span ${la(b)}>${b.ch[c][0]}: ${b.ch[c][1]}</span><span>Page ${p+1} of ${n}</span>`):progress(land),placed=0;
@@ -335,13 +335,12 @@ const DO={
  map(_,e){const r=$('#map').getBoundingClientRect(),c=x=>(x-.2)/.6;S.vx=c((e.clientX-r.left)/r.width);S.vy=c((e.clientY-r.top)/r.height)},
  fit(v){S.fit=+v},show(v){const[s,t]=v.split('/');state(s,t)}};
 /* Every screen and state the strip or the hash can ask for. */
-const STATES={read:['start','plain','chapter','quote','hindi','tools','undo','undo-bottom','quote-open','notext'],home:['main','hindi','long-title','no-marks','first-run'],books:['recent','title','author'],contents:['twelve','three-hindi','sixty'],notes:['main','hindi','none'],spread:['main','tools'],pdf:['fit','zoom','margins'],closed:['main']};
-STATES.read.pop();
+const STATES={read:['start','plain','chapter','quote','hindi','tools','undo','undo-bottom','quote-open'],home:['main','hindi','long-title','no-marks','first-run'],books:['recent','title','author'],contents:['twelve','three-hindi','sixty'],notes:['main','hindi','none'],spread:['main','tools'],pdf:['fit','zoom','margins'],closed:['main']};
 const NAMES={read:'Reading',home:'Home',books:'All books',contents:'Contents',notes:'Notes',spread:'Two pages',pdf:'PDF',closed:'Closed'},HL0=HL.slice(),POS0=Object.fromEntries(Object.entries(BOOKS).map(([k,b])=>[k,b.pos]));
 function state(s,t){if(!STATES[s])return;t=STATES[s].includes(t)?t:STATES[s][0];S.state=t;HL.splice(0,HL.length,...HL0);for(const k in POS0)BOOKS[k].pos=POS0[k];
  clear();Object.assign(S,{screen:s,book:'alice',empty:0,zoom:0,trim:1,cp:null,np:0,lp:0,from:'read',vx:0,vy:0,size:34});const b=BOOKS.alice;
  if(/hindi/.test(t)){S.book='hindi';if(s!=='read')BOOKS.hindi.pos=60}if(t==='long-title')S.book='crusoe';if(t==='no-marks'||t==='none')S.book='time';if(t==='first-run')S.empty=1;
- if(t==='plain')b.pos=b.starts[5];if(t==='chapter')b.pos=b.starts[2];if(t==='quote')b.pos=b.starts[1];if(t==='sixty')S.book='moby';if(t==='tools')S.menu=1;
+ if(t==='plain')b.pos=330;if(t==='chapter')b.pos=b.starts[2];if(t==='quote')b.pos=b.starts[1];if(t==='sixty'){S.book='moby';BOOKS.moby.pos=BOOKS.moby.starts[27]+5};if(t==='tools')S.menu=1;
  if(s==='home'&&S.book==='alice'||t==='twelve')b.pos=b.starts[6]+60;
  if(t==='undo'){const i=b.w.indexOf('uncomfortable',b.starts[6]);addMark(i,i+5)}
  if(t==='undo-bottom'){S.pop=HL.length-1;S.pop=HL.findIndex(h=>h.b==='alice'&&h.a>b.starts[6]);DO.remove()}
