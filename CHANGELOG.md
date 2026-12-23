@@ -10,6 +10,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- **Wi-Fi battery saving on Get books.** A failed start (no address in
+  30 s, Wi-Fi would not turn on, server would not start) turns Wi-Fi off
+  at once instead of leaving it on; Try again retries with a fresh wait.
+  With the server ready, 3 minutes without activity (touch, page load,
+  upload bytes, finished upload) stops the server and turns Wi-Fi off,
+  staying on Get books with "Wi-Fi is off to save battery" and Try again.
+  Slow uploads are never cut while bytes arrive; stalled ones go idle-off.
+  The No Wi-Fi text now also says to check airplane mode is off (Folio
+  never touches airplane mode itself).
+
 - **v6 UI** (DESIGN v11, prototype `folio-v6.html`). The Library has a cover
   grid of six tiles a page, a keep-reading card, a Menu sheet, Move or
   delete mode and, in landscape, a side bar. Get books shows a QR code and

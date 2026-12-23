@@ -78,7 +78,7 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 | Name | "Folio" (confirmed). | Owner confirmed. |
 | License | MIT for Folio's own code (owner choice). See §13. | Owner choice. |
 | Renderer | Own pure-Rust EPUB, Markdown and text engine. Supports a common CSS subset only. | Layout and e-ink output stay under Folio's control. |
-| Wi-Fi | Use the network already saved on the Kindle. Folio turns Wi-Fi on only while Get books (the upload page) is open, and off on Done, before sleep and on exit (§7.9). wifid reconnects by itself (test in S3). The `[wifi]` table in `config.toml` is read but not used yet: no code sets the network (§7.3). | No on-screen keyboard is needed in v1. Wi-Fi is off while reading. Own Wi-Fi code is v1.1. |
+| Wi-Fi | Use the network already saved on the Kindle. Folio turns Wi-Fi on only while Get books (the upload page) is open, and off on Done, before sleep, on exit, at once if it cannot start, and after 3 min without activity on Get books (§7.9). wifid reconnects by itself (test in S3). The `[wifi]` table in `config.toml` is read but not used yet: no code sets the network (§7.3). | No on-screen keyboard is needed in v1. Wi-Fi is off while reading. Own Wi-Fi code is v1.1. |
 | Airplane mode | On from S0. Turned off at the end of S1, after `renameotabin` is in place. Folio then turns Wi-Fi on and off through wifid (lipc). Own Wi-Fi code is v1.1. | OTA is blocked by the renamed binaries, not by the radio being off. |
 | Navigation | A tap on the top band of a reading page opens the reading menu. The Library has a top bar (Turn, Wi-Fi, Menu). Menu opens a sheet with New folder, Move or delete, Kids lock, Sleep and Exit to Kindle. §7.7. | Owner adopted the v6 prototype (2026-12-22). One rule for every screen. |
 | Delete | Long-press a book or folder to open its sheet, then Delete and confirm. Move or delete mode (Menu sheet) also works on tiles. Deletes the file (or folder) and its position. | Owner choice. The long press stays; Move or delete mode is added in v6. |
@@ -457,11 +457,11 @@ Menu, Kids lock, Lock. It hides Wi-Fi, the Menu button, long-press sheets, Move,
 
 **Get books**
 
-Opened from the Wi-Fi button in the library only. Wi-Fi goes on when it opens, and off when Done is tapped, on sleep and on exit. If no address comes within 30 s, the screen says "No Wi-Fi here" and Wi-Fi stays on until Done or Try again.
+Opened from the Wi-Fi button in the library only. Wi-Fi goes on when it opens, and off when Done is tapped, on sleep and on exit. If no address comes within 30 s, the screen says "No Wi-Fi here" and Wi-Fi turns off at once; the same on any failed start (Wi-Fi would not turn on, or the server would not start). [Try again] turns Wi-Fi back on with a fresh 30 s wait. With the server ready, 3 minutes without activity (a touch here, a page load or upload bytes from the phone, a finished upload) turns Wi-Fi off to save battery and shows "Wi-Fi off"; [Try again] brings it back. A slow upload is never cut off while bytes keep arriving; a stalled one goes idle-off after the same 3 minutes without bytes. Folio never touches airplane mode: the No Wi-Fi text only says to check it is off in Kindle settings.
 
 - Bar: "Get books" and [Done]. Done returns to the library.
 - Ready: three steps. "Same Wi-Fi as the phone". "Scan, or open", with the QR code and the address in a box. "Send EPUB, PDF, MD or TXT". Under them, "Waiting for books…", then "Got N" with the newest names (at most two).
-- Turning on: "Wi-Fi…". No Wi-Fi: "No Wi-Fi here", "Join a Wi-Fi network in Kindle settings. Then try again.", with [Try again]. A failed start: "That did not work", "The upload page did not start. Try again.", with [Try again].
+- Turning on: "Wi-Fi…". No Wi-Fi: "No Wi-Fi here", "Join a Wi-Fi network in Kindle settings, with airplane mode off. Then try again.", with [Try again]. A failed start: "That did not work", "The upload page did not start. Try again.", with [Try again]. Idle-off: "Wi-Fi off", "Wi-Fi is off to save battery. Tap Try again when you are ready for more books.", with [Try again].
 - After an upload, the Library shows "Uploaded <name>" (or "Uploaded N books") the next time it is drawn.
 - The phone page is the real upload page, with a folder picker (§7.8). The upload rules are unchanged.
 
@@ -567,7 +567,7 @@ The power button does nothing: it is broken, and AGENTS.md forbids using it for 
 
 ### 7.9 Runtime rules
 
-**Wi-Fi:** off while reading. Opening Get books (the upload page) turns it on through wifid (lipc, `wifid enable`; FACTS.md). Leaving Get books, sleeping or exiting turns it off. On start, Folio turns Wi-Fi off, in case wifid reconnected by itself.
+**Wi-Fi:** off while reading. Opening Get books (the upload page) turns it on through wifid (lipc, `wifid enable`; FACTS.md). Leaving Get books, sleeping or exiting turns it off. On start, Folio turns Wi-Fi off, in case wifid reconnected by itself. A failed start (no address in 30 s, Wi-Fi would not turn on, server would not start) turns Wi-Fi off at once; [Try again] is the only way back, and a later tick restarts nothing. With the server ready, 3 minutes without activity (touch here, page load, upload bytes, finished upload) stops the server and turns Wi-Fi off, staying on Get books at the idle-off message. Each transition logs one line (`wifi: on requested`, `wifi: server ready`, `wifi: no address in time`, `wifi: error: …`, `wifi: idle off …`). The idle-off does not reset the soft-sleep clock: the 10-minute soft sleep still counts from the last input or finished upload.
 
 **Sleep (soft sleep). Triggers: the Sleep button (Menu sheet and reading menu), and idle time. The power button does nothing. There is no corner tap.**
 
