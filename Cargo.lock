@@ -243,6 +243,7 @@ dependencies = [
  "folio-doc",
  "folio-layout",
  "folio-parse",
+ "folio-pdf",
  "image",
  "libc",
  "serde",

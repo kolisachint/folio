@@ -23,6 +23,14 @@ pub struct Place {
     /// Short human label for the library desk, e.g. "Chapter 2 · page 3/18".
     #[serde(default)]
     pub label: String,
+    /// PDF only: zoom times 100 (100, 150, 200, 300); 0 = fit.
+    #[serde(default)]
+    pub pdf_zoom: u32,
+    /// PDF only: view top-left in zoomed pixels from the box corner.
+    #[serde(default)]
+    pub pdf_x: u32,
+    #[serde(default)]
+    pub pdf_y: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,6 +219,7 @@ mod tests {
                 block: 5,
                 ch: 9,
                 label: "Chapter 3".into(),
+                ..Default::default()
             },
         );
         s.record_opened("b.txt");

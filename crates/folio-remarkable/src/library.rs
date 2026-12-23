@@ -1,6 +1,6 @@
 //! Scanning `books/` for the desk: titles, authors, sort by last opened.
 //!
-//! Books are `.epub`/`.md`/`.txt` files (found in folders up to three
+//! Books are `.epub`/`.md`/`.txt`/`.pdf` files (found up to three
 //! levels down, following the Kindle library's shape) and folders that
 //! hold one Markdown book. Hidden names and `__MACOSX` are skipped and
 //! symlinks are never followed. A book that fails to open still lists,
@@ -140,7 +140,7 @@ fn title_author(books_dir: &Path, rel: &str) -> (String, Option<String>) {
 
 fn fallback_title(rel: &str) -> String {
     match extension(rel).as_str() {
-        "epub" | "md" | "txt" => stem(rel),
+        "epub" | "md" | "txt" | "pdf" => stem(rel),
         _ => display_name(rel),
     }
 }
@@ -181,7 +181,7 @@ fn collect(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<String>) {
 }
 
 fn is_book_name(name: &str) -> bool {
-    matches!(extension(name).as_str(), "epub" | "md" | "txt")
+    matches!(extension(name).as_str(), "epub" | "md" | "txt" | "pdf")
 }
 
 /// A folder holding exactly one `.md` at its root, or none at its root
@@ -324,6 +324,7 @@ mod tests {
                 block: 1,
                 ch: 0,
                 label: "page 1/2".into(),
+                ..Default::default()
             },
         );
         let entries = scan(&books, &state);
@@ -458,6 +459,42 @@ mod tests {
         let b = entries.iter().find(|e| e.rel == "b.txt").unwrap();
         assert_eq!(a.highlights, 2, "cached scan keeps counts");
         assert_eq!(b.highlights, 0);
+    }
+
+    #[test]
+    fn pdfs_list_with_cached_meta() {
+        let d = tempdir().unwrap();
+        let books = d.path().join("books");
+        fs::create_dir_all(&books).unwrap();
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../folio-app/tests/fixtures/three-page.pdf");
+        fs::copy(&src, books.join("scan-me.pdf")).unwrap();
+        write(&books, "broken.pdf", b"junk");
+        let state = State::default();
+        let mut cache = LibMetaCache::default();
+        let (mut entries, pending) = scan_cached(&books, &state, &cache);
+        assert_eq!(entries.len(), 2, "both PDFs list: {entries:?}");
+        assert_eq!(pending.len(), 2, "uncached titles pending");
+        let pdf_at = entries.iter().position(|e| e.rel == "scan-me.pdf").unwrap();
+        assert_eq!(entries[pdf_at].title, "scan-me", "stem until filled");
+        fill_title(&books, &mut entries[pdf_at]);
+        assert_eq!(entries[pdf_at].title, "Folio PDF fixture");
+        assert_eq!(entries[pdf_at].author.as_deref(), Some("Folio tests"));
+        let (size, mtime_ns) = fingerprint(&books, "scan-me.pdf");
+        cache.put(
+            "scan-me.pdf",
+            size,
+            mtime_ns,
+            entries[pdf_at].title.clone(),
+            entries[pdf_at].author.clone(),
+        );
+        let (entries2, pending2) = scan_cached(&books, &state, &cache);
+        let again = entries2.iter().find(|e| e.rel == "scan-me.pdf").unwrap();
+        assert_eq!(again.title, "Folio PDF fixture", "title from cache");
+        assert!(
+            !pending2.contains(&pdf_at) && pending2.len() == 1,
+            "only broken pending: {pending2:?}"
+        );
     }
 
     #[test]

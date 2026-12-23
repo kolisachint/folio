@@ -324,8 +324,9 @@ pub fn draw_library(
             size * 1.35,
             0,
         );
-        let msg2 =
-            format!("Put EPUB, Markdown or text books in {books_label} and they will appear here.");
+        let msg2 = format!(
+            "Put EPUB, Markdown, text or PDF books in {books_label} and they will appear here."
+        );
         let lines = wrap_lines(fonts, Face::Sans, size * 0.85, &msg2, content_w, 4);
         draw_text_lines(
             fonts,
@@ -537,9 +538,32 @@ pub fn draw_reader_footer(
     );
 }
 
-/// The reader bar drawn over the top strip: Library, A-, A+ and the
-/// title, white on black. Returns its hit areas.
+/// The reader bar drawn over the top strip: Library, minus, plus
+/// and the title, white on black. Returns its hit areas.
 pub fn draw_bar(fonts: &mut Fonts, canvas: &mut Canvas, w: u32, h: u32, title: &str) -> BarHits {
+    draw_bar_labels(fonts, canvas, w, h, title, "A-", "A+")
+}
+
+/// The PDF reader bar: same strip and hits, but minus/plus are zoom.
+pub fn draw_bar_pdf(
+    fonts: &mut Fonts,
+    canvas: &mut Canvas,
+    w: u32,
+    h: u32,
+    title: &str,
+) -> BarHits {
+    draw_bar_labels(fonts, canvas, w, h, title, "-", "+")
+}
+
+fn draw_bar_labels(
+    fonts: &mut Fonts,
+    canvas: &mut Canvas,
+    w: u32,
+    h: u32,
+    title: &str,
+    minus: &str,
+    plus: &str,
+) -> BarHits {
     let hits = bar_layout(w, h);
     canvas.fill_rect(0, 0, w, hits.strip.h as u32, 0);
     let s = scale(w);
@@ -562,8 +586,8 @@ pub fn draw_bar(fonts: &mut Fonts, canvas: &mut Canvas, w: u32, h: u32, title: &
         );
     };
     button(hits.library, "Library", fonts, canvas);
-    button(hits.minus, "A-", fonts, canvas);
-    button(hits.plus, "A+", fonts, canvas);
+    button(hits.minus, minus, fonts, canvas);
+    button(hits.plus, plus, fonts, canvas);
     let room = (hits.minus.x - (hits.library.x + hits.library.w)) as f32 - 32.0 * s;
     let t = fit(fonts, Face::SansBold, size, title, room.max(0.0));
     let tw = fonts.measure_text(Face::SansBold, size, &t);

@@ -1,7 +1,8 @@
-//! Opening books (EPUB, Markdown, text) and decoding their images.
+//! Opening books (EPUB, Markdown, text, PDF) and decoding their images.
 //!
-//! The same three formats and the same decode limits as the Kindle
-//! opener, without its PDF support (milestone 3) or any device code.
+//! The text formats keep the same decode limits as the Kindle opener.
+//! PDFs are opened through `folio-pdf` and handed to `pdf_reader`;
+//! this module only carries the opened document (see `into_pdf`).
 //! Every public fallible entry point is wrapped in `catch_unwind` by
 //! the caller-visible helpers here as a last line of defence: a bad
 //! file shows a message, never a panic, never a crash.
@@ -40,10 +41,12 @@ pub enum Format {
     Epub,
     Md,
     Txt,
+    Pdf,
 }
 
 enum Store {
     Epub(Epub<BufReader<File>>),
+    Pdf(folio_pdf::Pdf),
     Md {
         chapter: Chapter,
         root: PathBuf,
@@ -90,7 +93,7 @@ impl Book {
             return open_folder(books_dir, rel, &name);
         }
         let ext = extension(rel);
-        if meta.len() == 0 && matches!(ext.as_str(), "epub" | "md" | "txt") {
+        if meta.len() == 0 && matches!(ext.as_str(), "epub" | "md" | "txt" | "pdf") {
             return Err(format!("Can't open {name}: the file is empty."));
         }
         match ext.as_str() {
@@ -100,17 +103,25 @@ impl Book {
                 md_book(books_dir, rel, &path, dir_rel, &name, stem(rel))
             }
             "txt" => open_txt(&path, rel, &name),
-            "pdf" => Err(format!(
-                "Can't open {name}: PDF books are not supported yet."
-            )),
-            _ => Err("Only .epub, .md and .txt books.".to_string()),
+            "pdf" => open_pdf(&path, rel, &name),
+            _ => Err("Only .epub, .md, .txt and .pdf books.".to_string()),
         }
     }
 
     pub fn spine_len(&self) -> usize {
         match &self.store {
             Store::Epub(ep) => ep.spine_len(),
+            Store::Pdf(p) => p.page_count(),
             Store::Md { .. } | Store::Txt { .. } => 1,
+        }
+    }
+
+    /// Moves the opened PDF out of the book (for `pdf_reader`).
+    /// `None` for the text formats.
+    pub fn into_pdf(self) -> Option<folio_pdf::Pdf> {
+        match self.store {
+            Store::Pdf(p) => Some(p),
+            _ => None,
         }
     }
 
@@ -136,6 +147,7 @@ impl Book {
         match &mut self.store {
             Store::Epub(ep) => ep.chapter(i).map_err(|e| e.to_string()),
             Store::Md { chapter, .. } | Store::Txt { chapter } => Ok(chapter.clone()),
+            Store::Pdf(_) => Err("a PDF book has no text chapters".to_string()),
         }
     }
 
@@ -211,9 +223,39 @@ impl Book {
                 }
                 fs::read(path).ok()
             }
-            Store::Txt { .. } => None,
+            Store::Txt { .. } | Store::Pdf(_) => None,
         }
     }
+}
+
+fn open_pdf(path: &Path, rel: &str, name: &str) -> Result<Book, String> {
+    let pdf = folio_pdf::Pdf::open(path).map_err(|e| match e {
+        folio_pdf::Error::Password => format!("Can't open {name}: it needs a password."),
+        folio_pdf::Error::Empty => format!("Can't open {name}: the file is empty."),
+        folio_pdf::Error::TooLarge(_) => format!("Can't open {name}: the file is too large."),
+        folio_pdf::Error::Io(e) => format!("Can't read {name}: {e}."),
+        folio_pdf::Error::Damaged(d) => {
+            format!("Can't open {name} ({d}): the file is damaged.")
+        }
+        folio_pdf::Error::InvalidArgument(d) => {
+            format!("Can't open {name} ({d}): the file is damaged.")
+        }
+    })?;
+    let title = nonempty(pdf.title().map(str::to_string)).unwrap_or_else(|| stem(rel));
+    let author = nonempty(pdf.author().map(str::to_string));
+    Ok(Book {
+        rel: rel.to_string(),
+        format: Format::Pdf,
+        title,
+        author,
+        name: name.to_string(),
+        store: Store::Pdf(pdf),
+        img_cache: HashMap::new(),
+        img_order: Vec::new(),
+        img_bytes: 0,
+        img_sizes: HashMap::new(),
+        decodes: 0,
+    })
 }
 
 pub struct BookImages<'a> {
@@ -529,7 +571,17 @@ mod tests {
 
         write(d.path(), "doc.pdf", b"%PDF-1.4 junk");
         let e = Book::open_safe(d.path(), "doc.pdf").err().unwrap();
-        assert!(e.contains("not supported"), "{e}");
+        assert!(e.contains("damaged"), "{e}");
+        // A real PDF opens through folio-pdf with its meta.
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../folio-app/tests/fixtures/three-page.pdf");
+        fs::copy(&src, d.path().join("real.pdf")).unwrap();
+        let mut b = Book::open_safe(d.path(), "real.pdf").unwrap();
+        assert_eq!(b.format, Format::Pdf);
+        assert_eq!(b.title, "Folio PDF fixture");
+        assert_eq!(b.author.as_deref(), Some("Folio tests"));
+        assert_eq!(b.spine_len(), 3);
+        assert!(b.chapter_safe(0).is_err(), "PDFs have no text chapters");
 
         // Random bytes in every format: an error or a book, never a panic.
         let mut blob = Vec::new();
@@ -542,6 +594,56 @@ mod tests {
             write(d.path(), &format!("rand.{ext}"), &blob);
             let _ = Book::open_safe(d.path(), &format!("rand.{ext}"));
         }
+    }
+
+    /// A minimal PDF whose trailer carries a Standard (V1/R2)
+    /// encryption dict with a user password the empty password does
+    /// not match: hayro refuses it at load, before any rendering,
+    /// so the content objects need no real encryption.
+    fn password_pdf() -> Vec<u8> {
+        let objs: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".to_vec(),
+            format!(
+                "<< /Filter /Standard /V 1 /R 2 /P -3904 /O <{}> /U <{}> >>",
+                "00112233445566778899aabbccddeeff".repeat(2),
+                "ffeeddccbbaa99887766554433221100".repeat(2)
+            )
+            .into_bytes(),
+        ];
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_at = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n", objs.len() + 1).as_bytes());
+        out.extend_from_slice(b"0000000000 65535 f \n");
+        for off in &offsets {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R /Encrypt 4 0 R \
+                 /ID [<0123456789abcdeffedcba9876543210><0123456789abcdeffedcba9876543210>] >>\n\
+                 startxref\n{xref_at}\n%%EOF\n",
+                objs.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    #[test]
+    fn password_pdf_is_refused_with_a_password_message() {
+        let d = tempdir().unwrap();
+        write(d.path(), "locked.pdf", &password_pdf());
+        let e = Book::open_safe(d.path(), "locked.pdf").err().unwrap();
+        assert!(e.contains("password"), "{e}");
     }
 
     #[test]
