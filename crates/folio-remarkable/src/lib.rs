@@ -9,6 +9,7 @@
 
 pub mod app;
 pub mod book;
+pub mod libmeta;
 pub mod library;
 pub mod link;
 pub mod proto;

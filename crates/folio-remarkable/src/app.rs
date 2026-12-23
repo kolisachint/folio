@@ -17,6 +17,7 @@ use folio_layout::{page_index_for, page_starts, render, Canvas, Fonts, Pos, Sett
 
 use crate::book::Book;
 use crate::library::{self, LibEntry};
+use crate::libmeta::LibMetaCache;
 use crate::link::{install_sigterm_handler, Link, PendingScreen, Presenter, Recv, SIGTERM};
 use crate::proto::{Msg, MODE_CONTENT, MODE_FULL, MODE_UI, PEN, PRESENTED, READY, STOP, TOUCH};
 use crate::state::{Place, State};
@@ -271,6 +272,11 @@ pub struct App<L: Link> {
     fonts: Fonts,
     screen: Screen,
     entries: Vec<LibEntry>,
+    lib_cache: LibMetaCache,
+    /// Indices into `entries` whose titles are still being filled.
+    lib_pending: std::collections::VecDeque<usize>,
+    lib_last_present: Instant,
+    lib_filled_since_present: bool,
     featured: Option<usize>,
     lib_page: usize,
     lib_layout: Option<LibraryLayout>,
@@ -293,6 +299,10 @@ impl<L: Link> App<L> {
             fonts: Fonts::new(),
             screen: Screen::Library,
             entries: Vec::new(),
+            lib_cache: LibMetaCache::load(root),
+            lib_pending: std::collections::VecDeque::new(),
+            lib_last_present: Instant::now(),
+            lib_filled_since_present: false,
             featured: None,
             lib_page: 0,
             lib_layout: None,
@@ -322,6 +332,9 @@ impl<L: Link> App<L> {
         } else {
             self.dirty = false;
             self.last_save = Instant::now();
+        }
+        if let Err(e) = self.lib_cache.save(&self.root) {
+            eprintln!("folio-remarkable: saving library cache failed: {e}");
         }
     }
 
@@ -356,13 +369,28 @@ impl<L: Link> App<L> {
         self.presenter.present(PendingScreen { canvas, mode })
     }
 
+    /// Fresh scan (cached titles, file names for the rest), then show
+    /// the list at once. Uncached titles are filled between messages
+    /// by `fill_library_slice`; the order computed here stays fixed
+    /// until the user leaves and returns.
     fn show_library(&mut self, mode: i32) -> io::Result<()> {
         self.save_before_slow();
-        self.entries = library::scan(&self.books_dir(), &self.state);
+        let (entries, pending) =
+            library::scan_cached(&self.books_dir(), &self.state, &self.lib_cache);
+        let rels: std::collections::HashSet<String> =
+            entries.iter().map(|e| e.rel.clone()).collect();
+        self.lib_cache.retain_rels(&rels);
+        self.entries = entries;
+        self.lib_pending = pending.into();
         self.featured = self
             .state
             .last_opened()
             .and_then(|rel| self.entries.iter().position(|e| e.rel == rel));
+        self.present_library(mode)
+    }
+
+    /// Draws the current entries in their current order (no rescan).
+    fn present_library(&mut self, mode: i32) -> io::Result<()> {
         let books = self.books_dir();
         let label = books.to_string_lossy().into_owned();
         let (canvas, layout) = ui::draw_library(
@@ -378,7 +406,51 @@ impl<L: Link> App<L> {
         self.lib_layout = Some(layout);
         self.screen = Screen::Library;
         self.bar_hits = None;
+        self.lib_last_present = Instant::now();
+        self.lib_filled_since_present = false;
         self.present_canvas(canvas, mode)
+    }
+
+    /// Fills pending library titles for a short slice of time,
+    /// updating entries in place (never re-sorting). Returns true
+    /// when at least one title landed. The cache is persisted when
+    /// the last pending title lands.
+    fn fill_library_slice(&mut self) -> bool {
+        if !matches!(self.screen, Screen::Library) {
+            return false;
+        }
+        let started = Instant::now();
+        let mut filled = false;
+        while let Some(idx) = self.lib_pending.pop_front() {
+            let Some(entry) = self.entries.get_mut(idx) else {
+                continue;
+            };
+            let rel = entry.rel.clone();
+            let books = self.books_dir();
+            let fp = crate::libmeta::fingerprint(&books, &rel);
+            library::fill_title(&books, entry);
+            let entry = &self.entries[idx];
+            self.lib_cache.put(
+                &rel,
+                fp.0,
+                fp.1,
+                entry.title.clone(),
+                entry.author.clone(),
+            );
+            filled = true;
+            if started.elapsed() >= Duration::from_millis(20) {
+                break;
+            }
+        }
+        if filled {
+            self.lib_filled_since_present = true;
+            if self.lib_pending.is_empty() {
+                if let Err(e) = self.lib_cache.save(&self.root) {
+                    eprintln!("folio-remarkable: saving library cache failed: {e}");
+                }
+            }
+        }
+        filled
     }
 
     fn show_error(&mut self, message: String) -> io::Result<()> {
@@ -402,6 +474,12 @@ impl<L: Link> App<L> {
             return Ok(());
         };
         let rel = entry.rel.clone();
+        // Leaving the library: the displayed order is frozen no
+        // longer; stop filling and persist what the cache learned.
+        self.lib_pending.clear();
+        if let Err(e) = self.lib_cache.save(&self.root) {
+            eprintln!("folio-remarkable: saving library cache failed: {e}");
+        }
         self.save_before_slow();
         let book = match Book::open_safe(&self.books_dir(), &rel) {
             Ok(b) => b,
@@ -513,11 +591,11 @@ impl<L: Link> App<L> {
                 }
                 if layout.prev.is_some_and(|r| r.contains(x, y)) {
                     self.lib_page = self.lib_page.saturating_sub(1);
-                    return self.show_library(MODE_CONTENT);
+                    return self.present_library(MODE_CONTENT);
                 }
                 if layout.next.is_some_and(|r| r.contains(x, y)) {
                     self.lib_page += 1;
-                    return self.show_library(MODE_CONTENT);
+                    return self.present_library(MODE_CONTENT);
                 }
                 for (idx, rect) in &layout.rows {
                     if rect.contains(x, y) {
@@ -651,6 +729,21 @@ pub fn run_with_link<L: Link>(mut link: L, root: &Path) -> i32 {
                     eprintln!("folio-remarkable: PRESENTED did not arrive within 5 s");
                     app.save_now();
                     return 1;
+                }
+                // Between messages: fill in library titles, then
+                // re-present at most once a second (and once at the
+                // end) with the same order.
+                if matches!(app.screen, Screen::Library) && !app.lib_pending.is_empty() {
+                    app.fill_library_slice();
+                    let done = app.lib_pending.is_empty();
+                    if app.lib_filled_since_present
+                        && (done || app.lib_last_present.elapsed() >= Duration::from_secs(1))
+                    {
+                        if app.present_library(MODE_CONTENT).is_err() {
+                            app.save_now();
+                            return 1;
+                        }
+                    }
                 }
                 continue;
             }
@@ -1364,6 +1457,34 @@ mod tests {
             "two quick taps = two turns: {}",
             placed.label
         );
+    }
+
+    #[test]
+    fn library_fill_keeps_order_stable_until_next_show() {
+        let d = tempdir().unwrap();
+        let books = d.path().join("books");
+        fs::create_dir_all(&books).unwrap();
+        // File-name order is the reverse of title order.
+        fs::write(books.join("aaa.md"), b"# Zebra Tales\n\nbody\n").unwrap();
+        fs::write(books.join("zzz.md"), b"# Apple Stories\n\nbody\n").unwrap();
+        let link = MemoryLink::new(700, 900);
+        let mut app = App::new(link, d.path(), 700, 900, State::default());
+        app.show_library(MODE_FULL).unwrap();
+        let shown: Vec<String> = app.entries.iter().map(|e| e.rel.clone()).collect();
+        assert_eq!(shown, vec!["aaa.md".to_string(), "zzz.md".to_string()]);
+        assert!(!app.lib_pending.is_empty(), "titles not cached yet");
+        while app.fill_library_slice() {}
+        let after_fill: Vec<String> = app.entries.iter().map(|e| e.rel.clone()).collect();
+        assert_eq!(shown, after_fill, "no jump while the list is up");
+        assert_eq!(app.entries[0].title, "Zebra Tales");
+        assert_eq!(app.entries[1].title, "Apple Stories");
+        assert!(d.path().join("state/library.json").exists(), "cache saved");
+        // Leaving and returning re-sorts by the real titles, now
+        // served from cache with nothing left pending.
+        app.show_library(MODE_FULL).unwrap();
+        assert!(app.lib_pending.is_empty(), "second show is fully cached");
+        let reshown: Vec<String> = app.entries.iter().map(|e| e.rel.clone()).collect();
+        assert_eq!(reshown, vec!["zzz.md".to_string(), "aaa.md".to_string()]);
     }
 
     #[test]
