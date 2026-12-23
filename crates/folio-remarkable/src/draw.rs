@@ -293,9 +293,9 @@ pub fn polygon_fill(c: &mut Canvas, pts: &[P], ink: u8) {
                 }
             }
             xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            for pair in xs.chunks_exact(2) {
-                let a = pair[0].max(bx0 as f32);
-                let b = pair[1].min(bx1 as f32);
+            for k in 0..xs.len() / 2 {
+                let a = xs[2 * k].max(bx0 as f32);
+                let b = xs[2 * k + 1].min(bx1 as f32);
                 if b <= a {
                     continue;
                 }
@@ -423,7 +423,11 @@ mod tests {
     #[test]
     fn polygon_square_fills_inside_only() {
         let mut c = Canvas::new(20, 20);
-        polygon_fill(&mut c, &[(4.0, 4.0), (12.0, 4.0), (12.0, 12.0), (4.0, 12.0)], 85);
+        polygon_fill(
+            &mut c,
+            &[(4.0, 4.0), (12.0, 4.0), (12.0, 12.0), (4.0, 12.0)],
+            85,
+        );
         assert_eq!(px(&c, 8, 8), 85);
         assert_eq!(px(&c, 2, 2), 255);
         assert_eq!(px(&c, 14, 8), 255);
