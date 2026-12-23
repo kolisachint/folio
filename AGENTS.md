@@ -109,8 +109,11 @@ every guard and be covered by the real-sleep tests in RUNBOOK §7.4.
     read-only probes.
   - `scripts/`: Mac-side kit staging, copy-to-kindle and check scripts.
   - `docs/`: RUNBOOK.md, FACTS.md and RELEASE.md (the release flow).
-- `remarkable/`: the reMarkable 2 port (planning; see its README). The power
-  rules above are for the Kindle and stay as they are.
+- `remarkable/`: the reMarkable 2 port: `shell/` (Qt display program), `docs/`,
+  `prototype/` (the chosen design and its SPEC), `scripts/`, `probe/`. Its Rust
+  half is `crates/folio-remarkable` (with `crates/folio-pdf`), which must never
+  depend on `folio-app` or `folio-hal`. The power rules above are for the
+  Kindle and stay as they are.
 - `scripts/`: shared release and licence scripts; `scripts/README.md` covers
   the Kindle scripts too.
 - `.github/workflows/`: CI (`ci.yml`) and the tag-driven draft release
@@ -120,6 +123,38 @@ every guard and be covered by the real-sleep tests in RUNBOOK §7.4.
   notes.
 - `CHANGELOG.md`: release notes; `scripts/release.sh` moves `[Unreleased]`
   into the new `[<version>]` section.
+
+## reMarkable: test on the real tablet, not only on the host
+
+An agent can see and drive Folio on the reMarkable 2 over USB. Use this
+before asking the owner to check something, and after every UI change.
+
+```sh
+bash remarkable/scripts/fetch-build.sh         # newest good CI build
+bash remarkable/scripts/install.sh             # copy it to the tablet
+python3 remarkable/scripts/drive.py shot a.png          # screenshot
+python3 remarkable/scripts/drive.py tap 1100 900 b.png  # tap, then screenshot
+python3 remarkable/scripts/drive.py pen 200 460 1000 462 c.png  # pen stroke
+python3 remarkable/scripts/drive.py log 40
+```
+
+- Loop: screenshot, look at it (read the PNG), tap, look again, fix, rebuild
+  in CI, install, repeat. Compare with `remarkable/prototype/` and its SPEC.
+- A screenshot is the shared frame (`/run/folio-*/frame`): what Folio drew. It
+  does not show live pen ink, ghosting, flashing or how grays look on the
+  panel. Ask the owner about those.
+- `tap` and `pen` print the time to the next PRESENT, so they also find slow
+  screens. `NO PRESENT` means the tap did nothing.
+- Input goes only to Folio: `drive.py` refuses while xochitl is running. Never
+  send input to the stock UI, which holds the owner's notes.
+- Ask the owner before starting or stopping Folio or installing on the tablet,
+  and say so when the screen will move by itself. Their touches mix with yours.
+- xochitl allows 4 starts in 600 s; past that the tablet REBOOTS. Start Folio
+  only through `run-on-tablet.sh` (or `scripts/run.sh`), which clears that
+  counter. If the stock UI is ever down:
+  `systemctl reset-failed xochitl && systemctl start xochitl`.
+- Remove test highlights and restore the owner's reading place when done.
+- The Kindle has none of this; its power rules above still apply in full.
 
 ## Build and test
 
