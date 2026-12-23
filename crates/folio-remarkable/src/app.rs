@@ -12,8 +12,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use folio_doc::{Anchor, Chapter};
-use folio_layout::layout::{paginate_cached, PageCache};
-use folio_layout::{page_index_for, render, Canvas, Fonts, PageTextLine, Pos, Settings};
+use folio_layout::layout::{paginate_cached_styled, PageCache};
+use folio_layout::PageStyle;
+use folio_layout::{page_index_for, Canvas, Fonts, PageTextLine, Pos, Settings};
 
 use crate::highlights::{ChapterText, Highlight, HighlightStore, PenTracker};
 use crate::libmeta::LibMetaCache;
@@ -24,7 +25,7 @@ use crate::library::{self, LibEntry};
 use crate::link::{install_sigterm_handler, Link, PendingScreen, Presenter, Recv, SIGTERM};
 use crate::proto::{Msg, MODE_CONTENT, MODE_FULL, MODE_UI, PEN, PRESENTED, READY, STOP, TOUCH};
 use crate::state::{Place, State};
-use crate::ui::{self, BarHits, LibraryLayout, TapTracker};
+use crate::ui::{self, LibraryLayout, TapTracker};
 
 const PRESENT_TIMEOUT: Duration = Duration::from_secs(5);
 /// A tap handler slower than this may have queued taps behind it;
@@ -57,6 +58,12 @@ pub struct Reader {
     pub highlights: HighlightStore,
     /// `(index into highlights, quote)` while the remove bar is open.
     pub remove_bar: Option<(usize, String)>,
+    /// The displayed page has marks (text box shifted left).
+    pub marks_on_page: bool,
+    /// Page counts recorded as chapters finish counting, per spine.
+    counted_pages: Vec<Option<usize>>,
+    /// Chapter char counts for progress ticks, computed once.
+    chapter_chars: Option<Vec<u64>>,
     /// Undo affordance after a new highlight: deadline, button box
     /// from the last render, and the store before that highlight.
     pub undo_until: Option<Instant>,
@@ -92,6 +99,9 @@ impl Reader {
             turns: 0,
             highlights: HighlightStore::default(),
             remove_bar: None,
+            marks_on_page: false,
+            counted_pages: vec![None; spine_len],
+            chapter_chars: None,
             undo_until: None,
             undo_rect: None,
             undo_snapshot: Vec::new(),
@@ -175,16 +185,21 @@ impl Reader {
             return true;
         }
         let last = self.starts.last().copied().unwrap_or((0, 0));
-        let p = paginate_cached(
+        let style = self.rm_style(settings, false);
+        let p = paginate_cached_styled(
             fonts,
             settings,
             &self.chapter,
             last,
             &mut self.book.images(),
             &mut self.cache,
+            style,
         );
         if p.at_chapter_end || p.end <= p.start {
             self.count_done = true;
+            if self.spine < self.counted_pages.len() {
+                self.counted_pages[self.spine] = Some(self.starts.len());
+            }
             return true;
         }
         self.starts.push(p.end);
@@ -244,13 +259,15 @@ impl Reader {
         // Laying out the displayed page gives the next start whether
         // or not counting has reached it yet.
         let was_last_counted = self.starts.last() == Some(&self.display_pos);
-        let p = paginate_cached(
+        let style = self.rm_style(settings, false);
+        let p = paginate_cached_styled(
             fonts,
             settings,
             &self.chapter,
             self.display_pos,
             &mut self.book.images(),
             &mut self.cache,
+            style,
         );
         if p.at_chapter_end || p.end <= p.start {
             if self.spine + 1 < self.book.spine_len() {
@@ -356,14 +373,213 @@ impl Reader {
         }
     }
 
-    pub fn progress(&self) -> f32 {
-        let chapters = self.book.spine_len().max(1) as f32;
-        let within = match (self.known_page_idx(), self.count_done) {
-            (Some(idx), true) => (idx + 1) as f32 / self.starts.len().max(1) as f32,
-            // Total unknown yet: credit whole chapters only.
-            _ => 0.0,
+    pub fn progress(&mut self) -> f32 {
+        self.progress_fraction()
+    }
+
+    /// The reMarkable page style for this book at `settings`:
+    /// 1080 px measure (scaled), justified at all sizes, chapter
+    /// title gap off, drop indent, big Hindi first word. `marked`
+    /// only moves the box left; breaks are identical either way.
+    pub fn rm_style(&self, settings: &Settings, marked: bool) -> PageStyle {
+        let s = (settings.width as f32 / 1404.0).clamp(0.25, 1.25);
+        PageStyle {
+            justify_all_sizes: true,
+            no_gap_after_title: true,
+            indent_em: 1.4,
+            line_factor: 1.48,
+            deva_line_factor: 1.62,
+            drop_indent_px: 156.0 * s,
+            drop_indent_lines: 3,
+            hindi_first_word_scale: 1.75,
+            left_px: ((if marked { 56.0 } else { 162.0 }) * s).round() as i32,
+            content_w_px: 1080.0 * s,
+            ..PageStyle::default()
+        }
+    }
+
+    fn ensure_chapter_chars(&mut self) -> Vec<u64> {
+        if self.chapter_chars.is_none() {
+            let n = self.book.spine_len().max(1);
+            let mut v = Vec::with_capacity(n);
+            for i in 0..n {
+                let c = match self.book.chapter_safe(i) {
+                    Ok(ch) => ch.blocks.iter().map(|b| b.text_len() as u64).sum(),
+                    Err(_) => 0,
+                };
+                v.push(c);
+            }
+            self.chapter_chars = Some(v);
+        }
+        self.chapter_chars.clone().unwrap_or_default()
+    }
+
+    fn char_offset_in_chapter(&self) -> u64 {
+        let (block, ch) = self.display_pos;
+        let before: u64 = self
+            .chapter
+            .blocks
+            .iter()
+            .take(block as usize)
+            .map(|b| b.text_len() as u64)
+            .sum();
+        before + ch as u64
+    }
+
+    /// Fraction read at the end of the displayed page: by counted
+    /// pages when every chapter is counted, else by chapter char
+    /// share (stable for the session once computed).
+    pub fn progress_fraction(&mut self) -> f32 {
+        let n = self.book.spine_len().max(1);
+        if self.counted_pages.len() == n && self.counted_pages.iter().all(|c| c.is_some()) {
+            let total: usize = self.counted_pages.iter().map(|c| c.unwrap()).sum();
+            if total > 0 {
+                let before: usize = self.counted_pages[..self.spine]
+                    .iter()
+                    .map(|c| c.unwrap())
+                    .sum();
+                let within = if self.count_done {
+                    (self.known_page_idx().unwrap_or(0) + 1) as f32
+                } else {
+                    self.char_offset_in_chapter() as f32
+                        / self
+                            .chapter
+                            .blocks
+                            .iter()
+                            .map(|b| b.text_len() as u64)
+                            .sum::<u64>()
+                            .max(1) as f32
+                        * self.starts.len().max(1) as f32
+                };
+                return ((before as f32 + within) / total as f32).clamp(0.0, 1.0);
+            }
+        }
+        let chars = self.ensure_chapter_chars();
+        let total: u64 = chars.iter().sum();
+        if total == 0 {
+            return (self.spine as f32 / n as f32).clamp(0.0, 1.0);
+        }
+        let before: u64 = chars[..self.spine.min(chars.len())].iter().sum();
+        let within = self.char_offset_in_chapter();
+        ((before + within) as f32 / total as f32).clamp(0.0, 1.0)
+    }
+
+    /// Chapter-start tick fractions for the progress line (empty
+    /// when there are more than 60 chapters).
+    pub fn tick_fractions(&mut self) -> Vec<f32> {
+        let n = self.book.spine_len().max(1);
+        if n > 60 {
+            return Vec::new();
+        }
+        if self.counted_pages.len() == n && self.counted_pages.iter().all(|c| c.is_some()) {
+            let total: usize = self.counted_pages.iter().map(|c| c.unwrap()).sum();
+            if total > 0 {
+                let mut acc = 0usize;
+                return self
+                    .counted_pages
+                    .iter()
+                    .map(|c| {
+                        let f = acc as f32 / total as f32;
+                        acc += c.unwrap();
+                        f
+                    })
+                    .collect();
+            }
+        }
+        let chars = self.ensure_chapter_chars();
+        let total: u64 = chars.iter().sum();
+        if total == 0 {
+            return (0..n).map(|i| i as f32 / n as f32).collect();
+        }
+        let mut acc = 0u64;
+        chars
+            .iter()
+            .map(|c| {
+                let f = acc as f32 / total as f32;
+                acc += *c;
+                f
+            })
+            .collect()
+    }
+
+    /// (left, right) info-line texts for the tools strip.
+    pub fn strip_info_lines(&self) -> (String, String) {
+        let left = match self.chapter_opening() {
+            Some((_, name, title)) if !name.is_empty() => format!("{name}: {title}"),
+            Some((_, _, title)) => title,
+            None => self.chapter_label(),
         };
-        ((self.spine as f32 + within) / chapters).clamp(0.0, 1.0)
+        let right = match (self.known_page_idx(), self.count_done) {
+            (Some(idx), true) => format!("Page {} of {}", idx + 1, self.starts.len().max(1)),
+            (Some(idx), false) => format!("Page {}", idx + 1),
+            (None, _) => String::new(),
+        };
+        (left, right)
+    }
+
+    pub fn panel_page_label(&self) -> String {
+        match self.known_page_idx() {
+            Some(idx) => format!("page {}", idx + 1),
+            None => String::new(),
+        }
+    }
+
+    pub fn is_chapter_start_page(&self) -> bool {
+        self.display_pos == (0, 0)
+    }
+
+    /// (leading heading blocks, name, title) when the chapter opens
+    /// with level 1/2 headings. Two leading headings are the name
+    /// and the title; one is the title under the TOC name.
+    pub fn chapter_opening(&self) -> Option<(Vec<u32>, String, String)> {
+        let mut blocks = Vec::new();
+        let mut texts = Vec::new();
+        for (i, b) in self.chapter.blocks.iter().enumerate() {
+            match b {
+                folio_doc::Block::Heading { level, text } if *level <= 2 => {
+                    blocks.push(i as u32);
+                    texts.push(text.iter().map(|r| r.text.as_str()).collect::<String>());
+                }
+                _ => break,
+            }
+        }
+        if texts.is_empty() {
+            return None;
+        }
+        let (name, title) = if texts.len() >= 2 {
+            (texts[0].clone(), texts[1..].join(" "))
+        } else {
+            let title = texts[0].clone();
+            let name = match self.book.chapter_title(self.spine) {
+                Some(t) if !t.trim().eq_ignore_ascii_case(title.trim()) => t,
+                _ if self.book.spine_len() > 1 => format!("Chapter {}", self.spine + 1),
+                _ => String::new(),
+            };
+            (name, title)
+        };
+        Some((blocks, name, title))
+    }
+
+    /// (block, text) of the chapter's first body paragraph (a
+    /// title-repeating paragraph right after the headings is
+    /// skipped: it is part of the chapter opening, not the body).
+    pub fn first_para_text(&self) -> Option<(u32, String)> {
+        let title = self.chapter_opening().map(|(_, _, t)| t.trim().to_string());
+        for (i, b) in self.chapter.blocks.iter().enumerate() {
+            if let folio_doc::Block::Paragraph(runs) = b {
+                let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+                if let Some(t) = &title {
+                    let tt = text.trim();
+                    if tt.eq_ignore_ascii_case(t)
+                        || t.to_ascii_lowercase().ends_with(&tt.to_ascii_lowercase())
+                    {
+                        continue;
+                    }
+                }
+                return Some((i as u32, text));
+            }
+        }
+        None
     }
 
     /// Mode for a page turn: every 8th is a full clean.
@@ -390,14 +606,34 @@ impl Reader {
 
     pub fn page(&mut self, fonts: &mut Fonts, settings: &Settings) -> folio_layout::Page {
         let start = self.current_pos();
-        paginate_cached(
+        let style = self.rm_style(settings, false);
+        let page = paginate_cached_styled(
             fonts,
             settings,
             &self.chapter,
             start,
             &mut self.book.images(),
             &mut self.cache,
-        )
+            style,
+        );
+        // Marks on this page move the box left; breaks are the same
+        // (same measure), only x changes.
+        let marked = !highlight_rects_for(fonts, self, &page.text_lines()).is_empty();
+        self.marks_on_page = marked;
+        if marked {
+            let style = self.rm_style(settings, true);
+            paginate_cached_styled(
+                fonts,
+                settings,
+                &self.chapter,
+                start,
+                &mut self.book.images(),
+                &mut self.cache,
+                style,
+            )
+        } else {
+            page
+        }
     }
 }
 
@@ -428,76 +664,16 @@ pub fn highlight_rects_for(
 
 /// A rendered reader page: canvas, reader-bar hits, text lines, and
 /// remove-bar hits.
-pub type RenderedReader = (
-    Canvas,
-    Option<BarHits>,
-    Vec<PageTextLine>,
-    Option<ui::RemoveBarHits>,
-);
+pub use crate::reader_view::RenderedReader;
 
-/// Draws the current reader page (plus highlights, remove bar, bar and
-/// footer when open). Returns the canvas, reader-bar hits, the page's
-/// text lines, and remove-bar hits.
+/// Draws the current reader page. The drawing itself lives in
+/// `reader_view`; this wrapper keeps the historical call shape.
 pub fn render_reader(
     fonts: &mut Fonts,
     reader: &mut Reader,
     settings: &Settings,
 ) -> RenderedReader {
-    let page = reader.page(fonts, settings);
-    let lines = page.text_lines();
-    let mut canvas = Canvas::new(settings.width, settings.height);
-    render(fonts, &page, &mut canvas);
-    let bands = highlight_rects_for(fonts, reader, &lines);
-    crate::highlights::draw_bands(&mut canvas, &bands);
-    let left = reader.chapter_label();
-    // While page counting is unfinished the footer shows the
-    // chapter only; the page count lands when counting completes.
-    let right = if reader.counting_done() {
-        let idx = reader.known_page_idx().unwrap_or(0);
-        format!("{}/{}", idx + 1, reader.starts.len().max(1))
-    } else {
-        String::new()
-    };
-    let frac = reader.progress();
-    ui::draw_reader_footer(
-        fonts,
-        &mut canvas,
-        settings.width,
-        settings.height,
-        &left,
-        &right,
-        frac,
-    );
-    let remove_hits = reader.remove_bar.as_ref().map(|(_, quote)| {
-        ui::draw_remove_bar(fonts, &mut canvas, settings.width, settings.height, quote)
-    });
-    // Undo button for a just-added highlight, unless the remove bar
-    // (which owns the bottom of the page) is up.
-    if reader.remove_bar.is_none() && reader.undo_until.is_some_and(|t| Instant::now() < t) {
-        reader.undo_rect = Some(ui::draw_undo_button(
-            fonts,
-            &mut canvas,
-            settings.width,
-            settings.height,
-        ));
-    } else {
-        reader.undo_rect = None;
-        if reader.undo_until.is_some_and(|t| Instant::now() >= t) {
-            reader.undo_until = None;
-        }
-    }
-    let hits = if reader.bar_open {
-        Some(ui::draw_bar(
-            fonts,
-            &mut canvas,
-            settings.width,
-            settings.height,
-            &reader.book.title,
-        ))
-    } else {
-        None
-    };
-    (canvas, hits, lines, remove_hits)
+    crate::reader_view::render_reader(fonts, reader, settings)
 }
 
 fn place_of(reader: &Reader) -> (String, Place) {
@@ -516,15 +692,22 @@ fn place_of(reader: &Reader) -> (String, Place) {
 
 // ------------------------------------------------------------------- app
 
+#[allow(dead_code)]
 enum Screen {
     Library,
     Reading(Box<Reader>),
     PdfReading(Box<crate::pdf_reader::PdfReader>),
+    // PLACEHOLDER screens (Contents/Notes stand-ins until the
+    // screens work merges): the held Reader comes back on tap.
+    Placeholder(Box<Reader>, String),
     Error,
 }
 
 /// Saveable place of whatever is open, text or PDF.
 fn screen_place(screen: &Screen) -> Option<(String, Place)> {
+    if let Screen::Placeholder(r, _) = screen {
+        return Some(place_of(r));
+    }
     match screen {
         Screen::Reading(r) => Some(place_of(r)),
         Screen::PdfReading(r) => Some((r.rel.clone(), r.place())),
@@ -547,13 +730,14 @@ pub struct App<L: Link> {
     featured: Option<usize>,
     lib_page: usize,
     lib_layout: Option<LibraryLayout>,
-    bar_hits: Option<BarHits>,
+    tool_hits: Option<crate::reader_view::ToolsHits>,
+    pdf_hits: Option<crate::reader_view::PdfToolsHits>,
     pen: PenTracker,
     pen_since: Option<u64>,
     footer_redraw_pending: bool,
     cur_lines: Vec<PageTextLine>,
     hl_rects: Vec<(usize, UiRect)>,
-    remove_hits: Option<ui::RemoveBarHits>,
+    remove_hits: Option<crate::reader_view::QuotePanelHits>,
     w: u32,
     h: u32,
     taps: TapTracker,
@@ -579,7 +763,8 @@ impl<L: Link> App<L> {
             featured: None,
             lib_page: 0,
             lib_layout: None,
-            bar_hits: None,
+            tool_hits: None,
+            pdf_hits: None,
             pen: PenTracker::new(),
             pen_since: None,
             footer_redraw_pending: false,
@@ -660,13 +845,9 @@ impl<L: Link> App<L> {
         let enabled =
             matches!(&self.screen, Screen::Reading(r) if !r.bar_open && r.remove_bar.is_none());
         let msg = if enabled {
-            let s = self.settings();
-            Msg::ink_highlighter((
-                s.margin_px as i32,
-                s.top_px as i32,
-                s.width.saturating_sub(2 * s.margin_px) as i32,
-                s.height.saturating_sub(s.top_px + s.bottom_px) as i32,
-            ))
+            let marked = matches!(&self.screen, Screen::Reading(r) if r.marks_on_page);
+            let b = crate::reader_view::text_box(self.w, self.h, marked);
+            Msg::ink_highlighter((b.x, b.y, b.w, b.h))
         } else {
             Msg::ink_off()
         };
@@ -678,13 +859,17 @@ impl<L: Link> App<L> {
         let Screen::Reading(reader) = &mut self.screen else {
             return None;
         };
-        Some(render_reader(&mut self.fonts, reader, &settings))
+        Some(crate::reader_view::render_reader(
+            &mut self.fonts,
+            reader,
+            &settings,
+        ))
     }
 
     fn cache_reader_geometry(
         &mut self,
         lines: &[PageTextLine],
-        remove_hits: Option<ui::RemoveBarHits>,
+        remove_hits: Option<crate::reader_view::QuotePanelHits>,
     ) {
         self.cur_lines = lines.to_vec();
         self.remove_hits = remove_hits;
@@ -730,7 +915,8 @@ impl<L: Link> App<L> {
         self.lib_page = layout.page;
         self.lib_layout = Some(layout);
         self.screen = Screen::Library;
-        self.bar_hits = None;
+        self.tool_hits = None;
+        self.pdf_hits = None;
         self.remove_hits = None;
         self.cur_lines.clear();
         self.hl_rects.clear();
@@ -782,7 +968,8 @@ impl<L: Link> App<L> {
     fn show_error(&mut self, message: String) -> io::Result<()> {
         let (canvas, _) = ui::draw_error(&mut self.fonts, self.w, self.h, &message);
         self.screen = Screen::Error;
-        self.bar_hits = None;
+        self.tool_hits = None;
+        self.pdf_hits = None;
         self.remove_hits = None;
         self.pen.reset();
         let r = self.present_canvas(canvas, MODE_CONTENT);
@@ -800,7 +987,7 @@ impl<L: Link> App<L> {
         let Some((canvas, hits)) = shown else {
             return Ok(());
         };
-        self.bar_hits = hits;
+        self.pdf_hits = hits;
         self.cur_lines.clear();
         self.hl_rects.clear();
         self.remove_hits = None;
@@ -845,7 +1032,7 @@ impl<L: Link> App<L> {
         let Some((canvas, hits, lines, remove_hits)) = self.render_current() else {
             return Ok(());
         };
-        self.bar_hits = hits;
+        self.tool_hits = hits;
         self.cache_reader_geometry(&lines, remove_hits);
         let r = self.present_canvas(canvas, mode);
         self.sync_ink();
@@ -858,7 +1045,7 @@ impl<L: Link> App<L> {
         let Some((canvas, hits, lines, remove_hits)) = self.render_current() else {
             return Ok(());
         };
-        self.bar_hits = hits;
+        self.tool_hits = hits;
         self.cache_reader_geometry(&lines, remove_hits);
         let r = self.presenter.present(PendingScreen::partial(canvas, rect));
         self.sync_ink();
@@ -869,7 +1056,42 @@ impl<L: Link> App<L> {
         let Some(entry) = self.entries.get(idx).cloned() else {
             return Ok(());
         };
-        let rel = entry.rel.clone();
+        self.open_rel(&entry.rel)
+    }
+
+    /// Start behaviour: straight at the current page of the last
+    /// book; Home (the library stand-in until Home merges) when
+    /// there is none or it fails to open.
+    pub fn start_at_last_book(&mut self) -> io::Result<()> {
+        let Some(rel) = self.state.last_opened() else {
+            return self.show_library(MODE_FULL);
+        };
+        let r = self.open_rel(&rel);
+        if matches!(self.screen, Screen::Error) {
+            return self.show_library(MODE_FULL);
+        }
+        r
+    }
+
+    /// PLACEHOLDER (Contents/Notes): plain stand-in screens until
+    /// the screens work merges; a tap returns to the book.
+    fn show_placeholder(&mut self, title: &str) -> io::Result<()> {
+        let Screen::Reading(r) = std::mem::replace(&mut self.screen, Screen::Library) else {
+            return Ok(());
+        };
+        let mut r = r;
+        r.remove_bar = None;
+        r.bar_open = false;
+        self.screen = Screen::Placeholder(r, title.to_string());
+        let mut canvas = Canvas::new(self.w, self.h);
+        crate::reader_view::draw_placeholder(&mut self.fonts, &mut canvas, self.w, self.h, title);
+        let res = self.present_canvas(canvas, MODE_FULL);
+        self.sync_ink();
+        res
+    }
+
+    fn open_rel(&mut self, rel_in: &str) -> io::Result<()> {
+        let rel = rel_in.to_string();
         // Leaving the library: the displayed order is frozen no
         // longer; stop filling and persist what the cache learned.
         self.lib_pending.clear();
@@ -1010,13 +1232,26 @@ impl<L: Link> App<L> {
             let Some((idx, _)) = r.remove_bar else {
                 return Ok(());
             };
-            let rect = self.hl_rects.iter().filter(|&&(i, _)| i == idx).fold(
+            let mut rect = self.hl_rects.iter().filter(|&&(i, _)| i == idx).fold(
                 None::<(i32, i32, i32, i32)>,
                 |acc, &(_, rc)| {
                     let t = (rc.x, rc.y, rc.w, rc.h);
                     Some(acc.map_or(t, |a| crate::link::rect_union(a, t)))
                 },
             );
+            // The quote panel (bottom) and this mark's margin quote
+            // must be repainted away too, not just the band.
+            if let Some(hits) = &self.remove_hits {
+                let p = (hits.panel.x, hits.panel.y, hits.panel.w, hits.panel.h);
+                rect = Some(rect.map_or(p, |a| crate::link::rect_union(a, p)));
+            }
+            if let Some(b) = rect {
+                // Full-width strip over the band (covers the margin
+                // quote beside it, 176 px stagger included).
+                let s = (self.w as f32 / 1404.0).clamp(0.25, 1.25);
+                let strip = (0, b.1, self.w as i32, b.3 + (176.0 * s) as i32);
+                rect = Some(crate::link::rect_union(b, strip));
+            }
             (idx, rect)
         };
         let saved = match &mut self.screen {
@@ -1040,8 +1275,7 @@ impl<L: Link> App<L> {
         // with the band partial while one is outstanding).
         let undo_box = match &self.screen {
             Screen::Reading(r) if r.undo_until.is_some() => {
-                let b = ui::undo_button_layout(self.w, self.h);
-                Some((b.x, b.y, b.w, b.h))
+                r.undo_rect.map(|b| (b.x, b.y, b.w, b.h))
             }
             _ => None,
         };
@@ -1072,8 +1306,12 @@ impl<L: Link> App<L> {
     /// Re-presents only the footer band (page count landed), leaving
     /// the page body, highlights, remove bar and live ink alone.
     fn present_footer(&mut self) -> io::Result<()> {
-        let fh = ui::footer_h(self.w) as i32;
-        self.show_reader_partial((0, self.h as i32 - fh, self.w as i32, fh))
+        if matches!(&self.screen, Screen::Reading(r) if r.bar_open) {
+            let top = crate::reader_view::strip_top(self.w, self.h);
+            return self.show_reader_partial((0, top, self.w as i32, self.h as i32 - top));
+        }
+        let (x, y, w, h) = crate::reader_view::progress_rect(self.w, self.h);
+        self.show_reader_partial((x, y, w, h))
     }
 
     /// One PEN message. Strokes only count while reading with no bar
@@ -1231,17 +1469,22 @@ impl<L: Link> App<L> {
         }
     }
 
-    /// Taps while reading a PDF: the bar's Library / - / + act,
-    /// anywhere else closes the bar, the top strip opens it, and
-    /// left/right taps step (pan, then page) through the book.
+    // Taps while reading a PDF: strip buttons act, anywhere else
+    // closes the strip, top/bottom edge opens it, left/right step.
     fn on_tap_pdf(&mut self, x: i32, y: i32) -> io::Result<()> {
         let bar_open = matches!(&self.screen, Screen::PdfReading(r) if r.bar_open);
         if bar_open {
-            let Some(hits) = self.bar_hits else {
+            let Some(hits) = self.pdf_hits else {
                 return Ok(());
             };
-            if hits.library.contains(x, y) {
+            if hits.home.contains(x, y) {
                 return self.close_book_to_library();
+            }
+            if hits.trim.contains(x, y) {
+                if let Screen::PdfReading(r) = &mut self.screen {
+                    r.toggle_trim(self.w, self.h);
+                }
+                return self.show_pdf(MODE_UI);
             }
             let zoom_delta = if hits.minus.contains(x, y) {
                 Some(-1)
@@ -1268,7 +1511,8 @@ impl<L: Link> App<L> {
             }
             return self.show_pdf(MODE_CONTENT);
         }
-        if y < ui::top_strip_h(self.w) as i32 {
+        let edge = (((self.w as f32 / 1404.0).clamp(0.25, 1.25)) * 110.0) as i32;
+        if y < edge || y >= crate::reader_view::strip_top(self.w, self.h) {
             if let Screen::PdfReading(r) = &mut self.screen {
                 r.bar_open = true;
             }
@@ -1285,6 +1529,16 @@ impl<L: Link> App<L> {
     pub fn on_tap(&mut self, x: i32, y: i32) -> io::Result<()> {
         match &self.screen {
             Screen::Error => self.show_library(MODE_FULL),
+            Screen::Placeholder(_, _) => {
+                // PLACEHOLDER stand-in: any tap returns to the book.
+                let Screen::Placeholder(r, _) =
+                    std::mem::replace(&mut self.screen, Screen::Library)
+                else {
+                    return Ok(());
+                };
+                self.screen = Screen::Reading(r);
+                self.show_reader(MODE_CONTENT)
+            }
             Screen::Library => {
                 let Some(layout) = self.lib_layout.clone() else {
                     return Ok(());
@@ -1317,7 +1571,9 @@ impl<L: Link> App<L> {
             Screen::PdfReading(_) => self.on_tap_pdf(x, y),
             Screen::Reading(_) => {
                 // The remove bar takes every tap while it is up:
-                // Remove deletes, anywhere else merely closes it.
+                // Quote panel: Remove deletes, All notes opens the
+                // Notes placeholder, Done (or any tap on the page)
+                // merely closes it.
                 let remove_open =
                     matches!(&self.screen, Screen::Reading(r) if r.remove_bar.is_some());
                 if remove_open {
@@ -1327,20 +1583,30 @@ impl<L: Link> App<L> {
                     if hits.remove.contains(x, y) {
                         return self.remove_highlight_now();
                     }
+                    if hits.all_notes.contains(x, y) {
+                        return self.show_placeholder("Notes");
+                    }
                     if let Screen::Reading(r) = &mut self.screen {
                         r.remove_bar = None;
                     }
                     self.remove_hits = None;
-                    let rc = (hits.bar.x, hits.bar.y, hits.bar.w, hits.bar.h);
+                    let rc = (hits.panel.x, hits.panel.y, hits.panel.w, hits.panel.h);
                     return self.show_reader_partial(rc);
                 }
                 let bar_open = matches!(&self.screen, Screen::Reading(r) if r.bar_open);
                 if bar_open {
-                    let Some(hits) = self.bar_hits else {
+                    let Some(hits) = self.tool_hits else {
                         return Ok(());
                     };
-                    if hits.library.contains(x, y) {
+                    // Home is the library stand-in until Home merges.
+                    if hits.home.contains(x, y) {
                         return self.close_book_to_library();
+                    }
+                    if hits.contents.contains(x, y) {
+                        return self.show_placeholder("Contents");
+                    }
+                    if hits.notes.contains(x, y) {
+                        return self.show_placeholder("Notes");
                     }
                     if hits.minus.contains(x, y) {
                         return self.bump_font(-1);
@@ -1348,7 +1614,7 @@ impl<L: Link> App<L> {
                     if hits.plus.contains(x, y) {
                         return self.bump_font(1);
                     }
-                    // Anywhere else, on the bar or the page, closes the bar.
+                    // Anywhere else closes the strip.
                     if let Screen::Reading(r) = &mut self.screen {
                         r.bar_open = false;
                     }
@@ -1386,7 +1652,9 @@ impl<L: Link> App<L> {
                     self.pen.reset();
                     return self.show_reader(MODE_UI);
                 }
-                if y < ui::top_strip_h(self.w) as i32 {
+                // Top 110 px or bottom 148 px (scaled) calls the strip.
+                let edge = (((self.w as f32 / 1404.0).clamp(0.25, 1.25)) * 110.0) as i32;
+                if y < edge || y >= crate::reader_view::strip_top(self.w, self.h) {
                     if let Screen::Reading(r) = &mut self.screen {
                         r.bar_open = true;
                     }
@@ -1460,7 +1728,7 @@ pub fn run_with_link<L: Link>(mut link: L, root: &Path) -> i32 {
 
     let state = State::load(root);
     let mut app = App::new(link, root, w, h, state);
-    if app.show_library(MODE_FULL).is_err() {
+    if app.start_at_last_book().is_err() {
         eprintln!("folio-remarkable: cannot present the library");
         app.save_now();
         return 1;
@@ -1669,6 +1937,7 @@ fn screen_kind<L: Link>(app: &App<L>) -> u8 {
     match &app.screen {
         Screen::Library => 0,
         Screen::Reading(_) | Screen::PdfReading(_) => 1,
+        Screen::Placeholder(_, _) => 3,
         Screen::Error => 2,
     }
 }
@@ -1864,10 +2133,11 @@ pub fn run_screens(root: &Path, out: &Path) -> i32 {
     // back at the default size, mark the first words of the page.
     reader.relayout(&mut fonts, &settings);
     if demo_highlight(&mut fonts, &mut reader, &settings) {
-        let bar = reader.remove_bar.take();
+        let bar = reader.remove_bar.clone();
+        reader.remove_bar = None;
         let (canvas, ..) = render_reader(&mut fonts, &mut reader, &settings);
         let _ = write_canvas(&canvas, out, "06-highlighted");
-        reader.remove_bar = bar;
+        reader.remove_bar = bar.clone();
         let (canvas, ..) = render_reader(&mut fonts, &mut reader, &settings);
         let _ = write_canvas(&canvas, out, "07-remove-bar");
         reader.remove_bar = None;
@@ -1876,6 +2146,14 @@ pub fn run_screens(root: &Path, out: &Path) -> i32 {
         let _ = write_canvas(&canvas, out, "08-highlight-undo");
         reader.undo_until = None;
         reader.undo_rect = None;
+        reader.bar_open = true;
+        let (canvas, ..) = render_reader(&mut fonts, &mut reader, &settings);
+        let _ = write_canvas(&canvas, out, "09-tools");
+        reader.bar_open = false;
+        reader.remove_bar = bar.clone();
+        let (canvas, ..) = render_reader(&mut fonts, &mut reader, &settings);
+        let _ = write_canvas(&canvas, out, "10-quote-panel");
+        reader.remove_bar = None;
     }
     // A Hindi book elsewhere in the library gets the same pair.
     for entry in &entries {
@@ -2176,7 +2454,7 @@ mod tests {
         app.on_tap(900, 1000).unwrap();
         assert!(matches!(&app.screen, Screen::Reading(r) if !r.bar_open && r.page_idx == 0));
         app.on_tap(700, 40).unwrap();
-        let (x, y) = app.bar_hits.unwrap().library.centre();
+        let (x, y) = app.tool_hits.unwrap().home.centre();
         app.on_tap(x, y).unwrap();
         assert!(!app.quit);
         let (x, y) = app.lib_layout.clone().unwrap().close.centre();
@@ -2278,7 +2556,7 @@ mod tests {
         let ink = last_ink(&app);
         assert_eq!(ink.f[0], 1, "ink on while reading");
         assert_eq!(ink.f[5], INK_STYLE_HIGHLIGHTER);
-        assert_eq!(ink.f[1..5], [74, 43, 552, 822], "text-area rect");
+        assert_eq!(ink.f[1..5], [81, 60, 538, 788], "text-area rect");
         // Bar open -> ink off; tap the page -> bar closes, ink on.
         app.on_tap(350, 30).unwrap();
         assert_eq!(last_ink(&app).f[0], 0, "ink off with the bar open");
@@ -2299,12 +2577,12 @@ mod tests {
             1
         );
         let (canvas, ..) = app.render_current().unwrap();
-        assert!(canvas.pixels.contains(&200), "band drawn");
+        assert!(canvas.pixels.contains(&204), "band drawn");
         assert!(canvas.pixels.contains(&0), "text black");
         // Font change: the same highlight still draws.
         app.bump_font(3).unwrap();
         let (canvas, ..) = app.render_current().unwrap();
-        assert!(canvas.pixels.contains(&200), "band after font change");
+        assert!(canvas.pixels.contains(&204), "band after font change");
         // Reopen from disk in a fresh app: still there.
         let mut app2 = App::new(
             MemoryLink::new(700, 900),
@@ -2327,7 +2605,7 @@ mod tests {
         };
         assert_eq!(n, 1);
         let (canvas, ..) = app2.render_current().unwrap();
-        assert!(canvas.pixels.contains(&200), "band after reopen");
+        assert!(canvas.pixels.contains(&204), "band after reopen");
     }
 
     #[test]
@@ -2900,7 +3178,7 @@ mod tests {
         assert_eq!(hl_count(&app), 1);
         assert!(!app.hl_rects.is_empty(), "band rects kept after footer");
         let (canvas, ..) = app.render_current().unwrap();
-        assert!(canvas.pixels.contains(&200), "band still drawn");
+        assert!(canvas.pixels.contains(&204), "band still drawn");
     }
 
     #[test]
@@ -2928,6 +3206,154 @@ mod tests {
         app.save_before_slow();
         let loaded = crate::highlights::HighlightStore::load(d.path(), "long.txt");
         assert_eq!(loaded.highlights.len(), 2, "both highlights on disk");
+    }
+
+    #[test]
+    fn initial_present_for_latin_absent_for_hindi_and_digits() {
+        let d = tempdir().unwrap();
+        // Latin: first letter skipped from the flow, lines indented.
+        fs::write(
+            d.path().join("hello.txt"),
+            format!("Hello world this is a long opening paragraph with plenty of words to wrap across several lines of the page for certain. {}", long_text(6)),
+        )
+        .unwrap();
+        let (mut r, mut fonts, settings) = open_reader(d.path(), "hello.txt", &Place::default());
+        let page = r.page(&mut fonts, &settings);
+        let lines = page.text_lines();
+        assert!(lines.len() > 3);
+        let first: String = lines[0].spans.iter().map(|sp| sp.text.as_str()).collect();
+        assert!(first.starts_with("ello"), "initial left out: {first}");
+        assert_eq!(lines[0].spans[0].char, 1, "skipped letter still counted");
+        let left = crate::reader_view::text_box(700, 900, false).x;
+        assert!(
+            lines[0].spans[0].x > (left + 40) as f32,
+            "first line indented by the drop: {} vs left {left}",
+            lines[0].spans[0].x
+        );
+        assert!(
+            (lines[3].spans[0].x - left as f32).abs() < 2.0,
+            "fourth line back at the margin: {}",
+            lines[3].spans[0].x
+        );
+        // Digit: no initial, normal text.
+        fs::write(
+            d.path().join("nine.txt"),
+            format!("9 lives are not enough for this cat to sleep through the whole afternoon in the sun. {}", long_text(6)),
+        )
+        .unwrap();
+        let (mut r, mut fonts, settings) = open_reader(d.path(), "nine.txt", &Place::default());
+        let page = r.page(&mut fonts, &settings);
+        let first: String = page.text_lines()[0]
+            .spans
+            .iter()
+            .map(|sp| sp.text.as_str())
+            .collect();
+        assert!(first.starts_with('9'), "digit stays inline: {first}");
+        // Hindi: no initial; the first word is set larger instead.
+        let hindi = format!(
+            "गली के आखिरी मकान की ऊपरी खिड़की में हर रात एक दीया जलता था और लोग उसे देखते रहते थे बहुत देर तक हर शाम को। {}",
+            long_text(2)
+        );
+        fs::write(d.path().join("hindi.txt"), hindi).unwrap();
+        let (mut r, mut fonts, settings) = open_reader(d.path(), "hindi.txt", &Place::default());
+        let page = r.page(&mut fonts, &settings);
+        let lines = page.text_lines();
+        let first = &lines[0].spans[0];
+        assert!(
+            first.text.starts_with("गली"),
+            "Hindi word intact: {}",
+            first.text
+        );
+        assert!(
+            first.size > settings.size_px * 1.4,
+            "first word enlarged: {} vs body {}",
+            first.size,
+            settings.size_px
+        );
+    }
+
+    #[test]
+    fn marks_move_the_box_left_but_never_the_breaks() {
+        let d = tempdir().unwrap();
+        fs::create_dir_all(d.path().join("books")).unwrap();
+        fs::write(d.path().join("books/long.txt"), long_text(20)).unwrap();
+        let mut app = app_with_open_book(d.path());
+        let (_, lines_before, _) = {
+            let (canvas, _, lines, _) = app.render_current().unwrap();
+            let _ = canvas;
+            ((), lines, ())
+        };
+        let texts_before: Vec<String> = lines_before
+            .iter()
+            .map(|l| l.spans.iter().map(|sp| sp.text.as_str()).collect())
+            .collect();
+        let x_before = lines_before[0].spans[0].x;
+        let (x1, x2, y) = stroke_points(&mut app);
+        app.on_pen(PHASE_DOWN, x1, y, 10_000).unwrap();
+        app.on_pen(PHASE_MOVE, (x1 + x2) / 2, y, 10_100).unwrap();
+        app.on_pen(PHASE_UP, x2, y, 10_200).unwrap();
+        assert_eq!(hl_count(&app), 1);
+        let (_, lines_after, _) = {
+            let (canvas, _, lines, _) = app.render_current().unwrap();
+            let _ = canvas;
+            ((), lines, ())
+        };
+        let texts_after: Vec<String> = lines_after
+            .iter()
+            .map(|l| l.spans.iter().map(|sp| sp.text.as_str()).collect())
+            .collect();
+        assert_eq!(
+            texts_before, texts_after,
+            "line breaks identical with marks"
+        );
+        let x_after = lines_after[0].spans[0].x;
+        assert!(
+            x_after < x_before - 20.0,
+            "box moved left: {x_before} -> {x_after}"
+        );
+        // Undo sits in the margin beside the mark.
+        match &app.screen {
+            Screen::Reading(r) => {
+                let rc = r.undo_rect.expect("undo drawn");
+                assert!(rc.x >= 500, "undo in the margin x={}", rc.x);
+            }
+            _ => panic!("reading"),
+        }
+    }
+
+    #[test]
+    fn start_opens_at_last_book_else_library() {
+        let d = tempdir().unwrap();
+        fs::create_dir_all(d.path().join("books")).unwrap();
+        fs::write(d.path().join("books/long.txt"), long_text(10)).unwrap();
+        let mut state = State::default();
+        state.record_opened("long.txt");
+        let mut app = App::new(MemoryLink::new(700, 900), d.path(), 700, 900, state);
+        app.start_at_last_book().unwrap();
+        assert!(
+            matches!(app.screen, Screen::Reading(_)),
+            "straight into the book"
+        );
+        // A last book that fails to open falls back to the library.
+        fs::write(d.path().join("books/broken.epub"), b"junk").unwrap();
+        let mut state = State::default();
+        state.record_opened("broken.epub");
+        let mut app = App::new(MemoryLink::new(700, 900), d.path(), 700, 900, state);
+        app.start_at_last_book().unwrap();
+        assert!(
+            matches!(app.screen, Screen::Library),
+            "failure goes to the desk"
+        );
+        // No last book at all: library.
+        let mut app = App::new(
+            MemoryLink::new(700, 900),
+            d.path(),
+            700,
+            900,
+            State::default(),
+        );
+        app.start_at_last_book().unwrap();
+        assert!(matches!(app.screen, Screen::Library));
     }
 
     #[test]
@@ -3028,7 +3454,7 @@ mod tests {
         // Top strip opens the bar; + zooms to 1.5x, again to 2x.
         app.on_tap(350, 20).unwrap();
         assert!(matches!(&app.screen, Screen::PdfReading(r) if r.bar_open));
-        let hits = app.bar_hits.unwrap();
+        let hits = app.pdf_hits.unwrap();
         let (x, y) = hits.plus.centre();
         app.on_tap(x, y).unwrap();
         app.on_tap(x, y).unwrap();
@@ -3058,7 +3484,7 @@ mod tests {
         assert_eq!(placed.spine, page as u32);
         // Library back, re-open: restored at the saved zoom/position.
         app.on_tap(350, 20).unwrap();
-        let (x, y) = app.bar_hits.unwrap().library.centre();
+        let (x, y) = app.pdf_hits.unwrap().home.centre();
         app.on_tap(x, y).unwrap();
         assert!(matches!(app.screen, Screen::Library));
         let layout = app.lib_layout.clone().unwrap();

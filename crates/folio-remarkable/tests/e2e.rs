@@ -177,9 +177,8 @@ fn fake_shell_opens_hindi_book_turns_pages_and_quits() {
         },
     );
 
-    // A+ in the bar: bigger text, still mode 2.
-    let bar = ui::bar_layout(W, H);
-    let (px, py) = bar.plus.centre();
+    // A+ in the tools strip: bigger text, still mode 2.
+    let (px, py) = ((W * 614 / 700) as i32, (H - 27) as i32);
     tap(&mut shell, px, py, 5000);
     let p = read_present(&mut shell);
     assert_eq!(p.ty, PRESENT);
@@ -385,7 +384,7 @@ fn fake_shell_highlights_reopens_and_removes() {
         let ink = read_ink(&mut shell);
         assert_eq!(ink.f[0], 1, "ink on while reading");
         assert_eq!(ink.f[5], INK_STYLE_HIGHLIGHTER, "highlighter style");
-        assert_eq!(ink.f[1..5], [74, 43, 552, 822], "text-area rect");
+        assert_eq!(ink.f[1..5], [81, 60, 538, 788], "text-area rect");
         send(
             &mut shell,
             &Msg {
@@ -420,7 +419,7 @@ fn fake_shell_highlights_reopens_and_removes() {
             "not a full-width present: {p:?}"
         );
         let frame = fs::read(&frame_path).unwrap();
-        assert!(frame.contains(&200), "gray 200 band in the frame");
+        assert!(frame.contains(&204), "gray 200 band in the frame");
         assert!(frame.contains(&0), "text still black");
         let ink = read_ink(&mut shell);
         assert_eq!(ink.f[0], 1, "ink stays on after a stroke");
@@ -460,27 +459,14 @@ fn fake_shell_highlights_reopens_and_removes() {
             },
         );
         assert_eq!(read_ink(&mut shell).f[0], 0);
+        // Start goes straight at the last book's current page.
         let p = read_present(&mut shell);
-        let _ = read_ink(&mut shell);
-        send(
-            &mut shell,
-            &Msg {
-                ty: PRESENTED,
-                f: [p.f[0], 0, 0, 0, 0, 0, 0],
-            },
-        );
-
-        // The book is featured now (last opened).
-        let layout = ui::library_layout(W, H, 1, Some(0), 0);
-        let (cx, cy) = layout.featured.unwrap().centre();
-        tap(&mut shell, cx, cy, 20_000);
-        let p = read_present(&mut shell);
-        assert_eq!(p.f[5], MODE_FULL);
+        assert_eq!(p.f[5], MODE_FULL, "last book opens full-clean at start");
         let ink = read_ink(&mut shell);
         assert_eq!(ink.f[0], 1);
         let frame = fs::read(&frame_path).unwrap();
-        assert!(frame.contains(&200), "highlight redrawn on reopen");
-        let band_before = frame.iter().filter(|&&v| v == 200).count();
+        assert!(frame.contains(&204), "highlight redrawn on reopen");
+        let band_before = frame.iter().filter(|&&v| v == 204).count();
         send(
             &mut shell,
             &Msg {
@@ -503,8 +489,17 @@ fn fake_shell_highlights_reopens_and_removes() {
             },
         );
 
-        // Remove button.
-        let hits = ui::remove_bar_layout(W, H);
+        // Remove button on the quote panel.
+        let mut fonts = folio_layout::Fonts::new();
+        let mut dummy = folio_layout::Canvas::new(W, H);
+        let hits = folio_remarkable::reader_view::draw_quote_panel(
+            &mut fonts,
+            &mut dummy,
+            W,
+            H,
+            "quick brown fox",
+            "page 1",
+        );
         let (rx, ry) = hits.remove.centre();
         tap(&mut shell, rx, ry, 22_000);
         let p = read_present(&mut shell);
@@ -512,11 +507,12 @@ fn fake_shell_highlights_reopens_and_removes() {
         let ink = read_ink(&mut shell);
         assert_eq!(ink.f[0], 1, "ink back on after removal");
         let frame = fs::read(&frame_path).unwrap();
-        // Glyph anti-aliasing leaves a few stray 200s; the band itself
+        // Glyph anti-aliasing leaves a few hundred stray pixels at
+        // the band gray (204 is a common AA level); the band itself
         // (thousands of pixels) must be gone.
-        let band_after = frame.iter().filter(|&&v| v == 200).count();
+        let band_after = frame.iter().filter(|&&v| v == 204).count();
         assert!(
-            band_after < 100 && band_after * 10 < band_before,
+            band_after < 500 && band_after * 10 < band_before,
             "band gone from the frame: {band_before} -> {band_after}"
         );
         send(

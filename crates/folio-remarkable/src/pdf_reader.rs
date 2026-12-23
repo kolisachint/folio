@@ -18,7 +18,6 @@ use folio_pdf::{PageBox, Pdf, Point, SCREEN_H, SCREEN_W};
 use crate::book::Book;
 use crate::proto::MODE_CONTENT;
 use crate::state::Place;
-use crate::ui::{self, BarHits};
 
 /// Zoom levels stepped by the bar's - / + buttons.
 pub const ZOOMS: [f32; 4] = [1.0, 1.5, 2.0, 3.0];
@@ -42,6 +41,8 @@ pub struct PdfReader {
     /// Page changes so far (for the periodic full clean).
     turns: u64,
     pub bar_open: bool,
+    /// Trim page margins (the strip's Show/Trim toggle).
+    pub trimmed: bool,
 }
 
 impl PdfReader {
@@ -65,6 +66,7 @@ impl PdfReader {
             y: place.pdf_y as f32,
             turns: 0,
             bar_open: false,
+            trimmed: true,
         };
         if r.zoom_idx == 0 {
             r.x = 0.0;
@@ -286,12 +288,36 @@ impl PdfReader {
 
     /// Renders the current view onto a full canvas (page image,
     /// footer, and the zoom bar when open).
-    pub fn render(&mut self, fonts: &mut Fonts, w: u32, h: u32) -> (Canvas, Option<BarHits>) {
+    /// Flip the trim-margins toggle.
+    pub fn toggle_trim(&mut self, w: u32, h: u32) {
+        self.trimmed = !self.trimmed;
+        if self.zoom_idx == 0 {
+            self.x = 0.0;
+            self.y = 0.0;
+        } else {
+            self.clamp_pos(w, h);
+        }
+    }
+
+    pub fn level_label(&self) -> String {
+        if self.zoom_idx == 0 {
+            "Fit".to_string()
+        } else {
+            format!("{}%", (self.zoom() * 100.0).round() as u32)
+        }
+    }
+
+    pub fn render(
+        &mut self,
+        fonts: &mut Fonts,
+        w: u32,
+        h: u32,
+    ) -> (Canvas, Option<crate::reader_view::PdfToolsHits>) {
         let view = if self.zoom_idx == 0 {
-            self.pdf.render_fit(self.page, w, h, true)
+            self.pdf.render_fit(self.page, w, h, self.trimmed)
         } else {
             self.pdf
-                .render_region(self.page, self.zoom(), self.x, self.y, w, h, true)
+                .render_region(self.page, self.zoom(), self.x, self.y, w, h, self.trimmed)
         };
         let image = match view {
             Ok(v) => v.image.clone(),
@@ -311,7 +337,9 @@ impl PdfReader {
             h,
             &self.place_label(),
             self.progress(),
-            self.bar_open.then_some(self.title.as_str()),
+            self.trimmed,
+            &self.level_label(),
+            self.bar_open,
         )
     }
 }
@@ -344,17 +372,20 @@ fn snap_zoom(saved: u32) -> usize {
 }
 
 /// Drawing only: paints a rendered page image onto a white canvas of
-/// the same size, adds the small footer, and the zoom bar when
-/// `bar_title` is given. Returns the bar hits when drawn.
+/// the same size, adds the progress line, and the bottom tools
+/// strip when `bar_open`. Returns the strip hits when drawn.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_pdf_page(
     fonts: &mut Fonts,
     image: GrayImage,
     w: u32,
     h: u32,
-    footer_left: &str,
+    page_label: &str,
     fraction: f32,
-    bar_title: Option<&str>,
-) -> (Canvas, Option<BarHits>) {
+    trimmed: bool,
+    level_label: &str,
+    bar_open: bool,
+) -> (Canvas, Option<crate::reader_view::PdfToolsHits>) {
     let mut canvas = Canvas::new(w, h);
     if image.w == w && image.h == h && image.pixels.len() == (w * h) as usize {
         canvas.pixels.copy_from_slice(&image.pixels);
@@ -370,8 +401,20 @@ pub fn draw_pdf_page(
             canvas.pixels[to..to + cw].copy_from_slice(&image.pixels[from..from + cw]);
         }
     }
-    ui::draw_reader_footer(fonts, &mut canvas, w, h, footer_left, "", fraction);
-    let hits = bar_title.map(|title| ui::draw_bar_pdf(fonts, &mut canvas, w, h, title));
+    let hits = if bar_open {
+        Some(crate::reader_view::draw_pdf_tools(
+            fonts,
+            &mut canvas,
+            w,
+            h,
+            trimmed,
+            page_label,
+            level_label,
+        ))
+    } else {
+        crate::reader_view::draw_progress(&mut canvas, w, h, fraction, &[]);
+        None
+    };
     (canvas, hits)
 }
 
@@ -550,8 +593,13 @@ mod tests {
         let (canvas, hits) = r.render(&mut fonts, 700, 900);
         assert!(hits.is_some(), "bar drawn with hits");
         assert!(
-            canvas.pixels[0..700].iter().all(|&v| v == 0),
-            "black bar strip"
+            canvas.pixels[(900 - 74) * 700..].contains(&0),
+            "tools strip ink along the bottom"
+        );
+        let hits = hits.unwrap();
+        assert!(
+            hits.home.w >= 40 && hits.plus.w >= 40,
+            "strip buttons sized"
         );
         r.bar_open = false;
         r.zoom_step(1, 700, 900);
