@@ -25,6 +25,7 @@ use crate::book::Book;
 use crate::library::{self, LibEntry};
 use crate::link::{install_sigterm_handler, Link, PendingScreen, Presenter, Recv, SIGTERM};
 use crate::proto::{Msg, MODE_CONTENT, MODE_FULL, MODE_UI, PEN, PRESENTED, READY, STOP, TOUCH};
+use crate::spread::{self, SpreadGeometry, Turn};
 use crate::state::{Place, State};
 use crate::ui::{self, TapTracker};
 
@@ -51,8 +52,14 @@ pub struct Reader {
     /// `usize::MAX` (the displayed page is ahead of the counted
     /// prefix, e.g. the saved page of a big chapter).
     page_idx: usize,
-    /// Start of the page on screen.
+    /// Start of the page on screen (of the left page of a spread).
     display_pos: Pos,
+    /// Two pages side by side, and which way the tablet is turned.
+    /// Pages are then the spread's columns.
+    pub spread: Option<Turn>,
+    /// The text the reader came to this spread from, until the first
+    /// turn: going back to one page never drifts.
+    came_from: Option<Pos>,
     count_done: bool,
     cache: PageCache,
     pub bar_open: bool,
@@ -201,6 +208,10 @@ impl Reader {
             starts: vec![(0, 0)],
             page_idx: usize::MAX,
             display_pos: (0, 0),
+            spread: (place.two_pages
+                && (settings.width, settings.height) == (spread::PORT_W, spread::PORT_H))
+                .then_some(Turn::default()),
+            came_from: None,
             count_done: false,
             cache: PageCache::new(),
             bar_open: false,
@@ -263,7 +274,115 @@ impl Reader {
         self.display_pos = display;
         self.count_slice(fonts, settings, COUNT_BUDGET);
         self.sync_page_idx();
+        self.seat_spread(fonts, settings);
         Ok(())
+    }
+
+    /// Lays out one page of the chapter on screen. `marked` moves a
+    /// single page's box left; it never changes the breaks.
+    fn lay(
+        &mut self,
+        fonts: &mut Fonts,
+        settings: &Settings,
+        start: Pos,
+        marked: bool,
+    ) -> folio_layout::Page {
+        let named = !self.opening_name.is_empty();
+        let (s, style) = layout_of(self.spread.is_some(), settings, marked, named);
+        paginate_cached_styled(
+            fonts,
+            &s,
+            &self.chapter,
+            start,
+            &mut self.book.images(),
+            &mut self.cache,
+            style,
+        )
+    }
+
+    /// In a spread: shows the two pages that hold `display_pos`. The left
+    /// one always has an even index, so the pages up to it are counted.
+    fn seat_spread(&mut self, fonts: &mut Fonts, settings: &Settings) {
+        if self.spread.is_none() {
+            return;
+        }
+        let at = self.display_pos;
+        self.came_from = Some(at);
+        self.count_past(fonts, settings, at);
+        self.display_pos = self.starts[page_index_for(&self.starts, at) & !1];
+        self.sync_page_idx();
+    }
+
+    /// Counts until the page that holds `pos` is known.
+    fn count_past(&mut self, fonts: &mut Fonts, settings: &Settings, pos: Pos) {
+        while !self.count_done && self.starts.last().is_some_and(|&last| last <= pos) {
+            self.count_one_page(fonts, settings);
+        }
+    }
+
+    /// Changes between one page and two, at the same text.
+    pub fn set_spread(&mut self, fonts: &mut Fonts, settings: &Settings, to: Option<Turn>) {
+        let same = self.spread.is_some() == to.is_some();
+        self.display_pos = self.resume_pos();
+        self.came_from = None;
+        self.spread = to;
+        if same {
+            self.seat_spread(fonts, settings);
+        } else {
+            self.relayout(fonts, settings);
+        }
+    }
+
+    /// The position to come back to: see `came_from`.
+    fn resume_pos(&self) -> Pos {
+        self.came_from.unwrap_or(self.display_pos)
+    }
+
+    /// The left and right page of the spread on screen. None on the
+    /// right after the last page of a chapter.
+    pub fn spread_pages(
+        &mut self,
+        fonts: &mut Fonts,
+        settings: &Settings,
+    ) -> (folio_layout::Page, Option<folio_layout::Page>) {
+        let left = self.lay(fonts, settings, self.display_pos, false);
+        let right = (!left.at_chapter_end && left.end > left.start)
+            .then(|| self.lay(fonts, settings, left.end, false));
+        self.display_end = right.as_ref().unwrap_or(&left).end;
+        self.marks_on_page = false;
+        (left, right)
+    }
+
+    /// Turns a spread by two pages.
+    fn turn_spread(
+        &mut self,
+        fonts: &mut Fonts,
+        settings: &Settings,
+        forward: bool,
+    ) -> Result<bool, String> {
+        let at = page_index_for(&self.starts, self.display_pos);
+        if forward {
+            while !self.count_done && self.starts.len() <= at + 2 {
+                self.count_one_page(fonts, settings);
+            }
+            if let Some(&next) = self.starts.get(at + 2) {
+                self.display_pos = next;
+            } else if self.spine + 1 < self.book.spine_len() {
+                self.load_spine(fonts, settings, self.spine + 1, false, None)?;
+            } else {
+                return Ok(false);
+            }
+        } else if at >= 2 {
+            self.display_pos = self.starts[at - 2];
+        } else if self.spine > 0 {
+            self.load_spine(fonts, settings, self.spine - 1, true, None)?;
+        } else {
+            return Ok(false);
+        }
+        self.came_from = None;
+        self.turns += 1;
+        self.sync_page_idx();
+        Ok(true)
     }
 
     /// Counts more page starts (from the last counted page) for up
@@ -303,16 +422,7 @@ impl Reader {
             return true;
         }
         let last = self.starts.last().copied().unwrap_or((0, 0));
-        let style = self.rm_style(settings, false);
-        let p = paginate_cached_styled(
-            fonts,
-            settings,
-            &self.chapter,
-            last,
-            &mut self.book.images(),
-            &mut self.cache,
-            style,
-        );
+        let p = self.lay(fonts, settings, last, false);
         if p.at_chapter_end || p.end <= p.start {
             self.count_done = true;
             if let Some(c) = self.counted.get_mut(self.spine) {
@@ -346,14 +456,15 @@ impl Reader {
                 break;
             };
             let last = o.starts.last().copied().unwrap_or((0, 0));
+            let (s, style) = layout_of(self.spread.is_some(), settings, false, o.named);
             let p = paginate_cached_styled(
                 fonts,
-                settings,
+                &s,
                 &o.chapter,
                 last,
                 &mut self.book.images(),
                 &mut o.cache,
-                style_for(settings, false, o.named),
+                style,
             );
             if p.at_chapter_end || p.end <= p.start {
                 self.counted[o.spine] = Some(o.starts);
@@ -421,11 +532,10 @@ impl Reader {
         if spine != self.spine {
             self.load_spine(fonts, settings, spine, false, Some((0, 0)))?;
         }
-        while !self.count_done && self.starts.last().is_some_and(|&last| last <= pos) {
-            self.count_one_page(fonts, settings);
-        }
+        self.count_past(fonts, settings, pos);
         self.display_pos = self.starts[page_index_for(&self.starts, pos)];
         self.sync_page_idx();
+        self.seat_spread(fonts, settings);
         Ok(())
     }
 
@@ -471,6 +581,7 @@ impl Reader {
     /// position is shown at once and counting restarts from the
     /// chapter start in slices.
     pub fn relayout(&mut self, fonts: &mut Fonts, settings: &Settings) {
+        self.display_pos = self.resume_pos();
         self.cache.clear();
         self.counted = vec![None; self.counted.len()];
         self.counting = None;
@@ -478,22 +589,17 @@ impl Reader {
         self.count_done = false;
         self.count_slice(fonts, settings, COUNT_BUDGET);
         self.sync_page_idx();
+        self.seat_spread(fonts, settings);
     }
 
     pub fn next_page(&mut self, fonts: &mut Fonts, settings: &Settings) -> Result<bool, String> {
+        if self.spread.is_some() {
+            return self.turn_spread(fonts, settings, true);
+        }
         // Laying out the displayed page gives the next start whether
         // or not counting has reached it yet.
         let was_last_counted = self.starts.last() == Some(&self.display_pos);
-        let style = self.rm_style(settings, false);
-        let p = paginate_cached_styled(
-            fonts,
-            settings,
-            &self.chapter,
-            self.display_pos,
-            &mut self.book.images(),
-            &mut self.cache,
-            style,
-        );
+        let p = self.lay(fonts, settings, self.display_pos, false);
         if p.at_chapter_end || p.end <= p.start {
             if self.spine + 1 < self.book.spine_len() {
                 self.load_spine(fonts, settings, self.spine + 1, false, Some((0, 0)))?;
@@ -512,6 +618,9 @@ impl Reader {
     }
 
     pub fn prev_page(&mut self, fonts: &mut Fonts, settings: &Settings) -> Result<bool, String> {
+        if self.spread.is_some() {
+            return self.turn_spread(fonts, settings, false);
+        }
         if !self.count_done && self.page_idx == usize::MAX {
             // The page before the displayed one is not counted yet;
             // count up to it (the run loop's slices normally beat
@@ -542,7 +651,7 @@ impl Reader {
     }
 
     pub fn anchor(&self) -> Anchor {
-        let (block, ch) = self.current_pos();
+        let (block, ch) = self.resume_pos();
         Anchor {
             spine: self.spine as u32,
             block,
@@ -760,6 +869,10 @@ impl Reader {
             self.book_pages(),
             self.book_page_of(self.spine, self.display_pos),
         ) {
+            // A spread ends one page later, if it has a right page.
+            let right =
+                self.spread.is_some() && self.display_pos < *self.starts.last().unwrap_or(&(0, 0));
+            let page = page + usize::from(right);
             return (page as f32 / total.max(1) as f32).clamp(0.0, 1.0);
         }
         let end = self.display_end.max(self.display_pos);
@@ -882,35 +995,28 @@ impl Reader {
 
     pub fn page(&mut self, fonts: &mut Fonts, settings: &Settings) -> folio_layout::Page {
         let start = self.current_pos();
-        let style = self.rm_style(settings, false);
-        let page = paginate_cached_styled(
-            fonts,
-            settings,
-            &self.chapter,
-            start,
-            &mut self.book.images(),
-            &mut self.cache,
-            style,
-        );
+        let page = self.lay(fonts, settings, start, false);
         // Marks on this page move the box left; breaks are the same
         // (same measure), only x changes.
         self.display_end = page.end;
         let marked = !highlight_rects_for(fonts, self, &page.text_lines()).is_empty();
         self.marks_on_page = marked;
         if marked {
-            let style = self.rm_style(settings, true);
-            paginate_cached_styled(
-                fonts,
-                settings,
-                &self.chapter,
-                start,
-                &mut self.book.images(),
-                &mut self.cache,
-                style,
-            )
+            self.lay(fonts, settings, start, true)
         } else {
             page
         }
+    }
+}
+
+/// Settings and style of a page, or of a spread's column.
+fn layout_of(two: bool, settings: &Settings, marked: bool, named: bool) -> (Settings, PageStyle) {
+    if two {
+        let s = spread::column_settings(settings.size_px);
+        let style = spread::column_style(&s, named);
+        (s, style)
+    } else {
+        (settings.clone(), style_for(settings, marked, named))
     }
 }
 
@@ -991,6 +1097,7 @@ fn place_of(reader: &Reader) -> (String, Place) {
             block: a.block,
             ch: a.char,
             label: reader.place_label(),
+            two_pages: reader.spread.is_some(),
             read: Some((reader.progress_fraction() * 1000.0).round() as u32),
             ..Default::default()
         },
@@ -1207,7 +1314,10 @@ impl<L: Link> App<L> {
         // PDF pen notes), as do the library, bar and error screens.
         let enabled =
             matches!(&self.screen, Screen::Reading(r) if !r.bar_open && r.remove_bar.is_none());
-        let msg = if enabled {
+        let msg = if let (true, Some(g)) = (enabled, self.spread()) {
+            let b = g.to_portrait(spread::ink_rect());
+            Msg::ink_highlighter((b.x, b.y, b.w, b.h))
+        } else if enabled {
             let marked = matches!(&self.screen, Screen::Reading(r) if r.marks_on_page);
             let b = crate::reader_view::text_box(self.w, self.h, marked);
             Msg::ink_highlighter((b.x, b.y, b.w, b.h))
@@ -1215,6 +1325,55 @@ impl<L: Link> App<L> {
             Msg::ink_off()
         };
         let _ = self.presenter.link.send_msg(&msg);
+    }
+
+    /// How the spread on screen is turned; `None` for one page and for
+    /// every other screen. In a spread `cur_lines`, `hl_rects`, tool and
+    /// panel areas are landscape; touch, pen, ink and presents are
+    /// portrait.
+    fn spread(&self) -> Option<SpreadGeometry> {
+        match &self.screen {
+            Screen::Reading(r) => r.spread.map(SpreadGeometry::new),
+            _ => None,
+        }
+    }
+
+    fn turn_setting(&self) -> Turn {
+        if self.state.turn_left {
+            Turn::CounterClockwise
+        } else {
+            Turn::Clockwise
+        }
+    }
+
+    /// "Two pages" and "One page", at the same text.
+    fn toggle_spread(&mut self) -> io::Result<()> {
+        self.save_before_slow();
+        let settings = self.settings();
+        let turn = self.turn_setting();
+        if let Screen::Reading(r) = &mut self.screen {
+            r.bar_open = false;
+            r.undo = None;
+            let to = if r.spread.is_some() { None } else { Some(turn) };
+            r.set_spread(&mut self.fonts, &settings, to);
+            let (rel, place) = place_of(r);
+            self.apply_place(&rel, place);
+        }
+        self.save_now();
+        self.show_reader(MODE_FULL)
+    }
+
+    /// "Turn": the spread the other way up, for the other hand. The
+    /// strip stays open, so a wrong tap is easy to take back.
+    fn flip_spread(&mut self) -> io::Result<()> {
+        self.state.turn_left = !self.state.turn_left;
+        self.dirty = true;
+        let turn = self.turn_setting();
+        if let Screen::Reading(r) = &mut self.screen {
+            r.spread = Some(turn);
+        }
+        self.save_now();
+        self.show_reader(MODE_FULL)
     }
 
     fn render_current(&mut self) -> Option<RenderedReader> {
@@ -1387,6 +1546,7 @@ impl<L: Link> App<L> {
         }
         let settings = self.settings();
         let mut r = Reader::open(book, &mut self.fonts, &settings, &place)?;
+        r.spread = r.spread.map(|_| self.turn_setting());
         r.highlights = HighlightStore::load(&self.root, rel);
         r.resolve_current_spine();
         Ok(Held::Text(Box::new(r)))
@@ -1459,7 +1619,7 @@ impl<L: Link> App<L> {
         let boundary = matches!(&self.screen, Screen::Reading(r)
             if (forward
                 && (!r.counting_done()
-                    || r.current_pos() == *r.starts.last().unwrap_or(&(0, 0))))
+                    || r.starts.iter().rev().take(2).any(|&s| s == r.current_pos())))
                 || (!forward && r.current_pos() == (0, 0)));
         if boundary {
             self.save_before_slow();
@@ -1621,14 +1781,29 @@ impl<L: Link> App<L> {
         time_ms: u64,
         duration_ms: u64,
     ) -> io::Result<()> {
+        // In a spread a stroke belongs to the page it starts on.
+        let turned: Vec<(i32, i32)>;
+        let mut lines = self.cur_lines.clone();
+        let points = match self.spread() {
+            Some(g) => {
+                let land: Vec<(i32, i32)> =
+                    points.iter().map(|&(x, y)| g.to_landscape(x, y)).collect();
+                let Some((side, kept)) = spread::stroke_on_page(&land) else {
+                    return Ok(());
+                };
+                lines.retain(|l| spread::side_of(l) == side);
+                turned = kept;
+                &turned[..]
+            }
+            None => points,
+        };
         // Range + chapter text, borrowed immutably for this step.
         let (range, ct) = {
             let Screen::Reading(r) = &self.screen else {
                 return Ok(());
             };
             let ct = ChapterText::build(&r.chapter);
-            let range =
-                crate::highlights::stroke_range(&mut self.fonts, &self.cur_lines, &ct, points);
+            let range = crate::highlights::stroke_range(&mut self.fonts, &lines, &ct, points);
             (range, ct)
         };
         let Some(range) = range else {
@@ -1673,7 +1848,6 @@ impl<L: Link> App<L> {
                 return Ok(());
             }
         }
-        let lines = self.cur_lines.clone();
         // Same-line test for temporal merging: a laid-out line that
         // intersects both the new range and the candidate's range.
         let line_span = |line: &PageTextLine| -> Option<(Pos, Pos)> {
@@ -1787,6 +1961,19 @@ impl<L: Link> App<L> {
 
     /// Act on a recognised tap at `(x, y)`.
     pub fn on_tap(&mut self, x: i32, y: i32) -> io::Result<()> {
+        // The page as the reader sees it: its width, and the bands at the
+        // top and bottom that call the strip.
+        let s = (self.w as f32 / 1404.0).clamp(0.25, 1.25);
+        let (mut width, mut bottom) =
+            (self.w as i32, crate::reader_view::strip_top(self.w, self.h));
+        let (mut x, mut y) = (x, y);
+        if let Some(g) = self.spread() {
+            (x, y) = g.to_landscape(x, y);
+            (width, bottom) = (
+                spread::LAND_W as i32,
+                spread::LAND_H as i32 - spread::STRIP_H,
+            );
+        }
         match &self.screen {
             Screen::Error => self.show_home(MODE_FULL),
             Screen::Home | Screen::Books | Screen::Contents | Screen::Notes => {
@@ -1834,6 +2021,12 @@ impl<L: Link> App<L> {
                     if hits.notes.contains(x, y) {
                         return self.show_notes();
                     }
+                    if hits.pages.is_some_and(|r| r.contains(x, y)) {
+                        return self.toggle_spread();
+                    }
+                    if hits.turn.is_some_and(|r| r.contains(x, y)) {
+                        return self.flip_spread();
+                    }
                     if hits.minus.contains(x, y) {
                         return self.bump_font(-1);
                     }
@@ -1873,14 +2066,13 @@ impl<L: Link> App<L> {
                     return self.show_reader(MODE_UI);
                 }
                 // Top 110 px or bottom 148 px (scaled) calls the strip.
-                let edge = (((self.w as f32 / 1404.0).clamp(0.25, 1.25)) * 110.0) as i32;
-                if y < edge || y >= crate::reader_view::strip_top(self.w, self.h) {
+                if y < (110.0 * s) as i32 || y >= bottom {
                     if let Screen::Reading(r) = &mut self.screen {
                         r.bar_open = true;
                     }
                     return self.show_reader(MODE_UI);
                 }
-                if x < self.w as i32 / 3 {
+                if x < width / 3 {
                     self.turn(false)
                 } else {
                     self.turn(true)
@@ -2275,6 +2467,10 @@ impl Walk<'_> {
     fn tap_rect(&mut self, r: Option<UiRect>) -> io::Result<()> {
         let Some(r) = r else { return Ok(()) };
         let (x, y) = r.centre();
+        let (x, y) = match self.app.spread() {
+            Some(g) => g.point_to_portrait(x, y),
+            None => (x, y),
+        };
         self.app.on_tap(x, y)?;
         self.settle()
     }
@@ -2298,6 +2494,41 @@ impl Walk<'_> {
         self.app.on_pen(PHASE_UP, x1, mid(b), t + 400)
     }
 
+    /// From the open strip into two pages, through them, and back to
+    /// the open strip.
+    fn spread(&mut self, tag: &str) -> io::Result<()> {
+        self.tap_rect(self.app.tool_hits.and_then(|h| h.pages))?;
+        self.shot(&format!("{tag}-two"))?;
+        let lines = self.app.cur_lines.clone();
+        let side = |s| lines.iter().rev().find(|l| spread::side_of(l) == s);
+        if let (Some(g), Some(l)) = (self.app.spread(), side(spread::Side::Right)) {
+            let y = (l.y_top + l.height / 2.0) as i32;
+            for (phase, x, t) in [
+                (crate::proto::PHASE_DOWN, 1100, 40_000),
+                (crate::proto::PHASE_MOVE, 1300, 40_200),
+                (crate::proto::PHASE_UP, 1500, 40_400),
+            ] {
+                let (px, py) = g.point_to_portrait(x, y);
+                self.app.on_pen(phase, px, py, t)?;
+            }
+        }
+        self.shot(&format!("{tag}-two-undo"))?;
+        self.tap_rect(match &self.app.screen {
+            Screen::Reading(r) => r.undo_rect,
+            _ => None,
+        })?;
+        self.tap_rect(self.app.hl_rects.first().map(|&(_, r)| r))?;
+        self.shot(&format!("{tag}-two-quote"))?;
+        self.tap_rect(self.app.remove_hits.map(|h| h.done))?;
+        self.tap_rect(Some(UiRect::new(900, 20, 2, 2)))?;
+        self.shot(&format!("{tag}-two-tools"))?;
+        self.tap_rect(self.app.tool_hits.and_then(|h| h.turn))?;
+        self.shot(&format!("{tag}-two-turned"))?;
+        self.tap_rect(self.app.tool_hits.and_then(|h| h.turn))?;
+        self.tap_rect(self.app.tool_hits.and_then(|h| h.pages))?;
+        self.app.on_tap(700, 40)
+    }
+
     fn text_book(&mut self, tag: &str) -> io::Result<()> {
         use crate::screens::Action;
         self.settle()?;
@@ -2312,6 +2543,7 @@ impl Walk<'_> {
         self.shot(&format!("{tag}-marked"))?;
         self.app.on_tap(700, 40)?;
         self.shot(&format!("{tag}-tools"))?;
+        self.spread(tag)?;
         self.tap_rect(self.app.tool_hits.map(|h| h.contents))?;
         self.shot(&format!("{tag}-contents"))?;
         self.act(Action::Notes)?;
@@ -3547,9 +3779,10 @@ mod tests {
                 continue;
             }
             let (x, y, w, h) = (m.f[1], m.f[2], m.f[3], m.f[4]);
+            let stride = app.w as i32;
             let frame = app.presenter.link.frame_mut();
             for row in y..y + h {
-                let a = (row * 700 + x) as usize;
+                let a = (row * stride + x) as usize;
                 panel[a..a + w as usize].copy_from_slice(&frame[a..a + w as usize]);
             }
             app.presenter.on_presented(m.f[0]).unwrap();
@@ -3691,6 +3924,147 @@ mod tests {
         app.show_home(MODE_FULL).unwrap();
         check(&mut app, "home with a PDF");
         assert!(actions > 100, "a long session: {actions}");
+    }
+
+    #[test]
+    fn the_panel_shows_every_change_of_the_spread_too() {
+        let d = tempdir().unwrap();
+        fs::create_dir_all(d.path().join("books")).unwrap();
+        fs::copy(fixture("alice-epub2.epub"), d.path().join("books/a.epub")).unwrap();
+        let mut state = State::default();
+        state.record_opened("a.epub");
+        let link = MemoryLink::new(1404, 1872);
+        let mut app = App::new(link, d.path(), 1404, 1872, state);
+        let mut panel = vec![255u8; 1404 * 1872];
+        let mut seen = 0;
+        let mut check = |app: &mut App<MemoryLink>, what: &str| {
+            copy_presents(app, &mut panel, &mut seen);
+            let want = drawn_now(app);
+            let bad = panel.iter().zip(&want).filter(|(a, b)| a != b).count();
+            assert_eq!(bad, 0, "after {what}: {bad} pixels differ");
+        };
+        // A tap at a point of the spread as the reader sees it.
+        let tap = |app: &mut App<MemoryLink>, (x, y): (i32, i32)| {
+            let (px, py) = app.spread().expect("a spread").point_to_portrait(x, y);
+            app.on_tap(px, py).unwrap();
+        };
+        let two = |app: &mut App<MemoryLink>| {
+            app.on_tap(700, 40).unwrap();
+            let (x, y) = app.tool_hits.unwrap().pages.unwrap().centre();
+            app.on_tap(x, y).unwrap();
+        };
+        app.start_at_last_book().unwrap();
+        app.on_tap(1000, 900).unwrap();
+        check(&mut app, "page 2");
+        let place = |app: &App<MemoryLink>| match &app.screen {
+            Screen::Reading(r) => r.anchor(),
+            _ => panic!("reading"),
+        };
+        let before = place(&app);
+        two(&mut app);
+        check(&mut app, "two pages");
+        assert_eq!(place(&app), before, "the same text");
+        assert!(app.state.place("a.epub").two_pages, "remembered");
+        let ink = last_ink(&app);
+        assert_eq!(
+            ink.f[..5],
+            [1, 84, 112, 1150, 1648],
+            "ink over both columns"
+        );
+        for flipped in [false, true] {
+            for side in [spread::Side::Left, spread::Side::Right] {
+                let l = app
+                    .cur_lines
+                    .iter()
+                    .filter(|l| spread::side_of(l) == side)
+                    .nth(6)
+                    .cloned()
+                    .unwrap();
+                let (x, y) = (l.spans[0].x as i32 + 30, (l.y_top + l.height / 2.0) as i32);
+                let n = hl_count(&app);
+                let g = app.spread().unwrap();
+                let t = 10_000 * (n as i32 + 1);
+                for (phase, dx, dt) in [(PHASE_DOWN, 0, 0), (PHASE_UP, 300, 300)] {
+                    let (px, py) = g.point_to_portrait(x + dx, y);
+                    app.on_pen(phase, px, py, t + dt).unwrap();
+                }
+                check(&mut app, "stroke");
+                assert_eq!(hl_count(&app), n + 1);
+                let band = app.hl_rects.iter().find(|(i, _)| *i == n).unwrap().1;
+                assert!(band.contains(x + 150, y), "{band:?} is under the pen");
+                let undo = match &app.screen {
+                    Screen::Reading(r) => r.undo_rect.expect("undo"),
+                    _ => panic!("reading"),
+                };
+                if side == spread::Side::Left {
+                    tap(&mut app, undo.centre());
+                    check(&mut app, "undo");
+                    assert_eq!(hl_count(&app), n);
+                } else {
+                    tap(&mut app, band.centre());
+                    check(&mut app, "quote panel");
+                    let done = app.remove_hits.unwrap().done;
+                    tap(&mut app, done.centre());
+                    check(&mut app, "panel closed");
+                }
+            }
+            tap(&mut app, (900, 1300));
+            check(&mut app, "strip");
+            let h = app.tool_hits.unwrap();
+            for b in [h.plus, h.minus, h.turn.unwrap()] {
+                tap(&mut app, b.centre());
+                check(&mut app, "tool");
+            }
+            assert_eq!(app.state.turn_left, !flipped);
+            tap(&mut app, (900, 600));
+            check(&mut app, "strip closed");
+            tap(&mut app, (1700, 1200));
+            check(&mut app, "next spread");
+            for _ in 0..200 {
+                app.idle(true).unwrap();
+            }
+            check(&mut app, "counted");
+        }
+        // Forward through the book and back: the same spreads, and every
+        // chapter opens on the left.
+        let at = |app: &App<MemoryLink>| match &app.screen {
+            Screen::Reading(r) => (r.spine, r.display_pos),
+            _ => panic!("reading"),
+        };
+        let mut seen_at = vec![at(&app)];
+        loop {
+            tap(&mut app, (1700, 1200));
+            if app.remove_hits.is_some() || at(&app) == seen_at[seen_at.len() - 1] {
+                break;
+            }
+            if at(&app).0 != seen_at[seen_at.len() - 1].0 {
+                assert_eq!(at(&app).1, (0, 0));
+            }
+            seen_at.push(at(&app));
+        }
+        assert!(seen_at.len() > 3);
+        for want in seen_at.iter().rev().skip(1) {
+            tap(&mut app, (20, 700));
+            assert_eq!(at(&app), *want);
+        }
+        check(&mut app, "back");
+        // Contents and Home keep the mode, and so does a new start.
+        app.show_contents().unwrap();
+        tap_action(&mut app, |a| matches!(a, Action::GoTo { spine: 1, .. }));
+        check(&mut app, "from contents");
+        assert!(app.spread().is_some());
+        app.save_now();
+        let link = MemoryLink::new(1404, 1872);
+        let mut again = App::new(link, d.path(), 1404, 1872, State::load(d.path()));
+        again.start_at_last_book().unwrap();
+        assert_eq!(again.spread(), app.spread());
+        assert_eq!(place(&again), place(&app));
+        tap(&mut app, (900, 1300));
+        let one = app.tool_hits.unwrap().pages.unwrap();
+        tap(&mut app, one.centre());
+        check(&mut app, "one page");
+        assert!(app.spread().is_none());
+        assert_eq!(at(&app), (1, (0, 0)));
     }
 
     #[test]

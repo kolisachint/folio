@@ -136,6 +136,7 @@ impl PdfReader {
             pdf_zoom: (self.zoom() * 100.0).round() as u32,
             pdf_x: self.x.round().max(0.0) as u32,
             pdf_y: self.y.round().max(0.0) as u32,
+            two_pages: false,
             read: Some((self.progress() * 1000.0).round() as u32),
         }
     }
@@ -550,6 +551,7 @@ mod tests {
             pdf_zoom: 9999,
             pdf_x: 4_000_000,
             pdf_y: 4_000_000,
+            two_pages: false,
             read: None,
         };
         let (mut r3, _d3) = open_fixture(&wild);

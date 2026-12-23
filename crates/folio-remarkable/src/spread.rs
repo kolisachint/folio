@@ -6,19 +6,18 @@
 //! Pure: no files, no clock. Everything here is in landscape pixels
 //! unless a name says portrait; [`SpreadGeometry`] converts.
 //!
-//! Pages are counted per chapter, so a chapter always opens on the
-//! left page.
+//! Paging is the reader's (`app::Reader`): it counts these columns as
+//! pages, per chapter, so a chapter always opens on the left page.
 
-use folio_doc::{Block, Chapter};
 use folio_layout::fonts::has_devanagari;
-use folio_layout::layout::{paginate_cached_styled, PageCache};
 use folio_layout::{
-    drop_initial, fit, page_index_for, render, wrap_lines, Canvas, Face, Family, Fonts,
-    ImageSource, Page, PageStyle, PageTextLine, Pos, Settings,
+    fit, render, wrap_lines, Canvas, Face, Family, Fonts, Page, PageStyle, PageTextLine, Pos,
+    Settings, OPENING_NAME_EM,
 };
 
-use crate::highlights::{draw_bands, highlight_rects, stroke_range, ChapterText};
+use crate::highlights::{draw_bands, highlight_rects};
 use crate::icons;
+use crate::reader_view::{QuotePanelHits, ToolsHits};
 use crate::screens::{icon, Icon};
 use crate::ui::Rect;
 
@@ -38,8 +37,8 @@ pub const TEXT_H: i32 = 1150;
 pub const BODY_STEP_DOWN: f32 = 3.0;
 
 const GUTTER_X: i32 = 935;
-const STRIP_H: i32 = 148;
-const TOP_TAP_H: i32 = 110;
+/// The tools strip, also the bottom band that calls it.
+pub const STRIP_H: i32 = 148;
 const PROGRESS_Y: i32 = 1318;
 const PROGRESS_X0: i32 = LEFT_X;
 const PROGRESS_X1: i32 = RIGHT_X + COLUMN_W;
@@ -177,6 +176,11 @@ fn line_h(size: f32) -> f32 {
     (size * 1.48).round()
 }
 
+/// Height of the line a chapter's name stands in.
+fn name_h(size: f32) -> f32 {
+    (line_h(size) * OPENING_NAME_EM).round()
+}
+
 /// Side of the ruled initial: three lines minus 14 px.
 fn initial_side(size: f32) -> i32 {
     3 * line_h(size) as i32 - 14
@@ -201,8 +205,9 @@ pub fn column_settings(portrait_px: f32) -> Settings {
     }
 }
 
-/// Page style of one column.
-pub fn column_style(settings: &Settings) -> PageStyle {
+/// Page style of one column. `named` keeps a line free above a chapter's
+/// title for its name.
+pub fn column_style(settings: &Settings, named: bool) -> PageStyle {
     let size = settings.size_px;
     PageStyle {
         justify_all_sizes: true,
@@ -215,278 +220,25 @@ pub fn column_style(settings: &Settings) -> PageStyle {
         hindi_first_word_scale: 1.75,
         left_px: BLEED,
         content_w_px: COLUMN_W as f32,
+        opening_title_scale: 1.6,
+        opening_name_px: if named { name_h(size) } else { 0.0 },
         ..PageStyle::default()
-    }
-}
-
-/// How a chapter opens: its name and title (drawn here, not by the
-/// layout), the block the text starts at, and the ruled initial.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Opening {
-    pub name: String,
-    pub title: String,
-    /// First block after the headings and a paragraph repeating them.
-    pub body: u32,
-    /// Block, letter, and chars the layout leaves out for it.
-    pub initial: Option<(u32, char, usize)>,
-}
-
-impl Opening {
-    /// `fallback_name` is used when the chapter has a single heading
-    /// ("Chapter Seven" from the contents); empty for none.
-    pub fn of(chapter: &Chapter, fallback_name: &str) -> Self {
-        let text_of = |runs: &[folio_doc::Run]| -> String {
-            runs.iter().map(|r| r.text.as_str()).collect::<String>()
-        };
-        let mut heads: Vec<String> = Vec::new();
-        let mut body = 0usize;
-        for b in &chapter.blocks {
-            match b {
-                Block::Heading { level, text } if *level <= 2 => heads.push(text_of(text)),
-                _ => break,
-            }
-            body += 1;
-        }
-        // Same test as the layout's, so both agree on the paragraph
-        // that carries the initial.
-        let repeats = |heads: &[String], t: &str| {
-            let t = t.trim().to_ascii_lowercase();
-            heads
-                .iter()
-                .any(|h| h.trim().to_ascii_lowercase().ends_with(&t))
-        };
-        while let Some(Block::Paragraph(runs)) = chapter.blocks.get(body) {
-            if !repeats(&heads, &text_of(runs)) {
-                break;
-            }
-            body += 1;
-        }
-        let mut initial = None;
-        let mut seen: Vec<String> = Vec::new();
-        for (i, b) in chapter.blocks.iter().enumerate() {
-            match b {
-                Block::Heading { text, .. } => seen.push(text_of(text)),
-                Block::Paragraph(runs) => {
-                    let t = text_of(runs);
-                    if repeats(&seen, &t) {
-                        continue;
-                    }
-                    initial = drop_initial(&t).map(|(c, skip)| (i as u32, c, skip));
-                    break;
-                }
-                _ => break,
-            }
-        }
-        let (name, title) = match heads.len() {
-            0 => (String::new(), String::new()),
-            1 => {
-                let title = heads.remove(0);
-                let same = fallback_name.trim().eq_ignore_ascii_case(title.trim());
-                let name = if same { "" } else { fallback_name };
-                (name.to_string(), title)
-            }
-            _ => (heads[0].clone(), heads[1..].join(" ")),
-        };
-        Opening {
-            name,
-            title,
-            body: body as u32,
-            initial,
-        }
-    }
-
-    fn title_lines(&self, fonts: &mut Fonts, size: f32) -> Vec<String> {
-        wrap_lines(
-            fonts,
-            Face::Serif,
-            size * 1.6,
-            &self.title,
-            COLUMN_W as f32,
-            4,
-        )
-    }
-
-    /// Height of name, title and the empty line below them.
-    fn height(&self, fonts: &mut Fonts, size: f32) -> i32 {
-        if self.title.trim().is_empty() {
-            return 0;
-        }
-        let lh = line_h(size);
-        let name = if self.name.is_empty() { 0.0 } else { lh };
-        let title = self.title_lines(fonts, size).len() as f32 * (lh * 1.5).round();
-        (name + title + lh) as i32
-    }
-}
-
-/// One laid-out column. `start` is the reading position it stands for:
-/// (0, 0) for a chapter's first page, also when the text proper starts
-/// at a later block.
-#[derive(Debug, Clone)]
-pub struct ColumnPage {
-    pub start: Pos,
-    pub page: Page,
-    size_px: f32,
-    is_opening: bool,
-}
-
-/// Lays out the column that starts at `start`. Use one cache per
-/// chapter. Breaks depend only on `settings`, `chapter` and `opening`.
-pub fn column_page(
-    fonts: &mut Fonts,
-    settings: &Settings,
-    chapter: &Chapter,
-    opening: &Opening,
-    start: Pos,
-    images: &mut dyn ImageSource,
-    cache: &mut PageCache,
-) -> ColumnPage {
-    let style = column_style(settings);
-    let is_opening = start == (0, 0);
-    let mut s = settings.clone();
-    let mut from = start;
-    if is_opening {
-        s.top_px += opening.height(fonts, s.size_px) as u32;
-        from = (opening.body, 0);
-    }
-    ColumnPage {
-        start,
-        page: paginate_cached_styled(fonts, &s, chapter, from, images, cache, style),
-        size_px: settings.size_px,
-        is_opening,
-    }
-}
-
-/// Start of every column of the chapter. Never empty.
-pub fn column_starts(
-    fonts: &mut Fonts,
-    settings: &Settings,
-    chapter: &Chapter,
-    opening: &Opening,
-    images: &mut dyn ImageSource,
-) -> Vec<Pos> {
-    let mut cache = PageCache::new();
-    let mut starts = vec![(0, 0)];
-    loop {
-        let at = *starts.last().unwrap_or(&(0, 0));
-        let p = column_page(fonts, settings, chapter, opening, at, images, &mut cache).page;
-        if p.at_chapter_end || p.end <= at {
-            return starts;
-        }
-        starts.push(p.end);
-    }
-}
-
-// ------------------------------------------------------------- paging
-
-/// Result of a turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Turned {
-    Moved,
-    /// Already at the first spread: open the previous chapter at its end.
-    ChapterStart,
-    /// Already at the last spread: open the next chapter.
-    ChapterEnd,
-}
-
-/// Where the reader is in a chapter's columns. The left page always has
-/// an even index.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SpreadPager {
-    starts: Vec<Pos>,
-    left: usize,
-    /// Text the reader came from, until the first turn.
-    anchor: Option<Pos>,
-}
-
-impl SpreadPager {
-    /// Opens the spread that shows `at`, for example the start of the
-    /// portrait page the reader is leaving.
-    pub fn new(starts: Vec<Pos>, at: Pos) -> Self {
-        let starts = if starts.is_empty() {
-            vec![(0, 0)]
-        } else {
-            starts
-        };
-        let left = page_index_for(&starts, at) & !1;
-        SpreadPager {
-            starts,
-            left,
-            anchor: Some(at),
-        }
-    }
-
-    /// Opens the last spread, after turning back from the next chapter.
-    pub fn at_end(starts: Vec<Pos>) -> Self {
-        let mut p = Self::new(starts, (u32::MAX, u32::MAX));
-        p.anchor = None;
-        p
-    }
-
-    /// New breaks (another text size): stays at the same text.
-    pub fn relayout(&mut self, starts: Vec<Pos>) {
-        *self = Self::new(starts, self.resume_position());
-    }
-
-    /// The reading position: the start of the left page.
-    pub fn position(&self) -> Pos {
-        self.starts[self.left]
-    }
-
-    /// The position to give the portrait reader. Before the first turn
-    /// it is the text the reader came from, so switching back and forth
-    /// never drifts; after that it is [`Self::position`].
-    pub fn resume_position(&self) -> Pos {
-        self.anchor.unwrap_or_else(|| self.position())
-    }
-
-    pub fn left_index(&self) -> usize {
-        self.left
-    }
-
-    pub fn page_count(&self) -> usize {
-        self.starts.len()
-    }
-
-    /// Starts of the left and right page; an odd last page has none
-    /// on the right.
-    pub fn pages(&self) -> (Pos, Option<Pos>) {
-        (self.position(), self.starts.get(self.left + 1).copied())
-    }
-
-    /// Pages read at the end of this spread, for the progress line.
-    pub fn pages_read(&self) -> usize {
-        (self.left + 2).min(self.starts.len())
-    }
-
-    /// Shows the next two pages.
-    pub fn turn_next(&mut self) -> Turned {
-        if self.left + 2 >= self.starts.len() {
-            return Turned::ChapterEnd;
-        }
-        self.left += 2;
-        self.anchor = None;
-        Turned::Moved
-    }
-
-    /// Shows the previous two pages.
-    pub fn turn_back(&mut self) -> Turned {
-        if self.left == 0 {
-            return Turned::ChapterStart;
-        }
-        self.left -= 2;
-        self.anchor = None;
-        Turned::Moved
     }
 }
 
 // ------------------------------------------------------------ drawing
 
-/// One side of a spread. `marks` are (store index, range) of the page's
-/// chapter; ranges on other pages are ignored.
-#[derive(Clone, Copy)]
-pub struct SpreadPage<'a> {
-    pub column: &'a ColumnPage,
-    pub opening: &'a Opening,
+/// Two laid-out columns of one chapter, and what is drawn on them.
+pub struct Spread<'a> {
+    pub size_px: f32,
+    pub left: &'a Page,
+    pub right: Option<&'a Page>,
+    /// Name above the title, when the left page opens a chapter and the
+    /// text has none itself.
+    pub name: &'a str,
+    /// Block, letter, and chars the layout leaves out for the initial.
+    pub initial: Option<(u32, char, usize)>,
+    /// (store index, range) of the chapter's marks.
     pub marks: &'a [(usize, (Pos, Pos))],
 }
 
@@ -507,122 +259,27 @@ pub enum Overlay<'a> {
     Undo,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SpreadToolsHits {
-    pub strip: Rect,
-    pub home: Rect,
-    pub contents: Rect,
-    pub notes: Rect,
-    pub one_page: Rect,
-    pub minus: Rect,
-    pub plus: Rect,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SpreadPanelHits {
-    pub panel: Rect,
-    pub remove: Rect,
-    pub all_notes: Rect,
-    pub done: Rect,
-}
-
 /// Touch areas and text geometry of a drawn spread, in landscape.
 #[derive(Debug, Clone, Default)]
 pub struct SpreadHits {
-    pub left_lines: Vec<PageTextLine>,
-    pub right_lines: Vec<PageTextLine>,
-    /// (store index, band) of every mark shown.
-    pub marks: Vec<(usize, Rect)>,
-    pub tools: Option<SpreadToolsHits>,
-    pub panel: Option<SpreadPanelHits>,
+    /// Text lines of the left, then the right page.
+    pub lines: Vec<PageTextLine>,
+    pub tools: Option<ToolsHits>,
+    pub panel: Option<QuotePanelHits>,
     pub undo: Option<Rect>,
 }
 
-/// What a tap on the spread means.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SpreadTap {
-    ShowTools,
-    /// A tap beside the open strip or panel.
-    CloseOverlay,
-    Back,
-    Next,
-    Mark(usize),
-    Home,
-    Contents,
-    Notes,
-    OnePage,
-    Smaller,
-    Larger,
-    Remove,
-    Done,
-    Undo,
-    /// On the strip or panel, but on no button.
-    Nothing,
+/// The page a text line of [`SpreadHits::lines`] is on.
+pub fn side_of(line: &PageTextLine) -> Side {
+    match line.spans.first() {
+        Some(s) if s.x > GUTTER_X as f32 => Side::Right,
+        _ => Side::Left,
+    }
 }
 
-impl SpreadHits {
-    /// The meaning of a tap at a landscape point.
-    pub fn tap(&self, x: i32, y: i32) -> SpreadTap {
-        let find = |list: &[(Rect, SpreadTap)]| {
-            list.iter()
-                .find(|(r, _)| r.contains(x, y))
-                .map(|&(_, t)| t)
-                .unwrap_or(SpreadTap::Nothing)
-        };
-        if let Some(p) = &self.panel {
-            if !p.panel.contains(x, y) {
-                return SpreadTap::CloseOverlay;
-            }
-            return find(&[
-                (p.remove, SpreadTap::Remove),
-                (p.all_notes, SpreadTap::Notes),
-                (p.done, SpreadTap::Done),
-            ]);
-        }
-        if let Some(t) = &self.tools {
-            if !t.strip.contains(x, y) {
-                return SpreadTap::CloseOverlay;
-            }
-            return find(&[
-                (t.home, SpreadTap::Home),
-                (t.contents, SpreadTap::Contents),
-                (t.notes, SpreadTap::Notes),
-                (t.one_page, SpreadTap::OnePage),
-                (t.minus, SpreadTap::Smaller),
-                (t.plus, SpreadTap::Larger),
-            ]);
-        }
-        if self.undo.is_some_and(|r| r.contains(x, y)) {
-            return SpreadTap::Undo;
-        }
-        if let Some((i, _)) = self.marks.iter().find(|(_, r)| r.contains(x, y)) {
-            return SpreadTap::Mark(*i);
-        }
-        if !(TOP_TAP_H..LAND_H as i32 - STRIP_H).contains(&y) {
-            SpreadTap::ShowTools
-        } else if x < LAND_W as i32 / 3 {
-            SpreadTap::Back
-        } else {
-            SpreadTap::Next
-        }
-    }
-
-    /// The page and words a landscape stroke marks. The stroke belongs
-    /// to the page where it starts; the chapter text is that page's.
-    pub fn stroke(
-        &self,
-        fonts: &mut Fonts,
-        left: &ChapterText,
-        right: &ChapterText,
-        points: &[(i32, i32)],
-    ) -> Option<(Side, (Pos, Pos))> {
-        let (side, points) = stroke_on_page(points)?;
-        let (lines, text) = match side {
-            Side::Left => (&self.left_lines, left),
-            Side::Right => (&self.right_lines, right),
-        };
-        stroke_range(fonts, lines, text, &points).map(|r| (side, r))
-    }
+/// Where the pen may mark: both columns.
+pub fn ink_rect() -> Rect {
+    Rect::new(LEFT_X, TEXT_TOP, PROGRESS_X1 - LEFT_X, TEXT_H)
 }
 
 /// The page a landscape stroke starts on, and its points kept within
@@ -646,18 +303,20 @@ pub fn stroke_on_page(points: &[(i32, i32)]) -> Option<(Side, Vec<(i32, i32)>)> 
 /// (chapter starts) are 0..1; more than 60 chapters draw no ticks.
 pub fn draw(
     fonts: &mut Fonts,
-    left: SpreadPage,
-    right: Option<SpreadPage>,
+    spread: &Spread,
     progress: f32,
     ticks: &[f32],
     overlay: Overlay,
 ) -> (Canvas, SpreadHits) {
     let mut canvas = Canvas::new(LAND_W, LAND_H);
     canvas.fill(WHITE);
-    let mut hits = SpreadHits::default();
-    hits.left_lines = draw_page(fonts, &mut canvas, &mut hits.marks, left, Side::Left);
-    if let Some(right) = right {
-        hits.right_lines = draw_page(fonts, &mut canvas, &mut hits.marks, right, Side::Right);
+    let mut hits = SpreadHits {
+        lines: draw_page(fonts, &mut canvas, spread, spread.left, Side::Left),
+        ..SpreadHits::default()
+    };
+    if let Some(right) = spread.right {
+        let lines = draw_page(fonts, &mut canvas, spread, right, Side::Right);
+        hits.lines.extend(lines);
     }
     canvas.fill_rect(GUTTER_X, TEXT_TOP, 2, TEXT_H as u32, RULE85);
     let undo = Rect::new(PROGRESS_X1 - 200, LAND_H as i32 - 24 - 100, 200, 100);
@@ -691,12 +350,11 @@ pub fn draw(
             let panel = draw_panel(fonts, &mut canvas, quote, note, page_label);
             // A line the panel would cut in half is left out whole.
             let top = panel.panel.y;
-            for (side, lines) in [
-                (Side::Left, &hits.left_lines),
-                (Side::Right, &hits.right_lines),
-            ] {
-                let cut = lines
+            for side in [Side::Left, Side::Right] {
+                let cut = hits
+                    .lines
                     .iter()
+                    .filter(|l| side_of(l) == side)
                     .map(|l| (l.y_top as i32, (l.y_top + l.height) as i32))
                     .find(|&(a, b)| a < top && b > top);
                 if let Some((y, _)) = cut {
@@ -714,52 +372,33 @@ pub fn draw(
 fn draw_page(
     fonts: &mut Fonts,
     canvas: &mut Canvas,
-    marks_out: &mut Vec<(usize, Rect)>,
-    p: SpreadPage,
+    p: &Spread,
+    page: &Page,
     side: Side,
 ) -> Vec<PageTextLine> {
-    let size = p.column.size_px;
+    let size = p.size_px;
     let lh = line_h(size) as i32;
     let mut col = Canvas::new((COLUMN_W + 2 * BLEED) as u32, LAND_H);
     col.fill(WHITE);
-    render(fonts, &p.column.page, &mut col);
-    let mut lines = p.column.page.text_lines();
+    render(fonts, page, &mut col);
+    let mut lines = page.text_lines();
 
-    if p.column.is_opening && !p.opening.title.trim().is_empty() {
-        let mut y = TEXT_TOP;
-        if !p.opening.name.is_empty() {
-            let nsize = size * 0.88;
-            let name = fit(fonts, Face::Serif, nsize, &p.opening.name, COLUMN_W as f32);
-            text_mid(
-                fonts,
-                &mut col,
-                Face::Serif,
-                nsize,
-                BLEED,
-                y,
-                lh,
-                &name,
-                GRAY68,
-            );
-            y += lh;
-        }
-        let tlh = (lh as f32 * 1.5).round() as i32;
-        for line in p.opening.title_lines(fonts, size) {
-            text_mid(
-                fonts,
-                &mut col,
-                Face::Serif,
-                size * 1.6,
-                BLEED,
-                y,
-                tlh,
-                &line,
-                INK,
-            );
-            y += tlh;
-        }
+    if side == Side::Left && !p.name.is_empty() {
+        let nsize = size * OPENING_NAME_EM;
+        let name = fit(fonts, Face::Serif, nsize, p.name, COLUMN_W as f32);
+        text_mid(
+            fonts,
+            &mut col,
+            Face::Serif,
+            nsize,
+            BLEED,
+            TEXT_TOP,
+            name_h(size) as i32,
+            &name,
+            GRAY68,
+        );
     }
-    if let Some((block, letter, skip)) = p.opening.initial {
+    if let Some((block, letter, skip)) = p.initial {
         let mut own = lines.iter().filter(|l| l.block == block);
         // The paragraph's first line, not a later part of it.
         if let Some(first) = own.next().filter(|l| l.spans[0].char <= skip as u32) {
@@ -800,7 +439,6 @@ fn draw_page(
         .map(|(i, r)| (p.marks[i].0, Rect::new(r.x, r.y + 2, r.w, r.h - 4)))
         .collect();
     draw_bands(canvas, &bands);
-    marks_out.extend(bands);
     lines
 }
 
@@ -902,7 +540,7 @@ fn draw_tools(
     canvas: &mut Canvas,
     info_left: &str,
     info_right: &str,
-) -> SpreadToolsHits {
+) -> ToolsHits {
     let w = LAND_W as i32;
     let top = LAND_H as i32 - STRIP_H;
     canvas.fill_rect(0, top, LAND_W, STRIP_H as u32, WHITE);
@@ -936,11 +574,12 @@ fn draw_tools(
 
     // Spread evenly between x 40 and 1832: equal gaps between tools.
     let y = top + 44;
-    let tools: [(&str, Face, f32, bool); 6] = [
+    let tools: [(&str, Face, f32, bool); 7] = [
         ("Home", Face::Sans, 28.0, true),
         ("Contents", Face::Sans, 28.0, true),
         ("Notes", Face::Sans, 28.0, true),
         ("One page", Face::Sans, 28.0, true),
+        ("Turn", Face::Sans, 28.0, true),
         ("A−", Face::Serif, 32.0, false),
         ("A+", Face::Serif, 46.0, false),
     ];
@@ -949,10 +588,10 @@ fn draw_tools(
     });
     let widths = inner.map(|v| (v + 32).max(100));
     let free = w - 80 - widths.iter().sum::<i32>();
-    let mut rects = [Rect::new(0, 0, 0, 0); 6];
+    let mut rects = [Rect::new(0, 0, 0, 0); 7];
     let mut before = 0;
     for (i, &(label, face, size, has_icon)) in tools.iter().enumerate() {
-        let r = Rect::new(40 + before + free * i as i32 / 5, y, widths[i], 100);
+        let r = Rect::new(40 + before + free * i as i32 / 6, y, widths[i], 100);
         before += widths[i];
         let mut x = r.x + (r.w - inner[i]) / 2;
         if has_icon {
@@ -960,20 +599,22 @@ fn draw_tools(
                 0 => icon(canvas, Icon::Home, x as f32, y as f32 + 30.0, 40.0),
                 1 => icon(canvas, Icon::List, x as f32, y as f32 + 30.0, 40.0),
                 2 => icon(canvas, Icon::Pencil, x as f32, y as f32 + 30.0, 40.0),
-                _ => page_icon(canvas, x, y + 30),
+                3 => page_icon(canvas, x, y + 30),
+                _ => icons::turn(canvas, x, y + 30, 40, INK),
             }
             x += 52;
         }
         text_mid(fonts, canvas, face, size, x, y, 100, label, INK);
         rects[i] = r;
     }
-    let [home, contents, notes, one_page, minus, plus] = rects;
-    SpreadToolsHits {
+    let [home, contents, notes, one_page, turn, minus, plus] = rects;
+    ToolsHits {
         strip: Rect::new(0, top, w, STRIP_H),
         home,
         contents,
         notes,
-        one_page,
+        pages: Some(one_page),
+        turn: Some(turn),
         minus,
         plus,
     }
@@ -985,7 +626,7 @@ fn draw_panel(
     quote: &str,
     note: &str,
     page_label: &str,
-) -> SpreadPanelHits {
+) -> QuotePanelHits {
     const PAD_X: i32 = 162;
     let w = LAND_W as i32;
     let room = (w - 2 * PAD_X) as f32;
@@ -1055,7 +696,7 @@ fn draw_panel(
     let remove = button(PAD_X, false, "Remove", false);
     let all_notes = button(remove.x + remove.w + 24, false, "All notes", false);
     let done = button(w - PAD_X, true, "Done", true);
-    SpreadPanelHits {
+    QuotePanelHits {
         panel: Rect::new(0, top, w, h),
         remove,
         all_notes,
@@ -1066,85 +707,10 @@ fn draw_panel(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use folio_doc::Run;
-    use folio_layout::NoImages;
+    use folio_doc::{Block, Chapter, Run};
+    use folio_layout::{paginate_from_styled, NoImages};
 
     const TURNS: [Turn; 2] = [Turn::Clockwise, Turn::CounterClockwise];
-
-    fn para(s: &str) -> Block {
-        Block::Paragraph(vec![Run::plain(s)])
-    }
-
-    fn chapter(paras: usize) -> Chapter {
-        let mut blocks = vec![Block::Heading {
-            level: 1,
-            text: vec![Run::plain("A Mad Tea-Party")],
-        }];
-        let text = "There was a table set out under a tree in front of the house, and the \
-                    March Hare and the Hatter were having tea at it while a Dormouse was \
-                    sitting between them, fast asleep, and the other two were talking. ";
-        blocks.extend((0..paras).map(|_| para(&text.repeat(2))));
-        Chapter {
-            blocks,
-            byte_offsets: vec![],
-            anchors: vec![],
-        }
-    }
-
-    struct Laid {
-        fonts: Fonts,
-        ch: Chapter,
-        op: Opening,
-        s: Settings,
-        starts: Vec<Pos>,
-    }
-
-    fn laid(paras: usize) -> Laid {
-        let mut fonts = Fonts::new();
-        let ch = chapter(paras);
-        let op = Opening::of(&ch, "Chapter Seven");
-        let s = column_settings(34.0);
-        let starts = column_starts(&mut fonts, &s, &ch, &op, &mut NoImages);
-        Laid {
-            fonts,
-            ch,
-            op,
-            s,
-            starts,
-        }
-    }
-
-    impl Laid {
-        fn col(&mut self, i: usize) -> ColumnPage {
-            column_page(
-                &mut self.fonts,
-                &self.s,
-                &self.ch,
-                &self.op,
-                self.starts[i],
-                &mut NoImages,
-                &mut PageCache::new(),
-            )
-        }
-
-        fn drawn(&mut self, marks: &[(usize, (Pos, Pos))], o: Overlay) -> (Canvas, SpreadHits) {
-            let (l, r) = (self.col(0), self.col(1));
-            let op = self.op.clone();
-            let page = |column| SpreadPage {
-                column,
-                opening: &op,
-                marks,
-            };
-            draw(
-                &mut self.fonts,
-                page(&l),
-                Some(page(&r)),
-                0.5,
-                &[0.0, 0.3],
-                o,
-            )
-        }
-    }
 
     #[test]
     fn points_are_exact_inverses_on_every_edge_pixel() {
@@ -1222,178 +788,104 @@ mod tests {
         }
     }
 
+    fn chapter(paras: usize) -> Chapter {
+        let text = "There was a table set out under a tree in front of the house, and the \
+                    March Hare and the Hatter were having tea at it while a Dormouse was \
+                    sitting between them, fast asleep, and the other two were talking. ";
+        let mut blocks = vec![Block::Heading {
+            level: 1,
+            text: vec![Run::plain("A Mad Tea-Party")],
+        }];
+        blocks.extend((0..paras).map(|_| Block::Paragraph(vec![Run::plain(text.repeat(2))])));
+        Chapter {
+            blocks,
+            byte_offsets: vec![],
+            anchors: vec![],
+        }
+    }
+
+    fn two(fonts: &mut Fonts, ch: &Chapter) -> (Page, Page) {
+        let s = column_settings(34.0);
+        let style = column_style(&s, true);
+        let mut lay = |at| paginate_from_styled(fonts, &s, ch, at, &mut NoImages, style);
+        let left = lay((0, 0));
+        let right = lay(left.end);
+        (left, right)
+    }
+
+    fn drawn(overlay: Overlay) -> (Canvas, SpreadHits) {
+        let mut fonts = Fonts::new();
+        let (left, right) = two(&mut fonts, &chapter(40));
+        let spread = Spread {
+            size_px: 31.0,
+            left: &left,
+            right: Some(&right),
+            name: "Chapter Seven",
+            initial: Some((1, 'T', 1)),
+            marks: &[],
+        };
+        draw(&mut fonts, &spread, 0.5, &[0.0, 0.3], overlay)
+    }
+
     #[test]
     fn a_full_column_holds_25_lines_inside_its_box() {
-        let mut l = laid(40);
-        assert!(l.starts.len() > 3);
-        let lines = l.col(1).page.text_lines();
+        let (left, right) = two(&mut Fonts::new(), &chapter(40));
+        let first = &left.text_lines()[0];
+        assert_eq!(
+            first.y_top,
+            TEXT_TOP as f32 + name_h(31.0),
+            "room for the name"
+        );
+        let lines = right.text_lines();
         assert_eq!(lines.len(), 25);
-        assert_eq!(lines[0].y_top, TEXT_TOP as f32);
         for line in &lines {
             assert!(line.y_top + line.height <= (TEXT_TOP + TEXT_H) as f32 + 0.5);
             assert!(line.spans[0].x >= BLEED as f32);
-            assert!(line.spans.last().unwrap().end_x <= (BLEED + COLUMN_W) as f32 + 1.0);
+            assert!(line.spans[line.spans.len() - 1].end_x <= (BLEED + COLUMN_W) as f32 + 1.0);
         }
     }
 
     #[test]
-    fn opening_takes_the_heading_and_the_initial() {
-        let mut l = laid(40);
-        assert_eq!(l.op.name, "Chapter Seven");
-        assert_eq!(l.op.title, "A Mad Tea-Party");
-        assert_eq!(l.op.body, 1);
-        assert_eq!(l.op.initial, Some((1, 'T', 1)));
-        let page = l.col(0);
-        assert_eq!(page.start, (0, 0), "still the chapter's start");
-        let lines = page.page.text_lines();
-        // Name 46, title 69, empty line 46.
-        assert_eq!(lines[0].y_top, (TEXT_TOP + 161) as f32);
-        assert_eq!(lines[0].spans[0].x, (BLEED + 144) as f32);
-        // A picture before the text must not be lost.
-        let mut ch = chapter(1);
-        ch.blocks.insert(1, Block::Rule);
-        let op = Opening::of(&ch, "");
-        assert_eq!((op.body, op.initial), (1, None));
-        // No heading at all: nothing above the text.
-        ch.blocks = vec![para("“Oh dear!” said the Rabbit.")];
-        let op = Opening::of(&ch, "One");
-        assert_eq!((op.body, op.initial), (0, Some((0, 'O', 2))));
-        assert_eq!(op.height(&mut l.fonts, 31.0), 0);
-    }
-
-    fn starts(n: u32) -> Vec<Pos> {
-        (0..n).map(|i| (i, 0)).collect()
-    }
-
-    #[test]
-    fn spreads_start_on_even_pages_and_turn_by_two() {
-        let mut p = SpreadPager::new(starts(5), (3, 9));
-        assert_eq!(p.left_index(), 2, "page 3 is the right page of 2-3");
-        assert_eq!(p.pages(), ((2, 0), Some((3, 0))));
-        assert_eq!(p.pages_read(), 4);
-        assert_eq!(p.turn_next(), Turned::Moved);
-        assert_eq!(p.pages(), ((4, 0), None), "odd last page");
-        assert_eq!(p.pages_read(), 5);
-        assert_eq!(p.turn_next(), Turned::ChapterEnd);
-        assert_eq!(p.position(), (4, 0));
-        assert_eq!(p.turn_back(), Turned::Moved);
-        assert_eq!(p.turn_back(), Turned::Moved);
-        assert_eq!(p.turn_back(), Turned::ChapterStart);
-        assert_eq!(p.position(), (0, 0));
-        assert_eq!(SpreadPager::at_end(starts(6)).position(), (4, 0));
-        assert_eq!(SpreadPager::at_end(starts(5)).position(), (4, 0));
-        assert_eq!(SpreadPager::new(vec![], (0, 0)).page_count(), 1);
-    }
-
-    #[test]
-    fn switching_layouts_stays_at_the_same_text() {
-        let at = (3, 5);
-        let mut p = SpreadPager::new(starts(8), at);
-        assert_eq!(p.resume_position(), at, "back to portrait without a turn");
-        // Another size: the old text is still on the spread.
-        p.relayout((0..20).map(|i| (i / 2, (i % 2) * 4)).collect());
-        let (l, _) = p.pages();
-        assert!(l <= at);
-        assert_eq!(p.resume_position(), at);
-        p.turn_next();
-        assert_eq!(p.resume_position(), p.position());
-    }
-
-    #[test]
     fn strokes_belong_to_the_page_where_they_start() {
-        let mut l = laid(40);
-        let (_, hits) = l.drawn(&[], Overlay::None);
-        let text = ChapterText::build(&l.ch);
-        let line = hits.left_lines[5].clone();
-        let y = (line.y_top + line.height / 2.0) as i32;
-        // Starts on the left page, ends on the right one.
-        let across = [(700, y), (935, y), (1300, y)];
-        let (side, (a, b)) = hits.stroke(&mut l.fonts, &text, &text, &across).unwrap();
+        let (side, pts) = stroke_on_page(&[(700, 300), (935, 300), (1300, 300)]).unwrap();
         assert_eq!(side, Side::Left);
-        assert!(a >= l.starts[0] && b <= l.starts[1]);
-        let end = line.spans.last().unwrap();
-        assert!(b.1 >= end.char, "to the end of the line");
-        // The other way: the right page, from its line's start.
-        let back = [(1300, y), (935, y), (700, y)];
-        let (side, (a, _)) = hits.stroke(&mut l.fonts, &text, &text, &back).unwrap();
+        assert_eq!(pts[2].0, LEFT_X + COLUMN_W - 1);
+        let (side, _) = stroke_on_page(&[(1300, 300), (700, 300)]).unwrap();
         assert_eq!(side, Side::Right);
-        assert!(a >= l.starts[1]);
         // Only in the gutter or the outer margin: nothing.
-        assert_eq!(stroke_on_page(&[(900, y), (930, y)]), None);
+        assert_eq!(stroke_on_page(&[(900, 300), (930, 300)]), None);
         assert_eq!(stroke_on_page(&[(5, 100), (60, 900)]), None);
         assert_eq!(stroke_on_page(&[]), None);
     }
 
     #[test]
-    fn taps_follow_the_page_marks_and_overlays() {
-        let mut l = laid(40);
-        let start = l.starts[1];
-        let marks = [(7usize, (start, (start.0, start.1 + 20)))];
-        let (_, h) = l.drawn(&marks, Overlay::None);
-        assert_eq!(h.marks[0].0, 7);
-        assert!(h.marks[0].1.x >= RIGHT_X - 1, "on the right page only");
-        let (x, y) = h.marks[0].1.centre();
-        // The first line starts above the strip's tap band.
-        assert_eq!(h.tap(x, y), SpreadTap::Mark(7));
-        assert_eq!(h.tap(900, 50), SpreadTap::ShowTools);
-        assert_eq!(h.tap(900, 1300), SpreadTap::ShowTools);
-        assert_eq!(h.tap(623, 700), SpreadTap::Back);
-        assert_eq!(h.tap(624, 700), SpreadTap::Next);
-
-        let tools = Overlay::Tools {
+    fn tools_panel_and_undo_are_inside_and_apart() {
+        let (_, h) = drawn(Overlay::Tools {
             left: "Chapter Seven: A Mad Tea-Party",
             right: "Page 11 of 18",
-        };
-        let (_, h) = l.drawn(&[], tools);
+        });
+        assert_eq!(
+            h.lines.iter().filter(|l| side_of(l) == Side::Right).count(),
+            25
+        );
         let t = h.tools.unwrap();
         assert_eq!(t.strip, Rect::new(0, 1256, 1872, 148));
-        let row = [t.home, t.contents, t.notes, t.one_page, t.minus, t.plus];
-        assert_eq!(row[0].x, 40);
-        assert_eq!(row[5].x + row[5].w, 1832);
-        for r in row {
-            assert!(r.w >= 100 && r.h == 100 && r.y + r.h <= 1404);
-        }
+        let (pages, turn) = (t.pages.unwrap(), t.turn.unwrap());
+        let row = [t.home, t.contents, t.notes, pages, turn, t.minus, t.plus];
+        assert_eq!((row[0].x, row[6].x + row[6].w), (40, 1832));
         for w in row.windows(2) {
-            assert!(w[0].x + w[0].w < w[1].x);
+            assert!(w[0].w >= 100 && w[0].h == 100 && w[0].x + w[0].w < w[1].x);
         }
-        let (x, y) = t.one_page.centre();
-        assert_eq!(h.tap(x, y), SpreadTap::OnePage);
-        assert_eq!(h.tap(100, 700), SpreadTap::CloseOverlay);
-
-        let quote = Overlay::Quote {
+        let (_, h) = drawn(Overlay::Quote {
             quote: "“Why is a raven like a writing-desk?”",
             note: "",
             page_label: "page 12",
-        };
-        let (_, h) = l.drawn(&[], quote);
+        });
         let p = h.panel.unwrap();
         assert_eq!(p.panel.y + p.panel.h, 1404);
         assert_eq!(p.done.x + p.done.w, 1872 - 162);
-        let (x, y) = p.remove.centre();
-        assert_eq!(h.tap(x, y), SpreadTap::Remove);
-
-        let (_, h) = l.drawn(&[], Overlay::Undo);
-        let u = h.undo.unwrap();
+        let u = drawn(Overlay::Undo).1.undo.unwrap();
         assert_eq!((u.x + u.w, u.y + u.h), (1760, 1380));
         assert!(u.y >= TEXT_TOP + TEXT_H, "never over text");
-        assert_eq!(h.tap(u.x + 9, u.y + 9), SpreadTap::Undo);
-    }
-
-    #[test]
-    fn an_odd_last_page_leaves_the_right_side_white() {
-        let mut l = laid(2);
-        assert_eq!(l.starts.len(), 1);
-        let page = l.col(0);
-        let left = SpreadPage {
-            column: &page,
-            opening: &l.op,
-            marks: &[],
-        };
-        let (c, h) = draw(&mut l.fonts, left, None, 1.0, &[], Overlay::None);
-        assert!(h.right_lines.is_empty());
-        for y in 0..(TEXT_TOP + TEXT_H) as u32 {
-            let row = &c.pixels[(y * LAND_W) as usize..((y + 1) * LAND_W) as usize];
-            assert!(row[937..].iter().all(|p| *p == 255), "row {y}");
-        }
     }
 }

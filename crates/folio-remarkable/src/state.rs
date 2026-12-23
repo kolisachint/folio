@@ -31,6 +31,9 @@ pub struct Place {
     pub pdf_x: u32,
     #[serde(default)]
     pub pdf_y: u32,
+    /// Read with two pages side by side.
+    #[serde(default)]
+    pub two_pages: bool,
     /// Thousandths of the book read; `None` in older files.
     #[serde(default)]
     pub read: Option<u32>,
@@ -55,6 +58,9 @@ struct StateFile {
     /// Chosen order of All books: "recent", "title" or "author".
     #[serde(default)]
     sort: String,
+    /// Two pages: the tablet is turned counterclockwise.
+    #[serde(default)]
+    turn_left: bool,
     #[serde(default)]
     books: HashMap<String, BookState>,
 }
@@ -68,6 +74,7 @@ pub struct State {
     pub font_pt: u32,
     pub seq: u64,
     pub sort: String,
+    pub turn_left: bool,
     pub books: HashMap<String, BookState>,
 }
 
@@ -77,6 +84,7 @@ impl Default for State {
             font_pt: FONT_DEFAULT_PT,
             seq: 0,
             sort: String::new(),
+            turn_left: false,
             books: HashMap::new(),
         }
     }
@@ -102,6 +110,7 @@ impl State {
                 font_pt: clamp_font(f.font_pt),
                 seq: f.seq,
                 sort: f.sort,
+                turn_left: f.turn_left,
                 books: f.books,
             },
             Ok(_) | Err(_) => {
@@ -125,6 +134,7 @@ impl State {
             font_pt: clamp_font(self.font_pt),
             seq: self.seq,
             sort: self.sort.clone(),
+            turn_left: self.turn_left,
             books: self.books.clone(),
         };
         let data = serde_json::to_vec_pretty(&file)
