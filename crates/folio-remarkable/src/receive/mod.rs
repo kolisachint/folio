@@ -47,7 +47,10 @@ pub mod reason {
 const MAX_CONNECTIONS: usize = 4;
 const MAX_WRONG_CODES: u32 = 5;
 const MAX_BOOK_BYTES: u64 = 128 << 20;
-const MAX_TEXT_BYTES: u64 = 16 << 20;
+/// The reader's own limit for a text book, so a file the phone may send
+/// is never one the reader then refuses. The phone page carries the same
+/// number for its own pre-check.
+const MAX_TEXT_BYTES: u64 = crate::book::MAX_TEXT_BYTES;
 /// Always left free on the tablet.
 const RESERVE_BYTES: u64 = 200 << 20;
 /// Written data goes to the disk, and free space is read again, this often.

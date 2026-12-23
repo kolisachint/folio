@@ -581,7 +581,9 @@ fn space_is_read_again_while_writing() {
         })
     }
     let mut fx = fx_with(shrinking, http::Times::default());
-    let text = vec![b'a'; 12 << 20];
+    // Under the 10 MB text limit, past the 8 MB point where free space
+    // is read again.
+    let text = vec![b'a'; 9 << 20];
     assert_eq!(status(&fx.put("a.txt", "", &text)), 507);
     assert_eq!(fx.refusal(), reason::NO_SPACE);
     assert!(fx.files().is_empty());

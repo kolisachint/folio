@@ -118,7 +118,7 @@ async function run(){if(busy||stop||$('send').hidden)return;busy=true;let i;
   draw()}
  busy=false}
 function add(files){if(!items.some(i=>i.is==='wait'||i.is==='go'))items=[];
- for(const file of files){const n=file.name,why=!/\.(epub|pdf|md|txt)$/i.test(n)?WHY[415]:file.size>(/\.(md|txt)$/i.test(n)?16:128)*1048576?WHY[413]:'';
+ for(const file of files){const n=file.name,why=!/\.(epub|pdf|md|txt)$/i.test(n)?WHY[415]:file.size>(/\.(md|txt)$/i.test(n)?10:128)*1048576?WHY[413]:'';
   items.push({file,shelf:$('shelf').value,is:why?'no':'wait',p:0,why,id:Date.now().toString(36)+Math.random().toString(36).slice(2)})}
  draw();run()}
 async function enter(){try{const mine=$('shelf').value,got=(await call('/api/shelves')).shelves;
