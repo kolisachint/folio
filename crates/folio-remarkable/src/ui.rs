@@ -159,6 +159,8 @@ pub struct LibraryLayout {
     pub rows: Vec<(usize, Rect)>,
     pub prev: Option<Rect>,
     pub next: Option<Rect>,
+    /// Leaves Folio and brings the stock screen back.
+    pub close: Rect,
     pub rows_per_page: usize,
     pub page: usize,
     pub pages: usize,
@@ -177,7 +179,14 @@ pub fn library_layout(
     let s = scale(w);
     let mx = margin(w) as i32;
     let width = w as i32 - 2 * mx;
-    let mut y = (132.0 * s).max(52.0) as i32; // below the header band
+    let mut y = (150.0 * s).max(58.0) as i32; // below the header band
+    let close_w = (220.0 * s) as i32;
+    let close = Rect::new(
+        mx + width - close_w,
+        (16.0 * s) as i32,
+        close_w,
+        (88.0 * s) as i32,
+    );
     let feat_rect = if featured.is_some() {
         let fh = (330.0 * s).max(120.0) as i32;
         let r = Rect::new(mx, y, width, fh);
@@ -227,6 +236,7 @@ pub fn library_layout(
         rows,
         prev,
         next,
+        close,
         rows_per_page,
         page,
         pages,
@@ -272,17 +282,33 @@ pub fn draw_library(
         Face::SansBold,
         title_size,
         mx,
-        (58.0 * s).max(22.0),
+        (80.0 * s).max(28.0),
         "Folio",
     );
     canvas.fill_rect(
         mx as i32,
-        (76.0 * s).max(26.0) as i32,
+        (118.0 * s).max(46.0) as i32,
         content_w as u32,
         3,
         0,
     );
     let layout = library_layout(w, h, entries.len(), featured, page);
+    let c = layout.close;
+    canvas.fill_rect(c.x, c.y, c.w as u32, 2, 0);
+    canvas.fill_rect(c.x, c.y + c.h - 2, c.w as u32, 2, 0);
+    canvas.fill_rect(c.x, c.y, 2, c.h as u32, 0);
+    canvas.fill_rect(c.x + c.w - 2, c.y, 2, c.h as u32, 0);
+    let csize = (40.0 * s).max(16.0);
+    let tw = fonts.measure_text(Face::SansBold, csize, "Close");
+    let (cx, cy) = c.centre();
+    fonts.draw_text(
+        &mut canvas,
+        Face::SansBold,
+        csize,
+        cx as f32 - tw / 2.0,
+        cy as f32 + csize * 0.35,
+        "Close",
+    );
     if entries.is_empty() {
         let size = (40.0 * s).max(18.0);
         let msg = "No books yet.";
@@ -679,6 +705,8 @@ mod tests {
         assert!(l.pages > 1);
         assert!(l.prev.is_none(), "no prev on first page");
         assert!(l.next.is_some());
+        assert!(l.close.h >= 80 && l.close.w >= 80);
+        assert!(l.close.y + l.close.h < l.featured.unwrap().y);
         for (_, r) in &l.rows {
             assert!(r.h >= 80, "row at least 80px: {r:?}");
             assert!(r.w >= 80);

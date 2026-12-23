@@ -277,6 +277,8 @@ pub struct App<L: Link> {
     taps: TapTracker,
     dirty: bool,
     last_save: Instant,
+    /// Set by the Close button; the run loop then saves and quits.
+    quit: bool,
 }
 
 impl<L: Link> App<L> {
@@ -296,7 +298,10 @@ impl<L: Link> App<L> {
             h,
             taps: TapTracker::new(),
             dirty: false,
-            last_save: Instant::now() - SAVE_INTERVAL,
+            last_save: Instant::now()
+                .checked_sub(SAVE_INTERVAL)
+                .unwrap_or_else(Instant::now),
+            quit: false,
         }
     }
 
@@ -465,6 +470,10 @@ impl<L: Link> App<L> {
                 let Some(layout) = self.lib_layout.clone() else {
                     return Ok(());
                 };
+                if layout.close.contains(x, y) {
+                    self.quit = true;
+                    return Ok(());
+                }
                 if layout.featured.is_some_and(|r| r.contains(x, y)) {
                     if let Some(idx) = self.featured {
                         return self.open_book(idx);
@@ -501,13 +510,11 @@ impl<L: Link> App<L> {
                     if hits.plus.contains(x, y) {
                         return self.bump_font(1);
                     }
-                    if hits.strip.contains(x, y) {
-                        if let Screen::Reading(r) = &mut self.screen {
-                            r.bar_open = false;
-                        }
-                        return self.show_reader(MODE_CONTENT);
+                    // Anywhere else, on the bar or the page, closes the bar.
+                    if let Screen::Reading(r) = &mut self.screen {
+                        r.bar_open = false;
                     }
-                    return Ok(());
+                    return self.show_reader(MODE_CONTENT);
                 }
                 if y < ui::top_strip_h(self.w) as i32 {
                     if let Screen::Reading(r) = &mut self.screen {
@@ -623,7 +630,13 @@ pub fn run_with_link<L: Link>(mut link: L, root: &Path) -> i32 {
                     if let Some((x, y)) = tap {
                         let result = catch_unwind(AssertUnwindSafe(|| app.on_tap(x, y)));
                         match result {
-                            Ok(Ok(())) => {}
+                            Ok(Ok(())) => {
+                                if app.quit {
+                                    app.save_now();
+                                    let _ = app.presenter.link.send_msg(&Msg::quit());
+                                    return 0;
+                                }
+                            }
                             Ok(Err(e)) => {
                                 eprintln!("folio-remarkable: present failed: {e}");
                                 app.save_now();
@@ -972,6 +985,30 @@ mod tests {
             "label: {}",
             placed.label
         );
+    }
+
+    #[test]
+    fn close_quits_and_a_page_tap_closes_the_bar() {
+        let d = tempdir().unwrap();
+        fs::create_dir_all(d.path().join("books")).unwrap();
+        fs::write(d.path().join("books/long.txt"), long_text(30)).unwrap();
+        let link = MemoryLink::new(1404, 1872);
+        let mut app = App::new(link, d.path(), 1404, 1872, State::default());
+        app.show_library(MODE_FULL).unwrap();
+        let layout = app.lib_layout.clone().unwrap();
+        let (x, y) = layout.rows[0].1.centre();
+        app.on_tap(x, y).unwrap();
+        app.on_tap(700, 40).unwrap();
+        assert!(matches!(&app.screen, Screen::Reading(r) if r.bar_open));
+        app.on_tap(900, 1000).unwrap();
+        assert!(matches!(&app.screen, Screen::Reading(r) if !r.bar_open && r.page_idx == 0));
+        app.on_tap(700, 40).unwrap();
+        let (x, y) = app.bar_hits.unwrap().library.centre();
+        app.on_tap(x, y).unwrap();
+        assert!(!app.quit);
+        let (x, y) = app.lib_layout.clone().unwrap().close.centre();
+        app.on_tap(x, y).unwrap();
+        assert!(app.quit);
     }
 
     #[test]

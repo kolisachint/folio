@@ -150,7 +150,12 @@ impl Link for UnixLink {
         let ms = timeout.as_millis().min(i32::MAX as u128) as libc::c_int;
         let rc = unsafe { libc::poll(&mut pfd, 1, ms) };
         if rc < 0 {
-            return Err(io::Error::last_os_error());
+            let e = io::Error::last_os_error();
+            // SIGTERM lands here: the run loop checks its flag next.
+            return match e.kind() {
+                io::ErrorKind::Interrupted => Ok(Recv::Timeout),
+                _ => Err(e),
+            };
         }
         if rc == 0 {
             return Ok(Recv::Timeout);
