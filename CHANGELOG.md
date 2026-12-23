@@ -19,7 +19,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   Slow uploads are never cut while bytes arrive; stalled ones go idle-off.
   The No Wi-Fi text now also says to check airplane mode is off (Folio
   never touches airplane mode itself).
-
+ Stopping the server now drains queued events first, so a book
+  finishing as Wi-Fi stops is still logged, toasted and scanned; and
+  upload bytes (not page loads) hold the 10-minute soft sleep off
+  while a slow upload is still receiving.
 - **v6 UI** (DESIGN v11, prototype `folio-v6.html`). The Library has a cover
   grid of six tiles a page, a keep-reading card, a Menu sheet, Move or
   delete mode and, in landscape, a side bar. Get books shows a QR code and
