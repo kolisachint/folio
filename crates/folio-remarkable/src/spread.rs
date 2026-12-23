@@ -16,10 +16,9 @@ use folio_layout::{
 };
 
 use crate::highlights::{draw_bands, highlight_rects};
-use crate::icons;
 use crate::reader_view::{QuotePanelHits, ToolsHits};
-use crate::screens::{icon, Icon};
-use crate::ui::Rect;
+use crate::screens::Icon;
+use crate::ui::{ButtonIcon, ButtonSpec, ButtonStyle, Rect, RowPiece};
 
 /// Landscape canvas size.
 pub const LAND_W: u32 = 1872;
@@ -329,19 +328,8 @@ pub fn draw(
         Overlay::None => draw_progress(&mut canvas, PROGRESS_X1, progress, ticks),
         Overlay::Undo => {
             draw_progress(&mut canvas, undo.x - 24, progress, ticks);
-            outline(&mut canvas, undo);
-            icons::undo(&mut canvas, undo.x + 24, undo.y + 32, 36, INK);
-            text_mid(
-                fonts,
-                &mut canvas,
-                Face::SansBold,
-                30.0,
-                undo.x + 80,
-                undo.y,
-                100,
-                "Undo",
-                INK,
-            );
+            let spec = ButtonSpec::new(Some(ButtonIcon::Undo), "Undo", ButtonStyle::Normal);
+            crate::ui::button(fonts, &mut canvas, undo, &spec);
             hits.undo = Some(undo);
         }
         Overlay::Tools { left, right } => {
@@ -470,11 +458,6 @@ fn frame(canvas: &mut Canvas, r: Rect, t: i32, v: u8) {
     canvas.fill_rect(r.x + r.w - t, r.y, t as u32, r.h as u32, v);
 }
 
-fn outline(canvas: &mut Canvas, r: Rect) {
-    canvas.fill_rect(r.x, r.y, r.w as u32, r.h as u32, WHITE);
-    frame(canvas, r, 3, INK);
-}
-
 fn draw_initial(fonts: &mut Fonts, canvas: &mut Canvas, x: i32, y: i32, side: i32, letter: char) {
     canvas.fill_rect(x, y, side as u32, side as u32, WHITE);
     let mut ly = y + 16;
@@ -530,13 +513,6 @@ fn draw_progress(canvas: &mut Canvas, x1: i32, progress: f32, ticks: &[f32]) {
     }
 }
 
-/// Upright page with two lines ("One page").
-fn page_icon(canvas: &mut Canvas, x: i32, y: i32) {
-    frame(canvas, Rect::new(x + 9, y + 4, 23, 33), 3, INK);
-    canvas.fill_rect(x + 15, y + 12, 11, 3, INK);
-    canvas.fill_rect(x + 15, y + 19, 11, 3, INK);
-}
-
 fn draw_tools(
     fonts: &mut Fonts,
     canvas: &mut Canvas,
@@ -574,42 +550,26 @@ fn draw_tools(
         GRAY68,
     );
 
-    // Spread evenly between x 40 and 1832: equal gaps between tools.
+    // The shared button row: Home far left, tools in order, then the
+    // value controls (A-, A+) at the right.
     let y = top + 44;
-    let tools: [(&str, Face, f32, bool); 7] = [
-        ("Home", Face::Sans, 28.0, true),
-        ("Contents", Face::Sans, 28.0, true),
-        ("Notes", Face::Sans, 28.0, true),
-        ("One page", Face::Sans, 28.0, true),
-        ("Turn", Face::Sans, 28.0, true),
-        ("A−", Face::Serif, 32.0, false),
-        ("A+", Face::Serif, 46.0, false),
+    let scr = |i: Icon| Some(ButtonIcon::Screen(i));
+    let btn = |icon: Option<ButtonIcon>, label: &'static str| {
+        RowPiece::Button(ButtonSpec::new(icon, label, ButtonStyle::Normal))
+    };
+    let pieces = vec![
+        btn(scr(Icon::Home), "Home"),
+        btn(scr(Icon::List), "Contents"),
+        btn(scr(Icon::Pencil), "Notes"),
+        btn(Some(ButtonIcon::OnePage), "One page"),
+        btn(Some(ButtonIcon::Turn), "Turn"),
+        btn(None, "A\u{2212}"),
+        btn(None, "A+"),
     ];
-    let inner = tools.map(|(label, face, size, icon)| {
-        fonts.measure_text(face, size, label).ceil() as i32 + if icon { 52 } else { 0 }
-    });
-    let widths = inner.map(|v| (v + 32).max(100));
-    let free = w - 80 - widths.iter().sum::<i32>();
-    let mut rects = [Rect::new(0, 0, 0, 0); 7];
-    let mut before = 0;
-    for (i, &(label, face, size, has_icon)) in tools.iter().enumerate() {
-        let r = Rect::new(40 + before + free * i as i32 / 6, y, widths[i], 100);
-        before += widths[i];
-        let mut x = r.x + (r.w - inner[i]) / 2;
-        if has_icon {
-            match i {
-                0 => icon(canvas, Icon::Home, x as f32, y as f32 + 30.0, 40.0),
-                1 => icon(canvas, Icon::List, x as f32, y as f32 + 30.0, 40.0),
-                2 => icon(canvas, Icon::Pencil, x as f32, y as f32 + 30.0, 40.0),
-                3 => page_icon(canvas, x, y + 30),
-                _ => icons::turn(canvas, x, y + 30, 40, INK),
-            }
-            x += 52;
-        }
-        text_mid(fonts, canvas, face, size, x, y, 100, label, INK);
-        rects[i] = r;
-    }
-    let [home, contents, notes, one_page, turn, minus, plus] = rects;
+    let rects = crate::ui::draw_row(fonts, canvas, 40, y, w - 80, 100, 28, &pieces);
+    let [home, contents, notes, one_page, turn, minus, plus] = [
+        rects[0], rects[1], rects[2], rects[3], rects[4], rects[5], rects[6],
+    ];
     ToolsHits {
         strip: Rect::new(0, top, w, STRIP_H),
         home,
@@ -673,31 +633,35 @@ fn draw_panel(
         );
     }
     y += label_h + 24;
-    let mut button = |x: i32, from_right: bool, label: &str, black: bool| {
-        let tw = fonts.measure_text(Face::SansBold, 30.0, label).ceil() as i32;
-        let bw = tw + 66;
-        let r = Rect::new(if from_right { x - bw } else { x }, y, bw, 100);
-        outline(canvas, r);
-        if black {
-            canvas.fill_rect(r.x, r.y, r.w as u32, r.h as u32, INK);
-        }
-        let ink = if black { WHITE } else { INK };
-        text_mid(
-            fonts,
-            canvas,
-            Face::SansBold,
-            30.0,
-            r.x + 33,
-            y,
-            100,
+    let button = |fonts: &mut Fonts,
+                  canvas: &mut Canvas,
+                  x: i32,
+                  from_right: bool,
+                  label: &str,
+                  black: bool| {
+        let spec = ButtonSpec::new(
+            None,
             label,
-            ink,
+            if black {
+                ButtonStyle::Main
+            } else {
+                ButtonStyle::Normal
+            },
         );
-        r
+        let bw = crate::ui::button_desired_width(fonts, &spec, 100, label).ceil() as i32;
+        let r = Rect::new(if from_right { x - bw } else { x }, y, bw, 100);
+        crate::ui::button(fonts, canvas, r, &spec)
     };
-    let remove = button(PAD_X, false, "Remove", false);
-    let all_notes = button(remove.x + remove.w + 24, false, "All notes", false);
-    let done = button(w - PAD_X, true, "Done", true);
+    let remove = button(fonts, canvas, PAD_X, false, "Remove", false);
+    let all_notes = button(
+        fonts,
+        canvas,
+        remove.x + remove.w + 24,
+        false,
+        "All notes",
+        false,
+    );
+    let done = button(fonts, canvas, w - PAD_X, true, "Done", true);
     QuotePanelHits {
         panel: Rect::new(0, top, w, h),
         remove,

@@ -464,6 +464,7 @@ fn row_label<'a>(spec: &ButtonSpec<'a>, mode: u8) -> &'a str {
 /// their desired widths and share any spare width equally; a crowded
 /// row falls back to short labels, then to icons alone, then to a
 /// narrower gap, and only then to narrower buttons.
+#[allow(clippy::too_many_arguments)]
 pub fn layout_row(
     fonts: &mut Fonts,
     x: i32,
@@ -478,6 +479,7 @@ pub fn layout_row(
 
 /// [`layout_row`] with the label each button ended up showing (full,
 /// short or icon-only), so drawing matches the measured widths.
+#[allow(clippy::too_many_arguments)]
 fn layout_row_labels(
     fonts: &mut Fonts,
     x: i32,
@@ -593,6 +595,7 @@ fn layout_row_labels(
 
 /// [`layout_row`] plus the drawing: buttons in their style, labels
 /// centred in their piece. Returns the rects, in the same order.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_row(
     fonts: &mut Fonts,
     canvas: &mut Canvas,
@@ -813,10 +816,7 @@ mod tests {
         // Unavailable: dashed top edge and gray (85) label pixels.
         let c = drawn(ButtonStyle::Unavailable, "Next");
         let top: Vec<u8> = (40..360).map(|x| px(&c, x, 100)).collect();
-        assert!(
-            top.iter().any(|&v| v == 0) && top.iter().any(|&v| v == 255),
-            "dashed"
-        );
+        assert!(top.contains(&0) && top.contains(&255), "dashed");
         let grays = (100..170).any(|y| (60..340).step_by(3).any(|x| px(&c, x, y) == 85));
         assert!(grays, "gray 85 label");
         // An icon-only button draws its icon in the middle.

@@ -6,8 +6,8 @@ use qrcode::bits::Bits;
 use qrcode::{Color, EcLevel, QrCode, Version};
 
 use super::{
-    bottom_strip, fit_line, fit_title, hit, measure, new_page, text, text_centre, text_mid, Action,
-    Hit, Icon, StripItem, INK, PAPER, RULE, SECOND,
+    bottom_strip, fit_line, fit_title, hit, measure, new_page, text, text_mid, Action, Hit, Icon,
+    StripItem, INK, PAPER, RULE, SECOND,
 };
 use crate::draw::{self, P};
 

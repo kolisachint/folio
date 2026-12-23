@@ -378,6 +378,7 @@ pub fn rounded_fill(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, r: f32, ink:
 
 /// Rounded rectangle outline, `width` px thick, centred on the
 /// rectangle's edge, so the outline reaches `width / 2` inside and out.
+#[allow(clippy::too_many_arguments)]
 pub fn rounded_outline(
     c: &mut Canvas,
     x: f32,
@@ -441,6 +442,7 @@ fn rounded_perimeter(x: f32, y: f32, w: f32, h: f32, r: f32) -> Vec<P> {
 }
 
 /// Dashed rounded rectangle outline, centred on the rectangle's edge.
+#[allow(clippy::too_many_arguments)]
 pub fn rounded_dashed_outline(
     c: &mut Canvas,
     x: f32,
@@ -571,8 +573,8 @@ mod tests {
         let mut c = Canvas::new(200, 160);
         rounded_dashed_outline(&mut c, 20.0, 20.0, 160.0, 100.0, 28.0, 5.0, 0);
         let top: Vec<u8> = (20..180).map(|x| px(&c, x, 20)).collect();
-        assert!(top.iter().any(|&v| v == 0), "some dash on the top edge");
-        assert!(top.iter().any(|&v| v == 255), "some gap on the top edge");
+        assert!(top.contains(&0), "some dash on the top edge");
+        assert!(top.contains(&255), "some gap on the top edge");
         // Degenerate sizes draw nothing and do not panic.
         let mut c = Canvas::new(20, 20);
         rounded_fill(&mut c, 0.0, 0.0, -5.0, 10.0, 4.0, 0);
