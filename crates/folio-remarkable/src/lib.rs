@@ -8,6 +8,7 @@
 //! unix socket.
 
 pub mod app;
+pub mod draw;
 pub mod book;
 pub mod highlights;
 pub mod libmeta;
