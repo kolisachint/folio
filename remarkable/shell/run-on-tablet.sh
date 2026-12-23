@@ -106,8 +106,15 @@ echo "== $(date) folio-shell start: $*" >> "$LOG"
 # folio cannot trip it.
 # RuntimeMaxSec=7200: a limit for these first trials; the owner stops the
 # shell well before it.
+# WatchdogSec=60: the shell pings every 15 s from its GUI thread; if it hangs,
+# systemd kills it and still runs ExecStopPost. Type exec, not notify: a late
+# READY=1 must not fail the start (see launch/folio-app.service).
 # sh -c: stop xochitl, then exec the shell with its output in the log.
 "$SYSTEMD_RUN" --unit="$UNIT" --collect --wait \
+  --service-type=exec \
+  --property=NotifyAccess=main \
+  --property=WatchdogSec=60 \
+  --property=LimitCORE=0 \
   --property=RuntimeMaxSec=7200 \
   --property=TimeoutStopSec=20 \
   --property="ExecStopPost=-$SYSTEMCTL reset-failed xochitl" \

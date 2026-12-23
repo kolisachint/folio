@@ -11,12 +11,14 @@
 
 #include "core_link.h"
 #include "page_view.h"
+#include "systemd_notify.h"
 
 #include <QCoreApplication>
 #include <QDebug>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QSocketNotifier>
+#include <QTimer>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -28,6 +30,9 @@
 #include <string>
 
 namespace {
+
+// A quarter of WatchdogSec=60 (folio-app.service, run-on-tablet.sh).
+constexpr int kWatchdogPingMs = 15000;
 
 int g_sigPipe[2] = {-1, -1};
 
@@ -114,6 +119,9 @@ int main(int argc, char *argv[])
     // code that arrives before the loop starts is returned from main instead.
     int sessionCode = -1;
 
+    // Before the core starts, so the core does not inherit NOTIFY_SOCKET.
+    const SystemdNotify notify;
+
     // Declared before the engine: the engine (and the page) go first.
     CoreLink link;
     if (!link.open(QString::fromStdString(corePath), QString::fromStdString(root))) {
@@ -170,6 +178,18 @@ int main(int argc, char *argv[])
         qInfo() << "shell: five fingers held, quitting";
         link.shutdown(0);
     });
+
+    // The watchdog: pings come from the GUI thread, so a hung GUI thread stops
+    // them and systemd ends the unit (ExecStopPost then brings xochitl back).
+    // shutdown() blocks this thread for about 7 s at most, well inside 60 s.
+    QTimer watchdog;
+    if (notify.active()) {
+        QObject::connect(&watchdog, &QTimer::timeout, &app,
+                         [&notify] { notify.send("WATCHDOG=1"); });
+        watchdog.start(kWatchdogPingMs);
+        const bool sent = notify.send("READY=1") && notify.send("WATCHDOG=1");
+        qInfo() << "shell: watchdog pings every" << kWatchdogPingMs << "ms, first sent" << sent;
+    }
 
     if (sessionCode >= 0)
         return sessionCode;  // the session ended before the loop started

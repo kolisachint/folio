@@ -63,6 +63,10 @@ EOF
     plain)
       [ "$rc" -eq "$run_rc" ] || ok=0
       echo "$calls" | grep -q '^systemd-run ' || ok=0
+      for opt in --service-type=exec --property=NotifyAccess=main --property=WatchdogSec=60 \
+                 --property=RuntimeMaxSec=7200 '--property=ExecStopPost=[^ ]*systemctl start xochitl'; do
+        echo "$calls" | grep '^systemd-run ' | grep -q -e "$opt" || ok=0
+      done
       echo "$calls" | grep -qx 'systemctl start xochitl' || ok=0 ;;
     refuse-activating)
       [ "$rc" -eq 2 ] || ok=0

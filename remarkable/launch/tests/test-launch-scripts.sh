@@ -162,6 +162,8 @@ check_absent() { if grep -qE -- "$2" "$LAUNCH_DIR/$1"; then bad "$3" "'$2' found
 APP=folio-app.service
 LAU=folio-launch.service
 check_line $APP "Type=exec" "folio-app is Type=exec"
+check_line $APP "NotifyAccess=main" "folio-app takes pings from the shell only"
+check_line $APP "WatchdogSec=60" "folio-app has a watchdog"
 check_line $APP "TimeoutStopSec=20" "folio-app TimeoutStopSec=20"
 check_line $APP "systemctl stop xochitl" "folio-app stops xochitl inside ExecStart"
 check_line $APP "folio-shell -platform epaper" "folio-app runs the shell like run-on-tablet.sh"

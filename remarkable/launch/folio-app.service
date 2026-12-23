@@ -24,6 +24,15 @@
 #   is running, xochitl is left alone -- that unit's own ExecStopPost
 #   starts xochitl when it ends. Starting xochitl under a running
 #   manual Folio would put two UIs on the panel at once.
+# - WatchdogSec: the shell pings from its GUI thread every 15 s. If that
+#   thread hangs (so the five-finger quit is dead too), systemd sends
+#   SIGABRT after 60 s, then SIGKILL after TimeoutStopSec, and runs
+#   ExecStopPost as for any other end, so xochitl returns.
+# - Type=exec, not notify: with notify a late or lost READY=1 would fail
+#   the start and kill a working shell. With exec the start succeeds at
+#   exec, READY=1 is only informative, and WatchdogSec still applies.
+#   NotifyAccess=main fits because sh execs the shell (same main PID).
+# - LimitCORE=0: a watchdog SIGABRT must not write a core file.
 # - No power directives anywhere: nothing here suspends, reboots or
 #   powers off the tablet.
 
@@ -35,6 +44,9 @@ StartLimitBurst=5
 
 [Service]
 Type=exec
+NotifyAccess=main
+WatchdogSec=60
+LimitCORE=0
 WorkingDirectory=/home/root/folio
 Environment=HOME=/home/root
 Environment=QT_QUICK_BACKEND=epaper
