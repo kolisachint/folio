@@ -71,11 +71,13 @@ pub const QR_PX: i32 = 464;
 const DIVIDER_X: f32 = 720.0;
 
 /// The modules of a QR code (true is black), row by row, and its width.
-/// Version 3, level M, bytes, as SPEC says; a longer text gets the size it
-/// needs. `None` for text no code can hold.
+/// Version 4, level M, bytes, as SPEC says: the real address (the longest
+/// one plus the key) needs version 4, which is 33 modules and fits the
+/// 464 px square at 14 px a module. A text too long for version 4 gets
+/// the smallest larger version it needs. `None` for text no code can hold.
 pub fn qr_modules(text: &str) -> Option<(Vec<bool>, usize)> {
     let exact = || {
-        let mut bits = Bits::new(Version::Normal(3));
+        let mut bits = Bits::new(Version::Normal(4));
         bits.push_byte_data(text.as_bytes()).ok()?;
         bits.push_terminator(EcLevel::M).ok()?;
         QrCode::with_bits(bits, EcLevel::M).ok()
@@ -452,11 +454,11 @@ mod tests {
     use super::*;
     use crate::screens::{assert_hits, PAGE_W};
 
-    /// Reads a version 3-M byte-mode code from its modules: format bits,
+    /// Reads a version 4-M byte-mode code from its modules: format bits,
     /// mask, the zigzag, then the bytes. No error correction: the drawing
     /// must be perfect.
     fn decode(dark: &dyn Fn(usize, usize) -> bool) -> String {
-        const N: usize = 29;
+        const N: usize = 33;
         let mut format = 0u32;
         for i in 0..5 {
             format = format << 1 | u32::from(dark(8, i));
@@ -480,7 +482,9 @@ mod tests {
                 || (r >= N - 8 && c < 9)
                 || r == 6
                 || c == 6
-                || ((20..25).contains(&r) && (20..25).contains(&c))
+                // The one alignment pattern away from the finders, at
+                // (26, 26); the corner ones would sit on a finder.
+                || ((24..29).contains(&r) && (24..29).contains(&c))
         };
         let mut bits = Vec::new();
         let mut up = true;
@@ -500,8 +504,21 @@ mod tests {
             up = !up;
             col -= 2;
         }
+        // Version 4-M carries its 64 data codewords in two interleaved
+        // blocks of 32; unshuffle them before reading.
+        let words: Vec<u8> = bits
+            .chunks(8)
+            .take(64)
+            .map(|w| w.iter().fold(0u8, |v, &b| v << 1 | u8::from(b)))
+            .collect();
+        let data: Vec<bool> = words
+            .iter()
+            .step_by(2)
+            .chain(words.iter().skip(1).step_by(2))
+            .flat_map(|w| (0..8).rev().map(move |i| (w >> i) & 1 == 1))
+            .collect();
         let take = |at: usize, n: usize| {
-            bits[at..at + n]
+            data[at..at + n]
                 .iter()
                 .fold(0usize, |v, &b| v << 1 | usize::from(b))
         };
@@ -513,7 +530,8 @@ mod tests {
 
     fn open(address: &str) -> Card {
         Card::Open {
-            url: format!("http://{address}/#4821"),
+            // The real address: the key is 22 letters.
+            url: format!("http://{address}/?k=1234567890abcdefghijkl"),
             address: address.into(),
             code: "4821".into(),
         }
@@ -533,16 +551,21 @@ mod tests {
         for address in ["192.0.2.24:8080", "255.255.255.255:65535", "10.0.0.1:80"] {
             let (c, _) = draw(&mut Fonts::new(), &data(open(address), vec![]));
             let at = |x: i32, y: i32| c.pixels[(y * PAGE_W as i32 + x) as usize];
+            // 33 modules at 14 px fill 462 of the 464 px square; the
+            // spare pixel goes on each side.
             let dark = |r: usize, col: usize| {
-                let (x, y) = (QR_X + col as i32 * 16, QR_Y + r as i32 * 16);
+                let (x, y) = (QR_X + 1 + col as i32 * 14, QR_Y + 1 + r as i32 * 14);
                 let v = at(x, y);
                 assert!(v == 0 || v == 255);
-                for (dx, dy) in [(15, 0), (0, 15), (15, 15), (8, 8)] {
+                for (dx, dy) in [(13, 0), (0, 13), (13, 13), (7, 7)] {
                     assert_eq!(at(x + dx, y + dy), v, "whole pixels");
                 }
                 v == 0
             };
-            assert_eq!(decode(&dark), format!("http://{address}/#4821"));
+            assert_eq!(
+                decode(&dark),
+                format!("http://{address}/?k=1234567890abcdefghijkl")
+            );
             for y in QR_Y - 64..QR_Y + QR_PX + 64 {
                 for x in QR_X - 64..QR_X + QR_PX + 64 {
                     let inside =
@@ -551,8 +574,14 @@ mod tests {
                 }
             }
         }
-        // Text too long for version 3 still gets a code.
-        assert!(qr_modules(&"x".repeat(200)).is_some_and(|(d, n)| d.len() == n * n && n > 29));
+        // Text too long for version 4 still gets a code.
+        assert!(qr_modules(&"x".repeat(200)).is_some_and(|(d, n)| d.len() == n * n && n > 33));
+        // The version is chosen by length: a short text is version 4 too
+        // (33 modules), never a smaller code at a bigger module size.
+        assert_eq!(
+            qr_modules("http://10.0.0.1:80/?k=abc").map(|(_, n)| n),
+            Some(33)
+        );
         assert!(qr_modules(&"x".repeat(9000)).is_none());
     }
 
