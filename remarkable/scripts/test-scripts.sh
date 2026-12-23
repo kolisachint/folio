@@ -341,6 +341,59 @@ run_add "$SRC/Plain Book.txt"
 after=$(ssh_dirs)
 [ "$before" = "$after" ] && ok "the shared socket directory is removed" || bad "the shared socket directory is removed" "$before before, $after after"
 
+echo "== folio-launch"
+make_artifacts
+cp "$WORK/arm.bin" "$FAKE_ART/core/folio-launch"
+run_fetch
+expect_rc "an artifact with folio-launch is fetched" 0
+[ -x "$KIT/bin/folio-launch" ] && ok "folio-launch is staged in the kit" || bad "folio-launch is staged in the kit"
+grep -q ' bin/folio-launch$' "$KIT/BUILD.txt" && ok "BUILD.txt has the folio-launch sha256" || bad "BUILD.txt has the folio-launch sha256"
+rm -rf "$GOOD_KIT"; cp -R "$KIT" "$GOOD_KIT"
+make_artifacts
+cp "$WORK/x86.bin" "$FAKE_ART/core/folio-launch"
+run_fetch
+expect_rc "a non-ARM folio-launch is refused" 1
+expect_out "non-ARM folio-launch refusal says why" "not a 32-bit ARM ELF"
+expect_same "old kit kept after folio-launch refusal" "$KIT/BUILD.txt" "$GOOD_KIT/BUILD.txt"
+make_artifacts
+run_fetch
+expect_rc "an artifact without folio-launch is fetched" 0
+expect_out "a missing folio-launch prints a note" "folio-core-rm2 has no folio-launch"
+expect_absent "no folio-launch staged without it" "$KIT/bin/folio-launch"
+if grep -q 'folio-launch' "$KIT/BUILD.txt"; then bad "BUILD.txt has no folio-launch line without it"; else ok "BUILD.txt has no folio-launch line without it"; fi
+rm -rf "$GOOD_KIT"; cp -R "$KIT" "$GOOD_KIT"
+make_artifacts
+cp "$WORK/arm.bin" "$FAKE_ART/core/folio-launch"
+run_fetch
+rm -rf "$GOOD_KIT"; cp -R "$KIT" "$GOOD_KIT"
+
+new_tablet launch-enabled
+fresh_kit
+printf 'old' > "$FAKE_ROOT/folio/bin/folio-launch"
+run_install
+expect_rc "install with folio-launch enabled succeeds" 0
+expect_same "enabled folio-launch is replaced with the kit copy" "$KIT/bin/folio-launch" "$FAKE_ROOT/folio/bin/folio-launch"
+expect_out "install says to restart folio-launch" "systemctl restart folio-launch"
+expect_no_leftovers "no temporary files left after the folio-launch copy"
+
+new_tablet launch-not-enabled
+fresh_kit
+run_install
+expect_rc "install without folio-launch on the tablet succeeds" 0
+expect_absent "folio-launch is not copied when not enabled" "$FAKE_ROOT/folio/bin/folio-launch"
+if printf '%s\n' "$OUT" | grep -q 'systemctl restart folio-launch'; then bad "no restart note when folio-launch is not copied"; else ok "no restart note when folio-launch is not copied"; fi
+
+new_tablet launch-kit-without
+make_artifacts
+run_fetch
+rm -rf "$GOOD_KIT"; cp -R "$KIT" "$GOOD_KIT"
+fresh_kit
+printf 'old' > "$FAKE_ROOT/folio/bin/folio-launch"
+cp "$FAKE_ROOT/folio/bin/folio-launch" "$WORK/old-launch"
+run_install
+expect_rc "install with a kit that lacks folio-launch succeeds" 0
+expect_same "tablet folio-launch kept when the kit lacks it" "$WORK/old-launch" "$FAKE_ROOT/folio/bin/folio-launch"
+
 echo "== stop and run"
 rm -f "$WORK/xo-up"
 new_tablet stop-up

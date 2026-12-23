@@ -110,6 +110,14 @@ check_arm() {
 }
 check_arm "$TMP/core/folio-remarkable"
 check_arm "$TMP/shell/folio-shell"
+# folio-launch (the five-finger watcher) rides in folio-core-rm2 from newer runs.
+HAS_LAUNCH=0
+if [ -f "$TMP/core/folio-launch" ]; then
+    check_arm "$TMP/core/folio-launch"
+    HAS_LAUNCH=1
+else
+    echo "note: folio-core-rm2 has no folio-launch; the kit leaves it out"
+fi
 
 # --- Stage the kit ------------------------------------------------------------
 
@@ -119,6 +127,12 @@ cp "$TMP/core/folio-remarkable" "$OUT/bin/folio-remarkable"
 cp "$TMP/shell/folio-shell" "$OUT/bin/folio-shell"
 cp "$TMP/shell/run-on-tablet.sh" "$OUT/run-on-tablet.sh"
 chmod 755 "$OUT/bin/folio-remarkable" "$OUT/bin/folio-shell" "$OUT/run-on-tablet.sh"
+SUMS="bin/folio-remarkable bin/folio-shell run-on-tablet.sh"
+if [ "$HAS_LAUNCH" -eq 1 ]; then
+    cp "$TMP/core/folio-launch" "$OUT/bin/folio-launch"
+    chmod 755 "$OUT/bin/folio-launch"
+    SUMS="$SUMS bin/folio-launch"
+fi
 sh -n "$OUT/run-on-tablet.sh" || die "run-on-tablet.sh does not parse"
 
 {
@@ -131,7 +145,7 @@ sh -n "$OUT/run-on-tablet.sh" || die "run-on-tablet.sh does not parse"
     echo "fetched: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo
     echo "sha256 (hash, two spaces, path inside the kit):"
-    (cd "$OUT" && shasum -a 256 bin/folio-remarkable bin/folio-shell run-on-tablet.sh)
+    (cd "$OUT" && shasum -a 256 $SUMS)
 } > "$OUT/BUILD.txt"
 
 rm -rf "$KIT"
