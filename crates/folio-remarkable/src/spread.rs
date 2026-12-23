@@ -221,6 +221,11 @@ pub fn column_style(settings: &Settings, named: bool) -> PageStyle {
         left_px: BLEED,
         content_w_px: COLUMN_W as f32,
         opening_title_scale: 1.6,
+        initial_min_lines: 3,
+        big_word_min_lines: 2,
+        small_image_px: crate::app::SMALL_IMAGE as u32,
+        picture_left_px: BLEED as f32,
+        picture_w_px: COLUMN_W as f32,
         opening_name_px: if named { name_h(size) } else { 0.0 },
         ..PageStyle::default()
     }
@@ -377,7 +382,6 @@ fn draw_page(
     side: Side,
 ) -> Vec<PageTextLine> {
     let size = p.size_px;
-    let lh = line_h(size) as i32;
     let mut col = Canvas::new((COLUMN_W + 2 * BLEED) as u32, LAND_H);
     col.fill(WHITE);
     render(fonts, page, &mut col);
@@ -400,17 +404,15 @@ fn draw_page(
     }
     if let Some((block, letter, skip)) = p.initial {
         let mut own = lines.iter().filter(|l| l.block == block);
-        // The paragraph's first line, not a later part of it.
-        if let Some(first) = own.next().filter(|l| l.spans[0].char <= skip as u32) {
-            // A paragraph under three lines gets a smaller square, so
-            // that it never covers the next paragraph.
-            let n = (1 + own.count()).min(3) as i32;
+        // Only where the layout left the letter out: a short paragraph
+        // keeps it, and this may be a later part of the paragraph.
+        if let Some(first) = own.next().filter(|l| l.spans[0].char == skip as u32) {
             draw_initial(
                 fonts,
                 &mut col,
                 BLEED,
                 first.y_top.round() as i32 + 8,
-                n * lh - 14,
+                initial_side(size),
                 letter,
             );
         }

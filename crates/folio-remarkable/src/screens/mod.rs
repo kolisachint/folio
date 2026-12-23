@@ -56,6 +56,10 @@ pub enum Action {
         ch: usize,
     },
     AllBooks,
+    /// Index of a shelf in the list shown.
+    OpenShelf(usize),
+    /// From a shelf to the one that holds it.
+    ShelfUp,
     AllNotes,
     Home,
     BackToPage,

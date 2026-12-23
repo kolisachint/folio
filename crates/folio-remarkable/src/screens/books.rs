@@ -7,8 +7,8 @@
 use folio_layout::{Canvas, Face, Fonts};
 
 use super::{
-    bottom_strip, fit_line, fit_title, hit, measure, new_page, text, text_mid, Action, Hit, Icon,
-    StripItem, INK, RULE, SECOND,
+    bottom_strip, fit_line, fit_title, hit, icon, measure, new_page, text, text_mid, Action, Hit,
+    Icon, StripItem, INK, RULE, SECOND,
 };
 use crate::draw;
 
@@ -30,10 +30,17 @@ pub struct BookRow {
     pub title: String,
     pub author: String,
     pub status: String,
+    /// A shelf (folder): `index` is its place in the app's list of
+    /// shelves, `author` the count, and a chevron stands for `status`.
+    pub shelf: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BooksData {
+    /// "All books", or the open shelf: "Hindi, Stories".
+    pub title: String,
+    /// A shelf is open: the strip has Back.
+    pub in_shelf: bool,
     pub sort: Sort,
     pub rows: Vec<BookRow>,
     /// Zero-based page and the page count. Paging shows only when `pages > 1`.
@@ -49,6 +56,10 @@ const WIDTH: f32 = 1180.0;
 pub fn draw(fonts: &mut Fonts, data: &BooksData) -> (Canvas, Vec<Hit>) {
     let mut c = new_page();
     let mut hits = Vec::new();
+    sort_words(fonts, &mut c, &mut hits, data.sort);
+    let words = hits.iter().map(|h| h.rect.x).min().unwrap_or(1292);
+    let room = words as f32 - LEFT - 24.0;
+    let title = fit_title(fonts, Face::SerifBold, 60.0, &data.title, room);
     text(
         fonts,
         &mut c,
@@ -57,10 +68,9 @@ pub fn draw(fonts: &mut Fonts, data: &BooksData) -> (Canvas, Vec<Hit>) {
         LEFT,
         76.0,
         80.0,
-        "All books",
+        &title,
         INK,
     );
-    sort_words(fonts, &mut c, &mut hits, data.sort);
     draw::rect_fill(&mut c, LEFT, 196.0, WIDTH, 3.0, INK);
     for (i, row) in data.rows.iter().take(ROWS_PER_PAGE).enumerate() {
         row_at(fonts, &mut c, &mut hits, row, ROW_TOP + ROW_H * i as f32);
@@ -70,6 +80,13 @@ pub fn draw(fonts: &mut Fonts, data: &BooksData) -> (Canvas, Vec<Hit>) {
         label: "Home".into(),
         action: Some(Action::Home),
     }];
+    if data.in_shelf {
+        items.push(StripItem::Tool {
+            icon: Icon::ChevronLeft,
+            label: "Back".into(),
+            action: Some(Action::ShelfUp),
+        });
+    }
     if data.pages > 1 {
         items.push(StripItem::Tool {
             icon: Icon::ChevronLeft,
@@ -136,7 +153,11 @@ fn row_at(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, row: &BookRow,
         text(
             fonts,
             c,
-            Face::SerifItalic,
+            if row.shelf {
+                Face::Serif
+            } else {
+                Face::SerifItalic
+            },
             29.0,
             LEFT,
             top + 78.0,
@@ -157,13 +178,20 @@ fn row_at(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, row: &BookRow,
             INK,
         );
     }
+    if row.shelf {
+        icon(c, Icon::ChevronRight, 1252.0, top + 48.0, 40.0);
+    }
     draw::rect_fill(c, LEFT, top + ROW_H - 2.0, WIDTH, 2.0, RULE);
     hits.push(hit(
         LEFT as i32,
         top as i32,
         WIDTH as i32,
         ROW_H as i32,
-        Action::OpenBook(row.index),
+        if row.shelf {
+            Action::OpenShelf(row.index)
+        } else {
+            Action::OpenBook(row.index)
+        },
     ));
 }
 
@@ -178,6 +206,7 @@ mod tests {
             title: title.into(),
             author: "Herman Melville".into(),
             status: "38%".into(),
+            shelf: false,
         }
     }
 
@@ -192,6 +221,8 @@ mod tests {
             })
             .collect();
         let data = BooksData {
+            title: "All books".into(),
+            in_shelf: false,
             sort: Sort::Title,
             rows,
             page: 1,
@@ -212,6 +243,8 @@ mod tests {
     fn first_and_last_page_hide_one_arrow_each() {
         let mut f = Fonts::new();
         let first = BooksData {
+            title: "All books".into(),
+            in_shelf: false,
             sort: Sort::Recent,
             rows: vec![row(0, "A")],
             page: 0,
@@ -230,6 +263,8 @@ mod tests {
     fn empty_list_and_odd_text_do_not_panic() {
         let mut f = Fonts::new();
         let data = BooksData {
+            title: "All books".into(),
+            in_shelf: false,
             sort: Sort::Author,
             rows: vec![],
             page: 0,
@@ -238,12 +273,15 @@ mod tests {
         let (_, h) = draw(&mut f, &data);
         assert_hits(&h);
         let odd = BooksData {
+            title: "All books".into(),
+            in_shelf: false,
             sort: Sort::Recent,
             rows: vec![BookRow {
                 index: 9,
                 title: "x".repeat(900),
                 author: String::new(),
                 status: String::new(),
+                shelf: false,
             }],
             page: 0,
             pages: 1,

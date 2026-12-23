@@ -8,7 +8,7 @@
 use folio_layout::fonts::has_devanagari;
 use folio_layout::{Canvas, Face, Fonts, GrayImage};
 
-use super::home::Paragraph;
+use super::home::{Lead, Paragraph};
 use super::{baseline, measure, INK, MARK, PAPER, RULE};
 use crate::draw::{self, P};
 
@@ -36,8 +36,87 @@ struct Line {
 /// empty (first run: the book without text).
 pub fn draw(fonts: &mut Fonts, c: &mut Canvas, ox: f32, oy: f32, paras: &[Paragraph]) {
     frame(c, ox, oy);
-    if !paras.is_empty() {
-        text(fonts, c, ox, oy, paras);
+    let hindi = paras.iter().any(|p| has_devanagari(&p.text));
+    let lh = if hindi { 32.0 } else { 28.0 };
+    let rows = (TEXT_H / lh).floor() as usize;
+    set_text(fonts, c, ox, oy, paras, lh, 0..2 * rows);
+}
+
+/// Draw the open book at `lead`'s page: see [`Lead::picture`].
+pub fn draw_pages(fonts: &mut Fonts, c: &mut Canvas, ox: f32, oy: f32, lead: &Lead) {
+    frame(c, ox, oy);
+    let hindi = lead.text.iter().any(|p| has_devanagari(&p.text));
+    let lh = if hindi { 32.0 } else { 28.0 };
+    let rows = (TEXT_H / lh).floor() as usize;
+    let split = lead.right_at.unwrap_or(lead.text.len());
+    let (own, right) = lead.text.split_at(split.min(lead.text.len()));
+    let mut from = 0;
+    if let Some(p) = &lead.picture {
+        // Alone it may take the whole side, else it leaves room for text.
+        let most = if own.is_empty() { IMAGE_H } else { 330 };
+        let img = shrink(p, IMAGE_W, most);
+        let y = if own.is_empty() {
+            (IMAGE_H - img.h) / 2
+        } else {
+            0
+        };
+        paste(
+            c,
+            ox as i32 + 84,
+            oy as i32 + (TEXT_TOP as i32) + y as i32,
+            &img,
+        );
+        from = if own.is_empty() {
+            rows
+        } else {
+            ((img.h as f32 + 12.0) / lh).ceil() as usize
+        };
+    }
+    let fixed = lead.right_at.is_some() || lead.next.is_some();
+    let end = if fixed { rows } else { 2 * rows };
+    set_text(fonts, c, ox, oy, own, lh, from.min(end)..end);
+    if let Some(p) = &lead.next {
+        let img = shrink(p, IMAGE_W, IMAGE_H);
+        let y = (IMAGE_H - img.h) / 2;
+        paste(
+            c,
+            ox as i32 + 436,
+            oy as i32 + (TEXT_TOP as i32) + y as i32,
+            &img,
+        );
+    } else if fixed {
+        set_text(fonts, c, ox, oy, right, lh, rows..2 * rows);
+    }
+}
+
+/// Fits an image into a `w` x `h` box, centred in the width.
+fn shrink(img: &GrayImage, w: u32, h: u32) -> GrayImage {
+    let fitted = folio_layout::smooth_image(img, w as f32, h as f32, 4.0);
+    let mut out = GrayImage {
+        w,
+        h: fitted.h,
+        pixels: vec![255; (w * fitted.h) as usize],
+    };
+    let x = ((w - fitted.w.min(w)) / 2) as usize;
+    for (d, s) in out
+        .pixels
+        .chunks_exact_mut(w as usize)
+        .zip(fitted.pixels.chunks_exact(fitted.w as usize))
+    {
+        d[x..x + s.len()].copy_from_slice(s);
+    }
+    out
+}
+
+fn paste(c: &mut Canvas, x: i32, y: i32, img: &GrayImage) {
+    for iy in 0..img.h {
+        for ix in 0..img.w {
+            let at = (y as u32 + iy) * c.width + x as u32 + ix;
+            let v = img.pixels.get((iy * img.w + ix) as usize).copied();
+            if let (Some(p), Some(v)) = (c.pixels.get_mut(at as usize), v) {
+                *p = (*p).min(v);
+            }
+        }
     }
 }
 
@@ -48,15 +127,7 @@ pub const IMAGE_H: u32 = 476;
 /// Draw PDF pages, at most [`IMAGE_W`] x [`IMAGE_H`], on the open pages.
 pub fn images(c: &mut Canvas, ox: i32, oy: i32, pages: &[GrayImage]) {
     for (img, x) in pages.iter().zip([84, 436]) {
-        for iy in 0..img.h.min(IMAGE_H) {
-            for ix in 0..img.w.min(IMAGE_W) {
-                let at = (oy as u32 + TEXT_TOP as u32 + iy) * c.width + (ox + x) as u32 + ix;
-                let v = img.pixels.get((iy * img.w + ix) as usize).copied();
-                if let (Some(p), Some(v)) = (c.pixels.get_mut(at as usize), v) {
-                    *p = (*p).min(v);
-                }
-            }
-        }
+        paste(c, ox + x, oy + TEXT_TOP as i32, img);
     }
 }
 
@@ -291,14 +362,22 @@ fn flow(fonts: &mut Fonts, paras: &[Paragraph], max: usize) -> Vec<Line> {
     out
 }
 
-fn text(fonts: &mut Fonts, c: &mut Canvas, ox: f32, oy: f32, paras: &[Paragraph]) {
-    let hindi = paras.iter().any(|p| has_devanagari(&p.text));
-    let lh = if hindi { 32.0 } else { 28.0 };
+/// Sets `paras` on the book's lines `on`, counted down the left side and
+/// then the right.
+fn set_text(
+    fonts: &mut Fonts,
+    c: &mut Canvas,
+    ox: f32,
+    oy: f32,
+    paras: &[Paragraph],
+    lh: f32,
+    on: std::ops::Range<usize>,
+) {
     let per_col = (TEXT_H / lh).floor() as usize;
-    let lines = flow(fonts, paras, 2 * per_col);
-    for (idx, line) in lines.iter().enumerate() {
-        let col = idx / per_col;
-        let row = idx % per_col;
+    let lines = flow(fonts, paras, on.len());
+    for (at, line) in on.zip(&lines) {
+        let col = at / per_col;
+        let row = at % per_col;
         let x = ox + if col == 0 { 84.0 } else { 436.0 };
         let top = oy + TEXT_TOP + row as f32 * lh;
         draw_line(fonts, c, x, top, lh, &paras[line.para], line);

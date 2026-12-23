@@ -7,7 +7,7 @@
 use std::io;
 
 use folio_doc::Block;
-use folio_layout::{Canvas, Pos};
+use folio_layout::{Canvas, Fonts, GrayImage, ImageSource, Pos, Settings};
 
 use super::{App, Held, Reader, Screen, Stop};
 use crate::highlights::{block_text, Highlight};
@@ -21,6 +21,33 @@ use crate::ui::Rect;
 /// Chars of the current page's text given to the open book on Home; it
 /// holds about 1,300.
 const LEAD_CHARS: usize = 3000;
+
+/// A row of All books.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Row {
+    /// Index into `App::shelves`.
+    Shelf(usize),
+    /// Index into `App::entries`.
+    Book(usize),
+}
+
+/// What the open book on Home shows.
+#[derive(Default)]
+struct OpenPages {
+    text: Vec<Paragraph>,
+    /// Picture of the current page, at the top of the left side.
+    picture: Option<GrayImage>,
+    /// Paragraph the right side starts with, if that is fixed.
+    right_at: Option<usize>,
+    /// Picture of the next page, on the right side.
+    next: Option<GrayImage>,
+}
+
+/// Fewer chars than this on the current page and after it in its chapter
+/// (a cover, a title page): the open book goes on with the next chapters.
+const SHORT_CHAPTER: usize = 300;
+/// Most chapters looked at to find something for it.
+const LOOK_AHEAD: usize = 12;
 
 impl<L: Link> App<L> {
     /// Home, with a fresh look at the books folder. Cached titles show at
@@ -151,6 +178,14 @@ impl<L: Link> App<L> {
             Action::OpenBook(i) => self.open_book(i),
             Action::GoTo { spine, block, ch } => self.go_to(spine, (block as u32, ch as u32)),
             Action::AllBooks => self.show_books(),
+            Action::OpenShelf(i) => match self.shelves.get(i).cloned() {
+                Some(path) => self.open_shelf(path),
+                None => Ok(()),
+            },
+            Action::ShelfUp => {
+                let up = self.shelf.rsplit_once('/').map_or("", |(up, _)| up);
+                self.open_shelf(up.to_string())
+            }
             Action::AllNotes | Action::Notes => self.show_notes(),
             Action::Contents => self.show_contents(),
             Action::Home | Action::LookAgain => self.show_home(MODE_FULL),
@@ -199,6 +234,12 @@ impl<L: Link> App<L> {
     // ------------------------------------------------------------ Home
 
     fn home_data(&mut self) -> HomeData {
+        let settings = self.settings();
+        let pages = match &mut self.held {
+            Some(Held::Text(r)) => open_pages(r, &mut self.fonts, &settings),
+            _ => OpenPages::default(),
+        };
+        let mut pages = Some(pages);
         let lead_at = self.lead_index();
         let lead_entry = lead_at.map(|i| self.entries[i].clone());
         let mut marked = Vec::new();
@@ -209,6 +250,9 @@ impl<L: Link> App<L> {
                 chapter: String::new(),
                 text: Vec::new(),
                 images: Vec::new(),
+                picture: None,
+                right_at: None,
+                next: None,
             };
             match &mut self.held {
                 Some(Held::Text(r)) if r.rel == e.rel => {
@@ -216,7 +260,11 @@ impl<L: Link> App<L> {
                     if chapter != lead.title {
                         lead.chapter = chapter;
                     }
-                    lead.text = lead_text(r, LEAD_CHARS);
+                    let p = pages.take().unwrap_or_default();
+                    lead.text = p.text;
+                    lead.picture = p.picture;
+                    lead.right_at = p.right_at;
+                    lead.next = p.next;
                     marked = last_quotes(r, 3);
                 }
                 Some(Held::Pdf(r)) if r.rel == e.rel => {
@@ -224,6 +272,10 @@ impl<L: Link> App<L> {
                     lead.images = r.thumbs(home_book::IMAGE_W, home_book::IMAGE_H);
                 }
                 _ => {}
+            }
+            if lead.text.is_empty() && lead.picture.is_none() && lead.images.is_empty() {
+                // Nothing to show, or it would not open: its title page.
+                lead.text = title_page(&lead);
             }
             lead
         });
@@ -278,10 +330,21 @@ impl<L: Link> App<L> {
         self.redraw_desk(Some(MODE_CONTENT))
     }
 
-    /// Works out the order once; titles that land later never move a row
-    /// under a finger.
+    fn open_shelf(&mut self, path: String) -> io::Result<()> {
+        self.shelf = path;
+        self.show_books()
+    }
+
+    /// Works out the rows of the open shelf once; titles that land later
+    /// never move a row under a finger. Shelves come first, by name.
     fn sort_books(&mut self) {
-        let mut order: Vec<usize> = (0..self.entries.len()).collect();
+        let (mut shelves, mut order) = shelf_rows(&self.entries, &self.shelf);
+        if shelves.is_empty() && order.is_empty() {
+            // The folder is gone.
+            self.shelf.clear();
+            (shelves, order) = shelf_rows(&self.entries, "");
+        }
+        shelves.sort_by(|a, b| by_text(shelf_name(a), shelf_name(b)));
         // `entries` are already in recent order, and the sort is stable.
         match self.sort() {
             books::Sort::Recent => {}
@@ -293,7 +356,45 @@ impl<L: Link> App<L> {
                 by_key(a, b, author_key).then_with(|| by_key(a, b, title_key))
             }),
         }
-        self.books_order = order;
+        self.books_order = (0..shelves.len())
+            .map(Row::Shelf)
+            .chain(order.into_iter().map(Row::Book))
+            .collect();
+        self.shelves = shelves;
+    }
+
+    fn row(&self, row: Row) -> Option<books::BookRow> {
+        match row {
+            Row::Shelf(index) => {
+                let path = self.shelves.get(index)?;
+                let n = self
+                    .entries
+                    .iter()
+                    .filter(|e| in_shelf(&e.rel, path).is_some())
+                    .count();
+                Some(books::BookRow {
+                    index,
+                    title: shelf_name(path).to_string(),
+                    author: if n == 1 {
+                        "1 book".to_string()
+                    } else {
+                        format!("{n} books")
+                    },
+                    status: String::new(),
+                    shelf: true,
+                })
+            }
+            Row::Book(index) => {
+                let e = self.entries.get(index)?;
+                Some(books::BookRow {
+                    index,
+                    title: e.title.clone(),
+                    author: e.author.clone().unwrap_or_default(),
+                    status: self.status(e),
+                    shelf: false,
+                })
+            }
+        }
     }
 
     fn books_data(&mut self) -> books::BooksData {
@@ -304,17 +405,15 @@ impl<L: Link> App<L> {
             .iter()
             .skip(self.books_page * books::ROWS_PER_PAGE)
             .take(books::ROWS_PER_PAGE)
-            .filter_map(|&index| {
-                let e = self.entries.get(index)?;
-                Some(books::BookRow {
-                    index,
-                    title: e.title.clone(),
-                    author: e.author.clone().unwrap_or_default(),
-                    status: self.status(e),
-                })
-            })
+            .filter_map(|&row| self.row(row))
             .collect();
         books::BooksData {
+            title: if self.shelf.is_empty() {
+                "All books".to_string()
+            } else {
+                self.shelf.replace('/', ", ")
+            },
+            in_shelf: !self.shelf.is_empty(),
             sort: self.sort(),
             rows,
             page: self.books_page,
@@ -470,18 +569,114 @@ fn one_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The open chapter's text from the first word of the current page on,
-/// about `max` chars, with its marks.
-fn lead_text(r: &Reader, max: usize) -> Vec<Paragraph> {
-    let (first, skip) = r.current_pos();
+fn title_page(lead: &Lead) -> Vec<Paragraph> {
+    [&lead.title, &lead.author]
+        .into_iter()
+        .filter(|t| !t.is_empty())
+        .map(|t| Paragraph {
+            text: t.clone(),
+            marks: Vec::new(),
+        })
+        .collect()
+}
+
+/// What the open book shows for the page being read: its text and what
+/// follows in the chapter. A page with a picture has it on the left. A
+/// cover or title page goes on, on the right, with the next chapter: its
+/// picture if it opens with one, else its text.
+fn open_pages(r: &mut Reader, fonts: &mut Fonts, settings: &Settings) -> OpenPages {
+    let end = r.lay_end(fonts, settings);
+    let start = r.current_pos();
+    let last = if end.1 > 0 { end.0 + 1 } else { end.0 };
+    let on_page = start.0 as usize..(last as usize).min(r.chapter.blocks.len());
+    let mut out = OpenPages {
+        text: chapter_text(&r.chapter, start, &marks_here(r), LEAD_CHARS),
+        ..OpenPages::default()
+    };
+    let words: usize = r.chapter.blocks[on_page.clone()]
+        .iter()
+        .filter(|b| !matches!(b, Block::Image { .. }))
+        .map(|b| b.text_len())
+        .sum();
+    // A small picture among much text is not the page.
+    if words < 1200 {
+        let blocks = r.chapter.blocks[on_page].to_vec();
+        out.picture = biggest(r, &blocks);
+    }
+    if out.picture.is_some() && words == 0 {
+        out.right_at = Some(0);
+    }
+    let chars: usize = out.text.iter().map(|p| p.text.chars().count()).sum();
+    if chars >= SHORT_CHAPTER {
+        return out;
+    }
+    let first = r.spine + 1;
+    for i in first..r.book.spine_len().min(first + LOOK_AHEAD) {
+        let Ok(ch) = r.book.chapter_safe(i) else {
+            continue;
+        };
+        let opens = ch.blocks.iter().take(3).cloned().collect::<Vec<_>>();
+        let next = biggest(r, &opens);
+        let text = chapter_text(&ch, (0, 0), &[], LEAD_CHARS);
+        if next.is_none() && text.is_empty() {
+            continue;
+        }
+        // The right side is free unless the chapter's end is there.
+        if out.right_at.is_none() {
+            out.right_at = Some(out.text.len());
+        }
+        if next.is_some() && chars == 0 || next.is_some() && out.picture.is_some() {
+            out.next = next;
+        } else {
+            out.text.extend(text);
+        }
+        break;
+    }
+    out
+}
+
+/// The largest image in `blocks` that is not a logo.
+fn biggest(r: &mut Reader, blocks: &[Block]) -> Option<GrayImage> {
+    let mut best: Option<GrayImage> = None;
+    for b in blocks {
+        if let Block::Image { src, .. } = b {
+            if let Some(img) = r.book.images().load(src) {
+                let area = |g: &GrayImage| u64::from(g.w) * u64::from(g.h);
+                if img.w.max(img.h) > 240 && best.as_ref().is_none_or(|o| area(&img) > area(o)) {
+                    best = Some(img);
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Marks in the open chapter.
+fn marks_here(r: &Reader) -> Vec<(Pos, Pos)> {
+    r.highlights
+        .highlights
+        .iter()
+        .filter(|h| h.spine as usize == r.spine)
+        .filter_map(|h| h.resolved)
+        .collect()
+}
+
+/// A chapter's text from `start` on, about `max` chars, with `ranges`
+/// marked.
+fn chapter_text(
+    ch: &folio_doc::Chapter,
+    start: Pos,
+    ranges: &[(Pos, Pos)],
+    max: usize,
+) -> Vec<Paragraph> {
+    let (first, skip) = start;
     let mut out = Vec::new();
     let mut taken = 0;
-    for (b, block) in r.chapter.blocks.iter().enumerate().skip(first as usize) {
+    for (b, block) in ch.blocks.iter().enumerate().skip(first as usize) {
         if taken >= max {
             break;
         }
-        if matches!(block, Block::Image { .. } | Block::Rule)
-            || folio_layout::repeats_title(&r.chapter, b)
+        if matches!(block, Block::Image { .. } | Block::Rule) || folio_layout::repeats_title(ch, b)
         {
             continue;
         }
@@ -497,14 +692,10 @@ fn lead_text(r: &Reader, max: usize) -> Vec<Paragraph> {
             continue;
         }
         let b = b as u32;
-        let marks = r
-            .highlights
-            .highlights
+        let marks = ranges
             .iter()
-            .filter(|h| h.spine as usize == r.spine)
-            .filter_map(|h| h.resolved)
-            .filter(|&(s, e)| s.0 <= b && e.0 >= b)
-            .map(|(s, e)| {
+            .filter(|&&(s, e)| s.0 <= b && e.0 >= b)
+            .map(|&(s, e)| {
                 let lo = if s.0 < b { 0 } else { byte(s.1) };
                 let hi = if e.0 > b { full.len() } else { byte(e.1) };
                 (lo.saturating_sub(from), hi.saturating_sub(from))
@@ -515,6 +706,41 @@ fn lead_text(r: &Reader, max: usize) -> Vec<Paragraph> {
         out.push(Paragraph { text, marks });
     }
     out
+}
+
+// ----------------------------------------------------------- shelves
+
+/// The part of `rel` below the shelf `path`; `None` when not in it.
+fn in_shelf<'a>(rel: &'a str, path: &str) -> Option<&'a str> {
+    if path.is_empty() {
+        return Some(rel);
+    }
+    rel.strip_prefix(path)?.strip_prefix('/')
+}
+
+fn shelf_name(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
+}
+
+/// The shelves right inside `path`, and its own books (as indices).
+fn shelf_rows(entries: &[LibEntry], path: &str) -> (Vec<String>, Vec<usize>) {
+    let mut shelves: Vec<String> = Vec::new();
+    let mut books = Vec::new();
+    for (i, e) in entries.iter().enumerate() {
+        let Some(rest) = in_shelf(&e.rel, path) else {
+            continue;
+        };
+        match rest.split_once('/') {
+            None => books.push(i),
+            Some((name, _)) => {
+                let full = e.rel[..e.rel.len() - rest.len() + name.len()].to_string();
+                if !shelves.contains(&full) {
+                    shelves.push(full);
+                }
+            }
+        }
+    }
+    (shelves, books)
 }
 
 // ----------------------------------------------------------- sorting
@@ -538,13 +764,16 @@ fn author_key(e: &LibEntry) -> String {
 
 /// Latin before Devanagari, no key last, then natural order.
 fn by_key(a: &LibEntry, b: &LibEntry, key: fn(&LibEntry) -> String) -> std::cmp::Ordering {
+    by_text(&key(a), &key(b))
+}
+
+fn by_text(a: &str, b: &str) -> std::cmp::Ordering {
     let rank = |k: &str| match k.chars().find(|c| c.is_alphanumeric()) {
         None => 2,
         Some(c) if ('\u{0900}'..='\u{097f}').contains(&c) => 1,
         Some(_) => 0,
     };
-    let (a, b) = (key(a), key(b));
-    rank(&a).cmp(&rank(&b)).then_with(|| natural_cmp(&a, &b))
+    rank(a).cmp(&rank(b)).then_with(|| natural_cmp(a, b))
 }
 
 // -------------------------------------------------------------- misc
@@ -660,6 +889,30 @@ mod tests {
         v.sort_by(|a, b| by_key(a, b, author_key));
         let t: Vec<&str> = v.iter().map(|e| e.title.as_str()).collect();
         assert_eq!(t, ["Emma", "The Whale", "खिड़की", "A Room"]);
+    }
+
+    #[test]
+    fn shelves_are_the_folders_right_inside() {
+        let mut v = vec![entry("Top", "")];
+        for rel in [
+            "Hindi/Stories/a.txt",
+            "Hindi/Stories/b.txt",
+            "Hindi/c.txt",
+            "Hindi Extra/d.txt",
+            "मराठी/गोष्टी/e.txt",
+        ] {
+            v.push(LibEntry {
+                rel: rel.into(),
+                ..entry("x", "")
+            });
+        }
+        let (s, b) = shelf_rows(&v, "");
+        assert_eq!((s.len(), b), (3, vec![0]));
+        let (s, b) = shelf_rows(&v, "Hindi");
+        assert_eq!((s, b), (vec!["Hindi/Stories".to_string()], vec![3]));
+        let (s, b) = shelf_rows(&v, "मराठी/गोष्टी");
+        assert_eq!((s.len(), b), (0, vec![5]));
+        assert_eq!(shelf_name("मराठी/गोष्टी"), "गोष्टी");
     }
 
     #[test]
