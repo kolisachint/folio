@@ -39,7 +39,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   so these are the way out. Unverified on the panel: RUNBOOK test 21.
 - **Hindi and Marathi.** Devanagari text with Noto Serif Devanagari, Noto
   Sans Devanagari and Baloo 2 (Kids). Devanagari runs are shaped with
-  rustybuzz. Fonts are OFL-1.1.
+  harfrust. Fonts are OFL-1.1.
 - **Kids and clear faces.** Andika (Kids) and Noto Sans (Clear) for reading,
   chosen in the Letters sheet, with close or wide lines.
 - **Partial refresh.** Page turns and most small changes use GC16 partial
@@ -99,6 +99,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   releases with a device kit (see `docs/device/RELEASE.md`).
 
 ### Changed
+- **Devanagari shaping uses harfrust.** It replaces the unmaintained rustybuzz
+  (RUSTSEC-2026-0206). Glyph positions and rendered pages are unchanged, and
+  shaping is about twice as fast.
 - **Security: dependency updates.** serde_json 1.0.157, zip 9.0.5 and serde
   1.0.230 (the yanked serde crates) fix the advisories `cargo deny` reported
   against serde_json and zip; the minimum versions are raised in Cargo.toml.

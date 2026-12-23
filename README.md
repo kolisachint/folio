@@ -27,7 +27,7 @@ What v6 brings:
 
 - **Library.** A cover grid of six tiles a page with a keep-reading card, folders, Move or delete mode, a Menu sheet, Kids lock, and a landscape side bar. Covers are read in the background, so a damaged book does not stop the library.
 - **Reader.** Tap zones (a tap in the top band, above y 110, opens the reading menu; the left 30% goes back a page; the rest goes forward), swipe, pinch for text size or PDF zoom, a progress slider, chapters, a Letters sheet (Book, Clear and Kids faces; close or wide lines), a landscape rail, and a first-run tip.
-- **Text.** Justified body text. Hindi and Marathi with Devanagari fonts (rustybuzz for Devanagari runs).
+- **Text.** Justified body text. Hindi and Marathi with Devanagari fonts (harfrust for Devanagari runs).
 - **Refresh.** Partial GC16 refresh for page turns and small changes, with a full refresh every `[display] full_every` turns (default 6). `full_every = 1` is the fallback if ghosting shows.
 - **Sleep.** Soft sleep from the Sleep button or idle time, as above.
 

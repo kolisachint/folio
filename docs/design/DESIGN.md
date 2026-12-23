@@ -89,7 +89,7 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 | Config | `config.toml` edited over USB from the Mac. There is no menu screen. | No on-screen keyboard or settings UI is needed in v1. |
 | Owner profile | Comfortable with Rust. Has a Mac and a micro-USB cable. | These are the tools the plan assumes. |
 | Languages | English, Hindi and Marathi. Hindi and Marathi text is drawn with Devanagari fonts (§7.6). Shaping is in place; Devanagari line breaking, search and language tags are in §14. | Owner adopted the v6 prototype, which ships Hindi and Marathi sample books. |
-| Text engine | swash for Latin shaping (kerning, ligatures) and rasterization. rustybuzz for Devanagari runs only, because swash has no Indic shaper. No cosmic-text or fontdue. | swash has no Indic shaper, so Devanagari needs rustybuzz. Latin stays on one engine. |
+| Text engine | swash for Latin shaping (kerning, ligatures) and rasterization. harfrust for Devanagari runs only, because swash has no Indic shaper. No cosmic-text or fontdue. | swash has no Indic shaper, so Devanagari needs harfrust. Latin stays on one engine. |
 | Fonts | Book: Noto Serif (Regular, Italic, Bold). Clear: Noto Sans. Kids: Andika. UI: Noto Sans. Devanagari: Noto Serif and Noto Sans Devanagari, and Baloo 2 for Kids. All OFL-1.1. Static instances, not variable fonts. Literata dropped. | Three reader faces chosen in the Letters sheet. Static instances keep the rasterizer simple. |
 | Hyphenation and justification | Body text is justified up to 30 px, except Kids and Devanagari. Lines break at spaces and hyphens. Hyphenation is not done (§14). | Justified text is the look of the v6 prototype. |
 | Refresh | GC16 partial refresh for page turns and small changes. A full GC16 refresh every `[display] full_every` page turns (default 6), and on opening a book, sleep, wake, rotation and screen changes (§7.4). | Partial refresh is quicker and flashes less. The full refresh clears ghosting. `full_every = 1` gives the old full refresh on every turn. |
@@ -283,7 +283,7 @@ The upload server is synchronous and runs in its own thread while Get books is o
 | `folio-hal` | Hardware access. The only crate that touches the device. Display: `/dev/fb0` mapped with mmap, and Folio's own mxcfb module (`MXCFB_SEND_UPDATE` with GC16 partial or full mode; `MXCFB_WAIT_FOR_UPDATE_COMPLETE` with a non-zero marker). `present` waits for the previous update before it writes the framebuffer, then packs and sends the new one and returns; `wait_idle` settles the panel before soft sleep, exit and the USB screen. A wait is retried once; a lost marker is dropped and the next frame is full. A partial update that fails is sent again as a full one. Converts the 8-bit gray page to the real framebuffer format. Input: evdev touch as raw points, and the gesture recogniser (tap, long press at 600 ms, long hold at 3 s from touch-down, swipe, pinch). Zones are decided in `folio-app` (§7.7). Power: powerd via lipc. Network: wifid via lipc. USB: the gadget state from sysfs (§7.9). lipc is reached by running `lipc-get-prop`, `lipc-set-prop`, `lipc-send-event` and `lipc-wait-event` (§2). Uses `libc` only. |
 | `folio-doc` | Document model (blocks: heading, paragraph, list, quote, code, simple table, image, rule; inline: styled text runs, links). Also the `.txt` parser: UTF-8; blank line = paragraph. Depends on nothing. |
 | `folio-parse` | EPUB: zip, `container.xml`, OPF spine, XHTML with quick-xml, and the contents from the nav or NCX document (at most 4096 entries). Honours bold, italic and `display:none`. Built-in stylesheet for headings, lists, quotes, code and images. DRM'd or encrypted EPUB is rejected with a message. PDF: hayro renders the pages (with its embedded fonts), and the PDF outline gives the contents. Markdown: pulldown-cmark basics; front matter stripped; tables shown as plain rows; images resolved inside an uploaded `.zip` folder. |
-| `folio-layout` | swash shaping and rasterization for Latin text (Noto Serif, Noto Sans, Andika). rustybuzz shapes the Devanagari runs (Noto Serif Devanagari, Noto Sans Devanagari, Baloo 2). Breaks on spaces and hyphens. Body text is justified up to 30 px, except Kids and Devanagari (§2). Lazy per-chapter pagination from the stored anchor (no pagination cache). Images scaled and quantized to 16 grays (no dithering). Golden render tests. |
+| `folio-layout` | swash shaping and rasterization for Latin text (Noto Serif, Noto Sans, Andika). harfrust shapes the Devanagari runs (Noto Serif Devanagari, Noto Sans Devanagari, Baloo 2). Breaks on spaces and hyphens. Body text is justified up to 30 px, except Kids and Devanagari (§2). Lazy per-chapter pagination from the stored anchor (no pagination cache). Images scaled and quantized to 16 grays (no dithering). Golden render tests. |
 | `folio-app` | The app and the `folio` binary. `app/` is the state machine: Home and its sheets (`library.rs`), the reader, Get books (`upload.rs`), power and USB (`power.rs`) and the refresh policy (`refresh.rs`). `views/` draws the screens (§7.7), `kit/` holds the drawing kit (widgets, icons, vector paths and sheets), and `scene.rs` is the contract: each view records its touch areas there. `covers.rs` reads the covers on a background thread (§7.8); `clock.rs` gives the status-line time; `pdf_geom.rs` holds the PDF view; `place.rs` holds the reading place. The upload server uses tiny_http (sync; accepts `.epub`, `.pdf`, `.md`, `.txt` and `.zip`, with a size cap by kind, §7.8; no delete or download over HTTP; runs only while Get books is open). Storage and positions (§7.8). Reads `config.toml`. Also uses `image` (PNG, JPEG, GIF), `qrcode` (the upload address), `zeno` (vector paths for the icons) and `zip`. |
 
 **Dependency rule:** `folio-doc` depends on nothing in the workspace. Parsers (`folio-parse`, and the `.txt` parser in `folio-doc`) produce `folio-doc` values. `folio-layout` consumes them. Only `folio-hal` touches the device.
@@ -397,7 +397,7 @@ Both modes use the GC16 waveform over the whole screen. Partial mode drives only
 
 - Ship static instances, not variable fonts.
 - Fonts are embedded in the binary with `include_bytes!`, so there is no font path on the device. They count toward the memory budget (§7.9).
-- Latin text is shaped and rasterized with swash. Devanagari runs are shaped with rustybuzz, because swash has no Indic shaper, and rasterized with swash.
+- Latin text is shaped and rasterized with swash. Devanagari runs are shaped with harfrust, because swash has no Indic shaper, and rasterized with swash.
 - Clear and Kids have no italic file, and no Devanagari face has an italic. Italic in those is a software slant of 12 degrees.
 - Ship `assets/fonts/OFL.txt` with the binary. Do not modify fonts that have a Reserved Font Name.
 - There is no monospace font. Code blocks use the body fonts. Noto Sans Mono is in §14.
@@ -763,8 +763,8 @@ v1.1 work is listed in Section 14. The milestones are the v1 plan. The corner ta
 - https://github.com/fread-ink/inkwave
 - https://kindlemodding.org/jailbreaking/WinterBreak/
 - https://github.com/notmarek/LanguageBreak
-- https://github.com/harfbuzz/rustybuzz
-- https://docs.rs/rustybuzz/latest/rustybuzz/struct.UnicodeBuffer.html
+- https://github.com/harfbuzz/harfrust
+- https://docs.rs/harfrust/latest/harfrust/struct.Buffer.html
 - https://github.com/notofonts/devanagari
 - https://www.unicode.org/Public/UCD/latest/ucd/LineBreak.txt
 - https://github.com/unicode-rs/unicode-normalization
@@ -775,7 +775,7 @@ v1.1 work is listed in Section 14. The milestones are the v1 plan. The corner ta
 
 - **Folio's own code:** MIT.
 - **Allowed dependency licences:** MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0 (webpki-roots).
-- **External crates (v11, from `Cargo.toml`):** libc, serde, serde_json, toml, zip, tiny_http, image, qrcode, zeno, swash, rustybuzz, quick-xml, pulldown-cmark, hayro (PDF rendering, with its embedded fonts) and, for tests only, tempfile. Each is expected to be MIT, Apache-2.0 or another allowed licence (verify with cargo-deny; hayro and its embedded fonts need a check of their own).
+- **External crates (v11, from `Cargo.toml`):** libc, serde, serde_json, toml, zip, tiny_http, image, qrcode, zeno, swash, harfrust, quick-xml, pulldown-cmark, hayro (PDF rendering, with its embedded fonts) and, for tests only, tempfile. Each is expected to be MIT, Apache-2.0 or another allowed licence (verify with cargo-deny; hayro and its embedded fonts need a check of their own).
 - **Fonts:** Noto Serif, Noto Sans, Noto Serif Devanagari and Noto Sans Devanagari, Andika and Baloo 2, all OFL-1.1 (`assets/fonts/OFL.txt`). Embed as data, ship the OFL text, and do not modify fonts that have a Reserved Font Name.
 - **Forbidden:** GPL, AGPL, LGPL (static linking), LPPL. Specifically excluded:
   - FBInk (GPL-3.0-or-later).
@@ -808,7 +808,7 @@ Everything removed from v1 is listed here, so nothing is lost. Items are not sch
 |------|--------------|
 | Keep position across rename and re-upload | v1 keys positions by path (§7.8). Needs a content key (for example hash of the first 1 MB plus size) and a "replace" choice on name clash. Hashing is slow on this CPU. |
 | ~~Hindi and Marathi~~ | Done in v11 (§7.6, §2 Languages). On-device check still to do (RUNBOOK §7.4). |
-| Devanagari shaping: per-run language (`set_language`) | Done in v11 for the script: Devanagari runs are shaped with rustybuzz (`set_script`). Open: the language of each run, from EPUB lang/xml:lang, else a per-book setting, else the config default. Every run is shaped as Hindi today. |
+| Devanagari shaping: per-run language (`set_language`) | Done in v11 for the script: Devanagari runs are shaped with harfrust (`set_script`; rustybuzz before the dependency swap). Open: the language of each run, from EPUB lang/xml:lang, else a per-book setting, else the config default. Every run is shaped as Hindi today. |
 | ~~Devanagari fonts: Noto Serif Devanagari (body), Noto Sans Devanagari (UI)~~ | Done in v11 (§7.6), with Baloo 2 for Kids. The Marathi `locl` check is in the next rows. |
 | Marathi vs Hindi forms (ल, श, eyelash ra) | Needs a check that Noto Serif Devanagari has the Marathi (MAR) `locl` feature (fontTools; if not, Tiro Devanagari Marathi, OFL, verify), and golden tests with lang=mr and lang=hi. |
 | Devanagari line breaking | Partly done in v11: a word is never cut inside a cluster (`linebreak.rs`). Open: danda (। ॥) break-after; unicode-linebreak (UAX #14); unicode-segmentation for grapheme clusters. |

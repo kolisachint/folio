@@ -7,7 +7,7 @@
 //! (see `assets/fonts/OFL.txt`).
 //!
 //! Latin runs are shaped and rasterized with swash. Devanagari runs are
-//! shaped with rustybuzz (swash has no Indic shaper) and rasterized with
+//! shaped with harfrust (swash has no Indic shaper) and rasterized with
 //! swash too. Clear and Kids have no italic file, so italic is a software
 //! slant of [`SLANT_DEG`]. Devanagari has no italic file in any family, so
 //! it is slanted the same way.
@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use rustybuzz::{Direction, Language, UnicodeBuffer};
+use harfrust::{Direction, Language, Script};
 use swash::scale::{image::Image, Render, ScaleContext, Source};
 use swash::shape::ShapeContext;
 use swash::zeno::{Angle, Format, Transform};
@@ -281,6 +281,39 @@ struct Placed {
     byte: usize,
 }
 
+/// harfrust state for one embedded Devanagari font, built once per font.
+/// `font` parses the layout tables once and keeps them (harfrust caches the
+/// shaping data on the font object). `plan` is the shape plan for Hindi:
+/// left to right, Devanagari, no extra features. Both are reused for every run.
+struct DevaShaper {
+    font: harfrust::Font,
+    plan: harfrust::ShapePlan,
+    language: Option<Language>,
+    /// Units per em. Shaping output is in font units, so this scales it.
+    upem: f32,
+}
+
+impl DevaShaper {
+    fn new(font: Font) -> Self {
+        let font_ref = harfrust::Font::new(font.data(), 0).expect("embedded font is valid");
+        let language = "hi".parse::<Language>().ok();
+        let plan = harfrust::ShapePlan::new(
+            &font_ref,
+            Direction::LeftToRight,
+            Some(Script::DEVANAGARI),
+            language.as_ref(),
+            &[],
+        );
+        let upem = f32::from(font_ref.units_per_em().max(1));
+        DevaShaper {
+            font: font_ref,
+            plan,
+            language,
+            upem,
+        }
+    }
+}
+
 struct Glyph {
     left: i32,
     top: i32,
@@ -293,8 +326,8 @@ struct Glyph {
 pub struct Fonts {
     shape: ShapeContext,
     scale: ScaleContext,
-    /// rustybuzz faces, parsed once per font (each borrows static data).
-    hb: HashMap<Font, rustybuzz::Face<'static>>,
+    /// harfrust data per Devanagari font, built once (see [`DevaShaper`]).
+    hb: HashMap<Font, DevaShaper>,
     cache: HashMap<(Font, bool, u32, u16), Option<Glyph>>,
 }
 
@@ -376,7 +409,7 @@ impl Fonts {
         });
     }
 
-    /// Shape a Devanagari run with rustybuzz, as Hindi (LTR, Devanagari script).
+    /// Shape a Devanagari run with harfrust, as Hindi (LTR, Devanagari script).
     fn shape_deva(
         &mut self,
         face: Face,
@@ -386,20 +419,17 @@ impl Fonts {
         out: &mut Vec<Placed>,
     ) {
         let (font, skew) = face.deva();
-        let hb = self.hb.entry(font).or_insert_with(|| {
-            rustybuzz::Face::from_slice(font.data(), 0).expect("embedded font is valid")
-        });
-        let mut buf = UnicodeBuffer::new();
+        let deva = self.hb.entry(font).or_insert_with(|| DevaShaper::new(font));
+        let shaper = harfrust::ShaperFont::new(&deva.font);
+        let mut buf = harfrust::Buffer::new();
         buf.push_str(text);
         buf.set_direction(Direction::LeftToRight);
-        buf.set_script(rustybuzz::script::DEVANAGARI);
-        if let Ok(lang) = "hi".parse::<Language>() {
-            buf.set_language(lang);
-        }
-        let glyphs = rustybuzz::shape(hb, &[], buf);
-        let scale = size_px / hb.units_per_em().max(1) as f32;
-        let pos = glyphs.glyph_positions();
-        for (info, p) in glyphs.glyph_infos().iter().zip(pos) {
+        buf.set_script(Some(Script::DEVANAGARI));
+        buf.set_language(deva.language.clone());
+        let options = harfrust::ShapeOptions::new().plan(Some(&deva.plan));
+        harfrust::shape(&shaper, &mut buf, options).expect("buffer matches its shape plan");
+        let scale = size_px / deva.upem;
+        for (info, p) in buf.glyph_infos().iter().zip(buf.glyph_positions()) {
             out.push(Placed {
                 font,
                 skew,
@@ -690,5 +720,81 @@ mod tests {
         let a = f.shaped(Face::Serif, 30.0, "a");
         let d = f.shaped(Face::Serif, 30.0, "प");
         assert_ne!(a[0].font, d[0].font);
+    }
+
+    /// FNV-1a 64 over the glyph output of a fixed corpus: each glyph's font,
+    /// id, offsets, advance and cluster byte, as bits (exact, no rounding).
+    fn glyph_golden_hash(f: &mut Fonts) -> u64 {
+        const CORPUS: [&str; 24] = [
+            "नमस्ते दुनिया",
+            "क्षत्रिय क्षेत्र यज्ञ विज्ञान श्रद्धा",
+            "कर्म धर्म सूर्य गर्म",
+            "क्रम क्रोध क्रिया त्रिभुज",
+            "ज़रूर क़िला ड़ाल ख़बर ग़ज़ल",
+            "प्रिय क्रिकेट हँसना माँ चाँद",
+            "दुःख प्रातः अंतः",
+            "१२३४५६७८९० 2024 ।",
+            "क्‍ष ज्‌ञ र्‍या कार्‍या",
+            "कळ जळ वाळू मळा",
+            "मी मराठी बोलतो.",
+            "ब्राह्मण तुम्ही ह्म",
+            "Hello दुनिया, Folio ई-बुक",
+            "ा ि ् ं ः",
+            "कि की कु कू कृ के कै को कौ",
+            "ऋषी कृपा तृप्ती ऑफिस",
+            "प्रि क्रि ग्रि ल्ल्य",
+            "श्री गणेशाय नमः",
+            "शिवाजी महाराजांचा जयजयकार",
+            "स्त्री पुरुष बालक वृद्ध",
+            "सूरज पूर्व में उगता है।",
+            "यज्ञ विज्ञान अज्ञान प्रज्ञा",
+            "नदीला पूर येतो.",
+            "Read the book, ज्ञान 100%",
+        ];
+        const FACES: [Face; 6] = [
+            Face::Serif,
+            Face::SerifBold,
+            Face::SerifItalic,
+            Face::Sans,
+            Face::Andika,
+            Face::AndikaBold,
+        ];
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut eat = |bytes: &[u8]| {
+            for b in bytes {
+                h ^= *b as u64;
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        for face in FACES {
+            for size in [30.0_f32, 56.0] {
+                for text in CORPUS {
+                    for g in f.shaped(face, size, text) {
+                        let line = format!(
+                            "{:?} {:?} {} {:08x} {:08x} {:08x} {}\n",
+                            face,
+                            g.font,
+                            g.id,
+                            g.x.to_bits(),
+                            g.y.to_bits(),
+                            g.advance.to_bits(),
+                            g.byte
+                        );
+                        eat(line.as_bytes());
+                    }
+                }
+            }
+        }
+        h
+    }
+
+    /// Pins the glyph output of [`glyph_golden_hash`]. A different shaper or
+    /// shaping setting changes it; update only after checking the new glyphs.
+    #[test]
+    fn devanagari_glyph_output_is_pinned() {
+        // Computed with the rustybuzz shaper (before the harfrust swap).
+        const EXPECTED: u64 = 0x9d4c_1850_dd13_1a9f;
+        let got = glyph_golden_hash(&mut Fonts::new());
+        assert_eq!(got, EXPECTED, "glyph golden hash changed: {got:#018x}");
     }
 }
