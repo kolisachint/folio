@@ -66,7 +66,7 @@ pub struct HomeData {
 pub const NO_MARKS_HELP: &str = "Draw over any line with the pen, and it will be kept here.";
 /// Shown on the first run.
 pub const FIRST_RUN_HELP: &str = "Send it from your phone over Wi-Fi. Or copy an EPUB or PDF \
-     file into the books folder over USB, then tap Add books.";
+     file into the books folder over USB, then tap Look again.";
 
 const SCENE_H: i32 = 690;
 const LEAD_Y: i32 = 732;
@@ -555,6 +555,13 @@ fn first_run(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>) {
     let spec = ButtonSpec::new(None, "Add books", ButtonStyle::Main);
     crate::ui::button(fonts, c, rect, &spec);
     hits.push(hit(rect.x, rect.y, rect.w, rect.h, Action::AddBooks));
+    // Beside it, a normal button: after copying over USB, Look again
+    // rescans the books folder (Add books would only start Wi-Fi).
+    let again = ButtonSpec::new(None, "Look again", ButtonStyle::Normal);
+    let aw = crate::ui::button_desired_width(fonts, &again, 100, "Look again").ceil() as i32;
+    let arect = Rect::new(rect.x + rect.w + 28, 1090, aw, 100);
+    crate::ui::button(fonts, c, arect, &again);
+    hits.push(hit(arect.x, arect.y, arect.w, arect.h, Action::LookAgain));
 }
 
 pub fn draw(fonts: &mut Fonts, data: &HomeData) -> (Canvas, Vec<Hit>) {
@@ -836,7 +843,12 @@ mod tests {
         let mut f = Fonts::new();
         let (_, hits) = draw(&mut f, &data(None, vec![]));
         assert_hits(&hits);
-        for a in [Action::Close, Action::AllBooks, Action::AddBooks] {
+        for a in [
+            Action::Close,
+            Action::AllBooks,
+            Action::AddBooks,
+            Action::LookAgain,
+        ] {
             assert!(hits.iter().any(|h| h.action == a), "missing {a:?}");
         }
         assert!(!hits.iter().any(|h| h.action == Action::ContinueBook));

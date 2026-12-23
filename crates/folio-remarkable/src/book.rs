@@ -180,29 +180,43 @@ impl Book {
     }
 
     /// The book's cover image, fitted by the image cache: an EPUB's
-    /// named cover, else a Markdown book's first large picture.
-    /// `None` for text and PDF books (the caller generates a cover).
+    /// named cover, a PDF's first page (its real shape, wide or
+    /// tall), else a Markdown book's first large picture. `None`
+    /// for text books and for any damaged, encrypted or failing
+    /// file (the caller generates a cover).
     pub fn cover_image(&mut self) -> Option<GrayImage> {
-        let src = match &self.store {
-            Store::Epub(ep) => ep.cover_path(),
-            _ => None,
-        };
-        if let Some(src) = src {
-            return self.images().load(&src);
-        }
-        if matches!(self.store, Store::Md { .. }) {
-            let ch = self.chapter_safe(0).ok()?;
-            for b in &ch.blocks {
-                if let Block::Image { src, .. } = b {
-                    if let Some(img) = self.images().load(src) {
-                        if img.w.max(img.h) > 240 {
-                            return Some(img);
+        match &mut self.store {
+            Store::Epub(ep) => {
+                let src = ep.cover_path()?;
+                self.images().load(&src)
+            }
+            Store::Pdf(pdf) => {
+                // First page through folio-pdf, panic-safe: a damaged
+                // or encrypted PDF has already failed to open, and a
+                // render failure is just "no cover".
+                let rendered = catch_unwind(AssertUnwindSafe(|| {
+                    pdf.render_fit(0, 560, 462, false).map(|v| v.image.clone())
+                }));
+                match rendered {
+                    Ok(Ok(img)) if img.w > 0 && img.h > 0 => Some(img),
+                    _ => None,
+                }
+            }
+            Store::Md { .. } => {
+                let ch = self.chapter_safe(0).ok()?;
+                for b in &ch.blocks {
+                    if let Block::Image { src, .. } = b {
+                        if let Some(img) = self.images().load(src) {
+                            if img.w.max(img.h) > 240 {
+                                return Some(img);
+                            }
                         }
                     }
                 }
+                None
             }
+            Store::Txt { .. } => None,
         }
-        None
     }
 
     /// How many images were actually decoded (cache misses). Tests
@@ -620,6 +634,32 @@ mod tests {
             fs::create_dir_all(parent).unwrap();
         }
         fs::write(p, data).unwrap();
+    }
+
+    #[test]
+    fn pdf_first_page_is_its_cover_and_junk_has_none() {
+        let d = tempdir().unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../folio-app/tests/fixtures/three-page.pdf");
+        fs::copy(&fixture, d.path().join("doc.pdf")).unwrap();
+        let mut b = Book::open_safe(d.path(), "doc.pdf").unwrap();
+        let cover = b.cover_image().expect("first page as cover");
+        assert!(cover.w > 0 && cover.h > 0 && cover.w <= 560 && cover.h <= 462);
+        assert_eq!(cover.pixels.len(), (cover.w * cover.h) as usize);
+        assert!(cover.pixels.iter().any(|&v| v < 128), "page ink present");
+        // Text has no cover; a damaged PDF never gets one, nor panics.
+        write(d.path(), "notes.txt", b"Hello there.");
+        let mut t = Book::open_safe(d.path(), "notes.txt").unwrap();
+        assert!(t.cover_image().is_none());
+        let mut junk = vec![b"%PDF-1.4 garbage".to_vec(), b"not a pdf".to_vec()];
+        for (i, bytes) in junk.drain(..).enumerate() {
+            let rel = format!("bad{i}.pdf");
+            write(d.path(), &rel, &bytes);
+            match Book::open_safe(d.path(), &rel) {
+                Ok(mut b) => assert!(b.cover_image().is_none(), "{rel}"),
+                Err(_) => {}
+            }
+        }
     }
 
     #[test]

@@ -45,7 +45,7 @@ Opening Folio goes to the current page of the last book. No book yet: Home, firs
 
 ### Home states
 
-- First run (no books at all): the scene stays. "Your first book goes here" Bold 76/88 at 64,760; help text Regular 36/54, width 1000, at 64,880: "Send it from your phone over Wi-Fi. Or copy an EPUB or PDF file into the books folder over USB, then tap Add books."; a black Add books button at 64,1090, 520x100; then the empty-shelf heading and line, and the usual bottom row (All books opens the empty list).
+- First run (no books at all): the scene stays. "Your first book goes here" Bold 76/88 at 64,760; help text Regular 36/54, width 1000, at 64,880: "Send it from your phone over Wi-Fi. Or copy an EPUB or PDF file into the books folder over USB, then tap Look again."; a black Add books button at 64,1090, 520x100 and a normal Look again button beside it at 612,1090; then the empty-shelf heading and line, and the usual bottom row (All books opens the empty list).
 - One book: the shelf heading reads "Your shelf is waiting for more books" over the empty shelf line.
 - A book that fails to open still leads Home (generated cover from its title) and its Continue tap shows why.
 
