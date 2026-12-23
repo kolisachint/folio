@@ -1,0 +1,53 @@
+# Folio on the reMarkable 2, started by folio-launch (or by hand with
+# `systemctl start folio-app`). Installed to /etc/systemd/system by
+# remarkable/launch/enable.sh; an OS update removes it (re-run enable.sh).
+#
+# This does what remarkable/shell/run-on-tablet.sh does today: stop
+# xochitl, then run the shell with the same environment, logging to
+# state/folio.log. When the unit ends, however it ends, ExecStopPost
+# resets xochitl's failed-start counter and starts xochitl again.
+#
+# Safety, deliberately:
+# - No After=/Before=/Requires=/Wants= on xochitl (or anything else):
+#   this unit is never ordered before xochitl and nothing requires it,
+#   so it cannot stop xochitl being reached at boot or keep boot going.
+#   There is deliberately no [Install] section: this unit must never
+#   be enabled at boot (it stops xochitl). enable.sh enables only
+#   folio-launch.service; folio-app is started on demand by the watcher.
+# - No Restart=: a crash stays down and xochitl comes back.
+# - StartLimit below caps folio-app starts (5 in 10 min) so a flapping
+#   shell cannot cycle xochitl rapidly; and every xochitl start here is
+#   preceded by reset-failed, so xochitl's own 4-starts-in-600s counter
+#   (past which remarkable-fail.service REBOOTS the tablet) is cleared
+#   before each start, exactly as in run-on-tablet.sh.
+# - ExecStopPost is conditional: if the manual transient `folio` unit
+#   is running, xochitl is left alone -- that unit's own ExecStopPost
+#   starts xochitl when it ends. Starting xochitl under a running
+#   manual Folio would put two UIs on the panel at once.
+# - No power directives anywhere: nothing here suspends, reboots or
+#   powers off the tablet.
+
+[Unit]
+Description=Folio reader shell (reMarkable 2)
+# Cap starts so a broken shell cannot loop start/stop cycles.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=exec
+WorkingDirectory=/home/root/folio
+Environment=HOME=/home/root
+Environment=QT_QUICK_BACKEND=epaper
+Environment=QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS=rotate=180:invertx
+Environment=QT_FORCE_STDERR_LOGGING=1
+ExecStartPre=/usr/bin/mkdir -p /home/root/folio/books /home/root/folio/state
+# Refuse (touching nothing) while the manual transient unit runs;
+# otherwise stop xochitl, then exec the shell into the log. Note the
+# shell is exec'd, so stopping this unit signals the shell itself,
+# which stops the core cleanly (KillMode=mixed below).
+ExecStart=/bin/sh -c '/usr/bin/systemctl is-active --quiet folio && exit 1; /usr/bin/systemctl stop xochitl || exit 1; exec /home/root/folio/bin/folio-shell -platform epaper --core /home/root/folio/bin/folio-remarkable --root /home/root/folio >>/home/root/folio/state/folio.log 2>&1'
+ExecStopPost=-/bin/sh -c '/usr/bin/systemctl reset-failed xochitl; /usr/bin/systemctl is-active --quiet folio || exec /usr/bin/systemctl start xochitl'
+TimeoutStopSec=20
+KillMode=mixed
+# The shell's child (the core) gets SIGKILL only after the stop
+# timeout if it outlives the shell; the shell itself gets SIGTERM.

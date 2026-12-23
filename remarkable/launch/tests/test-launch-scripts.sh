@@ -1,0 +1,304 @@
+#!/usr/bin/env bash
+# Tests for remarkable/launch/{enable,disable}.sh and the two units.
+# Fake ssh/scp/systemctl/df first on PATH: the fake ssh runs the
+# remote command locally with tablet paths mapped under a scratch
+# root, and the fake systemctl is stateful. No tablet, no network.
+#
+#   bash remarkable/launch/tests/test-launch-scripts.sh
+
+set -u
+
+HERE=$(cd "$(dirname "$0")" && pwd -P)
+LAUNCH_DIR=$(cd "$HERE/.." && pwd -P)
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/rm-launch-test.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+
+PASS=0
+FAIL=0
+ok() { PASS=$((PASS + 1)); echo "ok   $1"; }
+bad() { FAIL=$((FAIL + 1)); echo "FAIL $1"; [ -n "${2:-}" ] && printf '     %s\n' "$2"; }
+expect_rc() { if [ "$RC" -eq "$2" ]; then ok "$1"; else bad "$1" "rc $RC, want $2: $OUT"; fi; }
+expect_out() { if printf '%s\n' "$OUT" | grep -q -F -- "$2"; then ok "$1"; else bad "$1" "missing \"$2\" in: $OUT"; fi; }
+expect_absent() { if [ ! -e "$2" ]; then ok "$1"; else bad "$1" "exists: $2"; fi; }
+expect_exists() { if [ -e "$2" ]; then ok "$1"; else bad "$1" "missing: $2"; fi; }
+expect_same() { if cmp -s "$2" "$3"; then ok "$1"; else bad "$1" "$2 differs from $3"; fi; }
+
+# --- Fakes -------------------------------------------------------------------
+
+BIN="$WORK/bin"
+mkdir -p "$BIN"
+export HOME="$WORK/home"
+mkdir -p "$HOME"
+export FAKE_LOG="$WORK/log.txt"
+export FAKE_FREE_KB=900000
+
+cat > "$BIN/ssh" <<'EOF'
+#!/bin/sh
+echo "ssh $*" >> "$FAKE_LOG"
+for cmd; do :; done
+cmd2=$(printf '%s\n' "$cmd" | sed -e "s#/home/root/folio#$FAKE_ROOT/folio#g" \
+    -e "s#/etc/systemd/system#$FAKE_ROOT/etc/systemd/system#g" \
+    -e "s#/proc/device-tree/model#$FAKE_ROOT/model#g" \
+    -e "s#/proc/mounts#$FAKE_ROOT/mounts#g")
+exec sh -c "$cmd2"
+EOF
+
+cat > "$BIN/scp" <<'EOF'
+#!/bin/sh
+echo "scp $*" >> "$FAKE_LOG"
+n=$#
+eval "dst=\${$n}"
+eval "src=\${$((n - 1))}"
+dst=$(printf '%s\n' "$dst" | sed -e 's#^root@[^:]*:##' \
+    -e "s#^/home/root/folio#$FAKE_ROOT/folio#" \
+    -e "s#^/etc/systemd/system#$FAKE_ROOT/etc/systemd/system#")
+cp "$src" "$dst" || exit 1
+exit 0
+EOF
+
+cat > "$BIN/df" <<'EOF'
+#!/bin/sh
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+printf 'rootfs 2000000 1000000 %s 50%% /home\n' "${FAKE_FREE_KB:-900000}"
+EOF
+
+cat > "$BIN/sha256sum" <<'EOF'
+#!/bin/sh
+exec shasum -a 256 "$@"
+EOF
+
+cat > "$BIN/systemctl" <<'EOF'
+#!/bin/sh
+echo "systemctl $*" >> "$FAKE_LOG"
+state_file() { printf '%s/units/%s.state' "$FAKE_ROOT" "$(printf '%s' "$1" | sed 's/\.service$//')"; }
+get_state() { f=$(state_file "$1"); [ -f "$f" ] && cat "$f" || printf 'inactive'; }
+set_state() { mkdir -p "$FAKE_ROOT/units" "$FAKE_ROOT/enabled"; printf '%s' "$2" > "$(state_file "$1")"; }
+verb=$1; shift
+case "$verb" in
+    is-active)
+        unit=$1
+        st=$(get_state "$unit")
+        echo "$st"
+        [ "$st" = active ] && exit 0
+        exit 3
+        ;;
+    is-enabled)
+        unit=$1
+        [ -e "$FAKE_ROOT/enabled/$(printf '%s' "$unit" | sed 's/\.service$//')" ] && { echo enabled; exit 0; }
+        echo disabled; exit 1
+        ;;
+    daemon-reload|reset-failed) exit 0 ;;
+    enable)
+        unit=$1
+        [ -f "$FAKE_ROOT/etc/systemd/system/$unit" ] || { echo "unit not found: $unit" >&2; exit 1; }
+        mkdir -p "$FAKE_ROOT/enabled"
+        : > "$FAKE_ROOT/enabled/$(printf '%s' "$unit" | sed 's/\.service$//')"
+        exit 0
+        ;;
+    disable)
+        now=0; unit=""
+        for a in "$@"; do [ "$a" = --now ] && now=1; case "$a" in --*) ;; *) unit=$a ;; esac; done
+        rm -f "$FAKE_ROOT/enabled/$(printf '%s' "$unit" | sed 's/\.service$//')"
+        [ "$now" -eq 1 ] && set_state "$unit" inactive
+        exit 0
+        ;;
+    start)
+        unit=$1
+        [ -f "$FAKE_ROOT/etc/systemd/system/$unit" ] || { echo "unit not found: $unit" >&2; exit 1; }
+        set_state "$unit" active
+        exit 0
+        ;;
+    stop)
+        unit=$1
+        set_state "$unit" inactive
+        # Simulate folio-app's ExecStopPost.
+        if [ "$(printf '%s' "$unit" | sed 's/\.service$//')" = folio-app ]; then
+            manual=$(get_state folio)
+            case "$manual" in active|activating) ;; *) set_state xochitl active ;; esac
+        fi
+        exit 0
+        ;;
+    *) exit 0 ;;
+esac
+EOF
+chmod +x "$BIN"/*
+export PATH="$BIN:$PATH"
+
+# --- Fixtures ----------------------------------------------------------------
+
+FAKE_BIN="$WORK/folio-launch"
+printf '#!/bin/sh\necho fake folio-launch\n' > "$FAKE_BIN"
+chmod +x "$FAKE_BIN"
+
+new_tablet() {
+    FAKE_ROOT="$WORK/tablet-$1"
+    rm -rf "$FAKE_ROOT"
+    mkdir -p "$FAKE_ROOT/folio/bin" "$FAKE_ROOT/etc/systemd/system" "$FAKE_ROOT/units"
+    printf 'reMarkable 2.0\000' > "$FAKE_ROOT/model"
+    printf 'overlay / /overlay rw 0 0\noverlay /etc overlay rw 0 0\n' > "$FAKE_ROOT/mounts"
+    printf 'active' > "$FAKE_ROOT/units/xochitl.state"
+    printf 'inactive' > "$FAKE_ROOT/units/folio.state"
+    export FAKE_ROOT
+    : > "$FAKE_LOG"
+}
+
+run_enable() { OUT=$(bash "$LAUNCH_DIR/enable.sh" --bin "$FAKE_BIN" "$@" 2>&1); RC=$?; }
+run_disable() { OUT=$(bash "$LAUNCH_DIR/disable.sh" "$@" 2>&1); RC=$?; }
+
+echo "== syntax"
+for s in "$LAUNCH_DIR/enable.sh" "$LAUNCH_DIR/disable.sh" "$HERE/test-launch-scripts.sh"; do
+    if bash -n "$s" 2>/dev/null; then ok "parses: $(basename "$s")"; else bad "parses: $(basename "$s")"; fi
+done
+if command -v shellcheck >/dev/null 2>&1; then
+    if shellcheck -S warning "$LAUNCH_DIR/enable.sh" "$LAUNCH_DIR/disable.sh"; then ok "shellcheck"; else bad "shellcheck"; fi
+else
+    echo "skip shellcheck (not installed)"
+fi
+
+echo "== unit files: safety invariants"
+check_line() { if grep -q -F -- "$2" "$LAUNCH_DIR/$1"; then ok "$3"; else bad "$3" "no '$2' in $1"; fi; }
+check_absent() { if grep -qE -- "$2" "$LAUNCH_DIR/$1"; then bad "$3" "'$2' found in $1"; else ok "$3"; fi; }
+
+APP=folio-app.service
+LAU=folio-launch.service
+check_line $APP "Type=exec" "folio-app is Type=exec"
+check_line $APP "TimeoutStopSec=20" "folio-app TimeoutStopSec=20"
+check_line $APP "systemctl stop xochitl" "folio-app stops xochitl inside ExecStart"
+check_line $APP "folio-shell -platform epaper" "folio-app runs the shell like run-on-tablet.sh"
+check_line $APP "QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS=rotate=180:invertx" "folio-app keeps the touch environment"
+check_line $APP "ExecStopPost=-/bin/sh -c '/usr/bin/systemctl reset-failed xochitl;" "folio-app ExecStopPost resets the counter first"
+check_line $APP "systemctl start xochitl" "folio-app ExecStopPost starts xochitl"
+check_absent $APP "^RuntimeMaxSec=" "folio-app has no RuntimeMaxSec"
+check_absent $APP "^\\[Install\\]" "folio-app cannot be enabled at boot"
+check_absent $APP "^Restart=" "folio-app never auto-restarts"
+check_line $LAU "ExecStart=/home/root/folio/bin/folio-launch" "watcher unit runs the installed binary"
+check_line $LAU "Restart=on-failure" "watcher Restart=on-failure"
+check_line $LAU "RestartSec=30" "watcher RestartSec=30"
+check_line $LAU "Nice=10" "watcher Nice=10"
+check_line $LAU "MemoryMax=16M" "watcher MemoryMax=16M"
+check_line $LAU "NoNewPrivileges=true" "watcher NoNewPrivileges"
+check_line $LAU "StartLimitBurst=5" "watcher start limit"
+check_line $LAU "WantedBy=multi-user.target" "watcher enabled into multi-user.target"
+check_absent $LAU "^PrivateDevices=" "watcher keeps /dev/input access"
+for unit in $APP $LAU; do
+    if grep -qE '^(After|Before|Requires|Wants|Conflicts|BindsTo|PartOf|Upholds|Propagates)' "$LAUNCH_DIR/$unit"; then
+        bad "$unit has no ordering/dependency directives" "$(grep -E '^(After|Before|Requires|Wants|Conflicts|BindsTo|PartOf|Upholds|Propagates)' "$LAUNCH_DIR/$unit")"
+    else
+        ok "$unit has no ordering/dependency directives (never before or required)"
+    fi
+    if grep -qiE 'systemctl (suspend|reboot|poweroff|halt)|/sys/power/state' "$LAUNCH_DIR/$unit"; then
+        bad "$unit has no power commands"
+    else
+        ok "$unit has no power commands"
+    fi
+done
+# ExecStopPost order: within its line, reset-failed must come before
+# the xochitl start.
+order=$(grep '^ExecStopPost=' "$LAUNCH_DIR/$APP" | awk '{ r=index($0,"reset-failed xochitl"); s=index($0,"systemctl start xochitl"); print (r > 0 && s > r) ? "ok" : "bad" }')
+if [ "$order" = ok ]; then
+    ok "folio-app resets xochitl's counter before starting it"
+else
+    bad "folio-app resets xochitl's counter before starting it" "ExecStopPost line: $(grep '^ExecStopPost=' "$LAUNCH_DIR/$APP")"
+fi
+
+echo "== enable"
+new_tablet enable-ok
+run_enable --yes
+expect_rc "enable succeeds" 0
+expect_same "binary installed" "$FAKE_BIN" "$FAKE_ROOT/folio/bin/folio-launch"
+expect_same "folio-app unit installed" "$LAUNCH_DIR/folio-app.service" "$FAKE_ROOT/etc/systemd/system/folio-app.service"
+expect_same "folio-launch unit installed" "$LAUNCH_DIR/folio-launch.service" "$FAKE_ROOT/etc/systemd/system/folio-launch.service"
+expect_exists "watcher enabled marker" "$FAKE_ROOT/enabled/folio-launch"
+expect_absent "folio-app NOT enabled" "$FAKE_ROOT/enabled/folio-app"
+if grep -q 'systemctl start folio-launch.service' "$FAKE_LOG"; then ok "watcher started"; else bad "watcher started" "$(cat "$FAKE_LOG")"; fi
+if grep -qE 'systemctl (start|stop|disable|enable) (xochitl|folio-app)' "$FAKE_LOG"; then
+    bad "enable never starts/stops xochitl or folio-app" "$(grep systemctl "$FAKE_LOG")"
+else
+    ok "enable never starts/stops xochitl or folio-app"
+fi
+if grep -qE 'systemctl (suspend|reboot|poweroff)' "$FAKE_LOG"; then bad "enable has no power commands"; else ok "enable has no power commands"; fi
+expect_out "enable warns about OS updates" "OS update"
+expect_out "enable tells the reboot check" "systemctl is-enabled folio-launch"
+expect_out "enable reports the watcher active" "watcher enabled and active"
+
+echo "== enable twice (idempotent)"
+run_enable --yes
+expect_rc "second enable succeeds" 0
+expect_same "binary still installed" "$FAKE_BIN" "$FAKE_ROOT/folio/bin/folio-launch"
+
+echo "== enable prompt"
+new_tablet enable-prompt-no
+OUT=$(printf 'no\n' | bash "$LAUNCH_DIR/enable.sh" --bin "$FAKE_BIN" 2>&1); RC=$?
+expect_rc "answering no aborts with rc 1" 1
+expect_absent "nothing installed after no" "$FAKE_ROOT/folio/bin/folio-launch"
+expect_absent "no units after no" "$FAKE_ROOT/etc/systemd/system/folio-launch.service"
+new_tablet enable-prompt-yes
+OUT=$(printf 'yes\n' | bash "$LAUNCH_DIR/enable.sh" --bin "$FAKE_BIN" 2>&1); RC=$?
+expect_rc "answering yes installs" 0
+expect_exists "installed after yes" "$FAKE_ROOT/folio/bin/folio-launch"
+
+echo "== enable refusals"
+new_tablet enable-model
+printf 'Kindle 5\000' > "$FAKE_ROOT/model"
+run_enable --yes
+expect_rc "wrong model refused" 1
+expect_absent "nothing installed for wrong model" "$FAKE_ROOT/folio/bin/folio-launch"
+new_tablet enable-tmpfs
+printf 'tmpfs /etc tmpfs rw 0 0\n' > "$FAKE_ROOT/mounts"
+run_enable --yes
+expect_rc "tmpfs /etc refused" 1
+expect_out "tmpfs refusal explains reboot loss" "tmpfs"
+expect_absent "nothing installed on tmpfs /etc" "$FAKE_ROOT/folio/bin/folio-launch"
+expect_absent "no units on tmpfs /etc" "$FAKE_ROOT/etc/systemd/system/folio-launch.service"
+new_tablet enable-space
+FAKE_FREE_KB=2048 run_enable --yes
+expect_rc "low /home space refused" 1
+unset FAKE_FREE_KB; export FAKE_FREE_KB=900000
+new_tablet enable-nobin
+OUT=$(bash "$LAUNCH_DIR/enable.sh" --bin "$WORK/does-not-exist" --yes 2>&1); RC=$?
+expect_rc "missing binary refused" 1
+expect_out "missing binary says so" "no folio-launch binary"
+
+run_enable --help
+expect_rc "enable --help exits 0" 0
+expect_out "help shows usage" "remarkable/launch/enable.sh"
+
+echo "== disable"
+new_tablet disable-ok
+run_enable --yes
+run_disable --yes
+expect_rc "disable succeeds" 0
+expect_absent "binary removed" "$FAKE_ROOT/folio/bin/folio-launch"
+expect_absent "folio-app unit removed" "$FAKE_ROOT/etc/systemd/system/folio-app.service"
+expect_absent "folio-launch unit removed" "$FAKE_ROOT/etc/systemd/system/folio-launch.service"
+expect_absent "watcher disabled marker gone" "$FAKE_ROOT/enabled/folio-launch"
+if grep -q 'systemctl disable --now folio-launch.service' "$FAKE_LOG"; then ok "watcher disabled with --now"; else bad "watcher disabled with --now" "$(cat "$FAKE_LOG")"; fi
+run_disable --yes
+expect_rc "second disable succeeds (idempotent)" 0
+
+echo "== disable while folio-app runs (stock UI must return)"
+new_tablet disable-app
+run_enable --yes
+printf 'active' > "$FAKE_ROOT/units/folio-app.state"
+printf 'inactive' > "$FAKE_ROOT/units/xochitl.state"
+run_disable --yes
+expect_rc "disable with folio-app running succeeds" 0
+if grep -q 'systemctl stop folio-app.service' "$FAKE_LOG"; then ok "folio-app stopped first"; else bad "folio-app stopped first" "$(cat "$FAKE_LOG")"; fi
+if [ "$(cat "$FAKE_ROOT/units/xochitl.state")" = active ]; then ok "xochitl is back after folio-app stop"; else bad "xochitl is back after folio-app stop" "state: $(cat "$FAKE_ROOT/units/xochitl.state")"; fi
+
+echo "== disable prompt"
+new_tablet disable-prompt
+run_enable --yes
+OUT=$(printf 'no\n' | bash "$LAUNCH_DIR/disable.sh" 2>&1); RC=$?
+expect_rc "disable answering no aborts" 1
+expect_exists "nothing removed after no" "$FAKE_ROOT/folio/bin/folio-launch"
+OUT=$(printf 'yes\n' | bash "$LAUNCH_DIR/disable.sh" 2>&1); RC=$?
+expect_rc "disable answering yes removes" 0
+expect_absent "removed after yes" "$FAKE_ROOT/folio/bin/folio-launch"
+
+run_disable --help
+expect_rc "disable --help exits 0" 0
+
+echo
+echo "passed: $PASS  failed: $FAIL"
+[ "$FAIL" -eq 0 ]

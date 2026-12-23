@@ -12,6 +12,7 @@ on:
   push:
     branches: [folio-remarkable]
     paths:
+      - "remarkable/launch/**"
       - "remarkable/probe/**"
       - "remarkable/shell/**"
       - "remarkable/scripts/**"
@@ -45,6 +46,7 @@ jobs:
         run: |
           bash remarkable/scripts/test-scripts.sh
           sh remarkable/shell/tests/run-on-tablet-test.sh
+          bash remarkable/launch/tests/test-launch-scripts.sh
 
       - name: Install pinned toolchain
         run: rustup toolchain install
@@ -58,6 +60,18 @@ jobs:
 
       - name: Verify static ARM hard-float binary
         run: kindle/scripts/verify-arm-binary.sh target/armv7-unknown-linux-musleabihf/release/folio-remarkable
+
+      # folio-launch (remarkable/launch/): the five-finger touch watcher
+      # installed by enable.sh. Same static musl ARM build, verified the
+      # same way; it ships as a second file in the folio-core-rm2
+      # artifact below.
+      - name: Build and verify folio-launch
+        run: |
+          cargo build --release --locked --target armv7-unknown-linux-musleabihf -p folio-launch
+          kindle/scripts/verify-arm-binary.sh target/armv7-unknown-linux-musleabihf/release/folio-launch
+          if cargo tree --locked -p folio-launch -e normal --prefix none | grep -E '^folio-(hal|app|remarkable) '; then
+            echo "folio-launch must not depend on folio-hal, folio-app or folio-remarkable"; exit 1
+          fi
 
       # The Kindle suspend code must never reach the reMarkable
       # (remarkable/README.md): not as a dependency, not as a string.
@@ -74,7 +88,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: folio-core-rm2
-          path: target/armv7-unknown-linux-musleabihf/release/folio-remarkable
+          path: |
+            target/armv7-unknown-linux-musleabihf/release/folio-remarkable
+            target/armv7-unknown-linux-musleabihf/release/folio-launch
           if-no-files-found: error
 
   build:
