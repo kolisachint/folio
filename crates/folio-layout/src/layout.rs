@@ -110,13 +110,18 @@ impl ImageSource for NoImages {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum Op {
     /// `x` absolute; baseline is the line's ascent.
     Text {
         face: Face,
         size: f32,
         x: f32,
+        /// `x` plus this run's advance width.
+        end_x: f32,
+        /// Counted char offset in the block at the run's first char;
+        /// `None` for uncounted text (list markers, image alt text).
+        char: Option<u32>,
         text: String,
     },
     /// `dy` relative to the line top.
@@ -133,8 +138,12 @@ enum Op {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Line {
+    /// Top-level block this line belongs to; set when a page is assembled
+    /// (0 until then). Read-only geometry for hit-testing; rendering
+    /// does not use it.
+    block: u32,
     pos: u32,
     /// Height of the line box.
     height: f32,
@@ -150,6 +159,57 @@ struct Line {
     ops: Vec<Op>,
 }
 
+// Manual Debug impls that omit the hit-testing fields (`Op::Text`'s
+// `end_x`/`char`, `Line`'s `block`), so a page's Debug form -- and the
+// pinned pagination hash over it -- is exactly what it was before
+// those fields existed.
+impl std::fmt::Debug for Op {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Op::Text {
+                face,
+                size,
+                x,
+                text,
+                ..
+            } => f
+                .debug_struct("Text")
+                .field("face", face)
+                .field("size", size)
+                .field("x", x)
+                .field("text", text)
+                .finish(),
+            Op::Rect { x, dy, w, h, v } => f
+                .debug_struct("Rect")
+                .field("x", x)
+                .field("dy", dy)
+                .field("w", w)
+                .field("h", h)
+                .field("v", v)
+                .finish(),
+            Op::Image { x, img } => f
+                .debug_struct("Image")
+                .field("x", x)
+                .field("img", img)
+                .finish(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Line {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Line")
+            .field("pos", &self.pos)
+            .field("height", &self.height)
+            .field("ascent", &self.ascent)
+            .field("gap_before", &self.gap_before)
+            .field("gap_after", &self.gap_after)
+            .field("glued", &self.glued)
+            .field("ops", &self.ops)
+            .finish()
+    }
+}
+
 /// One laid-out page. `end` is the start of the next page.
 #[derive(Debug, Clone)]
 pub struct Page {
@@ -159,6 +219,76 @@ pub struct Page {
     /// (y of line top, relative to the content area top; line)
     lines: Vec<(f32, Line)>,
     origin: (f32, f32),
+}
+
+/// One counted text run on a page: where it sits and which chars of
+/// its block it shows. Read-only geometry for hit-testing (pen
+/// highlights); rendering does not use it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextSpan {
+    /// Left edge in canvas pixels.
+    pub x: f32,
+    /// Right edge (`x` plus the run's advance width).
+    pub end_x: f32,
+    pub face: Face,
+    pub size: f32,
+    /// Counted char offset in the block at the run's first char.
+    pub char: u32,
+    pub text: String,
+}
+
+/// One laid-out text line on a page, with its counted spans in order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageTextLine {
+    /// Top-level block index the line belongs to.
+    pub block: u32,
+    /// Canvas y of the line top.
+    pub y_top: f32,
+    /// Line box height in pixels.
+    pub height: f32,
+    pub spans: Vec<TextSpan>,
+}
+
+impl Page {
+    /// Counted text lines of this page, top to bottom, for mapping a
+    /// pixel back to a text position. Lines with no counted text
+    /// (images, rules, list markers alone) are left out.
+    pub fn text_lines(&self) -> Vec<PageTextLine> {
+        let mut out = Vec::new();
+        for (y, line) in &self.lines {
+            let spans: Vec<TextSpan> = line
+                .ops
+                .iter()
+                .filter_map(|op| match op {
+                    Op::Text {
+                        face,
+                        size,
+                        x,
+                        end_x,
+                        char: Some(ch),
+                        text,
+                    } => Some(TextSpan {
+                        x: *x,
+                        end_x: *end_x,
+                        face: *face,
+                        size: *size,
+                        char: *ch,
+                        text: text.clone(),
+                    }),
+                    _ => None,
+                })
+                .collect();
+            if !spans.is_empty() {
+                out.push(PageTextLine {
+                    block: line.block,
+                    y_top: self.origin.1 + y,
+                    height: line.height,
+                    spans,
+                });
+            }
+        }
+        out
+    }
 }
 
 struct Ctx<'a> {
@@ -366,15 +496,18 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
             match extra {
                 None => {
                     let t = &text[lo..hi];
+                    let w = prefix[hi] - prefix[lo];
                     if !t.trim().is_empty() {
                         ops.push(Op::Text {
                             face,
                             size,
                             x: pen,
+                            end_x: pen + w,
+                            char: Some(char_base + counted_before[lo]),
                             text: t.to_string(),
                         });
                     }
-                    pen += prefix[hi] - prefix[lo];
+                    pen += w;
                 }
                 Some(e) => {
                     // One op per word, so each space can be widened.
@@ -382,15 +515,18 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
                     while a < hi {
                         let b = text[a..hi].find(' ').map_or(hi, |k| a + k);
                         if b > a {
+                            let w = prefix[b] - prefix[a];
                             if !text[a..b].trim().is_empty() {
                                 ops.push(Op::Text {
                                     face,
                                     size,
                                     x: pen,
+                                    end_x: pen + w,
+                                    char: Some(char_base + counted_before[a]),
                                     text: text[a..b].to_string(),
                                 });
                             }
-                            pen += prefix[b] - prefix[a];
+                            pen += w;
                             a = b;
                         }
                         if a < hi {
@@ -403,6 +539,7 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
         }
         let pos = char_base + counted_before[r.start];
         out.push(Line {
+            block: 0,
             pos,
             height: lh,
             ascent: asc,
@@ -432,6 +569,7 @@ fn cap_alt_lines(fonts: &mut Fonts, mut lines: Vec<Line>, x0: f32, w: f32) -> Ve
         size,
         x,
         text,
+        ..
     }) = last
         .ops
         .iter_mut()
@@ -557,6 +695,7 @@ fn flatten(
                     // Empty item: still draw its marker on a line of its own.
                     let lh = px * ctx.line_factor();
                     out.push(Line {
+                        block: 0,
                         pos: base,
                         height: lh,
                         ascent: baseline_in(ctx.fonts, face, px, lh),
@@ -571,6 +710,8 @@ fn flatten(
                     face,
                     size: px,
                     x: x0 + hang - mw,
+                    end_x: x0 + hang,
+                    char: None,
                     text: marker,
                 });
             }
@@ -665,6 +806,7 @@ fn flatten(
             let m = ctx.fonts.line_metrics(face, px);
             let h = m.height();
             out.push(Line {
+                block: 0,
                 pos: char_base,
                 height: h,
                 ascent: m.ascent,
@@ -685,6 +827,7 @@ fn flatten(
                 let img = scale_image(&img, w, ctx.content_h);
                 let x = x0 + ((w - img.w as f32) / 2.0).max(0.0);
                 out.push(Line {
+                    block: 0,
                     pos: char_base,
                     height: img.h as f32,
                     ascent: 0.0,
@@ -875,7 +1018,9 @@ fn paginate_with(
             y += sb;
             let h = line.height;
             prev_after = line.gap_after;
-            placed.push((y, line.clone()));
+            let mut placed_line = line.clone();
+            placed_line.block = b as u32;
+            placed.push((y, placed_line));
             y += h;
         }
         b += 1;
@@ -912,6 +1057,7 @@ pub fn render_clipped(fonts: &mut Fonts, page: &Page, canvas: &mut Canvas, dy: i
                     size,
                     x,
                     text,
+                    ..
                 } => {
                     fonts.draw_text(canvas, *face, *size, *x, (top + line.ascent).round(), text);
                 }
@@ -1444,6 +1590,7 @@ mod tests {
                     size,
                     x,
                     text,
+                    ..
                 } => Some(x + f.measure_text(*face, *size, text.trim_end())),
                 _ => None,
             })
@@ -1540,6 +1687,43 @@ mod tests {
             assert!(cut.pixels[row].iter().all(|&p| p == 255), "ink at row {y}");
         }
         assert!(cut.pixels.iter().any(|&p| p < 128), "some text kept");
+    }
+
+    #[test]
+    fn text_lines_expose_counted_spans_in_reading_order() {
+        let mut f = Fonts::new();
+        let s = Settings::default();
+        let text = words(40);
+        let ch = chapter(vec![para(&text), para("second block here")]);
+        let page = paginate_from(&mut f, &s, &ch, (0, 0), &mut NoImages);
+        let lines = page.text_lines();
+        assert!(!lines.is_empty());
+        assert!(lines.iter().all(|l| l.block == 0 || l.block == 1));
+        assert!(lines.windows(2).all(|w| w[0].y_top < w[1].y_top));
+        // Span char offsets are counted positions in words(120): the
+        // joined span texts (spaces between justified word spans lost)
+        // still appear in order and chars never go backwards.
+        let mut last = (0u32, 0u32);
+        let mut joined = String::new();
+        for l in &lines {
+            for sp in &l.spans {
+                assert!(
+                    (l.block, sp.char) >= last,
+                    "{last:?} then {:?}",
+                    (l.block, sp.char)
+                );
+                assert!(sp.end_x > sp.x);
+                last = (l.block, sp.char);
+                joined.push_str(&sp.text);
+                joined.push(' ');
+            }
+        }
+        assert!(joined.contains("word0"), "{joined}");
+        assert!(joined.contains("second"), "{joined}");
+        // First span starts at the margin with char 0.
+        let first = &lines[0].spans[0];
+        assert_eq!(first.char, 0);
+        assert_eq!(first.x, s.margin_px as f32);
     }
 
     #[test]

@@ -261,11 +261,41 @@ impl Drop for UnixLink {
     }
 }
 
-/// One screen waiting to be shown.
+/// One screen waiting to be shown. `rect` is `(x, y, w, h)` for a
+/// partial PRESENT (only that rectangle is copied out of the frame);
+/// `None` presents the whole canvas.
 #[derive(Debug, Clone)]
 pub struct PendingScreen {
     pub canvas: Canvas,
     pub mode: i32,
+    pub rect: Option<(i32, i32, i32, i32)>,
+}
+
+impl PendingScreen {
+    pub fn full(canvas: Canvas, mode: i32) -> Self {
+        PendingScreen {
+            canvas,
+            mode,
+            rect: None,
+        }
+    }
+    /// A partial content PRESENT of `rect` (x, y, w, h), mode 0.
+    pub fn partial(canvas: Canvas, rect: (i32, i32, i32, i32)) -> Self {
+        PendingScreen {
+            canvas,
+            mode: crate::proto::MODE_CONTENT,
+            rect: Some(rect),
+        }
+    }
+}
+
+/// Smallest rectangle covering both `(x, y, w, h)` rectangles.
+pub fn rect_union(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    let x = a.0.min(b.0);
+    let y = a.1.min(b.1);
+    let r = (a.0 + a.2).max(b.0 + b.2);
+    let bot = (a.1 + a.3).max(b.1 + b.3);
+    (x, y, (r - x).max(0), (bot - y).max(0))
 }
 
 /// Writes frames and PRESENTs, honouring the frame rule: the frame is
@@ -298,25 +328,72 @@ impl<L: Link> Presenter<L> {
     }
 
     /// Show `screen` now, or keep it as the (only) pending screen while a
-    /// PRESENT is outstanding.
+    /// PRESENT is outstanding. A partial screen queued behind a partial
+    /// merges into the union rectangle, so no skipped rectangle is lost;
+    /// a full screen (or a partial behind a full one) is sent whole.
     pub fn present(&mut self, screen: PendingScreen) -> io::Result<()> {
         match self.outstanding {
             Some(_) => {
-                self.pending = Some(screen);
+                self.pending = Some(match (self.pending.take(), screen) {
+                    (Some(mut old), new)
+                        if old.rect.is_some()
+                            && new.rect.is_some()
+                            && old.canvas.width == new.canvas.width
+                            && old.canvas.height == new.canvas.height =>
+                    {
+                        old.rect = Some(rect_union(old.rect.unwrap(), new.rect.unwrap()));
+                        old.canvas = new.canvas;
+                        old.mode = new.mode;
+                        old
+                    }
+                    // A partial behind a never-sent full screen goes out
+                    // whole, or the full screen's other rectangles would
+                    // never reach the panel.
+                    (Some(old), new) if old.rect.is_none() && new.rect.is_some() => {
+                        PendingScreen::full(new.canvas, new.mode)
+                    }
+                    (_, new) => new,
+                });
                 Ok(())
             }
             None => self.send_now(screen),
         }
     }
 
+    /// Present only `rect` (x, y, w, h) of `canvas`, mode 0.
+    pub fn present_partial(
+        &mut self,
+        canvas: Canvas,
+        rect: (i32, i32, i32, i32),
+    ) -> io::Result<()> {
+        self.present(PendingScreen::partial(canvas, rect))
+    }
+
     fn send_now(&mut self, screen: PendingScreen) -> io::Result<()> {
-        let (w, h) = (screen.canvas.width as usize, screen.canvas.height as usize);
-        let frame = self.link.frame_mut();
-        let n = w
-            .saturating_mul(h)
-            .min(frame.len())
-            .min(screen.canvas.pixels.len());
-        frame[..n].copy_from_slice(&screen.canvas.pixels[..n]);
+        let (w, h) = (screen.canvas.width, screen.canvas.height);
+        let (px, py, pw, ph) = match screen.rect {
+            Some((x, y, rw, rh)) => {
+                let x0 = x.max(0);
+                let y0 = y.max(0);
+                let x1 = (x + rw).min(w as i32).max(x0);
+                let y1 = (y + rh).min(h as i32).max(y0);
+                (x0, y0, x1 - x0, y1 - y0)
+            }
+            None => (0, 0, w as i32, h as i32),
+        };
+        {
+            let frame = self.link.frame_mut();
+            let stride = w as usize;
+            for row in 0..ph.max(0) as u32 {
+                let cy = (py as u32 + row) as usize;
+                let src = cy * stride + px as usize;
+                let dst = src;
+                let len = pw as usize;
+                if src + len <= screen.canvas.pixels.len() && dst + len <= frame.len() {
+                    frame[dst..dst + len].copy_from_slice(&screen.canvas.pixels[src..src + len]);
+                }
+            }
+        }
         self.seq = self.seq.wrapping_add(1);
         if self.seq == 0 {
             self.seq = 1;
@@ -324,10 +401,10 @@ impl<L: Link> Presenter<L> {
         let seq = self.seq;
         self.link.send_msg(&crate::proto::Msg::present(
             seq as i32,
-            0,
-            0,
-            w as i32,
-            h as i32,
+            px,
+            py,
+            pw,
+            ph,
             screen.mode,
         ))?;
         self.outstanding = Some((seq, Instant::now()));
@@ -366,6 +443,7 @@ mod tests {
         p.present(PendingScreen {
             canvas: canvas(10),
             mode: 0,
+            rect: None,
         })
         .unwrap();
         assert_eq!(p.link.sent.len(), 1);
@@ -378,6 +456,7 @@ mod tests {
         p.present(PendingScreen {
             canvas: canvas(20),
             mode: 0,
+            rect: None,
         })
         .unwrap();
         assert_eq!(p.link.sent.len(), 1, "no PRESENT while one is outstanding");
@@ -403,17 +482,20 @@ mod tests {
         p.present(PendingScreen {
             canvas: canvas(1),
             mode: 0,
+            rect: None,
         })
         .unwrap();
         let seq1 = p.link.sent[0].f[0];
         p.present(PendingScreen {
             canvas: canvas(2),
             mode: 0,
+            rect: None,
         })
         .unwrap();
         p.present(PendingScreen {
             canvas: canvas(3),
             mode: 0,
+            rect: None,
         })
         .unwrap();
         p.on_presented(seq1).unwrap();
@@ -427,6 +509,7 @@ mod tests {
         p.present(PendingScreen {
             canvas: canvas(9),
             mode: 1,
+            rect: None,
         })
         .unwrap();
         assert!(!p.timed_out(Duration::from_secs(60)));
@@ -455,6 +538,56 @@ mod tests {
         l.send_msg(&Msg::quit()).unwrap();
         assert_eq!(l.sent.len(), 1);
         assert_eq!(l.frame_len(), 4);
+    }
+
+    #[test]
+    fn partial_present_copies_only_its_rectangle_mode0() {
+        let mut p = Presenter::new(MemoryLink::new(4, 3));
+        p.present(PendingScreen::full(canvas(10), 0)).unwrap();
+        let seq1 = p.link.sent[0].f[0];
+        p.on_presented(seq1).unwrap();
+        p.present_partial(canvas(20), (1, 1, 2, 1)).unwrap();
+        let m = p.link.sent[1];
+        assert_eq!(m.ty, PRESENT);
+        assert_eq!(m.f[1..6], [1, 1, 2, 1, 0], "rect and mode 0: {m:?}");
+        let mut expect = [10u8; 12];
+        expect[5] = 20;
+        expect[6] = 20;
+        assert_eq!(p.link.frame_mut(), &expect[..], "only the rect changed");
+    }
+
+    #[test]
+    fn pending_partials_cover_the_union_of_skipped_rectangles() {
+        let mut p = Presenter::new(MemoryLink::new(4, 3));
+        p.present(PendingScreen::full(canvas(1), 0)).unwrap();
+        let seq1 = p.link.sent[0].f[0];
+        // Two partials while the full PRESENT is outstanding: neither is
+        // sent yet, and the frame still holds the first screen.
+        p.present_partial(canvas(2), (0, 0, 1, 1)).unwrap();
+        p.present_partial(canvas(3), (2, 2, 1, 1)).unwrap();
+        assert_eq!(p.link.sent.len(), 1);
+        assert_eq!(p.link.frame_mut(), &[1u8; 12][..]);
+        p.on_presented(seq1).unwrap();
+        let m = p.link.sent[1];
+        assert_eq!(m.f[1..6], [0, 0, 3, 3, 0], "union rect: {m:?}");
+        // Inside the union the newest canvas landed; outside it the old.
+        assert_eq!(p.link.frame_mut()[0], 3);
+        assert_eq!(p.link.frame_mut()[10], 3);
+        assert_eq!(p.link.frame_mut()[3], 1, "right of the union untouched");
+        assert_eq!(p.link.frame_mut()[11], 1);
+    }
+
+    #[test]
+    fn partial_behind_a_pending_full_goes_out_whole() {
+        let mut p = Presenter::new(MemoryLink::new(4, 3));
+        p.present(PendingScreen::full(canvas(1), 0)).unwrap();
+        let seq1 = p.link.sent[0].f[0];
+        p.present(PendingScreen::full(canvas(2), 1)).unwrap();
+        p.present_partial(canvas(3), (1, 1, 1, 1)).unwrap();
+        p.on_presented(seq1).unwrap();
+        let m = p.link.sent[1];
+        assert_eq!(m.f[1..5], [0, 0, 4, 3], "whole frame: {m:?}");
+        assert_eq!(p.link.frame_mut(), &[3u8; 12][..]);
     }
 
     #[test]
