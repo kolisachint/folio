@@ -5,18 +5,47 @@
 //! positions. Times are injected (message clock or wall clock —
 //! the caller picks one consistently), so tests are deterministic.
 //!
-//! SPEC: 161×209 cell for a portrait page, 28 px from the right
-//! edge and from the strip, keeping the page's own shape inside
-//! the cell. The frame is 5 px, the outline 3 px (drawing sizes
-//! live in the reader; only geometry is here).
+//! SPEC: 161×209 outline box for a portrait page, 28 px from the
+//! right edge and from the strip, keeping the page's own shape
+//! inside it. Around the outline is an 8 px white halo so the map
+//! reads over page text; the thumbnail is inset inside the
+//! outline and the view frame stays inside it. Halo and outline
+//! thicknesses (at full width) live here as [`HALO_PX`]/
+//! [`OUTLINE_PX`]; `layout` returns the whole footprint (halo
+//! included) and the thumbnail rect.
 
 use crate::ui::Rect;
 
 /// Cell size at full width (1404 px).
 pub const CELL_W: f32 = 161.0;
 pub const CELL_H: f32 = 209.0;
-/// Gap to the right edge and to the strip, at full width.
+/// Gap to the right edge and to the strip, at full width
+/// (to the outline box, before the halo).
 pub const GAP: f32 = 28.0;
+/// Black outline thickness, at full width.
+pub const OUTLINE_PX: f32 = 4.0;
+/// White halo width outside the outline, at full width.
+pub const HALO_PX: f32 = 8.0;
+
+/// Outline thickness in px on a `w`-wide screen.
+pub fn outline_px(w: u32) -> i32 {
+    (OUTLINE_PX * s(w)).round() as i32
+}
+
+/// Halo width in px on a `w`-wide screen.
+pub fn halo_px(w: u32) -> i32 {
+    (HALO_PX * s(w)).round() as i32
+}
+
+/// `r` shrunk by `by` px on every side (at least 1×1).
+pub fn inset(r: Rect, by: i32) -> Rect {
+    Rect::new(
+        r.x + by,
+        r.y + by,
+        (r.w - 2 * by).max(1),
+        (r.h - 2 * by).max(1),
+    )
+}
 /// How long the map stays after the last movement, in ms.
 pub const HIDE_AFTER_MS: u64 = 4000;
 
@@ -26,19 +55,30 @@ fn s(w: u32) -> f32 {
 }
 
 /// Layout of the map for a page of aspect `page_aspect` (w/h):
-/// `(cell, thumb)`. The cell is bottom-right, `GAP` from the right
-/// edge and from `strip_top` (the strip's top edge); the thumb
-/// keeps the page shape, fitted inside the cell and centred.
+/// `(footprint, thumb)`. The outline box ([`CELL_W`]×[`CELL_H`])
+/// sits bottom-right, `GAP` from the right edge and from
+/// `strip_top` (the strip's top edge); the footprint is that box
+/// plus the white halo on every side. The thumb keeps the page
+/// shape, fitted inside the outline's inner area (the box inset
+/// by the outline thickness) and centred, so neither the
+/// thumbnail nor the view frame can touch the outline.
 pub fn layout(w: u32, h: u32, strip_top: i32, page_aspect: f32) -> (Rect, Rect) {
     let s = s(w);
     let cell_w = (CELL_W * s).round() as i32;
     let cell_h = (CELL_H * s).round() as i32;
     let gap = (GAP * s).round() as i32;
+    let halo = halo_px(w);
     let cell = Rect::new(
         w as i32 - gap - cell_w,
         strip_top - gap - cell_h,
         cell_w,
         cell_h,
+    );
+    let footprint = Rect::new(
+        cell.x - halo,
+        cell.y - halo,
+        cell_w + 2 * halo,
+        cell_h + 2 * halo,
     );
     let _ = h;
     let aspect = if page_aspect > 0.0 && page_aspect.is_finite() {
@@ -46,21 +86,22 @@ pub fn layout(w: u32, h: u32, strip_top: i32, page_aspect: f32) -> (Rect, Rect) 
     } else {
         161.0 / 209.0
     };
-    // Fit the page aspect inside the cell.
-    let (tw, th) = if cell_w as f32 / cell_h as f32 > aspect {
-        let th = cell_h;
+    let inner = inset(cell, outline_px(w));
+    // Fit the page aspect inside the inner area.
+    let (tw, th) = if inner.w as f32 / inner.h as f32 > aspect {
+        let th = inner.h;
         ((th as f32 * aspect).round() as i32, th)
     } else {
-        let tw = cell_w;
+        let tw = inner.w;
         (tw, (tw as f32 / aspect).round() as i32)
     };
     let thumb = Rect::new(
-        cell.x + (cell_w - tw) / 2,
-        cell.y + (cell_h - th) / 2,
+        inner.x + (inner.w - tw) / 2,
+        inner.y + (inner.h - th) / 2,
         tw.max(1),
         th.max(1),
     );
-    (cell, thumb)
+    (footprint, thumb)
 }
 
 /// The visible-view frame inside `thumb`: the view rectangle
@@ -176,12 +217,20 @@ mod tests {
     #[test]
     fn layout_is_bottom_right_above_the_strip_at_full_size() {
         let (cell, thumb) = layout(1404, 1872, 1724, 612.0 / 792.0);
-        assert_eq!((cell.w, cell.h), (161, 209));
-        assert_eq!(cell.x + cell.w, 1404 - 28);
-        assert_eq!(cell.y + cell.h, 1724 - 28);
-        // Letter aspect (0.773) in a 161x209 cell (0.770): thumb is
-        // essentially the whole cell.
-        assert!(thumb.w >= 155 && thumb.h >= 200, "{thumb:?}");
+        // Footprint = 161x209 outline box plus the 8 px halo.
+        assert_eq!((cell.w, cell.h), (161 + 16, 209 + 16));
+        assert_eq!(cell.x + cell.w, 1404 - 28 + 8);
+        assert_eq!(cell.y + cell.h, 1724 - 28 + 8);
+        // Letter aspect (0.773) in the inset inner area: thumb is
+        // essentially the whole inner area, but stays inside the
+        // halo + outline (12 px) on every side.
+        assert!(thumb.w >= 145 && thumb.h >= 190, "{thumb:?}");
+        assert!(
+            thumb.x >= cell.x + 12 && thumb.y >= cell.y + 12,
+            "{thumb:?}"
+        );
+        assert!(thumb.x + thumb.w <= cell.x + cell.w - 12);
+        assert!(thumb.y + thumb.h <= cell.y + cell.h - 12);
         assert!(cell.contains(thumb.x, thumb.y));
         assert!(cell.contains(thumb.x + thumb.w - 1, thumb.y + thumb.h - 1));
     }
@@ -195,9 +244,18 @@ mod tests {
 
     #[test]
     fn layout_scales_down_on_small_screens() {
-        let (cell, _) = layout(700, 900, 800, 0.77);
-        assert_eq!(cell.w, (161.0f32 * 700.0 / 1404.0).round() as i32);
-        assert_eq!(cell.x + cell.w, 700 - 14);
+        let (cell, thumb) = layout(700, 900, 800, 0.77);
+        let halo = halo_px(700);
+        assert_eq!(
+            cell.w,
+            (161.0f32 * 700.0 / 1404.0).round() as i32 + 2 * halo
+        );
+        assert_eq!(cell.x + cell.w, 700 - 14 + halo);
+        // Thumb stays inside halo + outline at this size too.
+        let m = halo + outline_px(700);
+        assert!(thumb.x >= cell.x + m && thumb.y >= cell.y + m, "{thumb:?}");
+        assert!(thumb.x + thumb.w <= cell.x + cell.w - m);
+        assert!(thumb.y + thumb.h <= cell.y + cell.h - m);
     }
 
     #[test]

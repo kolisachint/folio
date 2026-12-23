@@ -1215,10 +1215,12 @@ impl PdfReader {
         (canvas, hits)
     }
 
-    /// In the strip, centred on the boundary between the − and
-    /// level columns (74% of the tools row): clear of the − icon
-    /// on its left and the level text on its right, and well away
-    /// from the + column (88–100%).
+    /// In the strip between "Show margins" and the page number:
+    /// centred on the boundary between the trim and page-label
+    /// columns (42% of the tools row), in the gap between the
+    /// trim label and the page label. Order in the row is Home,
+    /// Show margins, Map, page number, then − level + together
+    /// at the right (the zoom control stays in one piece).
     fn map_button_layout(&self, w: u32, h: u32) -> Rect {
         let s = (w as f32 / 1404.0).clamp(0.25, 1.25);
         let top = crate::reader_view::strip_top(w, h);
@@ -1226,7 +1228,7 @@ impl PdfReader {
         let span = 1324.0 * s;
         let bw = (span * 0.06).round() as i32;
         Rect::new(
-            (x0 + span * 0.74).round() as i32 - bw / 2,
+            (x0 + span * 0.42).round() as i32 - bw / 2,
             top + (26.0 * s).round() as i32,
             bw,
             (100.0 * s).round() as i32,
@@ -1268,21 +1270,43 @@ impl PdfReader {
         let _ = fonts;
         let (bw, bh) = self.box_pt_current();
         let top = crate::reader_view::strip_top(w, h);
-        let (cell, thumb) = minimap::layout(w, h, top, bw / bh.max(1.0));
-        self.map_cell = Some(cell);
+        let (footprint, thumb) = minimap::layout(w, h, top, bw / bh.max(1.0));
+        self.map_cell = Some(footprint);
         self.map_thumb = Some(thumb);
         if !self.minimap_visible_at(crate::state::now_ms()) {
             self.map_shown = false;
             return;
         }
         self.map_shown = true;
-        // Cell: white with a 3px outline.
-        canvas.fill_rect(cell.x, cell.y, cell.w as u32, cell.h as u32, 255);
-        for t in 0..3 {
-            canvas.fill_rect(cell.x, cell.y + t, cell.w as u32, 1, 0);
-            canvas.fill_rect(cell.x, cell.y + cell.h - 1 - t, cell.w as u32, 1, 0);
-            canvas.fill_rect(cell.x + t, cell.y, 1, cell.h as u32, 0);
-            canvas.fill_rect(cell.x + cell.w - 1 - t, cell.y, 1, cell.h as u32, 0);
+        // White halo around the outside, then the full 4 px black
+        // outline. The thumbnail is pasted only inside the
+        // outline (its rect is already inset), so it can never
+        // paint over the border.
+        canvas.fill_rect(
+            footprint.x,
+            footprint.y,
+            footprint.w as u32,
+            footprint.h as u32,
+            255,
+        );
+        let outline = minimap::inset(footprint, minimap::halo_px(w));
+        for t in 0..minimap::outline_px(w) {
+            canvas.fill_rect(outline.x, outline.y + t, outline.w as u32, 1, 0);
+            canvas.fill_rect(
+                outline.x,
+                outline.y + outline.h - 1 - t,
+                outline.w as u32,
+                1,
+                0,
+            );
+            canvas.fill_rect(outline.x + t, outline.y, 1, outline.h as u32, 0);
+            canvas.fill_rect(
+                outline.x + outline.w - 1 - t,
+                outline.y,
+                1,
+                outline.h as u32,
+                0,
+            );
         }
         // Thumbnail (folio-pdf fit keeps the page shape inside).
         if let Ok(v) = self.pdf.render_fit(
@@ -1931,6 +1955,117 @@ mod tests {
             "cap holds: {}",
             r.cache_bytes()
         );
+    }
+
+    #[test]
+    fn map_button_sits_between_trim_and_page_number() {
+        let (mut r, _d) = open_fixture(&Place::default());
+        let mut fonts = Fonts::new();
+        let (_, hits) = r.render(&mut fonts, 700, 900);
+        let map = r.map_button_rect().expect("map button drawn");
+        let (mcx, _) = map.centre();
+        // Order in the row: Home, Show margins, Map, page number,
+        // then − level + together at the right.
+        assert!(
+            mcx > hits.trim.centre().0,
+            "Map after Show margins: {map:?}"
+        );
+        assert!(mcx < hits.minus.x, "Map before the zoom control: {map:?}");
+        // Centred on the trim/page-label column boundary.
+        assert!(
+            (mcx - (hits.trim.x + hits.trim.w)).abs() <= 3,
+            "map centre {mcx} vs boundary {}",
+            hits.trim.x + hits.trim.w
+        );
+        // It covers no other control's centre.
+        for (name, hit) in [
+            ("trim", hits.trim),
+            ("minus", hits.minus),
+            ("plus", hits.plus),
+        ] {
+            let (x, y) = hit.centre();
+            assert!(!map.contains(x, y), "{name} centre inside Map button");
+        }
+        // Nor does it paint over the neighbouring labels: the
+        // "Show margins" text (trimmed=true) on its left or the
+        // page label on its right. (Sizes mirror reader_view.)
+        let s = (700f32 / 1404.0).clamp(0.25, 1.25);
+        let px = |v: f32| (v * s).round() as i32;
+        let lsize = 28.0 * s;
+        let tw = fonts.measure_text(folio_layout::Face::Sans, lsize, "Show margins") as i32;
+        let group_w = px(40.0) + px(12.0) + tw;
+        let trim_text_end = hits.trim.centre().0 - group_w / 2 + px(40.0) + px(12.0) + tw;
+        assert!(
+            map.x >= trim_text_end,
+            "Map {map:?} paints over Show margins (ends {trim_text_end})"
+        );
+        let boundary = hits.trim.x + hits.trim.w;
+        let page_centre = boundary + (hits.minus.x - boundary) / 2;
+        let pw = fonts.measure_text(folio_layout::Face::Sans, lsize, "Page 1 of 3") as i32;
+        let page_label_start = page_centre - pw / 2;
+        assert!(
+            map.x + map.w <= page_label_start,
+            "Map {map:?} paints over the page number (starts {page_label_start})"
+        );
+    }
+
+    #[test]
+    fn minimap_outline_is_complete_black_with_white_halo() {
+        let (mut r, _d) = open_fixture(&Place::default());
+        let mut fonts = Fonts::new();
+        r.zoom_step(1, 1404, 1872);
+        r.zoom_step(1, 1404, 1872);
+        r.next(1404, 1872); // movement: the map is up
+        let (canvas, _) = r.render(&mut fonts, 1404, 1872);
+        let footprint = r.map_cell.expect("map footprint");
+        let thumb = r.map_thumb.expect("map thumb");
+        let halo = minimap::halo_px(1404);
+        let t = minimap::outline_px(1404);
+        assert_eq!((halo, t), (8, 4));
+        let outline = minimap::inset(footprint, halo);
+        let px = |x: i32, y: i32| canvas.pixels[y as usize * 1404 + x as usize];
+        // Every pixel of the 4 px outline band is black — the
+        // thumbnail must not paint over any side of it.
+        for y in outline.y..outline.y + outline.h {
+            for x in outline.x..outline.x + outline.w {
+                let band = x - outline.x < t
+                    || outline.x + outline.w - 1 - x < t
+                    || y - outline.y < t
+                    || outline.y + outline.h - 1 - y < t;
+                if band {
+                    assert_eq!(px(x, y), 0, "outline pixel ({x},{y}) not black");
+                }
+            }
+        }
+        // The halo outside the outline is pure white, so the map
+        // reads clearly over page text.
+        for y in footprint.y..footprint.y + footprint.h {
+            for x in footprint.x..footprint.x + footprint.w {
+                let inside_outline = x >= outline.x
+                    && x < outline.x + outline.w
+                    && y >= outline.y
+                    && y < outline.y + outline.h;
+                if !inside_outline {
+                    assert_eq!(px(x, y), 255, "halo pixel ({x},{y}) not white");
+                }
+            }
+        }
+        // Thumbnail and view frame stay inside the outline.
+        assert!(thumb.x >= outline.x + t && thumb.y >= outline.y + t);
+        assert!(thumb.x + thumb.w <= outline.x + outline.w - t);
+        assert!(thumb.y + thumb.h <= outline.y + outline.h - t);
+        let (bw, bh) = r.box_pt_current();
+        let (s, _) = r.eff_scale_for(r.page(), r.zoom(), 1404, 1872);
+        let (posx, posy) = r.pos();
+        let frame = minimap::view_frame(
+            thumb,
+            (bw * s, bh * s),
+            (posx, posy),
+            (1404.0, view_h(1404, 1872) as f32),
+        );
+        assert!(frame.x >= outline.x && frame.y >= outline.y);
+        assert!(frame.x + frame.w <= outline.x + outline.w);
+        assert!(frame.y + frame.h <= outline.y + outline.h);
     }
 
     #[test]
