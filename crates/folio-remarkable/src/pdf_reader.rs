@@ -919,7 +919,16 @@ impl PdfReader {
         mode: i32,
         place_changed: bool,
     ) -> TouchEffect {
-        let (canvas, _) = self.render(fonts, w, h);
+        // Sharp redraw after a drag: when the overscan rendered at
+        // drag start still covers this exact view (same page and
+        // zoom, integer-aligned), cropping it is pixel-identical to
+        // re-rendering the region (preview_canvas redraws the strip
+        // and page map over the crop). Otherwise render normally.
+        let canvas = if self.zoom > 1.0 && self.preview_covers(w, h) {
+            self.preview_canvas(fonts, w, h)
+        } else {
+            self.render(fonts, w, h).0
+        };
         TouchEffect::Present {
             canvas,
             mode,
@@ -1088,19 +1097,31 @@ impl PdfReader {
 
     /// True when the cached overscan fully covers the current
     /// view (so a preview crop needs no fallback render).
+    /// Crop offset of the current view inside the overscan, on the
+    /// same integer pixel grid `render_region` rounds to (so a crop
+    /// is pixel-identical to rendering the view directly).
+    fn preview_offset(&self) -> Option<(i32, i32)> {
+        let p = self.preview.as_ref()?;
+        if p.page != self.page || (p.zoom - self.zoom).abs() >= 0.001 {
+            return None;
+        }
+        Some((
+            self.x.round() as i32 - p.origin.0.round() as i32,
+            self.y.round() as i32 - p.origin.1.round() as i32,
+        ))
+    }
+
     fn preview_covers(&self, w: u32, h: u32) -> bool {
+        let Some((sx, sy)) = self.preview_offset() else {
+            return false;
+        };
         let Some(p) = &self.preview else {
             return false;
         };
-        if p.page != self.page || (p.zoom - self.zoom).abs() >= 0.001 {
-            return false;
-        }
-        let sx = (self.x - p.origin.0).round();
-        let sy = (self.y - p.origin.1).round();
-        sx >= 0.0
-            && sy >= 0.0
-            && sx + w as f32 <= p.img.w as f32
-            && sy + view_h(w, h) as f32 <= p.img.h as f32
+        sx >= 0
+            && sy >= 0
+            && sx + w as i32 <= p.img.w as i32
+            && sy + view_h(w, h) as i32 <= p.img.h as i32
     }
 
     /// Renders (once per page/zoom, and again when the view moves
@@ -1143,10 +1164,8 @@ impl PdfReader {
     pub fn preview_canvas(&mut self, fonts: &mut Fonts, w: u32, h: u32) -> Canvas {
         let vh = view_h(w, h);
         let mut canvas = Canvas::new(w, h);
-        let drawn = match &self.preview {
-            Some(p) if self.preview_covers(w, h) => {
-                let sx = (self.x - p.origin.0).round().max(0.0) as i32;
-                let sy = (self.y - p.origin.1).round().max(0.0) as i32;
+        let drawn = match (&self.preview, self.preview_offset()) {
+            (Some(p), Some((sx, sy))) if self.preview_covers(w, h) => {
                 paste_crop(&mut canvas, &p.img, sx, sy, 0, 0, w, vh)
             }
             _ => false,
@@ -1915,6 +1934,46 @@ mod tests {
     }
 
     #[test]
+    fn sharp_redraw_after_drag_reuses_overscan_pixel_identically() {
+        let (mut r, _d) = open_fixture(&Place::default());
+        let mut fonts = Fonts::new();
+        r.zoom_step(1, 700, 900);
+        r.zoom_step(1, 700, 900);
+        r.next(700, 900); // movement: page map up, overscan state fresh
+        r.ensure_preview(700, 900);
+        assert!(r.preview.is_some(), "overscan rendered");
+        // A fractional drag ending inside the overscan.
+        r.x += 37.6;
+        r.y += 21.3;
+        assert!(r.preview_covers(700, 900), "overscan still covers");
+        let sharp = match r.final_present(&mut fonts, 700, 900, MODE_CONTENT, true) {
+            TouchEffect::Present { canvas, .. } => canvas,
+            other => panic!("expected present, got {other:?}"),
+        };
+        let (full, _) = r.render(&mut fonts, 700, 900);
+        let vh = view_h(700, 900) as usize;
+        let cell = r.map_cell;
+        for y in 0..vh {
+            for x in 0..700u32 {
+                if let Some(c) = cell {
+                    if x >= c.x.max(0) as u32
+                        && x < (c.x + c.w).max(0) as u32
+                        && (y as i32) >= c.y
+                        && (y as i32) < c.y + c.h
+                    {
+                        continue;
+                    }
+                }
+                let i = y * 700 + x as usize;
+                assert_eq!(
+                    sharp.pixels[i], full.pixels[i],
+                    "overscan crop differs from sharp render at ({x},{y})"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn map_button_sits_between_trim_and_page_number() {
         let (mut r, _d) = open_fixture(&Place::default());
         let mut fonts = Fonts::new();
@@ -1924,11 +1983,11 @@ mod tests {
             // One source: the reader's tap area is the strip's.
             assert_eq!(map, hits.map, "one tap area for drawing and hits");
             let (mcx, _) = map.centre();
-            // Order in the row: Home, Show margins, Map, page number,
+            // Order in the row: Home, Margins, Map, page number,
             // then − level + together at the right.
             assert!(
                 hits.trim.x + hits.trim.w <= map.x,
-                "Map after Show margins: {map:?}"
+                "Map after Margins: {map:?}"
             );
             assert!(
                 map.x + map.w <= hits.minus.x,

@@ -6,8 +6,11 @@
 //! non-embedded Latin fonts fall back to hayro's embedded fonts.
 //!
 //! Parsing is owned: [`PdfDoc`] keeps the whole file, and pages render on
-//! demand. Callers cache rendered pages; a fresh [`RenderCache`] per render
-//! is the documented slower path, bought back by that cache.
+//! demand. Callers cache rendered pages. One [`RenderCache`] is kept per
+//! document (hayro's documented reuse) so a page's decoded images and
+//! fonts are not rebuilt for every region render; it is dropped when
+//! rendering jumps to a page two or more away from the previous one,
+//! which bounds what it can hold to a few neighbouring pages.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -34,6 +37,10 @@ const MAX_OUTLINE_NODES: usize = 20_000;
 
 /// A PDF that parsed. Owns the file bytes.
 pub struct PdfDoc {
+    // Declared first so it drops before `pdf`: entries cached here
+    // may borrow from the Pdf's Arc-owned xref data.
+    cache: std::cell::RefCell<RenderCache<'static>>,
+    last_page: std::cell::Cell<Option<usize>>,
     pdf: Pdf,
 }
 
@@ -67,7 +74,11 @@ impl PdfDoc {
         if pdf.pages().is_empty() {
             return Err(PdfError::Invalid);
         }
-        Ok(PdfDoc { pdf })
+        Ok(PdfDoc {
+            cache: std::cell::RefCell::new(RenderCache::new()),
+            last_page: std::cell::Cell::new(None),
+            pdf,
+        })
     }
 
     pub fn page_count(&self) -> usize {
@@ -121,6 +132,31 @@ impl PdfDoc {
         walk.out
     }
 
+    /// The document's render cache, reset when the rendered page jumps
+    /// two or more away from the previous one (bounds its size to a
+    /// few neighbouring pages of decoded images and fonts).
+    ///
+    /// # Safety of the lifetime extension
+    /// `RenderCache<'static>` is viewed with the page borrow's lifetime
+    /// for one render call. Everything hayro stores in the cache
+    /// (decoded images, fonts, glyph outlines) borrows only from the
+    /// `Pdf`'s Arc-owned xref/data, which lives exactly as long as
+    /// this `PdfDoc`; and the cache field is declared (hence dropped)
+    /// before `pdf`, so no cached entry can outlive the data it
+    /// borrows from. The cache is only ever used inside `&self`
+    /// render calls while the document is alive.
+    fn render_cache_for(&self, page: usize) -> std::cell::RefMut<'_, RenderCache<'static>> {
+        let jump = match self.last_page.get() {
+            Some(prev) => prev.abs_diff(page) > 1,
+            None => false,
+        };
+        if jump {
+            *self.cache.borrow_mut() = RenderCache::new();
+        }
+        self.last_page.set(Some(page));
+        self.cache.borrow_mut()
+    }
+
     /// Renders page `index` to 8-bit gray, scaled so the longer side is at
     /// most `max_side` pixels. White background; callers downscale further.
     pub fn render_page(&self, index: usize, max_side: u32) -> Result<PdfPage, PdfError> {
@@ -131,9 +167,13 @@ impl PdfDoc {
             return Err(PdfError::Invalid);
         }
         let scale = f32::from(max_side as u16) / pw.max(ph);
+        let cache = self.render_cache_for(index);
+        // SAFETY: see `render_cache_for`.
+        let cache_ref: &RenderCache<'_> =
+            unsafe { std::mem::transmute::<&RenderCache<'static>, &RenderCache<'_>>(&cache) };
         let pix = hayro::render(
             page,
-            &RenderCache::new(),
+            cache_ref,
             &InterpreterSettings::default(),
             &RenderSettings::default(),
             &PixmapSettings {
@@ -181,9 +221,13 @@ impl PdfDoc {
         let transform = Affine::translate((-f64::from(x), -f64::from(y)))
             * Affine::scale(f64::from(scale))
             * page.initial_transform(true).to_kurbo();
+        let cache = self.render_cache_for(index);
+        // SAFETY: see `render_cache_for`.
+        let cache_ref: &RenderCache<'_> =
+            unsafe { std::mem::transmute::<&RenderCache<'static>, &RenderCache<'_>>(&cache) };
         hayro::render_into(
             page,
-            &RenderCache::new(),
+            cache_ref,
             &InterpreterSettings::default(),
             &RenderSettings::default(),
             &mut ctx,
