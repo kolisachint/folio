@@ -18,6 +18,7 @@ pub mod books;
 pub mod contents;
 pub mod home;
 mod home_book;
+pub mod notes;
 
 /// Page width and height in pixels (portrait).
 pub const PAGE_W: u32 = 1404;
