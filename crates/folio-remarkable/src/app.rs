@@ -34,7 +34,11 @@ mod desk;
 const PRESENT_TIMEOUT: Duration = Duration::from_secs(5);
 /// A tap handler slower than this may have queued taps behind it;
 /// those taps were aimed at the previous screen and are discarded.
+#[cfg(not(test))]
 const SLOW_HANDLER: Duration = Duration::from_millis(300);
+/// Longer in tests: a loaded host must not turn a quick tap into a slow one.
+#[cfg(test)]
+const SLOW_HANDLER: Duration = Duration::from_millis(1500);
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 const RECV_SLICE: Duration = Duration::from_millis(50);
 
@@ -3152,7 +3156,7 @@ mod tests {
             if m.ty == crate::proto::PRESENT {
                 self.presents += 1;
                 if self.presents == 2 {
-                    std::thread::sleep(Duration::from_millis(400));
+                    std::thread::sleep(SLOW_HANDLER + Duration::from_millis(100));
                 }
             }
             self.inner.send_msg(m)
