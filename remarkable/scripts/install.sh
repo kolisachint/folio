@@ -85,12 +85,14 @@ esac
 [ "$free_kb" -ge "$MIN_FREE_KB" ] || die "refusing: /home has ${free_kb} KB free, need ${MIN_FREE_KB} KB"
 echo "free on /home: ${free_kb} KB"
 
-state=$(rsh 'systemctl is-active folio 2>/dev/null || true')
-case "$state" in
-    active|activating|deactivating|reloading)
-        die "refusing: the folio unit is $state; stop it on the tablet first" ;;
-esac
-echo "folio unit: ${state:-unknown}"
+for unit in folio folio-app; do
+    state=$(rsh "systemctl is-active $unit 2>/dev/null || true")
+    case "$state" in
+        active|activating|deactivating|reloading)
+            die "refusing: the $unit unit is $state; stop it on the tablet first" ;;
+    esac
+    echo "$unit unit: ${state:-unknown}"
+done
 
 # --- Copy to temporary names, compare, then rename ---------------------------
 

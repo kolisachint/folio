@@ -344,7 +344,7 @@ after=$(ssh_dirs)
 echo "== stop and run"
 rm -f "$WORK/xo-up"
 new_tablet stop-up
-FAKE_XO_FILE="$WORK/xo-up" FAKE_XOCHITL_STATE=active run_stop
+FAKE_FOLIO_STATE=active FAKE_XO_FILE="$WORK/xo-up" FAKE_XOCHITL_STATE=active run_stop
 expect_rc "stop with xochitl up exits 0" 0
 expect_out "stop reports xochitl active" "xochitl: active"
 grep -q 'systemctl stop folio' "$FAKE_LOG" && ok "stop runs systemctl stop folio" || bad "stop runs systemctl stop folio"
@@ -393,6 +393,23 @@ run_run --bogus
 expect_rc "run unknown option exits 2" 2
 run_stop --help
 expect_rc "stop help exits 0" 0
+
+new_tablet stop-app
+FAKE_FOLIO_STATE=inactive FAKE_APP_STATE=active FAKE_XO_FILE="$WORK/xo-up" FAKE_XOCHITL_STATE=active run_stop
+expect_rc "stop with only folio-app live exits 0" 0
+grep -q 'systemctl stop folio-app' "$FAKE_LOG" && ok "stop stops a live folio-app" || bad "stop stops a live folio-app"
+grep -q 'systemctl stop folio$' "$FAKE_LOG" && bad "stop leaves folio alone when it is not live" || ok "stop leaves folio alone when it is not live"
+
+new_tablet run-app-live
+FAKE_APP_STATE=active run_run
+expect_rc "run refuses while folio-app is live" 1
+expect_out "run names folio-app" "folio-app"
+grep -q 'run-on-tablet' "$FAKE_LOG" && bad "run starts nothing while folio-app is live" || ok "run starts nothing while folio-app is live"
+
+new_tablet install-app-live
+FAKE_APP_STATE=activating run_install
+expect_rc "install refuses while folio-app is activating" 1
+expect_out "install names folio-app" "folio-app unit is activating"
 
 echo
 echo "passed $PASS, failed $FAIL"

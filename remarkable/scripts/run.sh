@@ -55,6 +55,12 @@ for o in ${OPTS[@]+"${OPTS[@]}"}; do
     ARGS="$ARGS $(sq "$o")"
 done
 
+# Refuse when either Folio unit is live (folio-app runs the same screen).
+live=$(rsh 'for u in folio folio-app; do case "$(systemctl is-active $u 2>/dev/null)" in active|activating|deactivating|reloading) echo "$u";; esac; done' || true)
+if [ -n "$live" ]; then
+    die "refusing: $(echo $live) already live on the tablet; run stop.sh first"
+fi
+
 rc=0
 rsh "cd $REMOTE && sh run-on-tablet.sh$ARGS" || rc=$?
 

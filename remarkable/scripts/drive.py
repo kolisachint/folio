@@ -40,7 +40,7 @@ SSH = [
 ]
 LOG = "/home/root/folio/state/folio.log"
 GUARD = (
-    '[ "$(systemctl is-active folio)" = active ] && '
+    '{ [ "$(systemctl is-active folio)" = active ] || [ "$(systemctl is-active folio-app)" = active ]; } && '
     '[ "$(systemctl is-active xochitl)" != active ] || '
     '{ echo "Folio is not on screen" >&2; exit 3; }; '
 )

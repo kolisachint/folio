@@ -4,7 +4,7 @@
 #
 #   remarkable/scripts/stop.sh [--host 10.11.99.1] [--help]
 #
-# Runs `systemctl stop folio`, then waits up to 25 s for xochitl to become
+# Stops whichever of folio and folio-app is live, then waits up to 25 s for xochitl to become
 # active and reports it. If xochitl is still not active, runs
 # `systemctl reset-failed xochitl` and `systemctl start xochitl`, and reports
 # again. Exit 0 only when xochitl is active at the end.
@@ -50,7 +50,9 @@ xochitl_active() {
     [ "$(rsh 'systemctl is-active xochitl 2>/dev/null || true')" = active ]
 }
 
-rsh 'systemctl stop folio' || die "cannot stop folio on root@$HOST (is the tablet reachable?)"
+# Stop whichever Folio unit is live: the transient folio, or the installed folio-app.
+rsh 'for u in folio folio-app; do case "$(systemctl is-active $u 2>/dev/null)" in active|activating|deactivating|reloading) systemctl stop $u || exit 1; echo "stopped $u";; esac; done' \
+    || die "cannot stop folio on root@$HOST (is the tablet reachable?)"
 echo "folio stopped; waiting up to $WAIT_SECS s for xochitl"
 
 waited=0
