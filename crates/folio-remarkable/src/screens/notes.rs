@@ -23,7 +23,8 @@ pub struct NoteEntry {
     pub quote: String,
     /// The typed note; empty for a plain mark.
     pub note: String,
-    pub page: u32,
+    /// `None` until pages are counted.
+    pub page: Option<u32>,
     pub target: Action,
 }
 
@@ -141,6 +142,29 @@ pub fn draw(fonts: &mut Fonts, data: &NotesData) -> (Canvas, Vec<Hit>) {
     (c, hits)
 }
 
+/// Splits the book's passages into pages: at most [`PER_PAGE`], and never
+/// more than fit, so no passage is left out. Returns `(start, end)` pairs.
+pub fn paginate(fonts: &mut Fonts, entries: &[NoteEntry]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut y = LIST_TOP;
+    for (i, e) in entries.iter().enumerate() {
+        let head = |i: usize, start: usize| i == start || entries[i - 1].chapter != e.chapter;
+        let mut h = layout(fonts, e, head(i, start)).h;
+        if i > start && (i - start >= PER_PAGE || y + h > LIST_END) {
+            out.push((start, i));
+            start = i;
+            y = LIST_TOP;
+            h = layout(fonts, e, true).h;
+        }
+        y += h;
+    }
+    if start < entries.len() {
+        out.push((start, entries.len()));
+    }
+    out
+}
+
 /// How one entry is set: its quote lines, its note and its height.
 struct Layout {
     head: bool,
@@ -156,7 +180,7 @@ struct Layout {
 /// the whole block, at least 100 px high.
 fn layout(fonts: &mut Fonts, e: &NoteEntry, head: bool) -> Layout {
     let top = if head { 77.0 } else { 26.0 };
-    let page = format!("page {}", e.page);
+    let page = e.page.map(|p| format!("page {p}")).unwrap_or_default();
     let pw = fonts.measure_text(Face::Serif, 29.0, &page);
     let quote = lines(
         fonts,
@@ -258,7 +282,7 @@ mod tests {
             chapter: format!("Chapter {i} — Down the Rabbit-Hole"),
             quote: "“and what is the use of a book,” thought Alice “without pictures or conversations?” and more words".repeat(2),
             note: note.into(),
-            page: i as u32,
+            page: Some(i as u32),
             target: Action::GoTo { spine: 1, block: 2, ch: i },
         }
     }
@@ -283,6 +307,32 @@ mod tests {
             .count();
         assert!((1..=6).contains(&rows));
         assert!(hits.iter().any(|h| h.action == Action::NextPage));
+    }
+
+    #[test]
+    fn paging_leaves_no_passage_out() {
+        let mut f = Fonts::new();
+        let entries: Vec<NoteEntry> = (0..20).map(|i| entry_n(i, "A note.")).collect();
+        let pages = paginate(&mut f, &entries);
+        let mut at = 0;
+        for (p, &(a, b)) in pages.iter().enumerate() {
+            assert_eq!(a, at);
+            at = b;
+            let data = NotesData {
+                title: "T".into(),
+                total: 20,
+                entries: entries[a..b].to_vec(),
+                page: p,
+                pages: pages.len(),
+            };
+            let (_, hits) = draw(&mut f, &data);
+            let rows = hits
+                .iter()
+                .filter(|h| matches!(h.action, Action::GoTo { .. }))
+                .count();
+            assert_eq!(rows, b - a, "every passage of the page is drawn");
+        }
+        assert_eq!(at, 20);
     }
 
     #[test]

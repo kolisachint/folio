@@ -10,8 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-pub const FONT_MIN_PT: u32 = 8;
-pub const FONT_MAX_PT: u32 = 18;
+pub const FONT_MIN_PT: u32 = 9;
+pub const FONT_MAX_PT: u32 = 16;
 pub const FONT_DEFAULT_PT: u32 = 11;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +31,9 @@ pub struct Place {
     pub pdf_x: u32,
     #[serde(default)]
     pub pdf_y: u32,
+    /// Thousandths of the book read; `None` in older files.
+    #[serde(default)]
+    pub read: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +52,9 @@ struct StateFile {
     font_pt: u32,
     #[serde(default)]
     seq: u64,
+    /// Chosen order of All books: "recent", "title" or "author".
+    #[serde(default)]
+    sort: String,
     #[serde(default)]
     books: HashMap<String, BookState>,
 }
@@ -61,6 +67,7 @@ fn default_font() -> u32 {
 pub struct State {
     pub font_pt: u32,
     pub seq: u64,
+    pub sort: String,
     pub books: HashMap<String, BookState>,
 }
 
@@ -69,6 +76,7 @@ impl Default for State {
         State {
             font_pt: FONT_DEFAULT_PT,
             seq: 0,
+            sort: String::new(),
             books: HashMap::new(),
         }
     }
@@ -93,6 +101,7 @@ impl State {
             Ok(f) if f.v == 1 => State {
                 font_pt: clamp_font(f.font_pt),
                 seq: f.seq,
+                sort: f.sort,
                 books: f.books,
             },
             Ok(_) | Err(_) => {
@@ -115,6 +124,7 @@ impl State {
             v: 1,
             font_pt: clamp_font(self.font_pt),
             seq: self.seq,
+            sort: self.sort.clone(),
             books: self.books.clone(),
         };
         let data = serde_json::to_vec_pretty(&file)
@@ -161,6 +171,29 @@ impl State {
             .unwrap_or_default()
     }
 
+    /// Share of the book read, 0..=1. Older files have no number; then
+    /// it comes from a label such as "Chapter 2/3" or "Page 2 of 3".
+    pub fn read_fraction(&self, rel: &str) -> f32 {
+        let Some(b) = self.books.get(rel) else {
+            return 0.0;
+        };
+        if let Some(n) = b.place.read {
+            return (n as f32 / 1000.0).clamp(0.0, 1.0);
+        }
+        let nums: Vec<f32> = b
+            .place
+            .label
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|t| t.parse().ok())
+            .collect();
+        match nums[..] {
+            [a, n, ..] if n > 0.0 && b.place.label.starts_with("Chapter") => (a - 1.0) / n,
+            [a, n, ..] if n > 0.0 => a / n,
+            _ => 0.0,
+        }
+        .clamp(0.0, 1.0)
+    }
+
     pub fn opened_seq(&self, rel: &str) -> u64 {
         self.books.get(rel).map(|b| b.opened).unwrap_or(0)
     }
@@ -192,8 +225,7 @@ pub fn clamp_font(pt: u32) -> u32 {
     pt.clamp(FONT_MIN_PT, FONT_MAX_PT)
 }
 
-/// Wall-clock milliseconds; only used for temp file names, never for logic
-/// that a fake clock could break in tests.
+/// Wall-clock milliseconds, used to order marks by when they were made.
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -282,7 +314,7 @@ mod tests {
         assert_eq!(s.font_pt, FONT_MIN_PT);
         assert!(!s.bump_font(-3));
         assert!(s.bump_font(2));
-        assert_eq!(s.font_pt, 10);
+        assert_eq!(s.font_pt, 11);
     }
 
     #[test]

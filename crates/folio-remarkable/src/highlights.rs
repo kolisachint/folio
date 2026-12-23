@@ -45,9 +45,13 @@ pub struct Highlight {
     pub start: PosSerde,
     pub end: PosSerde,
     pub quote: String,
+    /// Wall-clock time the mark was made or last added to. Files from
+    /// before v2 hold the tablet's time since boot: small, so oldest.
     #[serde(default)]
     pub created_ms: u64,
-    #[serde(default)]
+    /// Pen clock of the last stroke, for joining strokes. In memory
+    /// only: it restarts with the tablet. 0 = not touched since loading.
+    #[serde(skip)]
     pub touched_ms: u64,
     /// Range resolved against the chapter text currently loaded;
     /// not stored. `None` when the quote is not in that chapter.
@@ -72,6 +76,13 @@ impl Highlight {
     }
     pub fn range(&self) -> (Pos, Pos) {
         (self.start, self.end)
+    }
+    /// Whether the pen touched this mark within [`MERGE_WINDOW_MS`]
+    /// before `time_ms` (pen clock).
+    pub fn recently_touched(&self, time_ms: u64) -> bool {
+        self.touched_ms > 0
+            && time_ms >= self.touched_ms
+            && time_ms - self.touched_ms < MERGE_WINDOW_MS
     }
 }
 
@@ -133,15 +144,9 @@ impl HighlightStore {
             Err(_) => return Self::default(),
         };
         match serde_json::from_slice::<HlFile>(&bytes) {
-            Ok(f) if f.v == 1 => {
-                let mut hs = f.highlights;
-                for h in &mut hs {
-                    if h.touched_ms == 0 {
-                        h.touched_ms = h.created_ms;
-                    }
-                }
-                HighlightStore { highlights: hs }
-            }
+            Ok(f) if f.v == 1 => HighlightStore {
+                highlights: f.highlights,
+            },
             _ => {
                 eprintln!(
                     "folio-remarkable: {} is unreadable; setting it aside",
@@ -238,7 +243,7 @@ impl HighlightStore {
                 if !same_line(i, h) {
                     return false;
                 }
-                if time_ms < h.touched_ms || time_ms - h.touched_ms >= MERGE_WINDOW_MS {
+                if !h.recently_touched(time_ms) {
                     return false;
                 }
                 let gap_words = if he <= cur.start {
@@ -309,7 +314,7 @@ pub struct ChapterText {
     byte_of_char: Vec<usize>,
 }
 
-fn block_text(block: &Block) -> String {
+pub(crate) fn block_text(block: &Block) -> String {
     match block {
         Block::Heading { text, .. } => runs_text(text),
         Block::Paragraph(r) => runs_text(r),

@@ -6,7 +6,7 @@
 //! boundaries (out-of-range or split marks are clamped by [`snap`]).
 
 use folio_layout::fonts::has_devanagari;
-use folio_layout::{Canvas, Face, Fonts};
+use folio_layout::{Canvas, Face, Fonts, GrayImage};
 
 use super::home::Paragraph;
 use super::{baseline, measure, INK, MARK, PAPER, RULE};
@@ -41,28 +41,44 @@ pub fn draw(fonts: &mut Fonts, c: &mut Canvas, ox: f32, oy: f32, paras: &[Paragr
     }
 }
 
+/// Size of the area a PDF page is fitted into on each side of the book.
+pub const IMAGE_W: u32 = 296;
+pub const IMAGE_H: u32 = 476;
+
+/// Draw PDF pages, at most [`IMAGE_W`] x [`IMAGE_H`], on the open pages.
+pub fn images(c: &mut Canvas, ox: i32, oy: i32, pages: &[GrayImage]) {
+    for (img, x) in pages.iter().zip([84, 436]) {
+        for iy in 0..img.h.min(IMAGE_H) {
+            for ix in 0..img.w.min(IMAGE_W) {
+                let at = (oy as u32 + TEXT_TOP as u32 + iy) * c.width + (ox + x) as u32 + ix;
+                let v = img.pixels.get((iy * img.w + ix) as usize).copied();
+                if let (Some(p), Some(v)) = (c.pixels.get_mut(at as usize), v) {
+                    *p = (*p).min(v);
+                }
+            }
+        }
+    }
+}
+
 fn frame(c: &mut Canvas, ox: f32, oy: f32) {
     let p = |x: f32, y: f32| (ox + x, oy + y);
-    // Cover, with the 16 px dip at the spine.
-    let mut cover = vec![p(3.0, 44.0), p(813.0, 44.0), p(813.0, 600.0)];
+    // Cover: flat edges, with the 16 px dip at the spine.
+    let mut cover = vec![
+        p(3.0, 44.0),
+        p(813.0, 44.0),
+        p(813.0, 600.0),
+        p(440.0, 600.0),
+    ];
     push_cubic(
         &mut cover,
         [
-            p(813.0, 600.0),
-            p(700.0, 620.0),
-            p(520.0, 620.0),
-            p(408.0, 616.0),
+            p(440.0, 600.0),
+            p(424.0, 610.0),
+            p(392.0, 610.0),
+            p(376.0, 600.0),
         ],
     );
-    push_cubic(
-        &mut cover,
-        [
-            p(408.0, 616.0),
-            p(296.0, 620.0),
-            p(116.0, 620.0),
-            p(3.0, 600.0),
-        ],
-    );
+    cover.push(p(3.0, 600.0));
     draw::polygon_fill(c, &cover, 34);
     close_stroke(c, &cover, 4.0);
     // Page block.
@@ -232,7 +248,8 @@ fn flow(fonts: &mut Fonts, paras: &[Paragraph], max: usize) -> Vec<Line> {
     let mut out = Vec::new();
     for (pi, para) in paras.iter().enumerate() {
         let mut ws = words(&para.text);
-        let mut first = true;
+        // The first line continues the page: no indent.
+        let mut first = pi > 0;
         let mut i = 0;
         while i < ws.len() {
             if out.len() >= max {
@@ -383,7 +400,7 @@ mod tests {
         }];
         let lines = flow(&mut f, &paras, 34);
         assert_eq!(lines.len(), 34);
-        assert!(lines[0].indent && !lines[1].indent);
+        assert!(!lines[0].indent && !lines[1].indent);
         for l in &lines {
             let s = &paras[0].text[l.start..l.end];
             let avail = COL_W - if l.indent { INDENT } else { 0.0 };
