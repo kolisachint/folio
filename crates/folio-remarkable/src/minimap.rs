@@ -239,6 +239,24 @@ mod tests {
     }
 
     #[test]
+    fn view_larger_than_page_clamps_to_thumb_and_origin() {
+        let thumb = Rect::new(100, 100, 200, 260);
+        // View bigger than the page: frame is the whole thumb.
+        let f = view_frame(thumb, (100.0, 100.0), (0.0, 0.0), (500.0, 500.0));
+        assert_eq!(f, thumb);
+        // And no tap point can move the view off the page.
+        assert_eq!(
+            pos_for_point(thumb, (1000.0, 1000.0), (2000.0, 2000.0), 200, 230),
+            (0.0, 0.0)
+        );
+        // Degenerate box: pos_for_point stays at the origin.
+        assert_eq!(
+            pos_for_point(thumb, (0.0, 0.0), (0.0, 0.0), 200, 230),
+            (0.0, 0.0)
+        );
+    }
+
+    #[test]
     fn visibility_hides_four_seconds_after_last_movement() {
         let mut m = MinimapState::default();
         assert!(!m.visible_at(0), "never moved: hidden");

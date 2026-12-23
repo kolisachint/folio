@@ -4742,6 +4742,35 @@ mod tests {
     }
 
     #[test]
+    fn pen_during_pdf_pinch_is_ignored_and_pinch_still_lands() {
+        let d = tempdir().unwrap();
+        let mut app = pdf_app(d.path());
+        // Finger 1 down, then a whole pen stroke lands on top of
+        // the touch gesture: in a PDF the pen is ignored and must
+        // not disturb the recognizer.
+        app.on_pdf_touch(PHASE_DOWN, 1, 250, 400, 0).unwrap();
+        app.on_pen(PHASE_DOWN, 300, 420, 10).unwrap();
+        app.on_pen(PHASE_MOVE, 400, 420, 20).unwrap();
+        app.on_pen(PHASE_UP, 500, 420, 30).unwrap();
+        // The pinch proceeds as if the pen never happened:
+        // 200 px apart at landing, 400 px at release -> 2x.
+        app.on_pdf_touch(PHASE_DOWN, 2, 450, 400, 40).unwrap();
+        app.on_pen(PHASE_DOWN, 350, 300, 50).unwrap();
+        app.on_pen(PHASE_UP, 350, 300, 60).unwrap();
+        app.on_pdf_touch(PHASE_MOVE, 2, 650, 400, 100).unwrap();
+        app.on_pdf_touch(PHASE_UP, 2, 650, 400, 200).unwrap();
+        app.on_pdf_touch(PHASE_UP, 1, 250, 400, 210).unwrap();
+        assert!(
+            matches!(&app.screen, Screen::PdfReading(r) if (r.zoom() - 2.0).abs() < 0.01 && r.page() == 0),
+            "pinch zoomed to 2x despite the pen: {:?}",
+            match &app.screen {
+                Screen::PdfReading(r) => r.zoom(),
+                _ => -1.0,
+            }
+        );
+    }
+
+    #[test]
     fn pdf_prefetch_between_messages_does_not_block_taps() {
         let d = tempdir().unwrap();
         let mut app = pdf_app(d.path());

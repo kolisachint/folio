@@ -606,13 +606,14 @@ impl PdfReader {
                     self.minimap_dragging = false;
                     self.minimap.dragging = false;
                     effect = self.final_present(fonts, w, h, MODE_CONTENT, true);
-                    continue;
                 }
+                // Fall through: the pinch itself is handled below
+                // (Pinch Begin records its start state).
             }
             if self.minimap_candidate {
                 match &ev {
-                    Gesture::Drag { .. } => {
-                        if let Some(e) = self.on_minimap_drag(x, y, fonts, w, h, base, time_ms) {
+                    Gesture::Drag { phase, .. } => {
+                        if let Some(e) = self.on_minimap_drag(x, y, *phase, fonts, w, h, time_ms) {
                             effect = e;
                         }
                         continue;
@@ -649,8 +650,8 @@ impl PdfReader {
                         effect = e;
                     }
                 }
-                Gesture::Swipe { dir, .. } => {
-                    self.drag_start_pos = None;
+                Gesture::Swipe { dir, dx, dy } => {
+                    let start = self.drag_start_pos.take();
                     if self.zoom <= 1.0 {
                         let moved = match dir {
                             SwipeDir::Left => self.next(w, h),
@@ -660,6 +661,12 @@ impl PdfReader {
                         if moved {
                             effect = self.final_present(fonts, w, h, self.turn_mode(), true);
                         }
+                    } else if let Some(start) = start {
+                        // A fast flick while zoomed is a drag, not a
+                        // page turn: land on the release point and
+                        // render sharply once.
+                        self.drag_to(start, (dx, dy), w, h);
+                        effect = self.final_present(fonts, w, h, MODE_CONTENT, true);
                     }
                 }
                 Gesture::Cancelled => {
@@ -778,11 +785,17 @@ impl PdfReader {
             }
             PhaseKind::Move => self.on_drag_move(delta, time_ms, fonts, w, h, false),
             PhaseKind::End => {
-                self.drag_start_pos = None;
+                let start = self.drag_start_pos.take();
                 self.minimap.dragging = false;
                 if self.zoom <= 1.0 {
                     None // a fit drag that was not a swipe changes nothing
                 } else {
+                    // Land exactly on the release point (the up
+                    // message can carry movement past the last
+                    // move), then render sharply once.
+                    if let Some(start) = start {
+                        self.drag_to(start, delta, w, h);
+                    }
                     Some(self.final_present(fonts, w, h, MODE_CONTENT, true))
                 }
             }
@@ -1032,22 +1045,28 @@ impl PdfReader {
         self.note_move();
     }
 
-    /// Map drag move: reposition, then repaint only the map cell
-    /// on top of the panel canvas (throttled by the caller clock).
+    /// Map drag: reposition the view on the finger, show cheap
+    /// previews while moving (throttled), and render sharply
+    /// once on release.
     #[allow(clippy::too_many_arguments)]
     fn on_minimap_drag(
         &mut self,
         x: i32,
         y: i32,
+        phase: PhaseKind,
         fonts: &mut Fonts,
         w: u32,
         h: u32,
-        base: Option<&Canvas>,
         time_ms: i64,
     ) -> Option<TouchEffect> {
         self.minimap_dragging = true;
         self.minimap.dragging = true;
         self.move_view_to_minimap_point(x, y, w, h);
+        if phase == PhaseKind::End {
+            self.minimap_dragging = false;
+            self.minimap.dragging = false;
+            return Some(self.final_present(fonts, w, h, MODE_CONTENT, true));
+        }
         let due = self
             .last_preview_ms
             .is_none_or(|t| time_ms.saturating_sub(t) >= PREVIEW_INTERVAL_MS);
@@ -1055,29 +1074,44 @@ impl PdfReader {
             return None;
         }
         self.last_preview_ms = Some(time_ms);
-        let mut canvas = base?.clone();
-        self.draw_minimap_on(&mut canvas, fonts, w, h);
-        let rect = self.map_cell?;
+        self.ensure_preview(w, h);
+        let canvas = self.preview_canvas(fonts, w, h);
         Some(TouchEffect::Present {
             canvas,
             mode: MODE_UI,
-            rect: Some((rect.x, rect.y, rect.w, rect.h)),
+            rect: Some((0, 0, w as i32, view_h(w, h) as i32)),
             place_changed: false,
         })
     }
 
     // ------------------------------------------------------------ preview
 
-    /// Renders (once per page/zoom) an overscan region around the
-    /// view so drag previews are pixel shifts, not re-renders.
+    /// True when the cached overscan fully covers the current
+    /// view (so a preview crop needs no fallback render).
+    fn preview_covers(&self, w: u32, h: u32) -> bool {
+        let Some(p) = &self.preview else {
+            return false;
+        };
+        if p.page != self.page || (p.zoom - self.zoom).abs() >= 0.001 {
+            return false;
+        }
+        let sx = (self.x - p.origin.0).round();
+        let sy = (self.y - p.origin.1).round();
+        sx >= 0.0
+            && sy >= 0.0
+            && sx + w as f32 <= p.img.w as f32
+            && sy + view_h(w, h) as f32 <= p.img.h as f32
+    }
+
+    /// Renders (once per page/zoom, and again when the view moves
+    /// out of the cached overscan) a region around the view so
+    /// drag previews are pixel shifts, not re-renders.
     fn ensure_preview(&mut self, w: u32, h: u32) {
         if self.zoom <= 1.0 {
             return;
         }
-        if let Some(p) = &self.preview {
-            if p.page == self.page && (p.zoom - self.zoom).abs() < 0.001 {
-                return;
-            }
+        if self.preview_covers(w, h) {
+            return;
         }
         let vh = view_h(w, h);
         let (mx, my) = (w as f32 / 4.0, vh as f32 / 4.0);
@@ -1110,7 +1144,7 @@ impl PdfReader {
         let vh = view_h(w, h);
         let mut canvas = Canvas::new(w, h);
         let drawn = match &self.preview {
-            Some(p) if p.page == self.page => {
+            Some(p) if self.preview_covers(w, h) => {
                 let sx = (self.x - p.origin.0).round().max(0.0) as i32;
                 let sy = (self.y - p.origin.1).round().max(0.0) as i32;
                 paste_crop(&mut canvas, &p.img, sx, sy, 0, 0, w, vh)
@@ -1133,6 +1167,8 @@ impl PdfReader {
             self.zoom > 1.0,
             self.zoom < MAX_ZOOM - 0.001,
         ));
+        self.draw_map_button(fonts, &mut canvas, w, h);
+        self.draw_minimap_on(&mut canvas, fonts, w, h);
         canvas
     }
 
@@ -1223,9 +1259,11 @@ impl PdfReader {
         );
     }
 
-    /// Draws the page map (thumbnail + view frame) when visible;
-    /// when hidden, whitens its cell so a stale map never lingers
-    /// (used by the minimap-only repaint path).
+    /// Draws the page map (thumbnail + view frame) when visible.
+    /// When hidden it draws nothing: callers pass a canvas that
+    /// already carries the page under the cell (the full render
+    /// and the preview both draw the page first), so the cell
+    /// area correctly shows the page again.
     pub fn draw_minimap_on(&mut self, canvas: &mut Canvas, fonts: &mut Fonts, w: u32, h: u32) {
         let _ = fonts;
         let (bw, bh) = self.box_pt_current();
@@ -1234,9 +1272,6 @@ impl PdfReader {
         self.map_cell = Some(cell);
         self.map_thumb = Some(thumb);
         if !self.minimap_visible_at(crate::state::now_ms()) {
-            if self.map_shown {
-                canvas.fill_rect(cell.x, cell.y, cell.w as u32, cell.h as u32, 255);
-            }
             self.map_shown = false;
             return;
         }
@@ -1629,10 +1664,7 @@ mod tests {
         let (px, py) = hits.plus.centre();
         let (mx, my) = hits.minus.centre();
         assert!(!r.map_button_contains(px, py), "+ centre inside Map button");
-        assert!(
-            !r.map_button_contains(mx, my),
-            "- centre inside Map button"
-        );
+        assert!(!r.map_button_contains(mx, my), "- centre inside Map button");
         r.zoom_step(1, 700, 900);
         r.zoom_step(1, 700, 900);
         let (canvas, _) = r.render(&mut fonts, 700, 900);
@@ -2025,6 +2057,289 @@ mod tests {
             "panel (all partials applied) equals the final canvas"
         );
         assert!(r.cache_bytes() <= PDF_CACHE_BYTES);
+    }
+
+    #[test]
+    fn fast_flick_while_zoomed_renders_final_at_release_point() {
+        let (mut r, _d) = open_fixture(&Place::default());
+        let mut fonts = Fonts::new();
+        r.zoom_step(1, 700, 900);
+        r.zoom_step(1, 700, 900); // 2x at (0,0)
+        let (base, _) = r.render(&mut fonts, 700, 900);
+        touch(&mut r, &mut fonts, D, 1, 500, 400, 0, Some(&base));
+        touch(&mut r, &mut fonts, M, 1, 400, 405, 50, Some(&base));
+        touch(&mut r, &mut fonts, M, 1, 300, 405, 90, Some(&base));
+        // Fast release: the recognizer calls this a swipe, but at
+        // zoom it is a drag end — one sharp render, place saved.
+        let e = touch(&mut r, &mut fonts, U, 1, 280, 405, 120, Some(&base));
+        assert!(matches!(
+            e,
+            TouchEffect::Present {
+                rect: None,
+                place_changed: true,
+                ..
+            }
+        ));
+        assert_eq!(r.page(), 0, "zoomed flick must not turn the page");
+        assert_eq!(r.pos(), (220.0, 0.0), "landed on the release delta");
+    }
+
+    #[test]
+    fn drag_end_lands_on_release_point_not_last_move() {
+        let (mut r, _d) = open_fixture(&Place::default());
+        let mut fonts = Fonts::new();
+        r.zoom_step(1, 700, 900);
+        r.zoom_step(1, 700, 900);
+        touch(&mut r, &mut fonts, D, 1, 400, 400, 0, None);
+        touch(&mut r, &mut fonts, M, 1, 350, 400, 100, None); // last move: -50
+        let e = touch(&mut r, &mut fonts, U, 1, 300, 400, 1000, None); // up: -100, slow
+        assert!(matches!(
+            e,
+            TouchEffect::Present {
+                rect: None,
+                place_changed: true,
+                ..
+            }
+        ));
+        assert_eq!(r.pos(), (100.0, 0.0));
+    }
+
+    #[test]
+    fn drag_renders_are_bounded_and_track_the_newest_position() {
+        let (mut r, _d) = open_fixture(&Place::default());
+        let mut fonts = Fonts::new();
+        r.zoom_step(1, 700, 900);
+        r.zoom_step(1, 700, 900);
+        let (base, _) = r.render(&mut fonts, 700, 900);
+        touch(&mut r, &mut fonts, D, 1, 400, 400, 0, Some(&base));
+        let mut presents = 0u32;
+        let mut last_x = 400;
+        for i in 1..=120i64 {
+            last_x = if i <= 100 {
+                400 - i
+            } else {
+                300 + (i - 100) * 4
+            };
+            let e = touch(
+                &mut r,
+                &mut fonts,
+                M,
+                1,
+                last_x as i32,
+                400,
+                i * 16,
+                Some(&base),
+            );
+            if let TouchEffect::Present { place_changed, .. } = e {
+                presents += 1;
+                assert!(!place_changed, "previews never save the place");
+            }
+        }
+        let e = touch(
+            &mut r,
+            &mut fonts,
+            U,
+            1,
+            last_x as i32,
+            400,
+            120 * 16 + 500,
+            Some(&base),
+        );
+        assert!(matches!(
+            e,
+            TouchEffect::Present {
+                rect: None,
+                place_changed: true,
+                ..
+            }
+        ));
+        // 120 moves over ~1.9 s of gesture time: previews at most
+        // one per PREVIEW_INTERVAL_MS, plus the final render.
+        assert!(
+            presents <= 1 + 1920 / PREVIEW_INTERVAL_MS as u32 + 1,
+            "drag queued {presents} preview renders"
+        );
+        // Position follows the newest cumulative delta from the
+        // down point, not a sum of replayed increments.
+        assert_eq!(r.pos().0, (400 - last_x) as f32);
+    }
+
+    #[test]
+    fn minimap_drag_moves_view_and_renders_final_on_release() {
+        let (mut r, _d) = open_fixture(&Place::default());
+        let mut fonts = Fonts::new();
+        r.zoom_step(1, 700, 900);
+        r.zoom_step(1, 700, 900);
+        r.next(700, 900); // movement: map visible
+        let (base, _) = r.render(&mut fonts, 700, 900);
+        let thumb = r.map_thumb.expect("map drawn");
+        let (bw, bh) = r.box_pt_current();
+        let (s, _) = r.eff_scale_for(0, r.zoom(), 700, 900);
+        // Drag inside the thumb: down near its centre, move to
+        // its top-left corner area, release slowly.
+        let (sx, sy) = (thumb.x + thumb.w / 2, thumb.y + thumb.h / 2);
+        let (ex, ey) = (thumb.x + 4, thumb.y + 4);
+        touch(&mut r, &mut fonts, D, 1, sx, sy, 0, Some(&base));
+        touch(
+            &mut r,
+            &mut fonts,
+            M,
+            1,
+            (sx + ex) / 2,
+            sy,
+            100,
+            Some(&base),
+        );
+        touch(&mut r, &mut fonts, M, 1, ex, ey, 200, Some(&base));
+        let expected = minimap::pos_for_point(
+            thumb,
+            (bw * s, bh * s),
+            (700.0, view_h(700, 900) as f32),
+            ex,
+            ey,
+        );
+        let e = touch(&mut r, &mut fonts, U, 1, ex, ey, 1200, Some(&base));
+        assert!(
+            matches!(
+                e,
+                TouchEffect::Present {
+                    rect: None,
+                    place_changed: true,
+                    ..
+                }
+            ),
+            "release inside the map renders the page sharply: {e:?}"
+        );
+        assert_eq!(r.pos(), expected, "view centred where the finger ended");
+    }
+
+    #[test]
+    fn minimap_expiry_repaints_the_page_not_a_white_patch() {
+        let (mut r, _d) = open_fixture(&Place::default());
+        let mut fonts = Fonts::new();
+        r.zoom_step(1, 700, 900);
+        r.zoom_step(1, 700, 900);
+        let (mx, my) = r.max_pos(0, r.zoom(), 700, 900);
+        r.drag_to((mx / 2.0, my / 2.0), (0, 0), 700, 900);
+        r.minimap.note_movement(crate::state::now_ms());
+        let (mut panel, _) = r.render(&mut fonts, 700, 900);
+        assert!(panel.pixels.iter().any(|&v| v < 128));
+        let cell = r.map_cell.expect("map cell");
+        // Age the map out; poll must repaint the cell with the
+        // page that was underneath, not blank it.
+        r.minimap
+            .note_movement(crate::state::now_ms().saturating_sub(10_000));
+        let e = r.poll(&mut fonts, 700, 900, Instant::now());
+        let rect = match e {
+            TouchEffect::Present {
+                canvas,
+                rect: Some(rc),
+                ..
+            } => {
+                for row in 0..rc.3.max(0) as u32 {
+                    let py = rc.1 + row as i32;
+                    if py < 0 || py >= canvas.height as i32 {
+                        continue;
+                    }
+                    let from = (py as usize * canvas.width as usize) + rc.0 as usize;
+                    panel.pixels[from..from + rc.2 as usize]
+                        .copy_from_slice(&canvas.pixels[from..from + rc.2 as usize]);
+                }
+                rc
+            }
+            other => panic!("expiry presents the cell: {other:?}"),
+        };
+        assert_eq!(
+            (rect.0, rect.1, rect.2, rect.3),
+            (cell.x, cell.y, cell.w, cell.h)
+        );
+        let (expected, _) = r.render(&mut fonts, 700, 900);
+        for row in 0..cell.h {
+            let y = (cell.y + row) as usize;
+            let from = y * 700 + cell.x as usize;
+            assert_eq!(
+                &panel.pixels[from..from + cell.w as usize],
+                &expected.pixels[from..from + cell.w as usize],
+                "cell row {row} after expiry"
+            );
+        }
+    }
+
+    #[test]
+    fn pinch_release_clamps_zoom_and_snaps_to_fit() {
+        let (mut r, _d) = open_fixture(&Place::default());
+        let mut fonts = Fonts::new();
+        r.zoom_step(1, 700, 900);
+        r.zoom_step(1, 700, 900); // 2x
+        let (base, _) = r.render(&mut fonts, 700, 900);
+        // Pinch in to 0.4x of the start distance: 2 * 0.4 = 0.8,
+        // below the snap threshold, so it settles at Fit.
+        touch(&mut r, &mut fonts, D, 1, 250, 400, 0, Some(&base));
+        touch(&mut r, &mut fonts, D, 2, 450, 400, 10, Some(&base));
+        touch(&mut r, &mut fonts, M, 2, 330, 400, 100, Some(&base));
+        let e = touch(&mut r, &mut fonts, U, 2, 330, 400, 200, Some(&base));
+        assert!(matches!(
+            e,
+            TouchEffect::Present {
+                place_changed: true,
+                ..
+            }
+        ));
+        assert_eq!(r.zoom(), 1.0, "snapped to fit");
+        assert_eq!(r.pos(), (0.0, 0.0));
+        touch(&mut r, &mut fonts, U, 1, 250, 400, 210, Some(&base));
+        // Pinch out hard from Fit: clamps at MAX_ZOOM.
+        touch(&mut r, &mut fonts, D, 1, 150, 400, 1000, Some(&base));
+        touch(&mut r, &mut fonts, D, 2, 250, 400, 1010, Some(&base));
+        touch(&mut r, &mut fonts, M, 2, 650, 400, 1100, Some(&base));
+        touch(&mut r, &mut fonts, U, 2, 650, 400, 1200, Some(&base));
+        assert_eq!(r.zoom(), MAX_ZOOM);
+        touch(&mut r, &mut fonts, U, 1, 150, 400, 1210, Some(&base));
+    }
+
+    #[test]
+    fn finger_lost_mid_pinch_restores_view_and_recovers() {
+        let (mut r, _d) = open_fixture(&Place::default());
+        let mut fonts = Fonts::new();
+        r.zoom_step(1, 700, 900);
+        r.zoom_step(1, 700, 900); // 2x at (0,0)
+        let (base, _) = r.render(&mut fonts, 700, 900);
+        touch(&mut r, &mut fonts, D, 1, 250, 400, 0, Some(&base));
+        touch(&mut r, &mut fonts, D, 2, 450, 400, 10, Some(&base));
+        touch(&mut r, &mut fonts, M, 2, 550, 400, 100, Some(&base));
+        // Finger 2 is lost: a cancel phase, no up ever arrives.
+        let e = touch(
+            &mut r,
+            &mut fonts,
+            crate::proto::PHASE_CANCEL,
+            2,
+            550,
+            400,
+            200,
+            Some(&base),
+        );
+        assert!(matches!(
+            e,
+            TouchEffect::Present {
+                rect: None,
+                place_changed: false,
+                ..
+            }
+        ));
+        assert_eq!(r.zoom(), 2.0, "zoom restored to pinch start");
+        assert_eq!(r.pos(), (0.0, 0.0));
+        assert_eq!(r.page(), 0);
+        // A fresh tap still turns the page afterwards.
+        tap_msgs(&mut r, &mut fonts, 600, 500, 10_000, Some(&base));
+        let e = r.poll(
+            &mut fonts,
+            700,
+            900,
+            Instant::now() + Duration::from_millis(400),
+        );
+        assert!(matches!(e, TouchEffect::Present { .. }));
+        assert_eq!(r.page(), 0, "tap steps within the zoomed page first");
+        assert!(r.pos().1 > 0.0 || r.pos().0 > 0.0, "stepped: {:?}", r.pos());
     }
 
     #[test]

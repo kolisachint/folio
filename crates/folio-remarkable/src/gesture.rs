@@ -36,6 +36,10 @@ pub const SWIPE_MAX_MS: i64 = 350;
 /// Swipe dominance: the long axis must be at least this many times
 /// the short axis (compared as squares, so 2:1 dominance).
 pub const SWIPE_DOMINANCE_SQ: i32 = 4;
+/// Smallest pinch start distance used as the scale baseline
+/// (SPEC: start distance at least 20 px), so fingers landing
+/// almost on top of each other cannot explode the scale.
+pub const MIN_PINCH_START_PX: f32 = 20.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PhaseKind {
@@ -176,7 +180,7 @@ impl GestureRecognizer {
                 // page for this gesture.
                 let ids: Vec<i32> = self.fingers.keys().copied().collect();
                 let (a, b) = (ids[0], ids[1]);
-                let start_dist = self.dist(a, b);
+                let start_dist = self.dist(a, b).max(MIN_PINCH_START_PX);
                 self.mode = Mode::Pinch {
                     ids: [a, b],
                     start_dist,
@@ -661,6 +665,121 @@ mod tests {
             }
         )));
         assert!(!g.is_active());
+    }
+
+    #[test]
+    fn pinch_start_distance_is_floored_at_20px() {
+        let mut g = GestureRecognizer::new();
+        // Fingers land 8 px apart; spreading to 40 px is a 2x
+        // pinch against the 20 px floor, not 5x.
+        let out = run(
+            &mut g,
+            &[
+                (D, 1, 400, 400, 0),
+                (D, 2, 408, 400, 10),
+                (M, 2, 440, 400, 20),
+                (U, 2, 440, 400, 30),
+                (U, 1, 400, 400, 30),
+            ],
+        );
+        let scales: Vec<f32> = out
+            .iter()
+            .filter_map(|x| match x {
+                Gesture::Pinch { scale, .. } => Some(*scale),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            scales.iter().all(|s| *s <= 2.0 + 0.01),
+            "floored scales: {scales:?}"
+        );
+        assert!((scales[1] - 2.0).abs() < 0.01, "{scales:?}");
+    }
+
+    #[test]
+    fn second_finger_landing_late_starts_pinch_from_landing_points() {
+        let mut g = GestureRecognizer::new();
+        // First finger drags a long way (slowly) before the second
+        // lands: the pinch baseline is the distance at landing,
+        // and no swipe/tap leaks out of the combined gesture.
+        let out = run(
+            &mut g,
+            &[
+                (D, 1, 200, 400, 0),
+                (M, 1, 500, 400, 100),
+                (M, 1, 560, 420, 200),
+                (D, 2, 760, 420, 250), // lands 200 px from finger 1
+                (M, 2, 860, 420, 300), // 300 px apart: scale 1.5
+                (U, 2, 860, 420, 350),
+                (M, 1, 400, 400, 400), // inert after pinch end
+                (U, 1, 400, 400, 450),
+            ],
+        );
+        let pinch_at = out
+            .iter()
+            .position(|x| matches!(x, Gesture::Pinch { .. }))
+            .unwrap();
+        assert!(
+            !out[pinch_at..]
+                .iter()
+                .any(|x| matches!(x, Gesture::Swipe { .. } | Gesture::Tap { .. })),
+            "{out:?}"
+        );
+        let scales: Vec<f32> = out
+            .iter()
+            .filter_map(|x| match x {
+                Gesture::Pinch { scale, .. } => Some(*scale),
+                _ => None,
+            })
+            .collect();
+        assert!((scales[1] - 1.5).abs() < 0.01, "scales {scales:?}");
+        assert!(!g.is_active());
+    }
+
+    #[test]
+    fn finger_lost_mid_pinch_cancels_and_recovers() {
+        let mut g = GestureRecognizer::new();
+        let out = run(
+            &mut g,
+            &[
+                (D, 1, 300, 400, 0),
+                (D, 2, 500, 400, 10),
+                (M, 2, 600, 400, 50),
+                // Finger 2 vanishes with no up (cancel phase).
+                (PHASE_CANCEL, 2, 600, 400, 80),
+            ],
+        );
+        assert!(out.contains(&Gesture::Cancelled), "{out:?}");
+        assert!(
+            !out.iter().any(|x| matches!(
+                x,
+                Gesture::Pinch {
+                    phase: PhaseKind::End,
+                    ..
+                } | Gesture::Tap { .. }
+                    | Gesture::Swipe { .. }
+            )),
+            "no pinch end or tap may leak from a lost finger: {out:?}"
+        );
+        assert!(!g.is_active());
+        // The recognizer is clean: a fresh tap still works, and a
+        // stray up from the lost finger is ignored.
+        let out = run(
+            &mut g,
+            &[
+                (U, 1, 300, 400, 90),
+                (D, 9, 100, 100, 1000),
+                (U, 9, 100, 100, 1100),
+            ],
+        );
+        assert_eq!(
+            out,
+            vec![Gesture::Tap {
+                x: 100,
+                y: 100,
+                at_ms: 1100
+            }]
+        );
     }
 
     #[test]
