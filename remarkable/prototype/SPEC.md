@@ -124,3 +124,68 @@ Two columns 752 wide at x 112 and 1008, y 84, whole lines within 1150. Body is 3
 - View 1404x1724. Fit = largest scale with 28 px free on each side, on the trimmed page. Zoom 1.5, 2, 3 times that.
 - Strip: Home, Show margins / Trim margins, "Page 1 of 3", −, level, +. Zoomed: page map 161x209, 28 px from the right and from the strip, 3 px outline, 5 px frame for the view; tap moves the view.
 - Tap right two thirds: down by one view less 160 px, then right, then next page. Left third: the reverse.
+
+## Add books (v3, awaiting owner sign-off)
+
+Looks: `folio-rm-v3.html`. Hash: `#screen=add&state=receiving&view=tablet&bare=1`; `view=phone&phone=lost` for the phone.
+
+### Ways in
+
+- Home, on the last line, y 1706, 560x110 each, Italic 44: "All 81 books" from x 64; "Add books" right-aligned at 1340. This replaces the centred "All N books".
+- All books and every shelf: "Add books" in the strip (plus icon).
+- First run: black button "Add books" 64,1480, then outlined "Look again" 330,1480. Text: "Send it from your phone over Wi-Fi. Or copy an EPUB or PDF file into the **books** folder over USB, then tap Look again."
+
+### Screen
+
+| Item | Position | Style |
+|---|---|---|
+| "Send books here" | 112,64 | Bold 74/88 |
+| "Scan with your phone. It must be on the same Wi-Fi." | 112,164 | Italic 36/52; only when the QR code shows |
+| Card | 112,250 1180x620 | outer line 4 px; inner line 2 px at 124,262 1156x596 |
+| QR code | 176,328 464x464 | 29x29 modules of 16 px, black on white |
+| Divider | x 706, y 296 to 824 | 2 px ink |
+| Stamp | 1016,292 234x186 | 3 px edge with half-round bites, radius 6, every 16 px; picture 190x142, fill 221; small open book |
+| Three address lines | x 750, y 520, 622, 724; 500x84 | Regular 34, 43, 43; 2 px gray 85 line under each |
+| "Books can be sent only while this page is open." | 112,882 | Regular 28, gray 68 |
+| Rule | x 112 to 1292, y 950 | 3 px ink |
+| "Just arrived" | 112,966 | Bold 52/70 |
+| Books | from y 1050, 5 rows of 128 | below |
+| Strip | as everywhere | Done, All books; pager if over 5 |
+
+- Lines read "On your phone, open", "<address>:<port>", "Code 4821". The longest address (21 characters) must fit 500 px.
+- QR text: `http://<address>:<port>/#<code>`. Version 3, level M, byte mode: 42 bytes at most; the longest address needs 34. Any mask is allowed (the prototype uses mask 0). Keep 4 modules (64 px) of white around it. Never scale the finished picture.
+- Row: title Regular 40/56; below, Italic 29/44 gray 68 "author, on shelf Hindi, Stories" ("on shelf" upright; no shelf: author only); right "New" 29. Newest first. The row is the touch area and opens the book. 2 px gray 85 line under each row.
+- Done goes back to Home or All books, whichever opened this. Leaving in any way stops the server. The list is empty again next time.
+
+### States
+
+- Starting: card without QR, divider and lines; "Getting ready…" Bold 52/70 at 176,470; "This takes a few seconds." 36/54.
+- Ready, nothing yet: "Nothing yet. Each book you send will appear here. Tap it to start reading." 36/54, width 900.
+- Receiving: first row has the title, "60%", and a progress line in place of the author (2 px gray 85, 8 px ink, as on Home). Redraw only at the start, at 20, 40, 60, 80%, and at the end. Not tappable.
+- Refused: file name, reason in Italic, right "Not added". Not tappable. A file the phone refuses itself never appears here.
+- The next three use the card for a message at x 176, y 380, width 800, and a black button 100 high. The stamp and the arrived books stay.
+  - No Wi-Fi: "Turn it on in reMarkable’s own settings, then come back." Try again.
+  - No space left: "Remove something from the tablet, then try again. Books that arrived are safe." Try again.
+  - This page is closed (10 minutes without a page load or upload byte): "Nothing came for 10 minutes, so Folio stopped listening. Books that arrived are safe." Open again.
+
+### Phone page
+
+`phone-upload.html` is the page to serve, without its FAKE SERVER block. One file, no other request for looks. Paper #fdf8ef, ink #17120f, red #8f272b; dark mode has its own set. All sizes in rem, so it follows the phone's text size.
+
+- Requests (header `X-Folio-Code` on each): `GET /api/shelves`, `GET /api/alive` (every 15 s, must not count as activity), `PUT /api/book?name=&shelf=` with the file as body. Replies are listed in the page. `/` itself needs no code and shows nothing private.
+- Opened by QR: the code comes after `#`, so it is never sent in an address. Goes straight to Ready.
+- Opened by address: "Type the 4-digit code from your tablet", Continue. Wrong: "That is not the code. Check the tablet and try again."
+- Shelf: the phone's own list, "No shelf" first, nested ones as "Hindi, Picture Books". New shelf: a name field, Add shelf, Cancel. The folder is made when the first book arrives. The tablet must check every name again.
+- Files go one at a time: Waiting, 60%, "✓ On your tablet", "Not sent". Heading: "Sending 2 of 3", then "3 books are on your tablet"; the red area then says "Send more".
+- Refused: "Folio cannot read this kind of file", "This file is damaged or locked", "This file is too big for Folio". The others go on.
+- Same name on that shelf: "You already had this name, so both are kept. This one is “Heidi (2)”."
+- No answer: "Your tablet is not answering. Open Add books on your tablet again. Check that both are on the same Wi-Fi." Try again sends what is left; the file that was cut off starts again.
+- No space: "No space left on your tablet. Remove something from the tablet, then try again." Try again.
+
+## Shelves (v3, awaiting owner sign-off)
+
+- A shelf is a folder in `books/`. All books shows shelves first, by name, then the books on no shelf. Sorting changes the books only. 11 rows of 136 px a page, shelves and books counted together.
+- Shelf row: name Bold 40/58; under it the shelves inside, Italic 29/44 gray 68, 1 line; right-aligned at 1292, width 130, "25 books" Regular 29 (all books under it, at every depth); left of it, with a 40 px gap, the drawing.
+- Drawing: 350x92. A 4 px ink board at y 84. One upright rectangle for each book, 32 at most, 2 px ink outline, standing on the board, ending 6 px from its right end. Widths repeat 9 12 8 10 14 8 11; heights repeat 62 54 70 58 66 50 74 60 68 56 64. Counting from 0: fill 68 when i mod 5 = 3, else 204 when i mod 7 = 5, else white.
+- Open shelf: title "Hindi, Stories", Bold 60/80, width 760, 1 line. Strip: Back (one level up), Home, Add books, pager. Shelves inside come first here too.
+- An empty shelf shows "0 books" and the board alone.
