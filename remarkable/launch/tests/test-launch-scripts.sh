@@ -179,6 +179,7 @@ check_line $LAU "MemoryMax=16M" "watcher MemoryMax=16M"
 check_line $LAU "NoNewPrivileges=true" "watcher NoNewPrivileges"
 check_line $LAU "StartLimitBurst=5" "watcher start limit"
 check_line $LAU "WantedBy=multi-user.target" "watcher enabled into multi-user.target"
+check_absent $LAU "^CPUQuota=" "watcher has no CPUQuota (its state checks must be quick)"
 check_absent $LAU "^PrivateDevices=" "watcher keeps /dev/input access"
 for unit in $APP $LAU; do
     if grep -qE '^(After|Before|Requires|Wants|Conflicts|BindsTo|PartOf|Upholds|Propagates)' "$LAUNCH_DIR/$unit"; then
