@@ -5,7 +5,7 @@
 //! smaller headline; the title length is counted in chars.
 
 use folio_layout::fonts::has_devanagari;
-use folio_layout::{Canvas, Face, Fonts};
+use folio_layout::{Canvas, Face, Fonts, GrayImage};
 
 use super::{
     block, fit_line, hit, lines, measure, new_page, text, text_centre, text_mid, Action, Hit, INK,
@@ -31,6 +31,8 @@ pub struct Lead {
     pub chapter: String,
     /// The text at the current page, from its first word.
     pub text: Vec<Paragraph>,
+    /// For a PDF: its current and next page, drawn in place of text.
+    pub images: Vec<GrayImage>,
 }
 
 /// A marked passage. `page_label` is shown as given ("page 9").
@@ -145,6 +147,7 @@ fn lead_column(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, lead: &Le
         text(fonts, c, Face::SerifItalic, 36.0, 64.0, by, 52.0, &s, INK);
     }
     home_book::draw(fonts, c, 64.0, 580.0, &lead.text);
+    home_book::images(c, 64, 580, &lead.images);
     hits.push(hit(64, 296, 816, 976, Action::ContinueBook));
 }
 
@@ -361,6 +364,7 @@ mod tests {
                 text: "There was a table set out under a tree in front of the house, and the March Hare. ".repeat(6),
                 marks: vec![(10, 40)],
             }],
+            images: Vec::new(),
         }
     }
 

@@ -21,8 +21,8 @@ pub const ROWS_PER_PAGE: usize = 12;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chapter {
     pub name: String,
-    /// Page number shown at the right.
-    pub page: u32,
+    /// Page number shown at the right; `None` until pages are counted.
+    pub page: Option<u32>,
     /// First word of the chapter and its length in words.
     pub start: u64,
     pub words: u64,
@@ -337,7 +337,9 @@ fn name_and_page(fonts: &mut Fonts, c: &mut Canvas, ch: &Chapter, current: bool,
     for (k, l) in ls.iter().enumerate() {
         text(fonts, c, face, 37.0, 380.0, top + k as f32 * lh, lh, l, INK);
     }
-    let pg = ch.page.to_string();
+    let Some(pg) = ch.page.map(|p| p.to_string()) else {
+        return;
+    };
     let w = measure(fonts, Face::Serif, 33.0, &pg);
     text_mid(
         fonts,
@@ -360,7 +362,7 @@ mod tests {
         (0..n)
             .map(|i| Chapter {
                 name: format!("Chapter {i} with a rather long name that may need two lines to fit"),
-                page: i as u32 + 1,
+                page: (i % 2 == 0).then_some(i as u32 + 1),
                 start: i as u64 * 1000,
                 words: 1000,
                 target: Action::GoTo {

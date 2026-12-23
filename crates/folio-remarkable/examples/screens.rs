@@ -34,6 +34,7 @@ fn lead(title: &str, author: &str, text: &str, marks: &[(usize, usize)]) -> Lead
         author: author.into(),
         chapter: "chapter seven".into(),
         text: paragraphs(text, marks),
+        images: Vec::new(),
     }
 }
 
@@ -101,7 +102,7 @@ fn chapters(n: usize, names: &[&str]) -> Vec<Chapter> {
             name: names
                 .get(i)
                 .map_or_else(|| format!("Chapter {}", i + 1), |s| s.to_string()),
-            page: i as u32 + 1,
+            page: Some(i as u32 + 1),
             start: i as u64 * 4000,
             words: 4000,
             target: Action::GoTo {
@@ -144,7 +145,7 @@ fn notes_entries() -> Vec<NoteEntry> {
         chapter: ch.into(),
         quote: q.into(),
         note: note.into(),
-        page,
+        page: Some(page),
         target: Action::GoTo {
             spine: 0,
             block: 0,
@@ -353,7 +354,7 @@ fn main() -> std::io::Result<()> {
         chapter: "गोदान का पहला अध्याय".into(),
         quote: "खिड़की की रोशनी में एक लड़की बैठी थी और वह पुरानी किताब पढ़ रही थी।".into(),
         note: "नोट".into(),
-        page: 2,
+        page: Some(2),
         target: Action::GoTo {
             spine: 0,
             block: 0,

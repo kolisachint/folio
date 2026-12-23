@@ -133,6 +133,14 @@ impl Book {
         }
     }
 
+    /// The table of contents, in document order; empty when there is none.
+    pub fn toc(&self) -> Vec<folio_parse::epub::TocItem> {
+        match &self.store {
+            Store::Epub(ep) => ep.toc(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Chapter `i`, panic-safe. Markdown/text return their one chapter
     /// for any index (clamped by the caller).
     pub fn chapter_safe(&mut self, i: usize) -> Result<Chapter, String> {

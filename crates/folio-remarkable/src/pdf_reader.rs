@@ -3,13 +3,16 @@
 //! Logic and drawing are kept apart on purpose (the UI is about to
 //! be redrawn): this module owns the reading state — current page,
 //! zoom level, view position in zoomed pixels — and asks `folio-pdf`
-//! for gray rasters; the free `draw_pdf_page` function only paints a
-//! raster plus footer/bar onto a canvas. Nothing here knows about
+//! for gray rasters. Nothing here knows about
 //! taps, the socket, or highlights (pen is off for PDFs).
 //!
-//! Reading order at zoom: a step moves 85% of the screen width
-//! across the zoomed page, wrapping to the next row (85% of the
-//! height down, back to the left) and finally to the next page.
+//! The view is the page above the bottom strip (1404x1724); the strip
+//! is always there. Fit leaves 28 px free on each side of the page, and
+//! zoom levels are multiples of that fit. Every `w`/`h` passed in is the
+//! whole screen.
+//!
+//! Reading order at zoom: a step moves down by one view less 160 px,
+//! then right (back at the top), and finally to the next page.
 //! Previous is the exact reverse. At fit (zoom 1) a step is a page.
 
 use folio_layout::{Canvas, Fonts, GrayImage};
@@ -21,12 +24,31 @@ use crate::state::Place;
 
 /// Zoom levels stepped by the bar's - / + buttons.
 pub const ZOOMS: [f32; 4] = [1.0, 1.5, 2.0, 3.0];
-/// Fraction of the screen one zoomed step travels.
-pub const STEP_FRACTION: f32 = 0.85;
+/// Overlap of two zoomed steps, and the free edge around a fitted
+/// page, in px at full size.
+const STEP_OVERLAP: f32 = 160.0;
+const FIT_EDGE: f32 = 28.0;
 /// Full clean refresh every this many page changes.
 pub const FULL_EVERY_PAGES: u64 = 6;
 /// Raster cache budget (the whole PDF memory cap in this version).
 pub const PDF_CACHE_BYTES: usize = folio_pdf::DEFAULT_CACHE_BYTES;
+
+/// Height of the view: the screen above the bottom strip.
+pub fn view_h(w: u32, h: u32) -> u32 {
+    crate::reader_view::strip_top(w, h).max(1) as u32
+}
+
+/// Free edge around a fitted page on a `w` wide screen.
+fn edge(w: u32) -> u32 {
+    (FIT_EDGE * w as f32 / 1404.0).round() as u32
+}
+
+/// One zoomed step along an axis `len` px long.
+fn step(len: u32, w: u32) -> f32 {
+    (len as f32 - STEP_OVERLAP * w as f32 / 1404.0)
+        .round()
+        .max(1.0)
+}
 
 pub struct PdfReader {
     pdf: Pdf,
@@ -40,7 +62,6 @@ pub struct PdfReader {
     y: f32,
     /// Page changes so far (for the periodic full clean).
     turns: u64,
-    pub bar_open: bool,
     /// Trim page margins (the strip's Show/Trim toggle).
     pub trimmed: bool,
 }
@@ -65,7 +86,6 @@ impl PdfReader {
             x: place.pdf_x as f32,
             y: place.pdf_y as f32,
             turns: 0,
-            bar_open: false,
             trimmed: true,
         };
         if r.zoom_idx == 0 {
@@ -116,6 +136,7 @@ impl PdfReader {
             pdf_zoom: (self.zoom() * 100.0).round() as u32,
             pdf_x: self.x.round().max(0.0) as u32,
             pdf_y: self.y.round().max(0.0) as u32,
+            read: Some((self.progress() * 1000.0).round() as u32),
         }
     }
 
@@ -138,24 +159,26 @@ impl PdfReader {
         }
     }
 
-    /// Shown box size in points for `page` (trimmed, as rendered).
+    /// Shown box size in points for `page` (as rendered).
     fn box_pt(&mut self, page: usize) -> Result<(f32, f32), folio_pdf::Error> {
         let (pw, ph) = self.pdf.page_size(page)?;
-        let b: PageBox = self.pdf.trim_box(page, true)?;
+        let b: PageBox = self.pdf.trim_box(page, self.trimmed)?;
         Ok(b.size_pt(pw, ph))
     }
 
-    /// Effective pixels-per-point at `zoom_idx` for `page`: the
-    /// screen-fit scale (folio-pdf's zoom-1 scale) times the zoom.
-    /// Errors only for a page folio-pdf refuses; callers there fall
-    /// back to the current position unchanged.
-    fn eff_scale(&mut self, page: usize, zoom_idx: usize) -> f32 {
+    /// Pixels per point at `zoom_idx` for `page`, and the same as a
+    /// multiple of folio-pdf's own zoom-1 scale (what `render_region`
+    /// takes). A page folio-pdf refuses gives 1.0 for both.
+    fn eff_scale(&mut self, page: usize, zoom_idx: usize, w: u32, h: u32) -> (f32, f32) {
         match self.box_pt(page) {
             Ok((bw, bh)) if bw > 0.0 && bh > 0.0 => {
-                let fit = (SCREEN_W as f64 / f64::from(bw)).min(SCREEN_H as f64 / f64::from(bh));
-                (fit * f64::from(ZOOMS[zoom_idx])) as f32
+                let free = 2.0 * edge(w) as f32;
+                let fit = ((w as f32 - free) / bw).min((view_h(w, h) as f32 - free) / bh);
+                let scale = (fit * ZOOMS[zoom_idx]).max(0.01);
+                let screen = (SCREEN_W as f32 / bw).min(SCREEN_H as f32 / bh);
+                (scale, (scale / screen).min(folio_pdf::MAX_ZOOM))
             }
-            _ => 1.0,
+            _ => (1.0, 1.0),
         }
     }
 
@@ -167,8 +190,11 @@ impl PdfReader {
         let Ok((bw, bh)) = self.box_pt(page) else {
             return (0.0, 0.0);
         };
-        let s = self.eff_scale(page, zoom_idx);
-        ((bw * s - w as f32).max(0.0), (bh * s - h as f32).max(0.0))
+        let (s, _) = self.eff_scale(page, zoom_idx, w, h);
+        (
+            (bw * s - w as f32).max(0.0).floor(),
+            (bh * s - view_h(w, h) as f32).max(0.0).floor(),
+        )
     }
 
     fn clamp_pos(&mut self, w: u32, h: u32) {
@@ -183,15 +209,12 @@ impl PdfReader {
             return (self.page + 1 < self.page_count()).then_some((self.page + 1, 0.0, 0.0));
         }
         let (mx, my) = self.max_pos(self.page, self.zoom_idx, w, h);
-        if self.x < mx - 0.5 {
-            return Some((
-                self.page,
-                (self.x + STEP_FRACTION * w as f32).min(mx),
-                self.y,
-            ));
-        }
         if self.y < my - 0.5 {
-            return Some((self.page, 0.0, (self.y + STEP_FRACTION * h as f32).min(my)));
+            let y = (self.y + step(view_h(w, h), w)).min(my);
+            return Some((self.page, self.x, y));
+        }
+        if self.x < mx - 0.5 {
+            return Some((self.page, (self.x + step(w, w)).min(mx), 0.0));
         }
         (self.page + 1 < self.page_count()).then_some((self.page + 1, 0.0, 0.0))
     }
@@ -202,16 +225,13 @@ impl PdfReader {
         if self.zoom_idx == 0 {
             return self.page.checked_sub(1).map(|p| (p, 0.0, 0.0));
         }
-        if self.x > 0.5 {
-            return Some((
-                self.page,
-                grid_prev(self.x, STEP_FRACTION * w as f32),
-                self.y,
-            ));
-        }
         if self.y > 0.5 {
-            let (mx, _) = self.max_pos(self.page, self.zoom_idx, w, h);
-            return Some((self.page, mx, grid_prev(self.y, STEP_FRACTION * h as f32)));
+            let y = grid_prev(self.y, step(view_h(w, h), w));
+            return Some((self.page, self.x, y));
+        }
+        if self.x > 0.5 {
+            let (_, my) = self.max_pos(self.page, self.zoom_idx, w, h);
+            return Some((self.page, grid_prev(self.x, step(w, w)), my));
         }
         let prev = self.page.checked_sub(1)?;
         let (mx, my) = self.max_pos(prev, self.zoom_idx, w, h);
@@ -254,16 +274,16 @@ impl PdfReader {
             return false;
         }
         // Page point at the view's top-left, in box-relative points.
-        let old_scale = self.eff_scale(self.page, self.zoom_idx);
+        let (old_scale, _) = self.eff_scale(self.page, self.zoom_idx, w, h);
         let (pt_x, pt_y) = (self.x / old_scale, self.y / old_scale);
         self.zoom_idx = next;
         if next == 0 {
             self.x = 0.0;
             self.y = 0.0;
         } else {
-            let s = self.eff_scale(self.page, next);
-            self.x = pt_x * s;
-            self.y = pt_y * s;
+            let (s, _) = self.eff_scale(self.page, next, w, h);
+            self.x = (pt_x * s).round();
+            self.y = (pt_y * s).round();
             self.clamp_pos(w, h);
         }
         true
@@ -277,17 +297,22 @@ impl PdfReader {
         let Some((page, x, y)) = self.next_target(w, h) else {
             return false;
         };
+        let (vh, e) = (view_h(w, h), 2 * edge(w));
         let done = if self.zoom_idx == 0 {
-            self.pdf.prefetch_fit(page, w, h, true)
+            self.pdf.prefetch_fit(
+                page,
+                w.saturating_sub(e).max(1),
+                vh.saturating_sub(e).max(1),
+                self.trimmed,
+            )
         } else {
+            let (_, zoom) = self.eff_scale(page, self.zoom_idx, w, h);
             self.pdf
-                .prefetch_region(page, self.zoom(), x, y, w, h, true)
+                .prefetch_region(page, zoom, x, y, w, vh, self.trimmed)
         };
         done.unwrap_or(false)
     }
 
-    /// Renders the current view onto a full canvas (page image,
-    /// footer, and the zoom bar when open).
     /// Flip the trim-margins toggle.
     pub fn toggle_trim(&mut self, w: u32, h: u32) {
         self.trimmed = !self.trimmed;
@@ -303,44 +328,76 @@ impl PdfReader {
         if self.zoom_idx == 0 {
             "Fit".to_string()
         } else {
-            format!("{}%", (self.zoom() * 100.0).round() as u32)
+            format!("{}×", self.zoom())
         }
     }
 
+    /// The current page and the next one, each fitted into `w` x `h`,
+    /// for the open book on Home. A page that fails is left out.
+    pub fn thumbs(&mut self, w: u32, h: u32) -> Vec<GrayImage> {
+        let mut out = Vec::new();
+        for p in self.page..self.page_count().min(self.page + 2) {
+            if let Ok(v) = self.pdf.render_fit(p, w, h, true) {
+                out.push(v.image.clone());
+            }
+        }
+        out
+    }
+
+    /// Renders the current view and the bottom strip onto a full canvas.
     pub fn render(
         &mut self,
         fonts: &mut Fonts,
         w: u32,
         h: u32,
-    ) -> (Canvas, Option<crate::reader_view::PdfToolsHits>) {
-        let view = if self.zoom_idx == 0 {
-            self.pdf.render_fit(self.page, w, h, self.trimmed)
+    ) -> (Canvas, crate::reader_view::PdfToolsHits) {
+        let vh = view_h(w, h);
+        let mut canvas = Canvas::new(w, h);
+        let (view, off) = if self.zoom_idx == 0 {
+            let e = edge(w);
+            let (fw, fh) = (
+                w.saturating_sub(2 * e).max(1),
+                vh.saturating_sub(2 * e).max(1),
+            );
+            (self.pdf.render_fit(self.page, fw, fh, self.trimmed), e)
         } else {
-            self.pdf
-                .render_region(self.page, self.zoom(), self.x, self.y, w, h, self.trimmed)
+            let (_, zoom) = self.eff_scale(self.page, self.zoom_idx, w, h);
+            let view = self
+                .pdf
+                .render_region(self.page, zoom, self.x, self.y, w, vh, self.trimmed);
+            (view, 0)
         };
-        let image = match view {
-            Ok(v) => v.image.clone(),
-            Err(e) => {
-                eprintln!("folio-remarkable: PDF render failed: {e}");
-                GrayImage {
-                    w,
-                    h,
-                    pixels: vec![255; w as usize * h as usize],
-                }
-            }
-        };
-        draw_pdf_page(
+        match view {
+            Ok(v) => paste(&mut canvas, &v.image, off, off),
+            Err(e) => eprintln!("folio-remarkable: PDF render failed: {e}"),
+        }
+        let hits = crate::reader_view::draw_pdf_tools(
             fonts,
-            image,
+            &mut canvas,
             w,
             h,
-            &self.place_label(),
-            self.progress(),
             self.trimmed,
+            &self.place_label(),
             &self.level_label(),
-            self.bar_open,
-        )
+            self.zoom_idx > 0,
+            self.zoom_idx + 1 < ZOOMS.len(),
+        );
+        (canvas, hits)
+    }
+}
+
+/// Copies `img` onto `canvas` at `(x, y)`, clipped.
+fn paste(canvas: &mut Canvas, img: &GrayImage, x: u32, y: u32) {
+    let cw = img.w.min(canvas.width.saturating_sub(x)) as usize;
+    for row in 0..img.h.min(canvas.height.saturating_sub(y)) {
+        let from = (row * img.w) as usize;
+        let to = ((y + row) * canvas.width + x) as usize;
+        if let (Some(d), Some(s)) = (
+            canvas.pixels.get_mut(to..to + cw),
+            img.pixels.get(from..from + cw),
+        ) {
+            d.copy_from_slice(s);
+        }
     }
 }
 
@@ -369,53 +426,6 @@ fn snap_zoom(saved: u32) -> usize {
         .min_by_key(|&(_, &l)| ((l - z).abs() * 1000.0) as i64)
         .map(|(i, _)| i)
         .unwrap_or(0)
-}
-
-/// Drawing only: paints a rendered page image onto a white canvas of
-/// the same size, adds the progress line, and the bottom tools
-/// strip when `bar_open`. Returns the strip hits when drawn.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_pdf_page(
-    fonts: &mut Fonts,
-    image: GrayImage,
-    w: u32,
-    h: u32,
-    page_label: &str,
-    fraction: f32,
-    trimmed: bool,
-    level_label: &str,
-    bar_open: bool,
-) -> (Canvas, Option<crate::reader_view::PdfToolsHits>) {
-    let mut canvas = Canvas::new(w, h);
-    if image.w == w && image.h == h && image.pixels.len() == (w * h) as usize {
-        canvas.pixels.copy_from_slice(&image.pixels);
-    } else {
-        // Defensive: folio-pdf always returns the asked size; if a
-        // future version does not, paste what fits at the top-left
-        // rather than indexing out of range.
-        let cw = image.w.min(w) as usize;
-        let ch = image.h.min(h) as usize;
-        for y in 0..ch {
-            let from = y * image.w as usize;
-            let to = y * w as usize;
-            canvas.pixels[to..to + cw].copy_from_slice(&image.pixels[from..from + cw]);
-        }
-    }
-    let hits = if bar_open {
-        Some(crate::reader_view::draw_pdf_tools(
-            fonts,
-            &mut canvas,
-            w,
-            h,
-            trimmed,
-            page_label,
-            level_label,
-        ))
-    } else {
-        crate::reader_view::draw_progress(&mut canvas, w, h, fraction, &[]);
-        None
-    };
-    (canvas, hits)
 }
 
 /// The page point under a view pixel (for later pen work: stored
@@ -484,7 +494,7 @@ mod tests {
             forward.iter().any(|&(p, _)| p == 1),
             "crossed page 2 in zoom: {forward:?}"
         );
-        // Within a page, x advances first, then y wraps to a new row.
+        // Within a page: down first, then right from the top.
         let on_page0: Vec<(f32, f32)> = forward
             .iter()
             .filter(|&&(p, _)| p == 0)
@@ -494,7 +504,7 @@ mod tests {
         for pair in on_page0.windows(2) {
             let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
             assert!(
-                (x1 > x0 && y1 == y0) || (x1 == 0.0 && y1 > y0),
+                (y1 > y0 && x1 == x0) || (y1 == 0.0 && x1 > x0),
                 "reading order step {pair:?}"
             );
         }
@@ -540,6 +550,7 @@ mod tests {
             pdf_zoom: 9999,
             pdf_x: 4_000_000,
             pdf_y: 4_000_000,
+            read: None,
         };
         let (mut r3, _d3) = open_fixture(&wild);
         assert_eq!(r3.page(), 2, "clamped to the last page");
@@ -588,20 +599,22 @@ mod tests {
         let (canvas, hits) = r.render(&mut fonts, 700, 900);
         assert_eq!((canvas.width, canvas.height), (700, 900));
         assert!(canvas.pixels.iter().any(|&v| v < 128), "fit page has ink");
-        assert!(hits.is_none());
-        r.bar_open = true;
-        let (canvas, hits) = r.render(&mut fonts, 700, 900);
-        assert!(hits.is_some(), "bar drawn with hits");
+        // The page ends above the strip, whose top line is ink.
+        let top = view_h(700, 900) as usize;
+        assert!(canvas.pixels[(top - 10) * 700..top * 700]
+            .iter()
+            .all(|&v| v == 255));
+        assert!(canvas.pixels[top * 700..(top + 1) * 700]
+            .iter()
+            .all(|&v| v == 0));
         assert!(
             canvas.pixels[(900 - 74) * 700..].contains(&0),
             "tools strip ink along the bottom"
         );
-        let hits = hits.unwrap();
         assert!(
             hits.home.w >= 40 && hits.plus.w >= 40,
             "strip buttons sized"
         );
-        r.bar_open = false;
         r.zoom_step(1, 700, 900);
         r.zoom_step(1, 700, 900);
         let (canvas, _) = r.render(&mut fonts, 700, 900);

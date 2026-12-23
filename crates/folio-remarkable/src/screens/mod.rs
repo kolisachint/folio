@@ -17,7 +17,7 @@ use crate::ui::Rect;
 pub mod books;
 pub mod contents;
 pub mod home;
-mod home_book;
+pub mod home_book;
 pub mod notes;
 
 /// Page width and height in pixels (portrait).
@@ -49,7 +49,7 @@ pub enum Action {
     ContinueBook,
     /// Index of a book in the library.
     OpenBook(usize),
-    /// Chapter start: spine item, block and chapter index.
+    /// A place in the text: spine item, block and char in the block.
     GoTo {
         spine: usize,
         block: usize,

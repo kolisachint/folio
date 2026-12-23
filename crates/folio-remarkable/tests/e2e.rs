@@ -52,6 +52,30 @@ fn read_ink(s: &mut UnixStream) -> Msg {
     m
 }
 
+/// Answers every PRESENT until nothing arrives for a while. Returns the
+/// last INK message.
+fn settle(s: &mut UnixStream) -> Option<Msg> {
+    s.set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    let mut ink = None;
+    let mut b = [0u8; 32];
+    while s.read_exact(&mut b).is_ok() {
+        let m = decode(&b);
+        match m.ty {
+            INK => ink = Some(m),
+            PRESENT => send(
+                s,
+                &Msg {
+                    ty: PRESENTED,
+                    f: [m.f[0], 0, 0, 0, 0, 0, 0],
+                },
+            ),
+            _ => panic!("unexpected {m:?}"),
+        }
+    }
+    ink
+}
+
 fn tap(s: &mut UnixStream, x: i32, y: i32, t: i32) {
     send(
         s,
@@ -121,8 +145,8 @@ fn fake_shell_opens_hindi_book_turns_pages_and_quits() {
     );
 
     // Tap the only book row -> reader, full clean on opening.
-    let layout = ui::library_layout(W, H, 1, None, 0);
-    let (cx, cy) = layout.rows[0].1.centre();
+    // The open book on Home.
+    let (cx, cy) = (235, 377);
     tap(&mut shell, cx, cy, 1000);
     let p = read_present(&mut shell);
     assert_eq!(p.ty, PRESENT);
@@ -191,10 +215,11 @@ fn fake_shell_opens_hindi_book_turns_pages_and_quits() {
         },
     );
 
-    // Drain the INK-off queued with the bar's presentation, then:
-    // a lone PEN down (the bar is open) produces nothing back.
-    let ink = read_ink(&mut shell);
-    assert_eq!(ink.f[0], 0, "ink off while the bar is open");
+    // Let the core go quiet: the INK-off queued with the strip, and the
+    // page number once the book is counted at the new size. Then a lone
+    // PEN down (the strip is open) produces nothing back.
+    let ink = settle(&mut shell).expect("ink state sent");
+    assert_eq!(ink.f[0], 0, "ink off while the strip is open");
     send(
         &mut shell,
         &Msg {
@@ -376,8 +401,8 @@ fn fake_shell_highlights_reopens_and_removes() {
             },
         );
 
-        let layout = ui::library_layout(W, H, 1, None, 0);
-        let (cx, cy) = layout.rows[0].1.centre();
+        // The open book on Home.
+        let (cx, cy) = (235, 377);
         tap(&mut shell, cx, cy, 1000);
         let p = read_present(&mut shell);
         assert_eq!(p.f[5], MODE_FULL, "opening is a full clean");

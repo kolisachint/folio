@@ -1,13 +1,11 @@
 //! The reading page as drawn to the v2 design (SPEC.md "Reading",
 //! "Touch", "Marking", "Two pages" geometry, portrait only — the
-//! spread is hidden until it lands). Pure drawing: layout breaks
-//! come from `folio-layout` with the reMarkable `PageStyle`; this
+//! spread is hidden until it lands). Pure drawing: layout breaks and
+//! the room for the chapter opening come from `folio-layout` with the reMarkable `PageStyle`; this
 //! module places the text box (centred, or shifted left when the
 //! page has marks — only x changes), the ruled initial, margin
 //! quotes, the progress line, the tools strip, the quote panel and
 //! the Undo affordance, and returns their hit areas with the canvas.
-
-use std::time::Instant;
 
 use folio_layout::fonts::has_devanagari;
 use folio_layout::{drop_initial, render, Canvas, Face, Fonts, PageTextLine, Settings};
@@ -15,6 +13,7 @@ use folio_layout::{drop_initial, render, Canvas, Face, Fonts, PageTextLine, Sett
 use crate::app::{highlight_rects_for, Reader};
 use crate::highlights::draw_bands;
 use crate::icons;
+use crate::screens::{icon, Icon};
 use crate::ui::Rect;
 
 pub const INK: u8 = 0;
@@ -73,20 +72,38 @@ fn draw_text_lines(
 // ---------------------------------------------------------- progress
 
 /// Progress line: 2 px gray, ink up to the end of this page, an ink
-/// tick at each chapter start. `ticks` are 0..1 fractions.
-pub fn draw_progress(canvas: &mut Canvas, w: u32, h: u32, frac_end: f32, ticks: &[f32]) {
+/// tick at each chapter start. `ticks` are 0..1 fractions. Nothing is
+/// drawn from x `stop` on (the Undo button's place), if given.
+pub fn draw_progress(
+    canvas: &mut Canvas,
+    w: u32,
+    h: u32,
+    frac_end: f32,
+    ticks: &[f32],
+    stop: Option<i32>,
+) {
     let s = scale(w);
     let y = h as i32 - px(76.0, s);
     let x0 = px(162.0, s);
     let x1 = px(1242.0, s);
-    canvas.fill_rect(x0, y, (x1 - x0) as u32, px(2.0, s).max(1) as u32, RULE85);
-    let ink_w = ((x1 - x0) as f32 * frac_end.clamp(0.0, 1.0)).round() as u32;
-    canvas.fill_rect(x0, y - px(3.0, s), ink_w, px(8.0, s).max(1) as u32, INK);
+    let end = stop.unwrap_or(x1).clamp(x0, x1);
+    canvas.fill_rect(x0, y, (end - x0) as u32, px(2.0, s).max(1) as u32, RULE85);
+    let ink_w = ((x1 - x0) as f32 * frac_end.clamp(0.0, 1.0)).round() as i32;
+    canvas.fill_rect(
+        x0,
+        y - px(3.0, s),
+        ink_w.min(end - x0) as u32,
+        px(8.0, s).max(1) as u32,
+        INK,
+    );
     for &t in ticks {
         if t <= 0.0 || t >= 1.0 {
             continue;
         }
         let tx = x0 + ((x1 - x0) as f32 * t).round() as i32;
+        if tx >= end {
+            continue;
+        }
         canvas.fill_rect(
             tx - px(1.0, s),
             y - px(12.0, s),
@@ -100,10 +117,9 @@ pub fn draw_progress(canvas: &mut Canvas, w: u32, h: u32, frac_end: f32, ticks: 
 // ------------------------------------------------------------- initial
 
 /// The ruled initial square: outer frame, inner frame, level lines
-/// and the letter (bold, white halo first, then ink).
-pub fn draw_initial(fonts: &mut Fonts, canvas: &mut Canvas, x: i32, y: i32, letter: char) {
+/// and the letter (bold, white halo first, then ink). `sq` is its side.
+pub fn draw_initial(fonts: &mut Fonts, canvas: &mut Canvas, x: i32, y: i32, sq: i32, letter: char) {
     let s = scale(canvas.width);
-    let sq = px(136.0, s);
     let t = px(4.0, s).max(1);
     canvas.fill_rect(x, y, sq as u32, sq as u32, 255);
     // Outer frame 4 px, inner frame 2 px at 7 px in.
@@ -116,10 +132,10 @@ pub fn draw_initial(fonts: &mut Fonts, canvas: &mut Canvas, x: i32, y: i32, lett
     let ix = x + inp;
     let iy = y + inp;
     let is = sq - 2 * inp;
-    canvas.fill_rect(ix, iy, is as u32, it as u32, ORNAMENT119);
-    canvas.fill_rect(ix, iy + is - it, is as u32, it as u32, ORNAMENT119);
-    canvas.fill_rect(ix, iy, it as u32, is as u32, ORNAMENT119);
-    canvas.fill_rect(ix + is - it, iy, it as u32, is as u32, ORNAMENT119);
+    canvas.fill_rect(ix, iy, is as u32, it as u32, INK);
+    canvas.fill_rect(ix, iy + is - it, is as u32, it as u32, INK);
+    canvas.fill_rect(ix, iy, it as u32, is as u32, INK);
+    canvas.fill_rect(ix + is - it, iy, it as u32, is as u32, INK);
     // Level lines every 8 px inside the inner frame.
     let step = px(8.0, s).max(2);
     let mut ly = iy + step;
@@ -161,21 +177,28 @@ pub fn draw_initial(fonts: &mut Fonts, canvas: &mut Canvas, x: i32, y: i32, lett
 
 /// Margin quotes beside their lines: 5 px bar at x 1150, text at
 /// x 1170, at most 4 lines, tops at least 176 px apart, nothing
-/// starting at or below y 1600. `items` are (top_y, quote) sorted.
-pub fn draw_margin_quotes(fonts: &mut Fonts, canvas: &mut Canvas, w: u32, items: &[(i32, String)]) {
+/// starting at or below y 1600. `items` are (top_y, quote) from
+/// [`margin_tops`]; an empty quote keeps its place and draws nothing.
+/// Returns each item's touch area.
+pub fn draw_margin_quotes(
+    fonts: &mut Fonts,
+    canvas: &mut Canvas,
+    w: u32,
+    items: &[(i32, String)],
+) -> Vec<Rect> {
     let s = scale(w);
     let size = 25.0 * s;
     let lh = 37.0 * s;
     let bar_x = px(1150.0, s);
     let text_x = px(1170.0, s) as f32;
     let max_w = (w as f32 - text_x - 20.0 * s).max(0.0);
-    let mut last_top = i32::MIN / 2;
+    let mut areas = Vec::new();
     for (top, quote) in items {
-        let top = (*top).max(last_top + px(176.0, s));
-        if top >= px(1600.0, s) {
+        let top = *top;
+        if quote.is_empty() {
+            areas.push(Rect::new(bar_x, top, 0, 0));
             continue;
         }
-        last_top = top;
         let face = if has_devanagari(quote) {
             Face::Serif
         } else {
@@ -201,7 +224,30 @@ pub fn draw_margin_quotes(fonts: &mut Fonts, canvas: &mut Canvas, w: u32, items:
             lh,
             INK,
         );
+        areas.push(Rect::new(
+            bar_x,
+            top,
+            w as i32 - bar_x,
+            text_h.max(px(100.0, s)),
+        ));
     }
+    areas
+}
+
+/// Tops of the margin notes for marks starting at `tops` (sorted): 176 px
+/// apart at least; `None` when one would start below y 1600.
+fn margin_tops(w: u32, tops: &[i32]) -> Vec<Option<i32>> {
+    let s = scale(w);
+    let mut last = i32::MIN / 2;
+    tops.iter()
+        .map(|&t| {
+            let top = t.max(last + px(176.0, s));
+            (top < px(1600.0, s)).then(|| {
+                last = top;
+                top
+            })
+        })
+        .collect()
 }
 
 // ------------------------------------------------------------ tools strip
@@ -275,16 +321,18 @@ pub fn draw_tools(
     let (s, top) = strip_bg(canvas, w, h);
     let isz = 25.0 * s;
     let ibase = top as f32 + px(33.0, s) as f32;
+    let rw = fonts.measure_text(Face::Sans, isz, info_right);
+    let room = px(1340.0 - 64.0 - 40.0, s) as f32 - rw;
+    let info_left = crate::screens::fit_line(fonts, Face::Sans, isz, info_left, room);
     fonts.draw_text_ink(
         canvas,
         Face::Sans,
         isz,
         px(64.0, s) as f32,
         ibase,
-        info_left,
+        &info_left,
         GRAY68,
     );
-    let rw = fonts.measure_text(Face::Sans, isz, info_right);
     fonts.draw_text_ink(
         canvas,
         Face::Sans,
@@ -303,7 +351,7 @@ pub fn draw_tools(
     let centre = |i: i32| x0 + col * i + col / 2;
     let col_rect = |i: i32| Rect::new(x0 + col * i, tools_y, col, tools_h);
     tool_group(fonts, canvas, centre(0), cy, s, "Home", &|c, ix, iy, sz| {
-        icons::home(c, ix, iy, sz, INK)
+        icon(c, Icon::Home, ix as f32, iy as f32, sz as f32)
     });
     tool_group(
         fonts,
@@ -312,7 +360,7 @@ pub fn draw_tools(
         cy,
         s,
         "Contents",
-        &|c, ix, iy, sz| icons::contents(c, ix, iy, sz, INK),
+        &|c, ix, iy, sz| icon(c, Icon::List, ix as f32, iy as f32, sz as f32),
     );
     tool_group(
         fonts,
@@ -321,12 +369,12 @@ pub fn draw_tools(
         cy,
         s,
         "Notes",
-        &|c, ix, iy, sz| icons::notes(c, ix, iy, sz, INK),
+        &|c, ix, iy, sz| icon(c, Icon::Pencil, ix as f32, iy as f32, sz as f32),
     );
     // A- / A+ as type, centred in their columns.
     let mut draw_a = |canvas: &mut Canvas, i: i32, label: &str, big: bool| {
         let size = if big { 40.0 * s } else { 28.0 * s };
-        let face = if big { Face::Serif } else { Face::Sans };
+        let face = Face::Serif;
         let tw = fonts.measure_text(face, size, label);
         fonts.draw_text_ink(
             canvas,
@@ -338,7 +386,7 @@ pub fn draw_tools(
             INK,
         );
     };
-    draw_a(canvas, 3, "A-", false);
+    draw_a(canvas, 3, "A−", false);
     draw_a(canvas, 4, "A+", true);
     ToolsHits {
         strip: Rect::new(0, top, w as i32, h as i32 - top),
@@ -351,7 +399,8 @@ pub fn draw_tools(
 }
 
 /// The PDF strip: Home / Show-or-Trim margins / page label / − /
-/// level / +. No page map in this version.
+/// level / +. A zoom button that can do nothing is not drawn. No page map in this version.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_pdf_tools(
     fonts: &mut Fonts,
     canvas: &mut Canvas,
@@ -360,6 +409,8 @@ pub fn draw_pdf_tools(
     trimmed: bool,
     page_label: &str,
     level_label: &str,
+    can_shrink: bool,
+    can_grow: bool,
 ) -> PdfToolsHits {
     let (s, top) = strip_bg(canvas, w, h);
     let tools_y = top + px(26.0, s);
@@ -367,11 +418,13 @@ pub fn draw_pdf_tools(
     let cy = tools_y + tools_h / 2;
     let x0 = px(40.0, s);
     let x1 = px(1364.0, s);
-    let col = (x1 - x0) / 6;
-    let centre = |i: i32| x0 + col * i + col / 2;
-    let col_rect = |i: i32| Rect::new(x0 + col * i, tools_y, col, tools_h);
+    // Column edges in hundredths: wider where the labels are.
+    const EDGES: [i32; 7] = [0, 15, 42, 62, 74, 88, 100];
+    let at = |i: i32| x0 + (x1 - x0) * EDGES[i as usize] / 100;
+    let centre = |i: i32| (at(i) + at(i + 1)) / 2;
+    let col_rect = |i: i32| Rect::new(at(i), tools_y, at(i + 1) - at(i), tools_h);
     tool_group(fonts, canvas, centre(0), cy, s, "Home", &|c, ix, iy, sz| {
-        icons::home(c, ix, iy, sz, INK)
+        icon(c, Icon::Home, ix as f32, iy as f32, sz as f32)
     });
     tool_group(
         fonts,
@@ -401,9 +454,13 @@ pub fn draw_pdf_tools(
     };
     centre_text(fonts, canvas, 2, page_label);
     let icon = px(40.0, s);
-    icons::minus(canvas, centre(3) - icon / 2, cy - icon / 2, icon, INK);
+    if can_shrink {
+        icons::minus(canvas, centre(3) - icon / 2, cy - icon / 2, icon, INK);
+    }
     centre_text(fonts, canvas, 4, level_label);
-    icons::plus(canvas, centre(5) - icon / 2, cy - icon / 2, icon, INK);
+    if can_grow {
+        icons::plus(canvas, centre(5) - icon / 2, cy - icon / 2, icon, INK);
+    }
     PdfToolsHits {
         strip: Rect::new(0, top, w as i32, h as i32 - top),
         home: col_rect(0),
@@ -529,44 +586,6 @@ pub fn draw_quote_panel(
     }
 }
 
-/// Plain placeholder screen (Contents/Notes until the other
-/// screens land). One clearly marked stand-in.
-pub fn draw_placeholder(fonts: &mut Fonts, canvas: &mut Canvas, w: u32, h: u32, title: &str) {
-    let s = scale(w);
-    canvas.fill_rect(0, 0, w, h, 255);
-    let tsize = 60.0 * s;
-    fonts.draw_text_ink(
-        canvas,
-        Face::SansBold,
-        tsize,
-        px(112.0, s) as f32,
-        px(156.0, s) as f32,
-        title,
-        INK,
-    );
-    let msize = 36.0 * s;
-    let msg = "This screen is coming with the next set of screens.";
-    let lines = folio_layout::wrap_lines(
-        fonts,
-        Face::Serif,
-        msize,
-        msg,
-        (w as f32 - px(224.0, s) as f32).max(0.0),
-        4,
-    );
-    draw_text_lines(
-        fonts,
-        canvas,
-        Face::Serif,
-        msize,
-        px(112.0, s) as f32,
-        px(260.0, s) as f32,
-        &lines,
-        msize * 1.5,
-        GRAY68,
-    );
-}
-
 // --------------------------------------------------------------- render
 
 pub type RenderedReader = (
@@ -592,49 +611,28 @@ pub fn render_reader(
     let marked = reader.marks_on_page;
     let tbox = text_box(settings.width, settings.height, marked);
 
-    // Chapter opening: blank the layout heading lines and set the
-    // name/title ourselves in the space they occupied.
+    // The chapter opening is part of the layout. Only a name that is not
+    // in the text (it comes from the TOC) is drawn here, in the line the
+    // layout kept free for it.
     if reader.is_chapter_start_page() {
-        if let Some((hbars, name, title)) = reader.chapter_opening() {
-            let hlines: Vec<&PageTextLine> =
-                lines.iter().filter(|l| hbars.contains(&l.block)).collect();
-            if let (Some(first), Some(last)) = (hlines.first(), hlines.last()) {
-                let y0 = first.y_top as i32 - px(6.0, s);
-                // Blank through any title paragraph after the headings
-                // (Alice: heading, then a title paragraph, then body).
-                let _ = hbars;
-                let y1 = reader
-                    .first_para_text()
-                    .and_then(|(pb, _)| {
-                        lines.iter().find(|l| l.block == pb).map(|l| l.y_top as i32)
-                    })
-                    .unwrap_or((last.y_top + last.height).ceil() as i32 + px(6.0, s));
-                canvas.fill_rect(tbox.x, y0, tbox.w as u32, (y1 - y0).max(0) as u32, 255);
-                let mut y = y0 as f32;
-                if !name.is_empty() {
-                    let nsize = 30.0 * s;
-                    fonts.draw_text_ink(
-                        &mut canvas,
-                        Face::Serif,
-                        nsize,
-                        tbox.x as f32,
-                        y + nsize * 1.1,
-                        &name,
-                        GRAY68,
-                    );
-                    y += nsize * 1.5;
-                }
-                let tsize = 54.0 * s;
-                fonts.draw_text_ink(
-                    &mut canvas,
-                    Face::Serif,
-                    tsize,
-                    tbox.x as f32,
-                    y + tsize * 1.05,
-                    &title,
-                    INK,
-                );
-            }
+        let style = reader.rm_style(settings, marked);
+        let name = reader.opening_name().to_string();
+        if !name.is_empty() {
+            let size = settings.size_px * folio_layout::OPENING_NAME_EM;
+            let name = folio_layout::fit(fonts, Face::Serif, size, &name, tbox.w as f32);
+            let m = fonts.line_metrics(Face::Serif, size);
+            let base = settings.top_px as f32
+                + (style.opening_name_px - m.ascent - m.descent) / 2.0
+                + m.ascent;
+            fonts.draw_text_ink(
+                &mut canvas,
+                Face::Serif,
+                size,
+                tbox.x as f32,
+                base.round(),
+                &name,
+                GRAY68,
+            );
         }
         // Ruled initial for a Latin first paragraph.
         if let Some((block, text)) = reader.first_para_text() {
@@ -645,6 +643,7 @@ pub fn render_reader(
                         &mut canvas,
                         tbox.x,
                         line.y_top as i32 + px(8.0, s),
+                        style.drop_indent_px as i32 - px(20.0, s),
                         letter,
                     );
                 }
@@ -652,30 +651,61 @@ pub fn render_reader(
         }
     }
 
-    // Highlight bands + margin quotes.
+    // Highlight bands.
     let bands = highlight_rects_for(fonts, reader, &lines);
     draw_bands(&mut canvas, &bands);
-    if marked && !bands.is_empty() {
-        let mut by_idx: Vec<(usize, i32)> = Vec::new();
-        for (idx, r) in &bands {
-            match by_idx.iter_mut().find(|(i, _)| i == idx) {
-                Some((_, top)) => *top = (*top).min(r.y),
-                None => by_idx.push((*idx, r.y)),
-            }
+    // The marks on this page with the top of their first line.
+    let mut marks: Vec<(usize, i32)> = Vec::new();
+    for (idx, r) in &bands {
+        match marks.iter_mut().find(|(i, _)| i == idx) {
+            Some((_, top)) => *top = (*top).min(r.y),
+            None => marks.push((*idx, r.y)),
         }
-        by_idx.sort_by_key(|(_, top)| *top);
-        let items: Vec<(i32, String)> = by_idx
-            .iter()
-            .filter_map(|(idx, top)| {
-                reader
-                    .highlights
-                    .highlights
-                    .get(*idx)
-                    .map(|h| (*top, h.quote.clone()))
-            })
-            .collect();
-        draw_margin_quotes(fonts, &mut canvas, settings.width, &items);
     }
+    marks.sort_by_key(|(_, top)| *top);
+    let tops: Vec<i32> = marks.iter().map(|&(_, t)| t).collect();
+    let tops = margin_tops(settings.width, &tops);
+
+    // Undo stands in for the new mark's margin note; without room (or
+    // after Remove) it goes to the bottom right.
+    let undo = reader.undo.as_ref().map(|u| u.mark);
+    let undo_rect = match undo {
+        Some(mark) if reader.remove_bar.is_none() && !reader.bar_open => {
+            let top = marks
+                .iter()
+                .zip(&tops)
+                .find(|((i, _), _)| Some(*i) == mark)
+                .and_then(|(_, t)| *t);
+            let (bw, bh) = (px(200.0, s), px(100.0, s));
+            Some(match top {
+                Some(t) => Rect::new(px(1168.0, s), t, bw, bh),
+                None => Rect::new(
+                    px(1242.0, s) - bw,
+                    settings.height as i32 - px(24.0, s) - bh,
+                    bw,
+                    bh,
+                ),
+            })
+        }
+        _ => None,
+    };
+    reader.undo_rect = undo_rect;
+
+    // Margin notes.
+    let mut noted = Vec::new();
+    let mut items = Vec::new();
+    for (&(idx, _), top) in marks.iter().zip(&tops) {
+        let Some(top) = *top else { continue };
+        let hidden = undo_rect.is_some() && undo == Some(Some(idx));
+        let quote = match reader.highlights.highlights.get(idx) {
+            Some(h) if !hidden => h.quote.clone(),
+            _ => String::new(),
+        };
+        noted.push(idx);
+        items.push((top, quote));
+    }
+    let areas = draw_margin_quotes(fonts, &mut canvas, settings.width, &items);
+    reader.note_rects = noted.into_iter().zip(areas).collect();
 
     // Progress (hidden under the strip) or the strip itself.
     let mut tools_hits = None;
@@ -690,65 +720,36 @@ pub fn render_reader(
             &right,
         ));
     } else {
+        let top = progress_rect(settings.width, settings.height).1;
+        let stop = undo_rect
+            .filter(|r| r.y + r.h > top)
+            .map(|r| r.x - px(24.0, s));
         draw_progress(
             &mut canvas,
             settings.width,
             settings.height,
             reader.progress_fraction(),
             &reader.tick_fractions(),
+            stop,
         );
     }
 
-    // Quote panel replaces the old remove bar.
-    let panel_hits = reader.remove_bar.as_ref().map(|(_, quote)| {
+    // Quote panel.
+    let panel_hits = reader.remove_bar.as_ref().map(|(idx, quote)| {
         draw_quote_panel(
             fonts,
             &mut canvas,
             settings.width,
             settings.height,
             quote,
-            &reader.panel_page_label(),
+            &reader.mark_page_label(*idx),
         )
     });
-
-    // Undo: in the margin at the new mark's top when there is room,
-    // else bottom right. Never over the quote panel.
-    if reader.remove_bar.is_none() && reader.undo_until.is_some_and(|t| Instant::now() < t) {
-        let rect = undo_rect_for(reader, &bands, settings.width, settings.height);
+    if let Some(rect) = undo_rect {
         draw_undo(fonts, &mut canvas, rect);
-        reader.undo_rect = Some(rect);
-    } else {
-        reader.undo_rect = None;
-        if reader.undo_until.is_some_and(|t| Instant::now() >= t) {
-            reader.undo_until = None;
-        }
     }
 
     (canvas, tools_hits, lines, panel_hits)
-}
-
-fn undo_rect_for(reader: &Reader, bands: &[(usize, Rect)], w: u32, h: u32) -> Rect {
-    let s = scale(w);
-    if reader.marks_on_page {
-        // Top of the most recently touched highlight on this page.
-        let mut best: Option<(u64, i32)> = None;
-        for (idx, r) in bands {
-            if let Some(hl) = reader.highlights.highlights.get(*idx) {
-                if best.is_none_or(|(t, _)| hl.touched_ms >= t) {
-                    best = Some((hl.touched_ms, r.y));
-                }
-            }
-        }
-        if let Some((_, top)) = best {
-            if top < px(1600.0, s) {
-                return Rect::new(px(1168.0, s), top, px(200.0, s), px(100.0, s));
-            }
-        }
-    }
-    // Fallback: bottom right, right edge 1242, 24 px from the bottom.
-    let bw = px(200.0, s);
-    let bh = px(100.0, s);
-    Rect::new(px(1242.0, s) - bw, h as i32 - px(24.0, s) - bh, bw, bh)
 }
 
 fn draw_undo(fonts: &mut Fonts, canvas: &mut Canvas, r: Rect) {
@@ -819,7 +820,17 @@ mod tests {
         assert!(p.done.x + p.done.w <= 1404 - 162 + 1);
 
         let mut c = Canvas::new(1404, 1872);
-        let pdf = draw_pdf_tools(&mut fonts, &mut c, 1404, 1872, true, "Page 1 of 3", "Fit");
+        let pdf = draw_pdf_tools(
+            &mut fonts,
+            &mut c,
+            1404,
+            1872,
+            true,
+            "Page 1 of 3",
+            "Fit",
+            false,
+            true,
+        );
         assert_eq!(pdf.strip.y, 1724);
         assert!(pdf.home.x < pdf.trim.x && pdf.trim.x < pdf.minus.x && pdf.minus.x < pdf.plus.x);
         assert_eq!(pdf.trim.y, 1750);
