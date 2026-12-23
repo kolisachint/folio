@@ -439,7 +439,7 @@ function add(){const st=S.add,on=st==='ready',per=5,l=S.arr,n=Math.max(1,Math.ce
  <div class="abs soft" style="left:112px;top:882px;font-size:28px">Books can be sent only while this page is open.</div>
  <div class="abs" style="left:112px;right:112px;top:950px;border-top:3px solid #000"></div><div class="abs b" style="left:112px;top:966px;font-size:52px;line-height:70px">Just arrived</div>
  <div class="abs" style="left:112px;right:112px;top:1050px">${l.slice(S.ap*per,S.ap*per+per).map(row).join('')||`<div style="font-size:36px;line-height:54px;margin-top:10px;width:900px">${on||st==='starting'?'Nothing yet. Each book you send will appear here. Tap it to start reading.':'Nothing yet.'}</div>`}</div>`
- +bottom(tool('done',IC.ok,'Done')+tool('screen:books',IC.books,'All books')+(n>1?pager('ap',S.ap,n):''))}
+ +bottom(tool('done',IC.ok,'Done')+tool('screen:books',IC.shelf,'All books')+(n>1?pager('ap',S.ap,n):''))}
 function arrive(name,shelf,as){const c=COME[name];if(!c)return;let id='n'+name,k=2;while(BOOKS[id])id='n'+name+k++;const hi=/[ऀ-ॿ]/.test(name);
  BOOKS[id]={t:as||name,a:c[0],hi,shelf:shelf||'',ch:[[hi?'भाग 1':'Chapter 1',c[1],c[2]]],hl:[],came:1};load(id);S.recent.unshift(id);S.empty=0;return id}
 /* News from the phone. The tablet redraws only when a book starts, passes 20, 40, 60 or 80%, or ends. */
@@ -575,15 +575,15 @@ function state(s,t){if(!STATES[s])return;t=STATES[s].includes(t)?t:STATES[s][0];
  S.arr=[];S.ap=0;S.shelf='';
  if(s==='books'){S.sort=/shelf/.test(t)?'recent':t;S.shelf={shelf:'Hindi','sub-shelf':'Hindi/Stories'}[t]||''}
  if(s==='add'){S.back='home';S.add=/^(starting|no-|closed)/.test(t)?t:'ready';const put=(...l)=>l.forEach(([n,p])=>S.arr.unshift({id:arrive(n,p)}));
-  if(t==='arrived-1'||t==='receiving'||t==='no-space')put(['ईदगाह','Hindi/Stories']);if(t==='arrived-3'||t==='refused')put(['The Secret Garden',''],['श्यामची आई','Marathi/Stories'],['ईदगाह','Hindi/Stories']);if(t==='arrived-many')put(...Object.keys(COME).map(n=>[n,/[ऀ-ॿ]/.test(n)?'Hindi/Stories':'English/Classics']));
+  if(t==='arrived-1'||t==='receiving'||t==='no-space')put(['ईदगाह','Hindi/Stories']);if(t==='arrived-3'||t==='refused')put(['The Secret Garden',''],['श्यामची आई','Marathi/Stories'],['ईदगाह','Hindi/Stories']);if(t==='arrived-many')put(...Object.keys(COME).map(n=>[n,n==='श्यामची आई'?'Marathi/Stories':/[ऀ-ॿ]/.test(n)?'Hindi/Stories':'English/Classics']));
   if(t==='receiving')S.arr.unshift({name:'Heidi',p:60});if(t==='refused')S.arr.unshift({name:'damaged.epub',no:'This file is damaged or locked'});
-  S.phone={receiving:'sending','arrived-1':'finished','arrived-3':'finished','arrived-many':'finished',refused:'refused','no-space':'no-space',closed:'lost','no-wifi':'lost'}[t]||'ready';S.fresh=1}if(s==='pdf'){S.book='tides';if(t==='zoom')S.zoom=2;if(t==='margins')S.trim=0}}
+  S.phone={receiving:'sending','arrived-3':'finished',refused:'refused','no-space':'no-space',closed:'lost','no-wifi':'lost'}[t]||'ready';S.fresh=1}if(s==='pdf'){S.book='tides';if(t==='zoom')S.zoom=2;if(t==='margins')S.trim=0}}
 document.addEventListener('click',e=>{const el=e.target.closest('[data-do]');if(!el)return;const[k,...v]=el.dataset.do.split(':');DO[k](v.join(':'),e);render()});
 addEventListener('keydown',e=>{const d=e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:0;if(!d)return;if(S.screen==='pdf')pdfTurn(d);else if($('#flow'))turn(d)});
 const VIEW={add,read:reader,spread:reader,home,books,contents,notes,pdf,closed:()=>`<div class="abs" style="left:162px;right:162px;top:700px;font-size:52px;line-height:76px">Folio is closed.<div style="font-size:35px;line-height:54px;margin:20px 0 50px">Your place and notes are saved. In the prototype, open Folio again to land on your page.</div><button class="line k" data-do="book:${S.book}">Open Folio</button></div>`};
 /* The phone keeps running while the tablet redraws; it is loaded again only for a new state. */
 function phoneShow(on,k){const p=$('#phone');p.style.display=on?'':'none';if(!on)return;let f=p.firstChild;
- if(!f||S.fresh){S.fresh=0;p.innerHTML='';f=document.createElement('iframe');f.name=S.phone;f.title='Phone';f.srcdoc=$('#phonesrc').textContent.replace(/<\\\/script>/g,'</'+'script>').replace(/<\\!--/g,'<!--');f.onload=tellPhone;p.append(f)}
+ if(!f||S.fresh){S.fresh=0;p.innerHTML='';f=document.createElement('iframe');f.name=S.phone;f.title='Phone';f.srcdoc=$('#phonesrc').textContent.split('<\\').join('<');f.onload=tellPhone;p.append(f)}
  const b=S.bare?0:18;p.style.width=390*k+b+'px';p.style.height=844*k+b+'px';f.style.cssText=`width:390px;height:844px;transform:scale(${k})`;tellPhone()}
 function tellPhone(){const f=$('#phone iframe');if(f&&f.contentWindow)f.contentWindow.postMessage({down:S.screen!=='add'||!/ready|no-space/.test(S.add),full:S.add==='no-space'},'*')}
 function render(){const land=S.screen==='spread',w=land?1872:1404,h=land?1404:1872,t=$('#t');if(B().pdf&&/read|spread|notes|contents/.test(S.screen))S.screen='pdf';if(B().pdf&&S.screen==='home')S.book=S.recent.find(k=>!BOOKS[k].pdf);
