@@ -1562,7 +1562,7 @@ fn a_tap_on_the_usb_screen_redraws_it() {
 // ----- Real sleep: the one guarded suspend path (AGENTS.md) -----
 
 use folio_hal::mock::MockSuspend;
-use folio_hal::suspend::{RealSuspend, SysfsSuspend};
+use folio_hal::suspend::{NoSuspend, RealSuspend, SysfsSuspend};
 use std::rc::Rc;
 
 /// A `MockSuspend` behind shared ownership, so a test can script and
@@ -2675,4 +2675,78 @@ fn each_suspend_read_failing_alone_blocks_the_write() {
     assert_eq!(suspend_count(&shared), 0, "keep-awake read alone");
     assert!(app.sleeping);
     assert!(log_text(&app).contains("real sleep blocked (keep awake unreadable)"));
+}
+
+#[test]
+fn a_default_app_with_no_suspend_control_stays_in_soft_sleep_and_a_tap_wakes() {
+    // No `set_real_suspend` call: the `NoSuspend` default must fail
+    // every guard closed, even with real sleep on, a valid pass note
+    // and 31 minutes idle, so a future binary that installs nothing
+    // can never suspend (AGENTS.md).
+    let (_dir, mut app) = setup();
+    app.config.power.real_sleep = true;
+    unlock_app(&mut app);
+    app.start().unwrap();
+    soft_sleep(&mut app);
+    assert!(app.sleeping);
+    app.last_input = Instant::now() - Duration::from_secs(31 * 60);
+    let t0 = Instant::now();
+    app.real_sleep_tick_at(t0);
+    // Too soon for the slow re-check, then due twice more: still soft.
+    app.real_sleep_tick_at(t0 + Duration::from_secs(30));
+    app.real_sleep_tick_at(t0 + Duration::from_secs(61));
+    app.real_sleep_tick_at(t0 + Duration::from_secs(122));
+    assert!(
+        app.sleeping,
+        "soft sleep only: no suspend control installed"
+    );
+    assert!(!app.sleep_frame_real, "the soft frame stays up");
+    let log = log_text(&app);
+    assert!(
+        !log.contains("suspending (mem)"),
+        "no suspend was attempted:\n{log}"
+    );
+    assert_eq!(
+        log.matches("real sleep blocked (external power unreadable)")
+            .count(),
+        1,
+        "the block is logged once per reason, not per tick:\n{log}"
+    );
+    // A tap still wakes it: soft sleep works exactly as before.
+    app.on_gesture(Gesture::Tap { x: 300, y: 400 });
+    assert!(!app.sleeping, "a tap wakes soft sleep");
+}
+
+#[test]
+fn no_suspend_returns_unverified_for_every_call() {
+    let mut ctl = NoSuspend;
+    assert!(matches!(ctl.mem_available(), Err(HalError::Unverified(_))));
+    assert!(matches!(
+        ctl.pmic_wakeup_enabled(),
+        Err(HalError::Unverified(_))
+    ));
+    assert!(matches!(ctl.external_power(), Err(HalError::Unverified(_))));
+    assert!(matches!(
+        ctl.pmic_interrupt_count(),
+        Err(HalError::Unverified(_))
+    ));
+    assert!(matches!(ctl.suspend_mem(), Err(HalError::Unverified(_))));
+}
+
+#[test]
+fn the_kindle_binary_installs_sysfs_suspend_before_start() {
+    // Forgetting this in `main.rs` would silently disable real sleep on
+    // the Kindle (the shared `App` defaults to `NoSuspend`), so pin the
+    // install and that it lands between building the app and starting
+    // it, before anything can tick.
+    let main = include_str!("../../main.rs");
+    let built = main.find("App::new(").expect("main.rs builds the App");
+    let install = main
+        .find("set_real_suspend(Box::new(SysfsSuspend::device_default()))")
+        .expect("main.rs installs the sysfs suspend control");
+    let start = main.find("app.start()").expect("main.rs starts the App");
+    assert!(
+        built < install && install < start,
+        "the Kindle binary installs SysfsSuspend after App::new and before start"
+    );
 }

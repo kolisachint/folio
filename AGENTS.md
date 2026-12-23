@@ -29,7 +29,8 @@ Therefore:
   bounded to 2 s so a USB plug-in is seen. A tap wakes it. Soft sleep
   (default 10 min idle, `[power] sleep_after_minutes`) is unchanged.
 - Real sleep is the guarded escalation from soft sleep, and nothing
-  else may suspend the device:
+  else may suspend the device. Only the Kindle binary installs the
+  suspend control; the shared `App` defaults to `NoSuspend`:
   - `[power] real_sleep` must be on (it defaults to true; `false` in the
     config, or a malformed value, turns it off). Real sleep also needs a
     valid charger-wake pass note: `state/charger-wake-ok`, written only

@@ -27,7 +27,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use folio_hal::suspend::{RealSuspend, SysfsSuspend};
+use folio_hal::suspend::{NoSuspend, RealSuspend};
 use folio_hal::usb::UsbState;
 use folio_hal::{Display, Gesture, HalError, Power, Rotation, Usb, Wifi};
 use folio_layout::layout::{Pos, Settings};
@@ -394,8 +394,10 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// like timeouts and must not be treated as idle.
     touch_down: bool,
     /// The guarded real-suspend control (`/sys/power/state` via
-    /// `folio_hal::suspend`). Defaults to the device paths; tests inject
-    /// a mock or a fake sysfs with `set_real_suspend`.
+    /// `folio_hal::suspend`). Defaults to `NoSuspend`, which fails every
+    /// call closed: a binary can suspend only if it explicitly installs
+    /// a real control with `set_real_suspend` (the Kindle binary
+    /// installs the sysfs one). Tests inject a mock or a fake sysfs.
     suspend_ctl: Box<dyn RealSuspend>,
     /// True while the frame on screen is the real-sleep frame ("Plug in
     /// the charger to wake") rather than the soft one ("Tap to wake").
@@ -671,7 +673,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             perf: PerfStats::default(),
             last_wait_idle: false,
             touch_down: false,
-            suspend_ctl: Box::new(SysfsSuspend::device_default()),
+            suspend_ctl: Box::new(NoSuspend),
             sleep_frame_real: false,
             real_sleep_next_check: None,
             real_sleep_block_reason: None,
@@ -698,8 +700,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.start_note = Some(line);
     }
 
-    /// Replaces the real-suspend control. The device binary uses the
-    /// sysfs default; tests inject a mock or a fake sysfs.
+    /// Installs the real-suspend control, replacing the `NoSuspend`
+    /// default. Only a binary that calls this can ever suspend: the
+    /// Kindle binary installs the sysfs control right after `App::new`;
+    /// tests inject a mock or a fake sysfs.
     pub fn set_real_suspend(&mut self, ctl: Box<dyn RealSuspend>) {
         self.suspend_ctl = ctl;
     }

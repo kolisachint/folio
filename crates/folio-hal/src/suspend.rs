@@ -44,6 +44,35 @@ pub trait RealSuspend {
     fn suspend_mem(&mut self) -> Result<(), HalError>;
 }
 
+/// A suspend control that can never suspend: every call fails with
+/// `Unverified` and touches no file. It is the shared `App` default, so
+/// a binary cannot suspend unless it explicitly installs a real
+/// control; only the Kindle binary installs `SysfsSuspend`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoSuspend;
+
+impl RealSuspend for NoSuspend {
+    fn mem_available(&mut self) -> Result<bool, HalError> {
+        Err(HalError::Unverified("no suspend control installed"))
+    }
+
+    fn pmic_wakeup_enabled(&mut self) -> Result<bool, HalError> {
+        Err(HalError::Unverified("no suspend control installed"))
+    }
+
+    fn external_power(&mut self) -> Result<bool, HalError> {
+        Err(HalError::Unverified("no suspend control installed"))
+    }
+
+    fn pmic_interrupt_count(&mut self) -> Result<u64, HalError> {
+        Err(HalError::Unverified("no suspend control installed"))
+    }
+
+    fn suspend_mem(&mut self) -> Result<(), HalError> {
+        Err(HalError::Unverified("no suspend control installed"))
+    }
+}
+
 /// The sysfs implementation. Device paths come from `device_facts`;
 /// `with_paths` injects fake ones for tests.
 #[derive(Debug, Clone)]
@@ -342,6 +371,22 @@ mod tests {
         // And through the fake sysfs file.
         let mut f = fake("mem\n", "enabled\n", "0\n");
         assert_eq!(f.ctl.pmic_interrupt_count().unwrap(), 25);
+    }
+
+    #[test]
+    fn no_suspend_returns_unverified_for_every_call() {
+        let mut ctl = NoSuspend;
+        assert!(matches!(ctl.mem_available(), Err(HalError::Unverified(_))));
+        assert!(matches!(
+            ctl.pmic_wakeup_enabled(),
+            Err(HalError::Unverified(_))
+        ));
+        assert!(matches!(ctl.external_power(), Err(HalError::Unverified(_))));
+        assert!(matches!(
+            ctl.pmic_interrupt_count(),
+            Err(HalError::Unverified(_))
+        ));
+        assert!(matches!(ctl.suspend_mem(), Err(HalError::Unverified(_))));
     }
 
     #[test]

@@ -857,7 +857,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// The real-sleep idle check, called from `on_tick` while soft-asleep.
     /// `now` is a parameter so tests can move the clock. With
-    /// `[power] real_sleep` off (the default) this never suspends.
+    /// `[power] real_sleep` off this never suspends, and neither does it
+    /// with no suspend control installed (the `NoSuspend` default): the
+    /// per-tick tracking read then fails silently and the guard blocks
+    /// at the slow re-check rate, logged once per reason, so soft sleep
+    /// (and a tap waking it) is all that remains.
     pub(super) fn real_sleep_tick_at(&mut self, now: Instant) {
         if !self.config.power.real_sleep || !self.sleeping || self.usb_exported {
             return;

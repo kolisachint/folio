@@ -148,6 +148,7 @@ fn run_device(root: &Path) -> i32 {
     use folio_hal::evdev::EvdevInput;
     use folio_hal::fb::KindleFb;
     use folio_hal::lipc::{KindlePower, KindleWifi};
+    use folio_hal::suspend::SysfsSuspend;
     use folio_hal::usb::KindleUsb;
     use folio_hal::{Calibration, GestureConfig};
     use std::panic::AssertUnwindSafe;
@@ -172,6 +173,10 @@ fn run_device(root: &Path) -> i32 {
         eprintln!("folio run: config: {w}");
     }
     let mut app = App::new(display, KindlePower, KindleWifi, KindleUsb, paths, config);
+    // Only this (Kindle) binary installs a suspend control: the shared
+    // `App` defaults to `NoSuspend`, so real sleep stays impossible
+    // until this explicit install, before anything can tick (AGENTS.md).
+    app.set_real_suspend(Box::new(SysfsSuspend::device_default()));
     // Logged by `start` after its first USB poll, so the line is held (not
     // written to log.txt) while the Mac has the drive.
     app.set_version_line(version_string());
