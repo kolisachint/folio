@@ -52,7 +52,9 @@ pub enum Event {
 
 /// A running server. Dropping it stops it and removes a partial file.
 pub trait Session {
-    /// The QR code's text: `http://<address>:<port>/#<code>`.
+    /// The QR code's text: `http://<address>:<port>/?k=<key>`. The key
+    /// trades for the cookie the phone then sends; it never appears in
+    /// a later address (the page clears it).
     fn url(&self) -> String;
     /// `<address>:<port>`, to type by hand.
     fn address(&self) -> String;
@@ -67,22 +69,65 @@ pub trait Receiver {
 }
 
 // ===================== CONNECT THE REAL SERVER HERE =====================
-/// The server the app uses.
+/// The server the app uses: the one in [`crate::receive`].
 pub fn server() -> Box<dyn Receiver> {
-    Box::new(NotConnected)
+    Box::new(Real)
 }
 // ========================================================================
 
-struct NotConnected;
+struct Real;
 
-impl Receiver for NotConnected {
+impl Receiver for Real {
     fn wifi_address(&self) -> Option<Ipv4Addr> {
-        Some(Ipv4Addr::LOCALHOST)
+        crate::receive::wifi_address()
     }
-    fn start(&self, _: Config) -> Result<Box<dyn Session>, StartError> {
-        Err(StartError::Busy(
-            "This version of Folio cannot receive books yet.".to_string(),
-        ))
+    fn start(&self, config: Config) -> Result<Box<dyn Session>, StartError> {
+        let session = crate::receive::start(crate::receive::Config {
+            root: config.root,
+            addr: config.addr,
+            port: config.port,
+        })
+        .map_err(|e| match e {
+            crate::receive::StartError::NoWifi => StartError::NoWifi,
+            crate::receive::StartError::Busy(why) => StartError::Busy(why),
+        })?;
+        Ok(Box::new(RealSession(session)))
+    }
+}
+
+struct RealSession(crate::receive::Session);
+
+impl Session for RealSession {
+    fn url(&self) -> String {
+        self.0.url()
+    }
+    fn address(&self) -> String {
+        self.0.address()
+    }
+    fn code(&self) -> String {
+        self.0.code()
+    }
+    fn poll(&mut self) -> Vec<Event> {
+        // The `receive::reason::*` words are already the ones the screen
+        // shows, so they pass through unchanged. An arrived book is
+        // matched to its library entry by `rel` (e.g. `Hindi/Stories/n.md`).
+        self.0
+            .poll()
+            .into_iter()
+            .map(|e| match e {
+                crate::receive::Event::Active => Event::Active,
+                crate::receive::Event::Progress { id, name, percent } => {
+                    Event::Progress { id, name, percent }
+                }
+                crate::receive::Event::Arrived { id, rel, shelf } => {
+                    Event::Arrived { id, rel, shelf }
+                }
+                crate::receive::Event::Refused { id, name, reason } => {
+                    Event::Refused { id, name, reason }
+                }
+                crate::receive::Event::Closed { reason } => Event::Closed { reason },
+            })
+            .collect()
     }
 }
 
