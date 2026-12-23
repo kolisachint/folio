@@ -434,6 +434,19 @@ sleep_test_violations() { # <file>: print every violation
             refuse_after_rb = FNR
         if (pmic_rb_line > 0 && FNR > pmic_rb_line && scan ~ /(^|[;&|([:space:]])(refuse|exit)([[:space:]]|$)/ && pmic_refuse_after_rb == 0)
             pmic_refuse_after_rb = FNR
+        # write_wakealarm call sites with literal targets count as
+        # wakealarm writes; its one indirect redirect (to $1) inside
+        # the helper is sanctioned, so the literal targets at the call
+        # sites remain what the guard checks.
+        if (scan ~ /^write_wakealarm\(\)/) in_wa_helper = 1
+        if (in_wa_helper && scan ~ /^}/) in_wa_helper = 0
+        if (scan ~ /(^|[;&|([:space:]])write_wakealarm[[:space:]]+"?\$\{?PMIC_RTC_WAKEALARM/) {
+            wakealarm_writes++
+            if (pmic_wakealarm_first == 0) pmic_wakealarm_first = FNR
+        } else if (scan ~ /(^|[;&|([:space:]])write_wakealarm[[:space:]]+"?\$\{?RTC_WAKEALARM/) {
+            wakealarm_writes++
+            if (wakealarm_first == 0) wakealarm_first = FNR
+        }
         # Output redirections.
         n = length(scan); q = ""; i = 1
         while (i <= n) {
@@ -487,7 +500,7 @@ sleep_test_violations() { # <file>: print every violation
                               tg == "$RTC_DIR/wakealarm" || tg == "${RTC_DIR}/wakealarm"))
                             emit("snvs wakealarm write target must be $RTC_WAKEALARM")
                     }
-                } else if (!log_target(tg)) {
+                } else if (!log_target(tg) && !(in_wa_helper && tg == "$1")) {
                     emit("redirection to a non-log target (" tgt ")")
                 }
                 i = j; continue
@@ -586,6 +599,60 @@ fi
 printf '%s\n' "$SLEEP_STATE" > "$STATE_PATH" 2>/dev/null
 SLEEPEOF
         }
+        sleep_helper_positive() {
+            cat > "$1" <<'SLEEPEOF'
+#!/bin/sh
+SLEEP_STATE=mem
+STATE_PATH=$SYS_ROOT/power/state
+RTC_WAKEALARM=$RTC_DIR/wakealarm
+PMIC_RTC_WAKEALARM=$PMIC_RTC_DIR/wakealarm
+write_wakealarm() {
+    printf '%s\n' "$2" > "$1" 2>/dev/null || :
+}
+write_wakealarm "$RTC_WAKEALARM" 0
+write_wakealarm "$RTC_WAKEALARM" "$target"
+alarm_rb=$(read_trim "$RTC_WAKEALARM")
+if [ "$alarm_rb" != "$target" ]; then
+    refuse "snvs bad readback"
+fi
+write_wakealarm "$PMIC_RTC_WAKEALARM" 0
+write_wakealarm "$PMIC_RTC_WAKEALARM" "$pmic_target"
+pmic_alarm_rb=$(read_trim "$PMIC_RTC_WAKEALARM")
+if [ "$pmic_alarm_rb" != "$pmic_target" ]; then
+    refuse "bd7181x-rtc bad readback"
+fi
+printf '%s\n' "$SLEEP_STATE" > "$STATE_PATH" 2>/dev/null
+SLEEPEOF
+        }
+        sleep_helper_positive "$sleep_sample_dir/positive-helper.sh"
+        sv_posh=$(sleep_test_violations "$sleep_sample_dir/positive-helper.sh")
+        if [ -n "$sv_posh" ]; then
+            say_fail "sleep guard self-test flagged the write_wakealarm helper sample"
+            printf '%s\n' "$sv_posh" | sed 's/^/    /' >&2
+        fi
+        sv_helper_late() {
+            cat > "$1" <<'SLEEPEOF'
+#!/bin/sh
+SLEEP_STATE=mem
+STATE_PATH=$SYS_ROOT/power/state
+RTC_WAKEALARM=$RTC_DIR/wakealarm
+PMIC_RTC_WAKEALARM=$PMIC_RTC_DIR/wakealarm
+write_wakealarm() {
+    printf '%s\n' "$2" > "$1" 2>/dev/null || :
+}
+alarm_rb=$(read_trim "$RTC_WAKEALARM")
+if [ "$alarm_rb" != "$target" ]; then
+    refuse "snvs bad readback"
+fi
+pmic_alarm_rb=$(read_trim "$PMIC_RTC_WAKEALARM")
+if [ "$pmic_alarm_rb" != "$pmic_target" ]; then
+    refuse "bd7181x-rtc bad readback"
+fi
+write_wakealarm "$RTC_WAKEALARM" "$target"
+write_wakealarm "$PMIC_RTC_WAKEALARM" "$pmic_target"
+printf '%s\n' "$SLEEP_STATE" > "$STATE_PATH" 2>/dev/null
+SLEEPEOF
+        }
         sleep_base "$sleep_sample_dir/positive.sh"
         sv_pos=$(sleep_test_violations "$sleep_sample_dir/positive.sh")
         if [ -n "$sv_pos" ]; then
@@ -644,6 +711,7 @@ SLEEPEOF
         sv_lipc_event() { sleep_base "$1"; echo 'lipc-send-event com.lab126.powerd suspend' >> "$1"; }
         sv_start_ui() { sleep_base "$1"; echo 'start lab126_gui' >> "$1"; }
         sv_cp_state() { sleep_base "$1"; echo 'cp x "$STATE_PATH"' >> "$1"; }
+        sleep_guard_catches "helper writes after readback" sv_helper_late
         sleep_guard_catches "second suspend write" sv_extra_suspend
         sleep_guard_catches "suspend before alarm readback" sv_early_suspend
         sleep_guard_catches "missing snvs alarm readback" sv_no_readback

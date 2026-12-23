@@ -337,13 +337,27 @@ is_uint() {
     esac
 }
 
+# write_wakealarm FILE VALUE: write VALUE to an RTC wakealarm node.
+# On the device this is a plain write (inert). Host tests only: when
+# FOLIO_SLEEP_TEST_WRITE_HOOK is set, that command is run as
+# "$HOOK" FILE VALUE instead, so the fake sysfs can enforce driver
+# write rules (e.g. EBUSY on a nonzero write while an alarm is set)
+# synchronously at the moment of the write. Unset on the device.
+write_wakealarm() {
+    if [ -n "${FOLIO_SLEEP_TEST_WRITE_HOOK:-}" ]; then
+        "$FOLIO_SLEEP_TEST_WRITE_HOOK" "$1" "$2" 2>/dev/null || :
+    else
+        printf '%s\n' "$2" > "$1" 2>/dev/null || :
+    fi
+}
+
 # clear_alarms: best effort write of 0 to both RTC wakealarms.
 clear_alarms() {
     if [ -n "$RTC_DIR" ]; then
-        printf '0\n' > "$RTC_WAKEALARM" 2>/dev/null || :
+        write_wakealarm "$RTC_WAKEALARM" 0
     fi
     if [ -n "$PMIC_RTC_DIR" ]; then
-        printf '0\n' > "$PMIC_RTC_WAKEALARM" 2>/dev/null || :
+        write_wakealarm "$PMIC_RTC_WAKEALARM" 0
     fi
     return 0
 }
@@ -476,10 +490,10 @@ if ! is_uint "$rtc_now"; then
 fi
 alarm_target=$((rtc_now + 300))
 log_ts "snvs alarm: since_epoch=$rtc_now target=$alarm_target wakealarm=$RTC_WAKEALARM"
-printf '0\n' > "$RTC_WAKEALARM" 2>/dev/null || :
+write_wakealarm "$RTC_WAKEALARM" 0
 clear_rb=$(cat "$RTC_WAKEALARM" 2>/dev/null | tr -d ' \t\r\n')
 log_ts "snvs alarm cleared: read=${clear_rb:-none}"
-printf '%s\n' "$alarm_target" > "$RTC_WAKEALARM" 2>/dev/null || :
+write_wakealarm "$RTC_WAKEALARM" "$alarm_target"
 # The snvs alarm readback check: within 2 s of target and >= 240 s ahead.
 alarm_rb=$(read_trim "$RTC_WAKEALARM")
 alarm_now=$(read_trim "$RTC_SINCE")
@@ -511,10 +525,10 @@ if ! is_uint "$pmic_rtc_now"; then
 fi
 pmic_alarm_target=$((pmic_rtc_now + 330))
 log_ts "bd7181x-rtc alarm: since_epoch=$pmic_rtc_now target=$pmic_alarm_target wakealarm=$PMIC_RTC_WAKEALARM"
-printf '0\n' > "$PMIC_RTC_WAKEALARM" 2>/dev/null || :
+write_wakealarm "$PMIC_RTC_WAKEALARM" 0
 pmic_clear_rb=$(cat "$PMIC_RTC_WAKEALARM" 2>/dev/null | tr -d ' \t\r\n')
 log_ts "bd7181x-rtc alarm cleared: read=${pmic_clear_rb:-none}"
-printf '%s\n' "$pmic_alarm_target" > "$PMIC_RTC_WAKEALARM" 2>/dev/null || :
+write_wakealarm "$PMIC_RTC_WAKEALARM" "$pmic_alarm_target"
 # The bd7181x-rtc alarm readback check: within 2 s of target and >= 240 s ahead.
 pmic_alarm_rb=$(read_trim "$PMIC_RTC_WAKEALARM")
 pmic_alarm_now=$(read_trim "$PMIC_RTC_SINCE")

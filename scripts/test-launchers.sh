@@ -351,33 +351,39 @@ fi
 exit 0
 EOF
 
-# Fake wakealarm EBUSY helper: starts from a nonzero alarm and rejects a new
-# nonzero value unless it sees a 0 write first (restores the old value).
-cat > "$FAKE_BIN/ebusy-wakealarm" <<'EOF'
+# Fake wakealarm write hook (FOLIO_SLEEP_TEST_WRITE_HOOK): runs at the
+# moment of each wakealarm write, so enforcement is synchronous - no
+# background poller can miss the intermediate 0. A nonzero write is
+# rejected (file left unchanged, ebusy_rejected marked) while the
+# current value is nonzero, as the real driver does with EBUSY; a 0
+# write always lands and marks ebusy_cleared. With the hook_rb240
+# marker present, an allowed rtc1 set also rewrites since_epoch to
+# target-239 (the readback-240 scenario), in the same instant.
+cat > "$FAKE_BIN/wakealarm-write" <<'EOF'
 #!/bin/sh
-# $1 = wakealarm file, $2 = old value, $3 = events dir
-f=$1; old=$2; ev=$3
-cleared=0
-last=$old
-while :; do
-    IFS= read -r v < "$f" 2>/dev/null || v=
-    if [ "$v" != "$last" ]; then
-        if [ "$v" = "0" ]; then
-            cleared=1
-            last=0
-            : > "$ev/ebusy_cleared"
-        elif [ -n "$v" ]; then
-            if [ "$cleared" = 0 ]; then
-                printf '%s\n' "$old" > "$f"
-                last=$old
-                : > "$ev/ebusy_rejected"
-            else
-                last=$v
-            fi
-        fi
-    fi
-    [ -f "$ev/ebusy_stop" ] && exit 0
-done
+f=$1; v=$2
+cur=$(tr -d ' \t\r\n' < "$f" 2>/dev/null || :)
+if [ "$v" = "0" ]; then
+    printf '0\n' > "$f" 2>/dev/null || :
+    : > "$EVENTS_DIR/ebusy_cleared"
+    exit 0
+fi
+case "$cur" in
+    ''|0) ;;
+    *)
+        : > "$EVENTS_DIR/ebusy_rejected"
+        exit 0
+        ;;
+esac
+printf '%s\n' "$v" > "$f" 2>/dev/null || :
+if [ -f "$EVENTS_DIR/hook_rb240" ]; then
+    case "$f" in
+        */rtc1/wakealarm)
+            printf '%s\n' "$((v - 239))" > "${f%/wakealarm}/since_epoch" 2>/dev/null || :
+            ;;
+    esac
+fi
+exit 0
 EOF
 
 chmod +x "$FAKE_BIN"/*
@@ -887,7 +893,8 @@ new_scenario() { # new_scenario <name>: isolated root, lock, tmp, events, log
     FOLIO_WAKE_CHECK_GRACE_SECS=1
     CALL_LOG=$CALL_DIR/$1.log
     FOLIO_REBOOT_CMD=$FAKE_BIN/reboot
-    export FOLIO_TMP FOLIO_LOCK EVENTS_DIR READBACK ROOT FOLIO_ROOT CALL_LOG FOLIO_REBOOT_CMD
+    FOLIO_SLEEP_TEST_WRITE_HOOK=
+    export FOLIO_TMP FOLIO_LOCK EVENTS_DIR READBACK ROOT FOLIO_ROOT CALL_LOG FOLIO_REBOOT_CMD FOLIO_SLEEP_TEST_WRITE_HOOK
     export SYS_ROOT FOLIO_SYSFS FOLIO_WAKE_CHECK_SECS
     export FOLIO_WAKE_CHECK_UNPLUG_SECS FOLIO_WAKE_CHECK_GRACE_SECS
     : > "$CALL_LOG"
@@ -3224,21 +3231,14 @@ check "sleep final alarm close: both alarms cleared" alarm_cleared
 check "sleep final alarm close: no note" note_absent
 
 new_scenario sleep-refuse-readback-240
-(
-    while :; do
-        IFS= read -r v < "$SYS_ROOT/class/rtc/rtc1/wakealarm" 2>/dev/null || v=
-        case "$v" in
-            ''|0) ;;
-            *)
-                printf '%s\n' "$((v - 239))" > "$SYS_ROOT/class/rtc/rtc1/since_epoch"
-                break
-                ;;
-        esac
-    done
-) &
-rb240pid=$!
+# Deterministic: the write hook rewrites since_epoch in the same
+# instant the target lands, before the script's readback reads.
+: > "$EVENTS_DIR/hook_rb240"
+FOLIO_SLEEP_TEST_WRITE_HOOK=$FAKE_BIN/wakealarm-write
+export FOLIO_SLEEP_TEST_WRITE_HOOK
 run_script folio-sleep-test.sh
-wait "$rb240pid" 2>/dev/null || :
+FOLIO_SLEEP_TEST_WRITE_HOOK=
+export FOLIO_SLEEP_TEST_WRITE_HOOK
 check "sleep readback 240: exits non-zero" [ "$CODE" -ne 0 ]
 check "sleep readback 240: names snvs readback" out_has 'snvs RTC alarm readback failed'
 check "sleep readback 240: log ahead 239" sleep_log_has 'snvs alarm readback:.*ahead=239'
@@ -3248,14 +3248,17 @@ check "sleep readback 240: no note" note_absent
 
 new_scenario sleep-ebusy-wakealarm
 printf '12345\n' > "$SYS_ROOT/class/rtc/rtc1/wakealarm"
-"$FAKE_BIN/ebusy-wakealarm" "$SYS_ROOT/class/rtc/rtc1/wakealarm" 12345 "$EVENTS_DIR" &
-ebpid=$!
+# Deterministic EBUSY: the write hook rejects a nonzero write while
+# the preset 12345 is still inside, at the moment of the write. The
+# script clears (0) first, so its set lands - no background poller.
+FOLIO_SLEEP_TEST_WRITE_HOOK=$FAKE_BIN/wakealarm-write
+export FOLIO_SLEEP_TEST_WRITE_HOOK
 : > "$EVENTS_DIR/sleep_slow_resume"
 sleep_resume_helper 30 usb
 run_script folio-sleep-test.sh
 wait "$SLEEP_HELPER_PID" 2>/dev/null || :
-: > "$EVENTS_DIR/ebusy_stop"
-wait "$ebpid" 2>/dev/null || :
+FOLIO_SLEEP_TEST_WRITE_HOOK=
+export FOLIO_SLEEP_TEST_WRITE_HOOK
 check "sleep ebusy: exits 0" [ "$CODE" -eq 0 ]
 check "sleep ebusy: WOKE BY USB" out_has 'WOKE BY: USB'
 check "sleep ebusy: pass note written" note_present
