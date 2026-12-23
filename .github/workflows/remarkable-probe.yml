@@ -148,7 +148,7 @@ jobs:
           rm -rf dist && mkdir dist
           cp remarkable/probe/build/folio-probe remarkable/probe/run-on-tablet.sh dist/
           sh -n dist/run-on-tablet.sh
-          sha256sum dist/folio-probe dist/run-on-tablet.sh | tee dist/SHA256SUMS
+          (cd dist && sha256sum folio-probe run-on-tablet.sh | tee SHA256SUMS)
           {
             echo "## folio-probe (reMarkable 2)"
             echo
@@ -191,7 +191,7 @@ jobs:
           rm -rf dist-shell && mkdir dist-shell
           cp remarkable/shell/build/folio-shell remarkable/shell/run-on-tablet.sh dist-shell/
           sh -n dist-shell/run-on-tablet.sh
-          sha256sum dist-shell/folio-shell dist-shell/run-on-tablet.sh | tee dist-shell/SHA256SUMS
+          (cd dist-shell && sha256sum folio-shell run-on-tablet.sh | tee SHA256SUMS)
           {
             echo "## folio-shell (reMarkable 2)"
             echo
