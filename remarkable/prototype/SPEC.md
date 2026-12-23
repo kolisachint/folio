@@ -142,8 +142,8 @@ Looks: `folio-rm-v3.html`. Hash: `#screen=add&state=receiving&view=tablet&bare=1
 | "Send books here" | 112,64 | Bold 74/88 |
 | "Scan with your phone. It must be on the same Wi-Fi." | 112,164 | Italic 36/52; only when the QR code shows |
 | Card | 112,250 1180x620 | outer line 4 px; inner line 2 px at 124,262 1156x596 |
-| QR code | 176,328 464x464 | 29x29 modules of 16 px, black on white |
-| Divider | x 706, y 296 to 824 | 2 px ink |
+| QR code | 190,328 464x464 | 33x33 modules of 14 px, black on white |
+| Divider | x 720, y 296 to 824 | 2 px ink |
 | Stamp | 1016,292 234x186 | 3 px edge with half-round bites, radius 6, every 16 px; picture 190x142, fill 221; small open book |
 | Three address lines | x 750, y 520, 622, 724; 500x84 | Regular 34, 43, 43; 2 px gray 85 line under each |
 | "Books can be sent only while this page is open." | 112,882 | Regular 28, gray 68 |
@@ -153,7 +153,7 @@ Looks: `folio-rm-v3.html`. Hash: `#screen=add&state=receiving&view=tablet&bare=1
 | Strip | as everywhere | Done, All books; pager if over 5 |
 
 - Lines read "On your phone, open", "<address>:<port>", "Code 4821". The longest address (21 characters) must fit 500 px.
-- QR text: `http://<address>:<port>/#<code>`. Version 3, level M, byte mode: 42 bytes at most; the longest address needs 34. Any mask is allowed (the prototype uses mask 0). Keep 4 modules (64 px) of white around it. Never scale the finished picture.
+- QR text: `http://<address>:<port>/?k=<key>`, where the key is 22 letters and trades for the cookie (below); the page clears it from the address bar at once. Version 4, level M, byte mode: 62 bytes at most; the longest address with its key needs 54, so version 4 (33 modules) is the size to draw, at 14 px a module. Any mask is allowed. Keep white around it. Never scale the finished picture.
 - Row: title Regular 40/56; below, Italic 29/44 gray 68 "author, on shelf Hindi, Stories" ("on shelf" upright; no shelf: author only); right "New" 29. Newest first. The row is the touch area and opens the book. 2 px gray 85 line under each row.
 - Done goes back to Home or All books, whichever opened this. Leaving in any way stops the server. The list is empty again next time.
 
@@ -172,8 +172,8 @@ Looks: `folio-rm-v3.html`. Hash: `#screen=add&state=receiving&view=tablet&bare=1
 
 `phone-upload.html` is the page to serve, without its FAKE SERVER block. One file, no other request for looks. Paper #fdf8ef, ink #17120f, red #8f272b; dark mode has its own set. All sizes in rem, so it follows the phone's text size.
 
-- Requests (header `X-Folio-Code` on each): `GET /api/shelves`, `GET /api/alive` (every 15 s, must not count as activity), `PUT /api/book?name=&shelf=` with the file as body. Replies are listed in the page. `/` itself needs no code and shows nothing private.
-- Opened by QR: the code comes after `#`, so it is never sent in an address. Goes straight to Ready.
+- Requests (cookie `folio` on each, set by the server after the QR key or the typed code): `GET /api/shelves`, `GET /api/alive` (every 15 s, must not count as activity), `PUT /api/book?name=&shelf=` with the file as body. Replies are listed in the page. `POST /api/code` with the 4-digit code as the body answers 204 and sets the cookie; five wrong codes close the session. `/` itself needs no code and shows nothing private.
+- Opened by QR: the key comes after `?k=` and the page clears it from the address bar at once, so it is not left in the address or the history. Goes straight to Ready.
 - Opened by address: "Type the 4-digit code from your tablet", Continue. Wrong: "That is not the code. Check the tablet and try again."
 - Shelf: the phone's own list, "No shelf" first, nested ones as "Hindi, Picture Books". New shelf: a name field, Add shelf, Cancel. The folder is made when the first book arrives. The tablet must check every name again.
 - Files go one at a time: Waiting, 60%, "✓ On your tablet", "Not sent". Heading: "Sending 2 of 3", then "3 books are on your tablet"; the red area then says "Send more".
