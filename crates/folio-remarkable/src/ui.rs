@@ -241,6 +241,7 @@ pub enum ButtonIcon {
     Plus,
     Minus,
     OnePage,
+    Close,
 }
 
 /// One button: an optional icon, a label, a shorter label for a
@@ -324,6 +325,14 @@ fn draw_button_icon(canvas: &mut Canvas, kind: ButtonIcon, x: i32, y: i32, size:
         ButtonIcon::Minus => {
             let t = (size as f32 * 0.2).round().max(1.0) as i32;
             canvas.fill_rect(x, y + size / 2 - t / 2, size as u32, t as u32, ink);
+        }
+        ButtonIcon::Close => {
+            let w = (size as f32 * 0.18).max(1.0);
+            let m = size as f32 * 0.12;
+            let (x0, y0) = (x as f32 + m, y as f32 + m);
+            let (x1, y1) = (x as f32 + size as f32 - m, y as f32 + size as f32 - m);
+            crate::draw::line(canvas, (x0, y0), (x1, y1), w, ink);
+            crate::draw::line(canvas, (x1, y0), (x0, y1), w, ink);
         }
         ButtonIcon::OnePage => {
             let ix = x + size * 9 / 40;
@@ -555,6 +564,30 @@ fn layout_row_labels(
                 for (i, p) in pieces.iter().enumerate() {
                     if matches!(p, RowPiece::Button(_)) {
                         widths[i] *= f;
+                    }
+                }
+            }
+        }
+    }
+    // Buttons in a row are the same width when the widest desired
+    // width fits for every button (the usual case).
+    {
+        let nb0 = pieces
+            .iter()
+            .filter(|p| matches!(p, RowPiece::Button(_)))
+            .count();
+        if nb0 > 0 {
+            let widest = widths
+                .iter()
+                .zip(pieces)
+                .filter(|(_, p)| matches!(p, RowPiece::Button(_)))
+                .map(|(v, _)| *v)
+                .fold(0.0f32, f32::max);
+            let labels: f32 = label_ws.iter().sum();
+            if nb0 as f32 * widest + gap_eff * (n.saturating_sub(1) as f32) + labels <= w as f32 {
+                for (i, p) in pieces.iter().enumerate() {
+                    if matches!(p, RowPiece::Button(_)) {
+                        widths[i] = widest;
                     }
                 }
             }

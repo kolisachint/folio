@@ -14,7 +14,7 @@ use std::io::Cursor;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
-use folio_doc::{Chapter, Meta};
+use folio_doc::{Block, Chapter, Meta};
 use folio_layout::{GrayImage, ImageSource};
 use folio_parse::{markdown, Epub};
 
@@ -177,6 +177,32 @@ impl Book {
     /// Image loader for layout. Borrows the book mutably.
     pub fn images(&mut self) -> BookImages<'_> {
         BookImages { book: self }
+    }
+
+    /// The book's cover image, fitted by the image cache: an EPUB's
+    /// named cover, else a Markdown book's first large picture.
+    /// `None` for text and PDF books (the caller generates a cover).
+    pub fn cover_image(&mut self) -> Option<GrayImage> {
+        let src = match &self.store {
+            Store::Epub(ep) => ep.cover_path(),
+            _ => None,
+        };
+        if let Some(src) = src {
+            return self.images().load(&src);
+        }
+        if matches!(self.store, Store::Md { .. }) {
+            let ch = self.chapter_safe(0).ok()?;
+            for b in &ch.blocks {
+                if let Block::Image { src, .. } = b {
+                    if let Some(img) = self.images().load(src) {
+                        if img.w.max(img.h) > 240 {
+                            return Some(img);
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// How many images were actually decoded (cache misses). Tests
