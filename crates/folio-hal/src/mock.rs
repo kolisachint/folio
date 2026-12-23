@@ -373,10 +373,23 @@ impl Usb for MockUsb {
 pub struct MockWifi {
     pub enabled: bool,
     pub address: Option<Ipv4Addr>,
+    /// How many times Wi-Fi was asked on / off.
+    pub on_calls: u32,
+    pub off_calls: u32,
+    /// When set, asking for on fails (turning off still works).
+    pub fail_on: bool,
 }
 
 impl Wifi for MockWifi {
     fn set_enabled(&mut self, on: bool) -> Result<(), HalError> {
+        if on {
+            self.on_calls += 1;
+            if self.fail_on {
+                return Err(HalError::Io(std::io::Error::other("mock wifi on failed")));
+            }
+        } else {
+            self.off_calls += 1;
+        }
         self.enabled = on;
         Ok(())
     }

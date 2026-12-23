@@ -55,6 +55,11 @@ fn index_body(folders: &[String]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UploadEvent {
     Received(String),
+    /// A request arrived or more body bytes landed: phone activity that
+    /// renews the Get books idle limit. Sent on a page load and per
+    /// chunk read, so a slow-but-progressing upload renews it while a
+    /// stalled one goes quiet.
+    Active,
 }
 
 /// Runs the upload HTTP server on a background thread.
@@ -223,6 +228,7 @@ fn handle(req: Request, ctx: &Ctx, n: u64) {
     let method = req.method().clone();
     match (method, path.as_str()) {
         (Method::Get, "/") => {
+            let _ = ctx.tx.send(UploadEvent::Active);
             let folders = library::all_folders(&ctx.books);
             reply(
                 req,
@@ -237,6 +243,7 @@ fn handle(req: Request, ctx: &Ctx, n: u64) {
 }
 
 fn upload(mut req: Request, ctx: &Ctx, n: u64) {
+    let _ = ctx.tx.send(UploadEvent::Active);
     match receive(&mut req, ctx, n) {
         Ok(saved) => {
             let body = page(
@@ -269,6 +276,7 @@ fn receive(req: &mut Request, ctx: &Ctx, n: u64) -> Result<String, Fail> {
     }
     let boundary = boundary_of(req).ok_or_else(|| Fail::new(400, "Not a file upload."))?;
     let mut mp = Multipart::new(req.as_reader(), &boundary);
+    mp.activity = Some(ctx.tx.clone());
 
     let mut headers = match mp.part_headers() {
         Ok(headers) => headers,
@@ -445,6 +453,8 @@ fn extract_into(
 /// Reads a multipart body in chunks and yields the first part's bytes.
 struct Multipart<'a> {
     reader: &'a mut dyn Read,
+    /// Receives an `Active` event per chunk read (upload activity).
+    activity: Option<Sender<UploadEvent>>,
     buf: Vec<u8>,
     /// One reusable read buffer of `CHUNK` bytes.
     scratch: Vec<u8>,
@@ -455,6 +465,7 @@ struct Multipart<'a> {
 impl<'a> Multipart<'a> {
     fn new(reader: &'a mut dyn Read, boundary: &str) -> Multipart<'a> {
         Multipart {
+            activity: None,
             reader,
             buf: Vec::new(),
             scratch: vec![0u8; CHUNK],
@@ -466,7 +477,12 @@ impl<'a> Multipart<'a> {
     /// Reads one more chunk into the buffer. False at end of body.
     fn fill(&mut self) -> io::Result<bool> {
         let n = self.reader.read(&mut self.scratch)?;
-        self.buf.extend_from_slice(&self.scratch[..n]);
+        if n > 0 {
+            if let Some(tx) = &self.activity {
+                let _ = tx.send(UploadEvent::Active);
+            }
+            self.buf.extend_from_slice(&self.scratch[..n]);
+        }
         Ok(n > 0)
     }
 
