@@ -100,6 +100,8 @@ case "$verb" in
         for a in "$@"; do [ "$a" = --now ] && now=1; case "$a" in --*) ;; *) unit=$a ;; esac; done
         rm -f "$FAKE_ROOT/enabled/$(printf '%s' "$unit" | sed 's/\.service$//')"
         [ "$now" -eq 1 ] && set_state "$unit" inactive
+        # A hold that started Folio just before the watcher stopped.
+        if [ -e "$FAKE_ROOT/late-start" ]; then set_state folio-app activating; set_state xochitl inactive; fi
         exit 0
         ;;
     start)
@@ -114,6 +116,7 @@ case "$verb" in
         # Simulate folio-app's ExecStopPost.
         if [ "$(printf '%s' "$unit" | sed 's/\.service$//')" = folio-app ]; then
             manual=$(get_state folio)
+            [ -e "$FAKE_ROOT/no-stock" ] && exit 0
             case "$manual" in active|activating) ;; *) set_state xochitl active ;; esac
         fi
         exit 0
@@ -288,6 +291,30 @@ run_disable --yes
 expect_rc "disable with folio-app running succeeds" 0
 if grep -q 'systemctl stop folio-app.service' "$FAKE_LOG"; then ok "folio-app stopped first"; else bad "folio-app stopped first" "$(cat "$FAKE_LOG")"; fi
 if [ "$(cat "$FAKE_ROOT/units/xochitl.state")" = active ]; then ok "xochitl is back after folio-app stop"; else bad "xochitl is back after folio-app stop" "state: $(cat "$FAKE_ROOT/units/xochitl.state")"; fi
+
+echo "== disable when folio-app starts after the first look"
+new_tablet disable-late
+run_enable --yes
+: > "$FAKE_ROOT/late-start"
+OUT=$(printf 'yes\n' | bash "$LAUNCH_DIR/disable.sh" 2>&1); RC=$?
+expect_rc "disable with a late folio-app start succeeds" 0
+expect_out "the first look saw it inactive" "folio-app: inactive"
+if grep -q 'systemctl stop folio-app.service' "$FAKE_LOG"; then ok "the late folio-app is stopped"; else bad "the late folio-app is stopped" "$OUT"; fi
+if [ "$(cat "$FAKE_ROOT/units/xochitl.state")" = active ]; then ok "xochitl is back after the late start"; else bad "xochitl is back after the late start"; fi
+expect_absent "unit removed after the late start" "$FAKE_ROOT/etc/systemd/system/folio-app.service"
+
+echo "== disable when xochitl does not return"
+new_tablet disable-no-stock
+run_enable --yes
+printf 'active' > "$FAKE_ROOT/units/folio-app.state"
+printf 'inactive' > "$FAKE_ROOT/units/xochitl.state"
+: > "$FAKE_ROOT/no-stock"
+export FOLIO_STOP_WAIT_SECS=1
+run_disable --yes
+unset FOLIO_STOP_WAIT_SECS
+expect_rc "disable fails while xochitl is down" 1
+expect_out "it says how to restore the stock UI" "systemctl reset-failed xochitl && systemctl start xochitl"
+expect_exists "folio-app unit kept while xochitl is down" "$FAKE_ROOT/etc/systemd/system/folio-app.service"
 
 echo "== disable prompt"
 new_tablet disable-prompt
