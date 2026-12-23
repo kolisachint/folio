@@ -228,6 +228,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "folio-remarkable"
+version = "0.1.0"
+dependencies = [
+ "folio-doc",
+ "folio-layout",
+ "folio-parse",
+ "image",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "font-types"
 version = "0.12.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
