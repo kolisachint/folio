@@ -13,6 +13,7 @@ use folio_layout::{drop_initial, render, Canvas, Face, Fonts, PageTextLine, Sett
 use crate::app::{highlight_rects_for, Reader};
 use crate::highlights::draw_bands;
 use crate::icons;
+use crate::screens::{icon, Icon};
 use crate::ui::Rect;
 
 pub const INK: u8 = 0;
@@ -320,16 +321,18 @@ pub fn draw_tools(
     let (s, top) = strip_bg(canvas, w, h);
     let isz = 25.0 * s;
     let ibase = top as f32 + px(33.0, s) as f32;
+    let rw = fonts.measure_text(Face::Sans, isz, info_right);
+    let room = px(1340.0 - 64.0 - 40.0, s) as f32 - rw;
+    let info_left = crate::screens::fit_line(fonts, Face::Sans, isz, info_left, room);
     fonts.draw_text_ink(
         canvas,
         Face::Sans,
         isz,
         px(64.0, s) as f32,
         ibase,
-        info_left,
+        &info_left,
         GRAY68,
     );
-    let rw = fonts.measure_text(Face::Sans, isz, info_right);
     fonts.draw_text_ink(
         canvas,
         Face::Sans,
@@ -348,7 +351,7 @@ pub fn draw_tools(
     let centre = |i: i32| x0 + col * i + col / 2;
     let col_rect = |i: i32| Rect::new(x0 + col * i, tools_y, col, tools_h);
     tool_group(fonts, canvas, centre(0), cy, s, "Home", &|c, ix, iy, sz| {
-        icons::home(c, ix, iy, sz, INK)
+        icon(c, Icon::Home, ix as f32, iy as f32, sz as f32)
     });
     tool_group(
         fonts,
@@ -357,7 +360,7 @@ pub fn draw_tools(
         cy,
         s,
         "Contents",
-        &|c, ix, iy, sz| icons::contents(c, ix, iy, sz, INK),
+        &|c, ix, iy, sz| icon(c, Icon::List, ix as f32, iy as f32, sz as f32),
     );
     tool_group(
         fonts,
@@ -366,12 +369,12 @@ pub fn draw_tools(
         cy,
         s,
         "Notes",
-        &|c, ix, iy, sz| icons::notes(c, ix, iy, sz, INK),
+        &|c, ix, iy, sz| icon(c, Icon::Pencil, ix as f32, iy as f32, sz as f32),
     );
     // A- / A+ as type, centred in their columns.
     let mut draw_a = |canvas: &mut Canvas, i: i32, label: &str, big: bool| {
         let size = if big { 40.0 * s } else { 28.0 * s };
-        let face = if big { Face::Serif } else { Face::Sans };
+        let face = Face::Serif;
         let tw = fonts.measure_text(face, size, label);
         fonts.draw_text_ink(
             canvas,
@@ -383,7 +386,7 @@ pub fn draw_tools(
             INK,
         );
     };
-    draw_a(canvas, 3, "A-", false);
+    draw_a(canvas, 3, "A−", false);
     draw_a(canvas, 4, "A+", true);
     ToolsHits {
         strip: Rect::new(0, top, w as i32, h as i32 - top),
@@ -396,7 +399,8 @@ pub fn draw_tools(
 }
 
 /// The PDF strip: Home / Show-or-Trim margins / page label / − /
-/// level / +. No page map in this version.
+/// level / +. A zoom button that can do nothing is not drawn. No page map in this version.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_pdf_tools(
     fonts: &mut Fonts,
     canvas: &mut Canvas,
@@ -405,6 +409,8 @@ pub fn draw_pdf_tools(
     trimmed: bool,
     page_label: &str,
     level_label: &str,
+    can_shrink: bool,
+    can_grow: bool,
 ) -> PdfToolsHits {
     let (s, top) = strip_bg(canvas, w, h);
     let tools_y = top + px(26.0, s);
@@ -412,11 +418,13 @@ pub fn draw_pdf_tools(
     let cy = tools_y + tools_h / 2;
     let x0 = px(40.0, s);
     let x1 = px(1364.0, s);
-    let col = (x1 - x0) / 6;
-    let centre = |i: i32| x0 + col * i + col / 2;
-    let col_rect = |i: i32| Rect::new(x0 + col * i, tools_y, col, tools_h);
+    // Column edges in hundredths: wider where the labels are.
+    const EDGES: [i32; 7] = [0, 15, 42, 62, 74, 88, 100];
+    let at = |i: i32| x0 + (x1 - x0) * EDGES[i as usize] / 100;
+    let centre = |i: i32| (at(i) + at(i + 1)) / 2;
+    let col_rect = |i: i32| Rect::new(at(i), tools_y, at(i + 1) - at(i), tools_h);
     tool_group(fonts, canvas, centre(0), cy, s, "Home", &|c, ix, iy, sz| {
-        icons::home(c, ix, iy, sz, INK)
+        icon(c, Icon::Home, ix as f32, iy as f32, sz as f32)
     });
     tool_group(
         fonts,
@@ -446,9 +454,13 @@ pub fn draw_pdf_tools(
     };
     centre_text(fonts, canvas, 2, page_label);
     let icon = px(40.0, s);
-    icons::minus(canvas, centre(3) - icon / 2, cy - icon / 2, icon, INK);
+    if can_shrink {
+        icons::minus(canvas, centre(3) - icon / 2, cy - icon / 2, icon, INK);
+    }
     centre_text(fonts, canvas, 4, level_label);
-    icons::plus(canvas, centre(5) - icon / 2, cy - icon / 2, icon, INK);
+    if can_grow {
+        icons::plus(canvas, centre(5) - icon / 2, cy - icon / 2, icon, INK);
+    }
     PdfToolsHits {
         strip: Rect::new(0, top, w as i32, h as i32 - top),
         home: col_rect(0),
@@ -808,7 +820,17 @@ mod tests {
         assert!(p.done.x + p.done.w <= 1404 - 162 + 1);
 
         let mut c = Canvas::new(1404, 1872);
-        let pdf = draw_pdf_tools(&mut fonts, &mut c, 1404, 1872, true, "Page 1 of 3", "Fit");
+        let pdf = draw_pdf_tools(
+            &mut fonts,
+            &mut c,
+            1404,
+            1872,
+            true,
+            "Page 1 of 3",
+            "Fit",
+            false,
+            true,
+        );
         assert_eq!(pdf.strip.y, 1724);
         assert!(pdf.home.x < pdf.trim.x && pdf.trim.x < pdf.minus.x && pdf.minus.x < pdf.plus.x);
         assert_eq!(pdf.trim.y, 1750);

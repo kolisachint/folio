@@ -20,93 +20,6 @@ fn thick(size: i32) -> i32 {
     ((size as f32) / 40.0 * 3.0).round().max(1.0) as i32
 }
 
-/// House outline (Home).
-pub fn home(canvas: &mut Canvas, x: i32, y: i32, size: i32, v: u8) {
-    let t = thick(size);
-    let mid = x + size / 2;
-    seg(canvas, x, y + size * 3 / 8, mid, y, t, v);
-    seg(canvas, mid, y, x + size, y + size * 3 / 8, t, v);
-    seg(
-        canvas,
-        x + size / 5,
-        y + size * 3 / 10,
-        x + size / 5,
-        y + size,
-        t,
-        v,
-    );
-    seg(
-        canvas,
-        x + size - size / 5,
-        y + size * 3 / 10,
-        x + size - size / 5,
-        y + size,
-        t,
-        v,
-    );
-    seg(
-        canvas,
-        x + size / 5,
-        y + size,
-        x + size - size / 5,
-        y + size,
-        t,
-        v,
-    );
-}
-
-/// Three stacked lines with dots (Contents).
-pub fn contents(canvas: &mut Canvas, x: i32, y: i32, size: i32, v: u8) {
-    let t = thick(size);
-    for row in 0..3 {
-        let cy = y + size * (2 + row * 3) / 10;
-        canvas.fill_rect(x, cy - t, t as u32 * 2, t as u32 * 2, v);
-        seg(canvas, x + size / 3, cy, x + size, cy, t, v);
-    }
-}
-
-/// Diagonal pencil (Notes).
-pub fn notes(canvas: &mut Canvas, x: i32, y: i32, size: i32, v: u8) {
-    let t = thick(size);
-    seg(
-        canvas,
-        x + size / 4,
-        y + size * 3 / 4,
-        x + size * 3 / 4,
-        y + size / 4,
-        t,
-        v,
-    );
-    seg(canvas, x + size * 3 / 4, y + size / 4, x + size, y, t, v);
-    seg(
-        canvas,
-        x + size * 3 / 4,
-        y + size / 4,
-        x + size,
-        y + size / 4,
-        t,
-        v,
-    );
-    seg(
-        canvas,
-        x + size / 4,
-        y + size * 3 / 4,
-        x + size / 2,
-        y + size,
-        t,
-        v,
-    );
-    seg(
-        canvas,
-        x + size / 2,
-        y + size,
-        x + size * 3 / 4,
-        y + size * 3 / 4,
-        t,
-        v,
-    );
-}
-
 /// Two page outlines with a centre spine (Two pages; reserved —
 /// the button is hidden until the spread lands).
 pub fn two_pages(canvas: &mut Canvas, x: i32, y: i32, size: i32, v: u8) {
@@ -165,36 +78,18 @@ pub fn plus(canvas: &mut Canvas, x: i32, y: i32, size: i32, v: u8) {
     let _ = cy;
 }
 
-/// Undo arrow (curved arrow pointing left).
+/// An arrow that turns back to the left.
 pub fn undo(canvas: &mut Canvas, x: i32, y: i32, size: i32, v: u8) {
-    let t = thick(size);
-    // Arrow head at top-left, curve down and right.
-    seg(canvas, x, y + size / 3, x + size / 3, y, t, v);
-    seg(
-        canvas,
-        x,
-        y + size / 3,
-        x + size / 3,
-        y + size * 2 / 3,
-        t,
-        v,
-    );
-    seg(
-        canvas,
-        x + size / 3,
-        y + size * 2 / 3,
-        x + size * 2 / 3,
-        y + size * 2 / 3,
-        t,
-        v,
-    );
-    seg(
-        canvas,
-        x + size * 2 / 3,
-        y + size * 2 / 3,
-        x + size,
-        y + size / 2,
-        t,
-        v,
-    );
+    let u = size as f32 / 24.0;
+    let p = |px: f32, py: f32| (x as f32 + px * u, y as f32 + py * u);
+    let head = [p(8.0, 3.0), p(3.0, 8.0), p(8.0, 13.0)];
+    crate::draw::polyline(canvas, &head, 2.0 * u, v);
+    // A line, half a circle of radius 6 round (14, 14), and its tail.
+    let mut path = vec![p(3.0, 8.0)];
+    for i in 0..=16 {
+        let a = std::f32::consts::PI * (i as f32 / 16.0 - 0.5);
+        path.push(p(14.0 + 6.0 * a.cos(), 14.0 + 6.0 * a.sin()));
+    }
+    path.push(p(12.0, 20.0));
+    crate::draw::polyline(canvas, &path, 2.0 * u, v);
 }

@@ -2346,7 +2346,11 @@ mod tests {
         for (blocks, titles, reserve) in [
             (vec![head("Down"), para(&words(80))], 1usize, 0.0f32),
             (vec![head("Down"), para(&words(80))], 1, 30.0),
-            (vec![head("Chapter One"), head("Down"), para(&words(80))], 2, 0.0),
+            (
+                vec![head("Chapter One"), head("Down"), para(&words(80))],
+                2,
+                0.0,
+            ),
             (vec![head(&words(14)), para(&words(80))], 1, 0.0),
         ] {
             let ch = chapter(blocks);

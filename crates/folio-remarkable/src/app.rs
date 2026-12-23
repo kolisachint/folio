@@ -3645,6 +3645,35 @@ mod tests {
     }
 
     #[test]
+    fn new_marks_have_wall_clock_times_and_old_ones_sort_last() {
+        let d = tempdir().unwrap();
+        fs::create_dir_all(d.path().join("books")).unwrap();
+        fs::write(d.path().join("books/long.txt"), long_text(20)).unwrap();
+        // A mark from before v2: ms since the tablet started.
+        let mut old = HighlightStore::default();
+        old.push(Highlight::new(
+            0,
+            ((3, 0), (3, 9)),
+            "Paragraph".into(),
+            99_999_999,
+        ));
+        old.save(d.path(), "long.txt").unwrap();
+        let mut app = app_with_open_book(d.path());
+        let (x1, x2, y) = stroke_points(&mut app);
+        app.on_pen(PHASE_DOWN, x1, y, 10_000).unwrap();
+        app.on_pen(PHASE_UP, x2, y, 10_300).unwrap();
+        app.show_home(MODE_FULL).unwrap();
+        let Some(Held::Text(r)) = &app.held else {
+            panic!("the book is held");
+        };
+        let quotes = desk::last_quotes(r, 3);
+        assert_eq!(quotes.len(), 2);
+        assert_eq!(quotes[1].text, "Paragraph", "the old mark is oldest");
+        let made = r.highlights.highlights.iter().map(|h| h.created_ms).max();
+        assert!(made.unwrap() > 1_600_000_000_000, "wall clock: {made:?}");
+    }
+
+    #[test]
     fn a_stroke_that_marks_nothing_takes_its_ink_away() {
         let d = tempdir().unwrap();
         fs::create_dir_all(d.path().join("books")).unwrap();

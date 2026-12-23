@@ -328,7 +328,7 @@ impl PdfReader {
         if self.zoom_idx == 0 {
             "Fit".to_string()
         } else {
-            format!("{}%", (self.zoom() * 100.0).round() as u32)
+            format!("{}×", self.zoom())
         }
     }
 
@@ -379,6 +379,8 @@ impl PdfReader {
             self.trimmed,
             &self.place_label(),
             &self.level_label(),
+            self.zoom_idx > 0,
+            self.zoom_idx + 1 < ZOOMS.len(),
         );
         (canvas, hits)
     }

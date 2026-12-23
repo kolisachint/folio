@@ -433,7 +433,7 @@ fn stop_at(stops: &[Stop], at: u64) -> usize {
 }
 
 /// The last `n` marks made, newest first.
-fn last_quotes(r: &Reader, n: usize) -> Vec<Quote> {
+pub(super) fn last_quotes(r: &Reader, n: usize) -> Vec<Quote> {
     let hs = &r.highlights.highlights;
     let mut order: Vec<usize> = (0..hs.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse((hs[i].created_ms, i)));

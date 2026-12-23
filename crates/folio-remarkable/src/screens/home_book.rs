@@ -20,7 +20,7 @@ const TEXT_TOP: f32 = 52.0;
 /// Height the text may take (whole lines only).
 const TEXT_H: f32 = 476.0;
 /// Justified gaps may grow by at most this share of a space.
-const MAX_GAP_GROW: f32 = 0.6;
+const MAX_GAP_GROW: f32 = 1.5;
 
 /// One line of the flowed text: a byte range of its paragraph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
