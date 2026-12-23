@@ -602,18 +602,26 @@ pub fn run_with_link<L: Link>(mut link: L, root: &Path) -> i32 {
             let _ = app.presenter.link.send_msg(&Msg::quit());
             return 0;
         }
-        if app.presenter.timed_out(PRESENT_TIMEOUT) {
-            eprintln!("folio-remarkable: PRESENTED did not arrive within 5 s");
-            app.save_now();
-            return 1;
-        }
         match app.presenter.link.recv_msg_timeout(RECV_SLICE) {
             Err(e) => {
                 eprintln!("folio-remarkable: socket error: {e}");
                 app.save_now();
                 return 1;
             }
-            Ok(Recv::Timeout) => continue,
+            Ok(Recv::Timeout) => {
+                // Nothing arrived in this slice. Only now, when the
+                // socket has nothing left to read, may an overdue
+                // PRESENTED be declared lost: a PRESENTED the shell
+                // sent while a slow handler was running is queued in
+                // the socket and is read above before we get here.
+                let has_data = app.presenter.link.poll_ready();
+                if app.presenter.timed_out_after(PRESENT_TIMEOUT, has_data) {
+                    eprintln!("folio-remarkable: PRESENTED did not arrive within 5 s");
+                    app.save_now();
+                    return 1;
+                }
+                continue;
+            }
             Ok(Recv::Eof) => {
                 app.save_now();
                 return 0;
@@ -1040,6 +1048,47 @@ mod tests {
             canvas.pixels.iter().any(|&v| v < 128),
             "Devanagari ink drawn"
         );
+    }
+
+    #[test]
+    fn presented_queued_while_busy_is_read_before_timeout() {
+        // Fake shell: every PRESENTED is already queued when the core
+        // gets to it (the tap that opens the book is a slow handler
+        // relative to the queue). The run must end via STOP, not via
+        // a PRESENTED timeout, and the queued PRESENTEDs are consumed
+        // in order before the timeout decision is ever taken on an
+        // empty socket. The decision itself (timed_out_after) is
+        // unit-tested in link.rs.
+        let d = tempdir().unwrap();
+        fs::create_dir_all(d.path().join("books")).unwrap();
+        fs::write(d.path().join("books/long.txt"), long_text(20)).unwrap();
+        let mut link = MemoryLink::new(700, 900);
+        link.push(Msg {
+            ty: READY,
+            f: [1, 700, 900, 226, 0, 0, 0],
+        });
+        link.push(Msg {
+            ty: PRESENTED,
+            f: [1, 0, 0, 0, 0, 0, 0],
+        });
+        let layout = ui::library_layout(700, 900, 1, None, 0);
+        let (cx, cy) = layout.rows[0].1.centre();
+        link.push(Msg {
+            ty: TOUCH,
+            f: [PHASE_DOWN, 1, cx, cy, 100, 0, 0],
+        });
+        link.push(Msg {
+            ty: TOUCH,
+            f: [PHASE_UP, 1, cx, cy, 200, 0, 0],
+        });
+        // The shell answered PRESENTED(2) while the open was running.
+        link.push(Msg {
+            ty: PRESENTED,
+            f: [2, 0, 0, 0, 0, 0, 0],
+        });
+        link.push(Msg::new(STOP));
+        let code = run_with_link(link, d.path());
+        assert_eq!(code, 0, "queued PRESENTED must not lose to the timeout");
     }
 
     #[test]
