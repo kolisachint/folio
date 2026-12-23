@@ -99,6 +99,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   releases with a device kit (see `docs/device/RELEASE.md`).
 
 ### Changed
+- **Security: dependency updates.** serde_json 1.0.157, zip 9.0.5 and serde
+  1.0.230 (the yanked serde crates) fix the advisories `cargo deny` reported
+  against serde_json and zip; the minimum versions are raised in Cargo.toml.
 - **Reader saves after the page is shown.** A page turn (and a jump, the
   slider or a text size change) draws and sends the new page before the
   reading place is saved; the place is applied in memory and `library.json`
