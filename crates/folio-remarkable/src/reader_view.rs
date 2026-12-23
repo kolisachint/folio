@@ -1,6 +1,6 @@
 //! The reading page as drawn to the v2 design (SPEC.md "Reading",
 //! "Touch", "Marking", "Two pages" geometry, portrait only — the
-//! spread is hidden until it lands). Pure drawing: layout breaks and
+//! spread is in `spread`). Pure drawing: layout breaks and
 //! the room for the chapter opening come from `folio-layout` with the reMarkable `PageStyle`; this
 //! module places the text box (centred, or shifted left when the
 //! page has marks — only x changes), the ruled initial, margin
@@ -258,6 +258,10 @@ pub struct ToolsHits {
     pub home: Rect,
     pub contents: Rect,
     pub notes: Rect,
+    /// "Two pages", or "One page" in the spread.
+    pub pages: Option<Rect>,
+    /// "Turn", in the spread only.
+    pub turn: Option<Rect>,
     pub minus: Rect,
     pub plus: Rect,
 }
@@ -308,8 +312,8 @@ fn tool_group(
 }
 
 /// The reading tools strip: info line (chapter left, page right),
-/// then Home / Contents / Notes / A- / A+. Two pages is hidden
-/// until the spread lands (item 6), so five groups share the row.
+/// then Home / Contents / Notes / Two pages / A- / A+. The spread is
+/// made for the real panel only; other sizes (tests) go without it.
 pub fn draw_tools(
     fonts: &mut Fonts,
     canvas: &mut Canvas,
@@ -347,7 +351,8 @@ pub fn draw_tools(
     let cy = tools_y + tools_h / 2;
     let x0 = px(40.0, s);
     let x1 = px(1364.0, s);
-    let col = (x1 - x0) / 5;
+    let two = (w, h) == (crate::spread::PORT_W, crate::spread::PORT_H);
+    let col = (x1 - x0) / if two { 6 } else { 5 };
     let centre = |i: i32| x0 + col * i + col / 2;
     let col_rect = |i: i32| Rect::new(x0 + col * i, tools_y, col, tools_h);
     tool_group(fonts, canvas, centre(0), cy, s, "Home", &|c, ix, iy, sz| {
@@ -371,6 +376,18 @@ pub fn draw_tools(
         "Notes",
         &|c, ix, iy, sz| icon(c, Icon::Pencil, ix as f32, iy as f32, sz as f32),
     );
+    if two {
+        tool_group(
+            fonts,
+            canvas,
+            centre(3),
+            cy,
+            s,
+            "Two pages",
+            &|c, ix, iy, sz| icons::two_pages(c, ix, iy, sz, INK),
+        );
+    }
+    let a = if two { 4 } else { 3 };
     // A- / A+ as type, centred in their columns.
     let mut draw_a = |canvas: &mut Canvas, i: i32, label: &str, big: bool| {
         let size = if big { 40.0 * s } else { 28.0 * s };
@@ -386,15 +403,17 @@ pub fn draw_tools(
             INK,
         );
     };
-    draw_a(canvas, 3, "A−", false);
-    draw_a(canvas, 4, "A+", true);
+    draw_a(canvas, a, "A−", false);
+    draw_a(canvas, a + 1, "A+", true);
     ToolsHits {
         strip: Rect::new(0, top, w as i32, h as i32 - top),
         home: col_rect(0),
         contents: col_rect(1),
         notes: col_rect(2),
-        minus: col_rect(3),
-        plus: col_rect(4),
+        pages: two.then(|| col_rect(3)),
+        turn: None,
+        minus: col_rect(a),
+        plus: col_rect(a + 1),
     }
 }
 
@@ -603,6 +622,9 @@ pub fn render_reader(
     reader: &mut Reader,
     settings: &Settings,
 ) -> RenderedReader {
+    if let Some(turn) = reader.spread {
+        return render_spread(fonts, reader, settings, turn);
+    }
     let page = reader.page(fonts, settings);
     let lines = page.text_lines();
     let mut canvas = Canvas::new(settings.width, settings.height);
@@ -637,13 +659,17 @@ pub fn render_reader(
         // Ruled initial for a Latin first paragraph.
         if let Some((block, text)) = reader.first_para_text() {
             if let Some((letter, _)) = drop_initial(&text) {
-                if let Some(line) = lines.iter().find(|l| l.block == block) {
+                let mut own = lines.iter().filter(|l| l.block == block);
+                if let Some(line) = own.next() {
+                    // A paragraph under three lines gets a smaller
+                    // square: it must not cover the next one.
+                    let short = 2usize.saturating_sub(own.count()) as f32 * line.height;
                     draw_initial(
                         fonts,
                         &mut canvas,
                         tbox.x,
                         line.y_top as i32 + px(8.0, s),
-                        style.drop_indent_px as i32 - px(20.0, s),
+                        style.drop_indent_px as i32 - px(20.0, s) - short as i32,
                         letter,
                     );
                 }
@@ -750,6 +776,65 @@ pub fn render_reader(
     }
 
     (canvas, tools_hits, lines, panel_hits)
+}
+
+/// Draws the two pages of `reader` and turns them into the portrait
+/// frame. The hit areas and text lines are in landscape pixels.
+fn render_spread(
+    fonts: &mut Fonts,
+    reader: &mut Reader,
+    settings: &Settings,
+    turn: crate::spread::Turn,
+) -> RenderedReader {
+    use crate::spread::{draw, Overlay, Spread, SpreadGeometry};
+    let (left, right) = reader.spread_pages(fonts, settings);
+    let initial = reader
+        .first_para_text()
+        .and_then(|(b, t)| drop_initial(&t).map(|(c, skip)| (b, c, skip)));
+    let ranges = crate::app::resolved_ranges(reader);
+    let name = if reader.is_chapter_start_page() {
+        reader.opening_name()
+    } else {
+        ""
+    };
+    let (info_left, info_right) = reader.strip_info_lines();
+    let label;
+    let overlay = if let Some((idx, quote)) = &reader.remove_bar {
+        label = reader.mark_page_label(*idx);
+        Overlay::Quote {
+            quote,
+            note: "",
+            page_label: &label,
+        }
+    } else if reader.bar_open {
+        Overlay::Tools {
+            left: &info_left,
+            right: &info_right,
+        }
+    } else if reader.undo.is_some() {
+        Overlay::Undo
+    } else {
+        Overlay::None
+    };
+    let spread = Spread {
+        size_px: crate::spread::column_settings(settings.size_px).size_px,
+        left: &left,
+        right: right.as_ref(),
+        name,
+        initial,
+        marks: &ranges,
+    };
+    let (land, hits) = draw(
+        fonts,
+        &spread,
+        reader.progress_fraction(),
+        &reader.tick_fractions(),
+        overlay,
+    );
+    reader.undo_rect = hits.undo;
+    reader.note_rects.clear();
+    let canvas = SpreadGeometry::new(turn).rotate_canvas(&land);
+    (canvas, hits.tools, hits.lines, hits.panel)
 }
 
 fn draw_undo(fonts: &mut Fonts, canvas: &mut Canvas, r: Rect) {

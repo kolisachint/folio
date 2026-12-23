@@ -91,6 +91,9 @@ fn home_data(lead: Option<Lead>, marked: Vec<Quote>) -> HomeData {
         date: "Wednesday, 23 December 2026".into(),
         lead,
         marked,
+        no_marks: false,
+        other_notes: false,
+        also_new: false,
         also: also(),
         total_books: 24,
     }

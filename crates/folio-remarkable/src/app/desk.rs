@@ -90,6 +90,13 @@ impl<L: Link> App<L> {
 
     pub(super) fn show_notes(&mut self) -> io::Result<()> {
         self.hold_book();
+        // From a PDF, which has no notes: those of the last book that has.
+        if matches!(self.held, Some(Held::Pdf(_))) {
+            let with = self.entries.iter().find(|e| e.highlights > 0);
+            if let Some(rel) = with.map(|e| e.rel.clone()) {
+                self.held = self.load_book(&rel).ok();
+            }
+        }
         if !matches!(self.held, Some(Held::Text(_))) {
             return self.show_home(MODE_FULL);
         }
@@ -220,23 +227,33 @@ impl<L: Link> App<L> {
             }
             lead
         });
-        let also = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|&(i, e)| Some(i) != lead_at && e.opened > 0)
-            .take(3)
-            .map(|(index, e)| BookLine {
-                index,
-                title: e.title.clone(),
-                author: e.author.clone().unwrap_or_default(),
-                progress: self.state.read_fraction(&e.rel),
-            })
-            .collect();
+        let others = |opened: bool| -> Vec<BookLine> {
+            self.entries
+                .iter()
+                .enumerate()
+                .filter(|&(i, e)| Some(i) != lead_at && (e.opened > 0) == opened)
+                .take(3)
+                .map(|(index, e)| BookLine {
+                    index,
+                    title: e.title.clone(),
+                    author: e.author.clone().unwrap_or_default(),
+                    progress: self.state.read_fraction(&e.rel),
+                })
+                .collect()
+        };
+        let mut also = others(true);
+        let also_new = also.is_empty();
+        if also_new {
+            also = others(false);
+        }
+        let no_marks = lead_at.is_some_and(|i| is_pdf(&self.entries[i]));
         HomeData {
             date: today(),
             lead,
             marked,
+            no_marks,
+            other_notes: self.entries.iter().any(|e| e.highlights > 0),
+            also_new,
             also,
             total_books: self.entries.len(),
         }
@@ -308,7 +325,7 @@ impl<L: Link> App<L> {
     fn status(&self, e: &LibEntry) -> String {
         if e.opened == 0 {
             "New".to_string()
-        } else if e.rel.to_ascii_lowercase().ends_with(".pdf") {
+        } else if is_pdf(e) {
             lower_first(&self.state.place(&e.rel).label)
         } else {
             let read = self.state.read_fraction(&e.rel);
@@ -531,6 +548,10 @@ fn by_key(a: &LibEntry, b: &LibEntry, key: fn(&LibEntry) -> String) -> std::cmp:
 }
 
 // -------------------------------------------------------------- misc
+
+fn is_pdf(e: &LibEntry) -> bool {
+    e.rel.to_ascii_lowercase().ends_with(".pdf")
+}
 
 /// "Page 3 of 14" as "page 3 of 14".
 fn lower_first(s: &str) -> String {

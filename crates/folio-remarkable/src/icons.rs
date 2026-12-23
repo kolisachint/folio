@@ -78,6 +78,25 @@ pub fn plus(canvas: &mut Canvas, x: i32, y: i32, size: i32, v: u8) {
     let _ = cy;
 }
 
+/// Two arrows round a circle: turn the picture by half.
+pub fn turn(canvas: &mut Canvas, x: i32, y: i32, size: i32, v: u8) {
+    let u = size as f32 / 24.0;
+    let p = |px: f32, py: f32| (x as f32 + px * u, y as f32 + py * u);
+    // The second half is the first turned by 180 degrees.
+    for flip in [1.0, -1.0] {
+        let q = |dx: f32, dy: f32| p(12.0 + flip * dx, 12.0 + flip * dy);
+        let arc: Vec<_> = (0..=14)
+            .map(|i| {
+                let a = std::f32::consts::PI * (1.0 + i as f32 / 14.0 * 0.85);
+                q(8.0 * a.cos(), 8.0 * a.sin())
+            })
+            .collect();
+        crate::draw::polyline(canvas, &arc, 2.0 * u, v);
+        let tip = [q(8.0, -9.0), q(7.2, -3.6), q(1.8, -4.4)];
+        crate::draw::polyline(canvas, &tip, 2.0 * u, v);
+    }
+}
+
 /// An arrow that turns back to the left.
 pub fn undo(canvas: &mut Canvas, x: i32, y: i32, size: i32, v: u8) {
     let u = size as f32 / 24.0;

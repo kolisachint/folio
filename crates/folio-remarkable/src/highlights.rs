@@ -748,7 +748,7 @@ pub fn stroke_range(
     }
     let mut first: Option<Pos> = None;
     let mut last: Option<Pos> = None;
-    for &(x, y) in points {
+    for (x, y) in flatten(lines, points) {
         if let Some((pos, _)) = hit_test(fonts, lines, x, y) {
             if first.is_none() {
                 first = Some(pos);
@@ -756,8 +756,26 @@ pub fn stroke_range(
             last = Some(pos);
         }
     }
-    let (a, b) = (first?, last?);
-    chapter.expand_words(a, b)
+    chapter.expand_words(first?, last?)
+}
+
+/// A nearly flat stroke means ONE line, even when it drifts over the edge
+/// between two (SPEC.md, Marking): every point then takes the stroke's
+/// average height. Without this a 3 px drift marked two lines (seen on the
+/// tablet).
+fn flatten(lines: &[PageTextLine], points: &[(i32, i32)]) -> Vec<(i32, i32)> {
+    let size = lines
+        .iter()
+        .flat_map(|l| l.spans.iter().map(|s| s.size))
+        .fold(0.0f32, f32::max);
+    let lo = points.iter().map(|p| p.1).min().unwrap_or(0);
+    let hi = points.iter().map(|p| p.1).max().unwrap_or(0);
+    if points.is_empty() || (hi - lo) as f32 >= 1.3 * size {
+        return points.to_vec();
+    }
+    let sum: i64 = points.iter().map(|p| p.1 as i64).sum();
+    let y = (sum as f64 / points.len() as f64).round() as i32;
+    points.iter().map(|p| (p.0, y)).collect()
 }
 
 #[cfg(test)]
@@ -876,6 +894,35 @@ mod tests {
         let pts = vec![(xb, y), ((xq + xb) / 2, y), (xq, y)];
         let (s2, e2) = stroke_range(&mut fonts, &lines, &ct, &pts).unwrap();
         assert_eq!((s, e), (s2, e2));
+    }
+
+    #[test]
+    fn a_flat_stroke_over_a_line_edge_marks_one_line() {
+        let ch = chapter_of(vec![para(EN)]);
+        let (mut fonts, lines) = setup(&ch);
+        let text = ChapterText::build(&ch);
+        let (a, b) = (&lines[0], &lines[1]);
+        let edge = b.y_top as i32;
+        let x0 = a.spans[0].x as i32 + 40;
+        for drift in [3, -3, 12] {
+            let points: Vec<_> = (0..=20)
+                .map(|i| (x0 + i * 15, edge - drift / 2 + drift * i / 20))
+                .collect();
+            let (from, to) = stroke_range(&mut fonts, &lines, &text, &points).unwrap();
+            let on = |l: &PageTextLine, p: Pos| {
+                let start = l.spans[0].char;
+                let end = l
+                    .spans
+                    .last()
+                    .map(|s| s.char + s.text.chars().count() as u32)
+                    .unwrap();
+                (start..=end).contains(&p.1)
+            };
+            assert!(
+                (on(a, from) && on(a, to)) || (on(b, from) && on(b, to)),
+                "drift {drift}: {from:?} to {to:?}"
+            );
+        }
     }
 
     #[test]

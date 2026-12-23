@@ -269,6 +269,56 @@ pub fn fit_line(fonts: &mut Fonts, face: Face, px: f32, s: &str, w: f32) -> Stri
     folio_layout::fit(fonts, f, px, s, w)
 }
 
+/// `s` without a bracketed part at its end: "Emma (excerpt)" is "Emma".
+/// Unchanged when nothing would be left.
+pub fn without_brackets(s: &str) -> &str {
+    let t = s.trim_end();
+    let (open, close) = match t.chars().last() {
+        Some(')') => ('(', ')'),
+        Some(']') => ('[', ']'),
+        _ => return s,
+    };
+    let mut depth = 0;
+    for (i, c) in t.char_indices().rev() {
+        if c == close {
+            depth += 1;
+        } else if c == open {
+            depth -= 1;
+            if depth == 0 {
+                let head = t[..i].trim_end();
+                return if head.is_empty() { s } else { head };
+            }
+        }
+    }
+    s
+}
+
+/// [`lines`] for a title: one that is too long first loses a bracketed
+/// part at its end, and only then is cut with "…".
+pub fn title_lines(
+    fonts: &mut Fonts,
+    face: Face,
+    px: f32,
+    s: &str,
+    w: f32,
+    max: usize,
+) -> Vec<String> {
+    let bare = without_brackets(s);
+    let full = lines(fonts, face, px, s, w, max + 1);
+    if full.len() <= max || bare == s {
+        return lines(fonts, face, px, s, w, max);
+    }
+    lines(fonts, face, px, bare, w, max)
+}
+
+/// [`fit_line`] for a title, as [`title_lines`].
+pub fn fit_title(fonts: &mut Fonts, face: Face, px: f32, s: &str, w: f32) -> String {
+    if fonts.measure_text(face_for(s, face), px, s) <= w {
+        return s.to_string();
+    }
+    fit_line(fonts, face, px, without_brackets(s), w)
+}
+
 /// Icons on a 24 unit grid, drawn `size` px square with 2 unit strokes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
@@ -469,6 +519,25 @@ mod tests {
         assert!(ls.last().unwrap().ends_with('…'));
         assert!(lines(&mut f, Face::Serif, 36.0, "", 300.0, 3).is_empty());
         assert!(lines(&mut f, Face::Serif, 36.0, s, 300.0, 0).is_empty());
+    }
+
+    #[test]
+    fn long_titles_lose_a_bracketed_end_before_any_dots() {
+        assert_eq!(without_brackets("Emma (an excerpt (1))"), "Emma");
+        for s in ["(excerpt)", "Emma", "f(x) maps", "odd)"] {
+            assert_eq!(without_brackets(s), s);
+        }
+        let mut f = Fonts::new();
+        let s = "Alice's Adventures in Wonderland (excerpt)";
+        let ls = title_lines(&mut f, Face::SerifBold, 74.0, s, 816.0, 2);
+        assert_eq!(ls.join(" "), "Alice's Adventures in Wonderland");
+        let one = fit_title(&mut f, Face::SerifBold, 60.0, s, 1180.0);
+        assert_eq!(one, "Alice's Adventures in Wonderland");
+        assert_eq!(
+            fit_title(&mut f, Face::Serif, 20.0, s, 1180.0),
+            s,
+            "kept when it fits"
+        );
     }
 
     #[test]

@@ -7,8 +7,8 @@
 use folio_layout::{Canvas, Face, Fonts};
 
 use super::{
-    block, bottom_strip, fit_line, hit, lines, new_page, text, text_mid, text_right, Action, Hit,
-    Icon, StripItem, INK, SECOND,
+    block, bottom_strip, fit_line, fit_title, hit, lines, new_page, text, text_mid, text_right,
+    Action, Hit, Icon, StripItem, INK, SECOND,
 };
 use crate::draw;
 
@@ -46,7 +46,7 @@ const LIST_TOP: f32 = 226.0;
 pub fn draw(fonts: &mut Fonts, data: &NotesData) -> (Canvas, Vec<Hit>) {
     let mut c = new_page();
     let mut hits = Vec::new();
-    let title = fit_line(fonts, Face::SerifBold, 60.0, &data.title, WIDTH);
+    let title = fit_title(fonts, Face::SerifBold, 60.0, &data.title, WIDTH);
     text(
         fonts,
         &mut c,
