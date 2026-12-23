@@ -79,6 +79,94 @@ impl Default for Settings {
     }
 }
 
+/// Optional page style layered over [`Settings`] by new paginate
+/// entry points (`paginate_from_styled` / `paginate_cached_styled`).
+/// The default style reproduces the Kindle setting byte-for-byte:
+/// the old entry points pass it implicitly.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageStyle {
+    /// Justify at every body size (the default caps at 30 px).
+    pub justify_all_sizes: bool,
+    /// Max extra per space as a multiple of a normal space width;
+    /// 0 = the default [`JUSTIFY_MAX_EXTRA`]. Beyond it the line is
+    /// left ragged (no hyphenation is inserted).
+    pub justify_max_extra: f32,
+    /// No gap after a level 1/2 heading (a chapter title).
+    pub no_gap_after_title: bool,
+    /// First-line paragraph indent in ems; 0 = default (1.3 em).
+    pub indent_em: f32,
+    /// Body line-height factor; 0 = default (roomy-aware).
+    pub line_factor: f32,
+    /// Devanagari line-height factor (replaces the +0.2 em bonus);
+    /// 0 = default bonus.
+    pub deva_line_factor: f32,
+    /// Drop-initial indent: the first `drop_indent_lines` lines of a
+    /// chapter's first paragraph are indented by this many px, and
+    /// its initial letter (see [`drop_initial`]) is left to the
+    /// caller to draw in the space. 0 = off.
+    pub drop_indent_px: f32,
+    pub drop_indent_lines: usize,
+    /// Scale for the first word of a chapter's first paragraph when
+    /// it is Devanagari (bold, same baseline, line height unchanged);
+    /// 0 = off.
+    pub hindi_first_word_scale: f32,
+    /// Absolute left edge of the text box; -1 = `Settings.margin_px`.
+    /// With `content_w_px` this moves the box without changing its
+    /// measure, so line and page breaks are unaffected.
+    pub left_px: i32,
+    /// Text measure in px; 0 = `Settings` width minus both margins.
+    pub content_w_px: f32,
+}
+
+impl Default for PageStyle {
+    fn default() -> Self {
+        PageStyle {
+            justify_all_sizes: false,
+            justify_max_extra: 0.0,
+            no_gap_after_title: false,
+            indent_em: 0.0,
+            line_factor: 0.0,
+            deva_line_factor: 0.0,
+            drop_indent_px: 0.0,
+            drop_indent_lines: 0,
+            hindi_first_word_scale: 0.0,
+            left_px: -1,
+            content_w_px: 0.0,
+        }
+    }
+}
+
+impl PageStyle {
+    fn justify_extra(&self) -> f32 {
+        if self.justify_max_extra > 0.0 {
+            self.justify_max_extra
+        } else {
+            JUSTIFY_MAX_EXTRA
+        }
+    }
+}
+
+/// The drop initial of a chapter's first paragraph: an ASCII letter
+/// A-Z, optionally preceded by opening quotation marks (left out of
+/// the initial). Returns the letter and how many chars to skip in
+/// the text (quotes + letter). Digits, Hindi and anything else:
+/// `None` — normal text, no initial.
+pub fn drop_initial(text: &str) -> Option<(char, usize)> {
+    let mut it = text.chars().peekable();
+    let mut skip = 0usize;
+    while matches!(it.peek(), Some(c) if matches!(c, '\u{201c}' | '\u{2018}' | '"' | '\'' | '\u{00ab}' | '\u{2039}'))
+    {
+        it.next();
+        skip += 1;
+    }
+    let c = it.next()?;
+    if c.is_ascii_alphabetic() {
+        Some((c, skip + 1))
+    } else {
+        None
+    }
+}
+
 impl Settings {
     fn content_w(&self) -> f32 {
         self.width.saturating_sub(2 * self.margin_px) as f32
@@ -303,26 +391,50 @@ struct Ctx<'a> {
     roomy: bool,
     /// Setting on, size at most [`JUSTIFY_MAX_PX`], and not Kids.
     justify: bool,
+    style: PageStyle,
 }
 
 impl<'a> Ctx<'a> {
+    #[allow(dead_code)]
     fn new(fonts: &'a mut Fonts, images: &'a mut dyn ImageSource, s: &Settings) -> Self {
+        Self::with_style(fonts, images, s, PageStyle::default())
+    }
+
+    fn with_style(
+        fonts: &'a mut Fonts,
+        images: &'a mut dyn ImageSource,
+        s: &Settings,
+        style: PageStyle,
+    ) -> Self {
+        let mut margin = s.margin_px as f32;
+        let mut content_w = s.content_w();
+        if style.left_px >= 0 {
+            margin = style.left_px as f32;
+        }
+        if style.content_w_px > 0.0 {
+            content_w = style.content_w_px;
+        }
         Ctx {
             fonts,
             images,
             px: s.size_px,
             content_h: s.content_h(),
-            margin: s.margin_px as f32,
-            content_w: s.content_w(),
+            margin,
+            content_w,
             family: s.family,
             roomy: s.roomy,
-            justify: s.justify && s.size_px <= JUSTIFY_MAX_PX && s.family != Family::Kids,
+            justify: s.justify
+                && s.family != Family::Kids
+                && (style.justify_all_sizes || s.size_px <= JUSTIFY_MAX_PX),
+            style,
         }
     }
 
     /// Body line height as a multiple of the body size.
     fn line_factor(&self) -> f32 {
-        if self.roomy {
+        if self.style.line_factor > 0.0 {
+            self.style.line_factor
+        } else if self.roomy {
             1.7
         } else {
             1.42
@@ -357,14 +469,25 @@ struct Flow {
     force_bold: bool,
     /// First-line indent in px.
     indent: f32,
+    /// Extra indent (px) on the first `drop_lines` lines.
+    drop_indent_px: f32,
+    drop_lines: usize,
+    /// Chars to drop from the start of the text (a drop initial the
+    /// caller draws itself); their counted positions stay consumed.
+    skip_chars: usize,
+    /// Scale the first word by this (0 = off).
+    first_word_scale: f32,
 }
 
 /// One inline segment: text, its style, and whether its chars count
 /// toward positions.
+#[derive(Clone)]
 struct Seg {
     text: String,
     style: Style,
     counted: bool,
+    /// Size multiplier for this segment (1.0 normally).
+    size_scale: f32,
 }
 
 fn face_of(family: Family, style: Style, force_bold: bool) -> Face {
@@ -397,6 +520,68 @@ fn cut_ok_for(prefix: &[f32]) -> impl Fn(usize) -> bool + '_ {
 
 /// Lay out inline segments into wrapped lines.
 fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: u32) -> Vec<Line> {
+    // Owned copy only when a style transform applies (drop initial /
+    // enlarged first word); the default path is untouched.
+    let mut skipped_counted: u32 = 0;
+    let mut owned: Vec<Seg> = if flow.skip_chars > 0 || flow.first_word_scale > 0.0 {
+        segs.to_vec()
+    } else {
+        Vec::new()
+    };
+    let segs: &[Seg] = if flow.skip_chars > 0 || flow.first_word_scale > 0.0 {
+        if flow.skip_chars > 0 {
+            let mut left = flow.skip_chars;
+            for seg in owned.iter_mut() {
+                if left == 0 {
+                    break;
+                }
+                let take = seg.text.chars().count().min(left);
+                if take > 0 {
+                    if seg.counted {
+                        skipped_counted += take as u32;
+                    }
+                    let byte = seg
+                        .text
+                        .char_indices()
+                        .nth(take)
+                        .map(|(b, _)| b)
+                        .unwrap_or(seg.text.len());
+                    seg.text.drain(..byte);
+                    left -= take;
+                }
+            }
+        }
+        if flow.first_word_scale > 0.0 {
+            let joined: String = owned.iter().map(|x| x.text.as_str()).collect();
+            if has_devanagari(&joined) {
+                if let Some(pos) = owned.iter().position(|x| !x.text.trim().is_empty()) {
+                    let seg = &mut owned[pos];
+                    if let Some(sp) = seg.text.find(char::is_whitespace) {
+                        if sp > 0 {
+                            let rest = seg.text[sp..].to_string();
+                            seg.text.truncate(sp);
+                            seg.size_scale = flow.first_word_scale;
+                            seg.style.bold = true;
+                            let style = seg.style;
+                            let counted = seg.counted;
+                            owned.insert(
+                                pos + 1,
+                                Seg {
+                                    text: rest,
+                                    style,
+                                    counted,
+                                    size_scale: 1.0,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        &owned
+    } else {
+        segs
+    };
     let mut text = String::new();
     let mut spans = Vec::with_capacity(segs.len());
     for s in segs {
@@ -407,13 +592,16 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
             text.len(),
             face_of(ctx.family, s.style, flow.force_bold),
             s.counted,
+            flow.size * s.size_scale,
         ));
     }
 
     let size = flow.size;
     let deva = has_devanagari(&text);
     let lh = size * flow.lh_factor
-        + if flow.deva_bonus && deva {
+        + if deva && ctx.style.line_factor > 0.0 && ctx.style.deva_line_factor > 0.0 {
+            (ctx.style.deva_line_factor - ctx.style.line_factor) * size
+        } else if flow.deva_bonus && deva {
             0.2 * size
         } else {
             0.0
@@ -424,14 +612,24 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
     // Each span is shaped once; prefix sums give the width of any cut.
     let mut prefix = Vec::with_capacity(text.len() + 1);
     prefix.push(0.0f32);
-    for &(sa, sb, face, _) in &spans {
-        for a in fonts.byte_advances(face, size, &text[sa..sb]) {
+    for &(sa, sb, face, _, sz) in &spans {
+        for a in fonts.byte_advances(face, sz, &text[sa..sb]) {
             prefix.push(prefix.last().unwrap() + a);
         }
     }
     let justify_ok = flow.align == Align::Justify && !deva;
     let indent = flow.indent;
-    let width_at = |i: usize| if i == 0 { (w - indent).max(0.0) } else { w };
+    let (drop_px, drop_lines) = (flow.drop_indent_px, flow.drop_lines);
+    let width_at = |i: usize| {
+        let mut v = w;
+        if i == 0 {
+            v -= indent;
+        }
+        if i < drop_lines {
+            v -= drop_px;
+        }
+        v.max(0.0)
+    };
     let ranges = {
         let base = text.as_ptr() as usize;
         let mut width_of = |s: &str| {
@@ -450,8 +648,8 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
     // Counted chars before each byte, so a line's position costs O(1) however
     // long the paragraph is (a per-line scan made long paragraphs quadratic).
     let mut counted_before = Vec::with_capacity(text.len() + 1);
-    let mut run = 0u32;
-    for &(sa, sb, _, counted) in &spans {
+    let mut run = skipped_counted;
+    for &(sa, sb, _, counted, _) in &spans {
         for i in sa..sb {
             counted_before.push(run);
             if counted && text.is_char_boundary(i) {
@@ -466,14 +664,15 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
         let tend = r.start + text[r.start..r.end].trim_end_matches(' ').len();
         let nat = prefix[tend] - prefix[r.start];
         let avail = width_at(i);
-        let mut x = x0 + if i == 0 { indent } else { 0.0 };
+        let mut x =
+            x0 + if i == 0 { indent } else { 0.0 } + if i < drop_lines { drop_px } else { 0.0 };
         // Justified: every space grows by `extra`, unless that would take
         // a space past the limit, or the line has no spaces.
         let mut extra: Option<f32> = None;
         if justify_ok && i != last && tend > r.start {
             let n = text[r.start..tend].matches(' ').count();
             let e = (avail - nat) / n.max(1) as f32;
-            if n > 0 && e >= 0.0 && e <= JUSTIFY_MAX_EXTRA * space_w {
+            if n > 0 && e >= 0.0 && e <= ctx.style.justify_extra() * space_w {
                 extra = Some(e);
             }
         }
@@ -485,7 +684,7 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
         let mut pen = x;
         // Spans end in order, so a line starts at the first span it reaches.
         let first_span = spans.partition_point(|s| s.1 <= r.start);
-        for &(sa, sb, face, _) in &spans[first_span..] {
+        for &(sa, sb, face, _, span_size) in &spans[first_span..] {
             if sa >= line_end {
                 break;
             }
@@ -500,7 +699,7 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
                     if !t.trim().is_empty() {
                         ops.push(Op::Text {
                             face,
-                            size,
+                            size: span_size,
                             x: pen,
                             end_x: pen + w,
                             char: Some(char_base + counted_before[lo]),
@@ -596,6 +795,7 @@ fn runs_to_segs(runs: &[Run]) -> Vec<Seg> {
             text: r.text.clone(),
             style: r.style,
             counted: true,
+            size_scale: 1.0,
         })
         .collect()
 }
@@ -613,6 +813,10 @@ fn body_flow(ctx: &Ctx, indent: f32) -> Flow {
         },
         force_bold: false,
         indent,
+        drop_indent_px: 0.0,
+        drop_lines: 0,
+        skip_chars: 0,
+        first_word_scale: 0.0,
     }
 }
 
@@ -641,6 +845,7 @@ fn scale_image(img: &GrayImage, max_w: f32, max_h: f32) -> GrayImage {
 
 /// Append the lines of `block` (nested blocks too) to `out`. `indent` is
 /// the first-line indent of a top-level paragraph; nested blocks pass 0.
+#[allow(clippy::too_many_arguments)]
 fn flatten(
     ctx: &mut Ctx,
     block: &Block,
@@ -648,6 +853,7 @@ fn flatten(
     w: f32,
     char_base: u32,
     indent: f32,
+    first_para: bool,
     out: &mut Vec<Line>,
 ) {
     let px = ctx.px;
@@ -665,11 +871,26 @@ fn flatten(
                 align,
                 force_bold: true,
                 indent: 0.0,
+                drop_indent_px: 0.0,
+                drop_lines: 0,
+                skip_chars: 0,
+                first_word_scale: 0.0,
             };
             out.extend(inline(ctx, &runs_to_segs(text), &flow, x0, w, char_base));
         }
         Block::Paragraph(runs) => {
-            let flow = body_flow(ctx, indent);
+            let mut flow = body_flow(ctx, indent);
+            if first_para {
+                flow.first_word_scale = ctx.style.hindi_first_word_scale;
+                if ctx.style.drop_indent_px > 0.0 {
+                    let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+                    if let Some((_, skip)) = drop_initial(&text) {
+                        flow.skip_chars = skip;
+                        flow.drop_indent_px = ctx.style.drop_indent_px;
+                        flow.drop_lines = ctx.style.drop_indent_lines;
+                    }
+                }
+            }
             out.extend(inline(ctx, &runs_to_segs(runs), &flow, x0, w, char_base));
         }
         Block::List {
@@ -688,7 +909,7 @@ fn flatten(
                 };
                 let first = out.len();
                 for b in item {
-                    flatten(ctx, b, x0 + hang, w - hang, base, 0.0, out);
+                    flatten(ctx, b, x0 + hang, w - hang, base, 0.0, false, out);
                     base += b.text_len() as u32;
                 }
                 if out.len() == first {
@@ -721,7 +942,7 @@ fn flatten(
             let first = out.len();
             let mut base = char_base;
             for b in blocks {
-                flatten(ctx, b, x0 + indent_q, w - indent_q, base, 0.0, out);
+                flatten(ctx, b, x0 + indent_q, w - indent_q, base, 0.0, false, out);
                 base += b.text_len() as u32;
             }
             for l in &mut out[first..] {
@@ -743,6 +964,7 @@ fn flatten(
                 text: code.clone(),
                 style: Style::PLAIN,
                 counted: true,
+                size_scale: 1.0,
             }];
             // Code keeps the font's natural line height, as before.
             let size = px * 0.85;
@@ -754,6 +976,10 @@ fn flatten(
                 align: Align::Left,
                 force_bold: false,
                 indent: 0.0,
+                drop_indent_px: 0.0,
+                drop_lines: 0,
+                skip_chars: 0,
+                first_word_scale: 0.0,
             };
             let mut lines = inline(ctx, &seg, &flow, x0 + 0.3 * px, w - 0.6 * px, char_base);
             for l in &mut lines {
@@ -786,6 +1012,7 @@ fn flatten(
                             text: "  |  ".into(),
                             style: Style::PLAIN,
                             counted: false,
+                            size_scale: 1.0,
                         });
                     }
                     for r in cell {
@@ -794,6 +1021,7 @@ fn flatten(
                             text: r.text.clone(),
                             style: r.style,
                             counted: true,
+                            size_scale: 1.0,
                         });
                     }
                 }
@@ -849,6 +1077,7 @@ fn flatten(
                     text,
                     style: Style::ITALIC,
                     counted: false,
+                    size_scale: 1.0,
                 }];
                 let flow = Flow {
                     align: Align::Left,
@@ -866,10 +1095,15 @@ fn flatten(
 /// `indent_first` says the block follows a paragraph or list and so gets
 /// the first-line indent. The first paragraph of a chapter, one after a
 /// heading, image or rule, and every paragraph in roomy mode get none.
-fn block_lines(ctx: &mut Ctx, block: &Block, indent_first: bool) -> Vec<Line> {
+fn block_lines(ctx: &mut Ctx, block: &Block, indent_first: bool, is_first: bool) -> Vec<Line> {
     let px = ctx.px;
+    let indent_em = if ctx.style.indent_em > 0.0 {
+        ctx.style.indent_em
+    } else {
+        INDENT_EM
+    };
     let indent = if indent_first && !ctx.roomy && matches!(block, Block::Paragraph(_)) {
-        INDENT_EM * px
+        indent_em * px
     } else {
         0.0
     };
@@ -877,7 +1111,12 @@ fn block_lines(ctx: &mut Ctx, block: &Block, indent_first: bool) -> Vec<Line> {
         Block::Heading { level, .. } => {
             if *level <= 2 {
                 let hs = px * 1.15;
-                (0.25 * hs, 0.7 * hs)
+                let after = if ctx.style.no_gap_after_title {
+                    0.0
+                } else {
+                    0.7 * hs
+                };
+                (0.25 * hs, after)
             } else {
                 let hs = px * 1.05;
                 (0.8 * hs, 0.4 * hs)
@@ -891,7 +1130,7 @@ fn block_lines(ctx: &mut Ctx, block: &Block, indent_first: bool) -> Vec<Line> {
     };
     let mut lines = Vec::new();
     let (x0, w) = (ctx.margin, ctx.content_w);
-    flatten(ctx, block, x0, w, 0, indent, &mut lines);
+    flatten(ctx, block, x0, w, 0, indent, is_first, &mut lines);
     for i in 1..lines.len() {
         if lines[i].pos <= lines[i - 1].pos {
             lines[i].glued = true;
@@ -918,7 +1157,19 @@ pub fn paginate_from(
     start: Pos,
     images: &mut dyn ImageSource,
 ) -> Page {
-    paginate_with(fonts, s, ch, start, images, &mut None)
+    paginate_with(fonts, s, ch, start, images, &mut None, PageStyle::default())
+}
+
+/// Like [`paginate_from`] with an explicit [`PageStyle`].
+pub fn paginate_from_styled(
+    fonts: &mut Fonts,
+    s: &Settings,
+    ch: &Chapter,
+    start: Pos,
+    images: &mut dyn ImageSource,
+    style: PageStyle,
+) -> Page {
+    paginate_with(fonts, s, ch, start, images, &mut None, style)
 }
 
 /// Lays out a page like [`paginate_from`], reusing the block lines in `cache`.
@@ -932,11 +1183,26 @@ pub fn paginate_cached(
     images: &mut dyn ImageSource,
     cache: &mut PageCache,
 ) -> Page {
-    if cache.settings.as_ref() != Some(s) {
+    paginate_cached_styled(fonts, s, ch, start, images, cache, PageStyle::default())
+}
+
+/// Like [`paginate_cached`] with an explicit [`PageStyle`]; the cache
+/// restarts when the style changes.
+pub fn paginate_cached_styled(
+    fonts: &mut Fonts,
+    s: &Settings,
+    ch: &Chapter,
+    start: Pos,
+    images: &mut dyn ImageSource,
+    cache: &mut PageCache,
+    style: PageStyle,
+) -> Page {
+    if cache.settings.as_ref() != Some(s) || cache.style != style {
         cache.settings = Some(s.clone());
+        cache.style = style;
         cache.block = None;
     }
-    paginate_with(fonts, s, ch, start, images, &mut cache.block)
+    paginate_with(fonts, s, ch, start, images, &mut cache.block, style)
 }
 
 /// Block lines for [`paginate_cached`]. A long block is laid out once, not
@@ -944,6 +1210,7 @@ pub fn paginate_cached(
 #[derive(Debug, Default)]
 pub struct PageCache {
     settings: Option<Settings>,
+    style: PageStyle,
     block: BlockMemo,
 }
 
@@ -959,6 +1226,7 @@ impl PageCache {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paginate_with(
     fonts: &mut Fonts,
     s: &Settings,
@@ -966,8 +1234,9 @@ fn paginate_with(
     start: Pos,
     images: &mut dyn ImageSource,
     memo: &mut BlockMemo,
+    style: PageStyle,
 ) -> Page {
-    let mut ctx = Ctx::new(fonts, images, s);
+    let mut ctx = Ctx::with_style(fonts, images, s, style);
     let content_h = ctx.content_h;
     let mut placed: Vec<(f32, Line)> = Vec::new();
     let mut y = 0.0f32;
@@ -982,7 +1251,10 @@ fn paginate_with(
                     ch.blocks[b - 1],
                     Block::Heading { .. } | Block::Image { .. } | Block::Rule
                 );
-            *memo = Some((b, block_lines(&mut ctx, &ch.blocks[b], indent_first)));
+            *memo = Some((
+                b,
+                block_lines(&mut ctx, &ch.blocks[b], indent_first, b == 0),
+            ));
         }
         let Some((_, lines)) = memo.as_ref() else {
             break;
@@ -1115,7 +1387,7 @@ pub fn page_starts_from(
     let mut memo: BlockMemo = None;
     loop {
         let at = starts.last().copied().unwrap_or(from);
-        let p = paginate_with(fonts, s, ch, at, images, &mut memo);
+        let p = paginate_with(fonts, s, ch, at, images, &mut memo, PageStyle::default());
         if p.at_chapter_end || p.end <= p.start {
             return starts;
         }
@@ -1466,7 +1738,7 @@ mod tests {
         let s = Settings::default();
         let mut none = NoImages;
         let mut ctx = Ctx::new(&mut f, &mut none, &s);
-        let lines = block_lines(&mut ctx, &list, false);
+        let lines = block_lines(&mut ctx, &list, false, false);
         assert!(lines.len() > 4);
         for w in lines.windows(2) {
             assert!(w[0].pos < w[1].pos);
@@ -1485,7 +1757,7 @@ mod tests {
         let s = Settings::default();
         let mut none = NoImages;
         let mut ctx = Ctx::new(&mut f, &mut none, &s);
-        let lines = block_lines(&mut ctx, &t, false);
+        let lines = block_lines(&mut ctx, &t, false, false);
         assert_eq!(lines.iter().map(|l| l.pos).collect::<Vec<_>>(), vec![0, 4]);
     }
 
@@ -1646,7 +1918,7 @@ mod tests {
         let x_of_first = |ch: &Chapter, b: usize, after_para: bool, f: &mut Fonts| {
             let mut none = NoImages;
             let mut ctx = Ctx::new(f, &mut none, &s);
-            let lines = block_lines(&mut ctx, &ch.blocks[b], after_para);
+            let lines = block_lines(&mut ctx, &ch.blocks[b], after_para, b == 0);
             match &lines[0].ops[0] {
                 Op::Text { x, .. } => *x,
                 _ => panic!("text first"),
@@ -1733,6 +2005,160 @@ mod tests {
         assert_eq!(
             page_starts(&mut f, &Settings::default(), &ch, &mut NoImages),
             vec![(0, 0)]
+        );
+    }
+    #[test]
+    fn drop_initial_cases() {
+        assert_eq!(drop_initial("Hello world"), Some(('H', 1)));
+        assert_eq!(drop_initial("\u{201c}Hello"), Some(('H', 2)));
+        assert_eq!(drop_initial("\"Hi"), Some(('H', 2)));
+        assert_eq!(drop_initial("9 lives"), None, "digits: no initial");
+        assert_eq!(drop_initial("गली के"), None, "Hindi: no initial");
+        assert_eq!(drop_initial(""), None);
+        assert_eq!(drop_initial(" hi"), None);
+    }
+
+    #[test]
+    fn styled_drop_indent_skips_letter_and_indents_three_lines() {
+        let mut f = Fonts::new();
+        let s = Settings {
+            size_px: 34.0,
+            margin_px: 162,
+            width: 1404,
+            height: 1872,
+            top_px: 120,
+            bottom_px: 172,
+            ..Settings::default()
+        };
+        let style = PageStyle {
+            drop_indent_px: 156.0,
+            drop_indent_lines: 3,
+            ..PageStyle::default()
+        };
+        let text = format!("Hello {}", words(120));
+        let ch = chapter(vec![para(&text)]);
+        let page = paginate_from_styled(&mut f, &s, &ch, (0, 0), &mut NoImages, style);
+        let lines = page.text_lines();
+        assert!(lines.len() > 3);
+        let first_text: String = lines[0].spans.iter().map(|sp| sp.text.as_str()).collect();
+        assert!(
+            first_text.starts_with("ello"),
+            "letter left out: {first_text}"
+        );
+        assert!(
+            (lines[0].spans[0].x - (162.0 + 156.0)).abs() < 1.0,
+            "x0={}",
+            lines[0].spans[0].x
+        );
+        assert!(
+            (lines[3].spans[0].x - 162.0).abs() < 1.0,
+            "4th line not indented: {}",
+            lines[3].spans[0].x
+        );
+        // Positions still count the skipped letter.
+        assert_eq!(lines[0].spans[0].char, 1);
+    }
+
+    #[test]
+    fn styled_left_move_keeps_line_breaks() {
+        let mut f = Fonts::new();
+        let s = Settings {
+            size_px: 34.0,
+            margin_px: 162,
+            width: 1404,
+            height: 1872,
+            ..Settings::default()
+        };
+        let ch = chapter(vec![para(&words(200))]);
+        let plain = paginate_from(&mut f, &s, &ch, (0, 0), &mut NoImages);
+        let style = PageStyle {
+            left_px: 56,
+            content_w_px: 1080.0,
+            ..PageStyle::default()
+        };
+        let moved = paginate_from_styled(&mut f, &s, &ch, (0, 0), &mut NoImages, style);
+        assert_eq!(plain.end, moved.end);
+        let texts = |pg: &Page| -> Vec<String> {
+            pg.text_lines()
+                .iter()
+                .map(|l| l.spans.iter().map(|sp| sp.text.as_str()).collect())
+                .collect()
+        };
+        assert_eq!(texts(&plain), texts(&moved), "same breaks, only x moved");
+        assert!(
+            (moved.text_lines()[0].spans[0].x - plain.text_lines()[0].spans[0].x + 106.0).abs()
+                < 1.0
+        );
+    }
+
+    #[test]
+    fn styled_justify_beyond_default_cap() {
+        let mut f = Fonts::new();
+        let s = Settings {
+            size_px: 40.0,
+            margin_px: 20,
+            width: 600,
+            height: 800,
+            justify: true,
+            ..Settings::default()
+        };
+        let ch = chapter(vec![para(&words(80))]);
+        let max_end = |pg: &Page| {
+            pg.text_lines()
+                .iter()
+                .flat_map(|l| l.spans.iter().map(|sp| sp.end_x))
+                .fold(0.0f32, f32::max)
+        };
+        let plain = paginate_from(&mut f, &s, &ch, (0, 0), &mut NoImages);
+        let style = PageStyle {
+            justify_all_sizes: true,
+            ..PageStyle::default()
+        };
+        let styled = paginate_from_styled(&mut f, &s, &ch, (0, 0), &mut NoImages, style);
+        let right = 600.0 - 20.0;
+        assert!(
+            max_end(&styled) > max_end(&plain) + 10.0,
+            "styled reaches further: plain {} styled {}",
+            max_end(&plain),
+            max_end(&styled)
+        );
+        assert!(
+            max_end(&styled) > right - 2.0,
+            "styled justified to the edge: {}",
+            max_end(&styled)
+        );
+    }
+
+    #[test]
+    fn styled_hindi_first_word_is_larger() {
+        let mut f = Fonts::new();
+        let s = Settings {
+            size_px: 34.0,
+            margin_px: 162,
+            width: 1404,
+            height: 1872,
+            ..Settings::default()
+        };
+        let style = PageStyle {
+            hindi_first_word_scale: 1.75,
+            ..PageStyle::default()
+        };
+        let ch = chapter(vec![para(
+            "नमस्ते दुनिया यह एक परीक्षण वाक्य है जिसे हर पंक्ति में जगह चाहिए और आगे भी शब्द हैं",
+        )]);
+        let page = paginate_from_styled(&mut f, &s, &ch, (0, 0), &mut NoImages, style);
+        let lines = page.text_lines();
+        let first = &lines[0].spans[0];
+        assert_eq!(first.text, "नमस्ते");
+        assert!(
+            (first.size - 34.0 * 1.75).abs() < 0.01,
+            "size {}",
+            first.size
+        );
+        assert!(
+            (lines[0].height - 34.0 * 1.62).abs() < 34.0 * 0.25,
+            "line height ~1.62em-ish: {}",
+            lines[0].height
         );
     }
 }
