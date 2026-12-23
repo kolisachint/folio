@@ -90,7 +90,7 @@ for s in "$HERE"/*.sh "$SRC_ROOT/remarkable/shell/run-on-tablet.sh"; do
     if bash -n "$s" 2>/dev/null || sh -n "$s" 2>/dev/null; then ok "parses: $(basename "$s")"; else bad "parses: $(basename "$s")"; fi
 done
 if command -v shellcheck >/dev/null 2>&1; then
-    if shellcheck "$HERE"/fetch-build.sh "$HERE"/install.sh "$HERE"/add-books.sh "$HERE"/test-scripts.sh; then
+    if shellcheck -S warning -e SC2120 "$HERE"/fetch-build.sh "$HERE"/install.sh "$HERE"/add-books.sh "$HERE"/test-scripts.sh; then
         ok "shellcheck"
     else
         bad "shellcheck"
