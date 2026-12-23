@@ -103,7 +103,7 @@ Two columns 752 wide at x 112 and 1008, y 84, whole lines within 1150. Body is 3
 ## PDF
 
 - View 1404x1724. Fit = largest scale with 28 px free on each side, on the trimmed page. Zoom 1.5, 2, 3 times that.
-- Strip: the shared buttons - Home, Show margins / Trim margins, Map (Selected while the page map is on), "Page 1 of 3", then − level + together at the right (− dashed and untappable at fit, + dashed at the top zoom). One tap area from the drawn Map button. Zoomed: page map 161x209, 28 px from the right and from the strip, 3 px outline, 5 px frame for the view; tap moves the view.
+- Strip: the shared buttons - Home, Margins (constant label; Selected while margins are shown), Map (Selected while the page map is on), "Page 1 of 3", then − level + together at the right (− dashed and untappable at fit, + dashed at the top zoom). One tap area from each drawn button. Zoomed: page map 161x209, 28 px from the right and from the strip, 3 px outline, 5 px frame for the view; tap moves the view.
 - Tap right two thirds: down by one view less 160 px, then right, then next page. Left third: the reverse.
 
 ## Add books (v3, approved by the owner, 2026-12-24)

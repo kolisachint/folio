@@ -383,10 +383,11 @@ pub fn draw_tools(
     }
 }
 
-/// The PDF strip: Home / Show-or-Trim margins / Map (Selected while
-/// the page map is on) / page label / − / level / +, the zoom
-/// controls together at the right. A zoom button that can do
-/// nothing is drawn dashed and has no touch area.
+/// The PDF strip: Home / Margins (Selected while margins are
+/// shown) / Map (Selected while the page map is on) / page label /
+/// − / level / +, the zoom controls together at the right. A zoom
+/// button that can do nothing is drawn dashed and has no touch
+/// area.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_pdf_tools(
     fonts: &mut Fonts,
@@ -405,12 +406,13 @@ pub fn draw_pdf_tools(
     let tools_h = px(100.0, s);
     let x0 = px(40.0, s);
     let x1 = px(1364.0, s);
-    let trim_label = if trimmed {
-        "Show margins"
+    // One constant label in every state (fit or zoomed); Selected
+    // while the margins are shown (not trimmed).
+    let trim_style = if trimmed {
+        ButtonStyle::Normal
     } else {
-        "Trim margins"
+        ButtonStyle::Selected
     };
-    let trim_short = if trimmed { "Show" } else { "Trim" };
     let zoom_btn = |icon: ButtonIcon, on: bool| {
         RowPiece::Button(ButtonSpec::new(
             Some(icon),
@@ -428,10 +430,11 @@ pub fn draw_pdf_tools(
             "Home",
             ButtonStyle::Normal,
         )),
-        RowPiece::Button(
-            ButtonSpec::new(Some(ButtonIcon::Margins), trim_label, ButtonStyle::Normal)
-                .short(trim_short),
-        ),
+        RowPiece::Button(ButtonSpec::new(
+            Some(ButtonIcon::Margins),
+            "Margins",
+            trim_style,
+        )),
         RowPiece::Button(ButtonSpec::new(
             Some(ButtonIcon::Map),
             "Map",
@@ -883,6 +886,30 @@ mod tests {
         assert_eq!(pdf.trim.y, 1734);
         assert_eq!(pdf.minus.w, 0, "unavailable zoom has no touch area");
         assert!(pdf.plus.w >= 100);
+        // Margins shown (not trimmed): same rect, Selected bar.
+        let mut c2 = Canvas::new(1404, 1872);
+        let shown = draw_pdf_tools(
+            &mut fonts,
+            &mut c2,
+            1404,
+            1872,
+            false,
+            true,
+            "Page 1 of 3",
+            "2\u{d7}",
+            true,
+            true,
+        );
+        assert_eq!((shown.trim.x - pdf.trim.x).abs(), 0);
+        assert!(
+            (shown.trim.w - pdf.trim.w).abs() <= 2,
+            "same button: {shown:?} vs {pdf:?}"
+        );
+        assert_eq!((shown.trim.y, shown.trim.h), (pdf.trim.y, pdf.trim.h));
+        let bar_y = shown.trim.y + shown.trim.h * 3 / 4;
+        let bar = (shown.trim.x..shown.trim.x + shown.trim.w)
+            .any(|x| c2.pixels[(bar_y as u32 * 1404 + x as u32) as usize] == 0);
+        assert!(bar, "selected bar under Margins while shown");
     }
 
     #[test]
