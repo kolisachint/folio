@@ -154,7 +154,7 @@ function add(files){if(!items.some(i=>i.is==='wait'||i.is==='go'))items=[];
  for(const file of files){const ok=/\.(epub|pdf|md|txt)$/i.test(file.name);items.push({file,shelf:$('shelf').value,is:ok?'wait':'no',p:0,why:ok?'':WHY[415]})}
  draw();run()}
 async function enter(){try{shelves=await server.shelves();const s=$('shelf').value;fill(shelves.includes(s)?s:'');try{sessionStorage.code=code}catch(e){}
-  stop='';show('ask',0);show('send',1);draw();run()}catch(e){if(e.status!==403)show('send',1);fail(e)}}
+  stop='';show('ask',0);show('send',1);draw();run()}catch(e){if(e.status!==403){show('ask',0);show('send',1)}fail(e)}}
 $('ask').onsubmit=e=>{e.preventDefault();code=$('code').value.trim();if(!/^\d{4}$/.test(code)){show('bad',1);return}enter()};
 $('files').onchange=e=>{add([...e.target.files]);e.target.value=''};
 $('again').onclick=enter;
@@ -192,11 +192,11 @@ addEventListener('DOMContentLoaded',()=>{try{sessionStorage.removeItem('code')}c
  setTimeout(()=>{const I=(n,is,p,x)=>({file:{name:n},shelf:'Hindi/Stories',is,p:p||0,...x}),set=(...l)=>{items=l;fill('Hindi/Stories');draw()};
   if(s==='wrong-code'){$('code').value='4812';show('bad',1)}
   if(s==='new-shelf'){$('new').click();$('name').value='Bedtime'}
-  if(s==='sending'){busy=true;set(I('Heidi.epub','done'),I('ईदगाह.epub','go',.6),I('The Secret Garden.epub','wait'))}
-  if(s==='finished')set(I('Heidi.epub','done'),I('ईदगाह.epub','done'),I('श्यामची आई.epub','done'));
-  if(s==='refused')set(I('Heidi.epub','done'),I('notes.docx','no',0,{why:WHY[415]}),I('damaged.epub','no',0,{why:WHY[422]}));
+  if(s==='sending'){busy=true;set(I('ईदगाह.epub','done'),I('Heidi.epub','go',.6),I('The Secret Garden.epub','wait'))}
+  if(s==='finished')set(I('The Secret Garden.epub','done'),I('श्यामची आई.epub','done'),I('ईदगाह.epub','done'));
+  if(s==='refused')set(I('ईदगाह.epub','done'),I('notes.docx','no',0,{why:WHY[415]}),I('damaged.epub','no',0,{why:WHY[422]}));
   if(s==='same-name')set(I('Heidi.epub','done',0,{as:'Heidi (2)'}));
-  if(s==='lost'||s==='no-space'){stop=s==='lost'?'lost':'full';set(I('Heidi.epub','done'),I('The Secret Garden.epub','wait'))}
+  if(s==='lost'||s==='no-space'){stop=s==='lost'?'lost':'full';set(I('ईदगाह.epub','done'),I('The Secret Garden.epub','wait'))}
   FAKE.live=1},250)});
 <\/script>
 <\!-- END FAKE -->
@@ -575,7 +575,7 @@ function state(s,t){if(!STATES[s])return;t=STATES[s].includes(t)?t:STATES[s][0];
  S.arr=[];S.ap=0;S.shelf='';
  if(s==='books'){S.sort=/shelf/.test(t)?'recent':t;S.shelf={shelf:'Hindi','sub-shelf':'Hindi/Stories'}[t]||''}
  if(s==='add'){S.back='home';S.add=/^(starting|no-|closed)/.test(t)?t:'ready';const put=(...l)=>l.forEach(([n,p])=>S.arr.unshift({id:arrive(n,p)}));
-  if(t==='arrived-1'||t==='receiving'||t==='no-space')put(['ईदगाह','Hindi/Stories']);if(t==='arrived-3'||t==='refused')put(['The Secret Garden',''],['श्यामची आई','Marathi/Stories'],['ईदगाह','Hindi/Stories']);if(t==='arrived-many')put(...Object.keys(COME).map(n=>[n,n==='श्यामची आई'?'Marathi/Stories':/[ऀ-ॿ]/.test(n)?'Hindi/Stories':'English/Classics']));
+  if(t==='arrived-1'||t==='receiving'||t==='no-space'||t==='refused'||t==='closed')put(['ईदगाह','Hindi/Stories']);if(t==='arrived-3')put(['The Secret Garden',''],['श्यामची आई','Marathi/Stories'],['ईदगाह','Hindi/Stories']);if(t==='arrived-many')put(...Object.keys(COME).map(n=>[n,n==='श्यामची आई'?'Marathi/Stories':/[ऀ-ॿ]/.test(n)?'Hindi/Stories':'English/Classics']));
   if(t==='receiving')S.arr.unshift({name:'Heidi',p:60});if(t==='refused')S.arr.unshift({name:'damaged.epub',no:'This file is damaged or locked'});
   S.phone={receiving:'sending','arrived-3':'finished',refused:'refused','no-space':'no-space',closed:'lost','no-wifi':'lost'}[t]||'ready';S.fresh=1}if(s==='pdf'){S.book='tides';if(t==='zoom')S.zoom=2;if(t==='margins')S.trim=0}}
 document.addEventListener('click',e=>{const el=e.target.closest('[data-do]');if(!el)return;const[k,...v]=el.dataset.do.split(':');DO[k](v.join(':'),e);render()});
