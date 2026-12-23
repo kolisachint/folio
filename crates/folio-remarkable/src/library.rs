@@ -189,40 +189,65 @@ fn is_book_name(name: &str) -> bool {
     matches!(extension(name).as_str(), "epub" | "md" | "txt" | "pdf")
 }
 
-/// A folder holding exactly one `.md` at its root, or none at its root
-/// and exactly one inside its single subfolder (as `Book::open` finds).
+/// A folder that is one Markdown book kept with its pictures: exactly
+/// one `.md`, no other book file at its root, and something besides the
+/// Markdown itself (pictures, or a folder holding them) — or the same
+/// inside its single subfolder, as `Book::open` finds. This is the
+/// receiver's census (`receive::disk`), so a folder the phone may send
+/// to is a shelf here too.
+///
+/// A folder with a lone `.md` and nothing else is a shelf that has one
+/// book so far, not a folder book: classifying it as a book hid the
+/// shelf and every other book in it. A lone `.md` beside other books
+/// (or above a subfolder holding books) is a shelf for the same reason:
+/// recurse and list each book on its own.
 fn is_folder_book(dir: &Path) -> bool {
-    let root_md = count_md(dir);
-    if root_md == 1 {
-        return true;
+    let (mds, books, others, subs) = census(dir);
+    match (mds, books, subs.as_slice()) {
+        (1, 0, subs) => (others > 0 || !subs.is_empty()) && subs.iter().all(|s| !has_book_files(s)),
+        (0, 0, [sub]) => {
+            let (mds, books, others, subs) = census(sub);
+            mds == 1
+                && books == 0
+                && (others > 0 || !subs.is_empty())
+                && subs.iter().all(|s| !has_book_files(s))
+        }
+        _ => false,
     }
-    if root_md > 0 {
-        return false;
-    }
-    let subs: Vec<_> = match fs::read_dir(dir) {
-        Ok(rd) => rd
-            .filter_map(|e| e.ok())
-            .filter(|e| {
-                e.path().is_dir()
-                    && !e.path().is_symlink()
-                    && e.file_name().to_string_lossy() != "__MACOSX"
-                    && !e.file_name().to_string_lossy().starts_with('.')
-                    && e.file_name().to_string_lossy() != "__MACOSX"
-            })
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    subs.len() == 1 && count_md(&subs[0].path()) == 1
 }
 
-fn count_md(dir: &Path) -> usize {
-    match fs::read_dir(dir) {
-        Ok(rd) => rd
-            .filter_map(|e| e.ok())
-            .filter(|e| e.path().is_file() && extension(&e.file_name().to_string_lossy()) == "md")
-            .count(),
-        Err(_) => 0,
+/// Markdown files, other book files, other files, and subfolders of
+/// `dir`. Hidden names, `__MACOSX` and symlinks do not count (and are
+/// never followed), as in `collect`.
+fn census(dir: &Path) -> (usize, usize, usize, Vec<std::path::PathBuf>) {
+    let mut n = (0, 0, 0, Vec::new());
+    let Ok(rd) = fs::read_dir(dir) else {
+        return n;
+    };
+    for e in rd.filter_map(|e| e.ok()) {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || name == "__MACOSX" {
+            continue;
+        }
+        let Ok(t) = e.file_type() else { continue };
+        if t.is_symlink() {
+            continue;
+        } else if t.is_dir() {
+            n.3.push(e.path());
+        } else if t.is_file() {
+            match extension(&name).as_str() {
+                "md" => n.0 += 1,
+                "epub" | "pdf" | "txt" => n.1 += 1,
+                _ => n.2 += 1,
+            }
+        }
     }
+    n
+}
+
+fn has_book_files(dir: &Path) -> bool {
+    let (mds, books, _, _) = census(dir);
+    mds > 0 || books > 0
 }
 
 fn extension(rel: &str) -> String {
@@ -316,7 +341,13 @@ mod tests {
         write(&books, "notes.md", b"# My Notes\n\nbody\n");
         write(&books, "broken.epub", b"junk");
         write(&books, ".hidden.txt", b"x");
+        // A folder book is Markdown kept with its pictures.
         write(&books, "Trip/guide.md", b"# Trip\n");
+        write(&books, "Trip/pic.png", b"not really a png");
+        // A lone .md in a folder is a shelf with one book, not a folder
+        // book hiding the shelf's other books.
+        write(&books, "Hindi/Stories/one.md", b"# One\n");
+        write(&books, "Hindi/Stories/two.epub", b"junk");
         write(&books, "plain/readme.txt", b"x");
         write(&books, "Sub/deep.txt", b"x");
         let mut state = State::default();
@@ -341,6 +372,10 @@ mod tests {
             "bad books still list: {rels:?}"
         );
         assert!(rels.contains(&"Trip"), "folder book: {rels:?}");
+        assert!(
+            rels.contains(&"Hindi/Stories/one.md") && rels.contains(&"Hindi/Stories/two.epub"),
+            "lone .md beside another book lists both on the shelf: {rels:?}"
+        );
         assert!(rels.contains(&"Sub/deep.txt"), "nested: {rels:?}");
         assert!(!rels.iter().any(|r| r.contains("hidden")));
         assert!(rels.contains(&"plain/readme.txt"), "nested txt: {rels:?}");
