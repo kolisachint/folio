@@ -191,7 +191,7 @@ const title=t=>`<div class="abs b one" ${la(B())} style="left:112px;right:112px;
 /* ---------- home ---------- */
 function openBook(b){let i=pages(0).first[pages(0).at[b.pos]],o=`<p class="f">`;const g=b.hi?32:28;
  for(const e=Math.min(b.w.length,i+230),s=i;i<e;i++){if(i>s&&b.starts.includes(i))break;if(i>s&&b.paras.includes(i))o+='</p><p>';const h=marked(S.book,i);o+=h?`<span class="h">${b.w[i]}${marked(S.book,i+1)?' ':''}</span>${marked(S.book,i+1)?'':' '}`:b.w[i]+' '}
- const ed=[0,1,2,3].map(k=>`<path d="M${20+k*10} ${40-k*4}V${566-k*3}M${796-k*10} ${40-k*4}V${566-k*3}M${20+k*10} ${582-k*7}C190 ${570-k*7} 340 ${572-k*7} 408 ${598-k*6}C476 ${572-k*7} 626 ${570-k*7} ${796-k*10} ${582-k*7}"/>`).join('');
+ const ed=[0,1,2,3].map(k=>`<path d="M${20+k*10} 40V${566-k*3}M${796-k*10} 40V${566-k*3}M${20+k*10} ${582-k*7}C190 ${570-k*7} 340 ${572-k*7} 408 ${598-k*6}C476 ${572-k*7} 626 ${570-k*7} ${796-k*10} ${582-k*7}"/>`).join('');
  return `<svg class="abs" style="left:0;top:0" width="816" height="680" fill="none" stroke="#000"><path d="M3 44H813V600H440Q408 616 376 600H3Z" fill="#222" stroke-width="4"/><path d="M12 38H804V588H440L408 602L376 588H12Z" fill="#fff" stroke-width="2"/><g stroke="#555" stroke-width="2">${ed}</g>
  <path d="M58 24C170 2 330 0 408 34C486 0 646 2 758 24V552C640 534 486 538 408 574C330 538 176 534 58 552Z" fill="#fff" stroke-width="4"/><path d="M408 34V574" stroke-width="3"/>
  <path d="M436 562V664L455 644L474 664V550Z" fill="#555" stroke-width="3"/></svg>

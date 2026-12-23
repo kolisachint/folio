@@ -54,7 +54,7 @@ Author always at +118, Italic 31/50. Progress at +207: 2 px gray 85 line; the re
 ### Open book (inside its 816x680 box)
 
 - Cover: 3,44 to 813,600, fill 34, 4 px ink outline, a 16 px dip at x 408.
-- Page block: 12,38 to 804,588, white, 2 px outline. Page edges: four 2 px gray 85 lines each side at x 20, 30, 40, 50 (mirrored), and four curves below, 7 px apart.
+- Page block: 12,38 to 804,588, white, 2 px outline. Page edges: four 2 px gray 85 lines each side at x 20, 30, 40, 50 (mirrored), starting at y 40, and four curves below, 7 px apart.
 - Top pages: white, 4 px ink. Top curve `M58 24 C170 2 330 0 408 34 C486 0 646 2 758 24`; sides down to 552; bottom curve `C640 534 486 538 408 574 C330 538 176 534 58 552`. Gutter: 3 px line at x 408, y 34 to 574.
 - Ribbon: `436,562 436,664 455,644 474,664 474,550`, fill 85, 3 px outline.
 - Text: two columns 296 wide at x 84 and 436, from y 52, at most 476 high (whole lines only). 20 px (6.4 pt), line 28 (Hindi 32), justified, hyphenated. It starts at the first word of the current page and flows left to right. Paragraph indent 28. Marks are fill 204. Stop at the end of the chapter. No text is ever scaled down from the reading page: it is set again at this size.
