@@ -9,6 +9,7 @@
 
 pub mod app;
 pub mod book;
+pub mod highlights;
 pub mod library;
 pub mod link;
 pub mod proto;
