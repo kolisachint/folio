@@ -1,13 +1,14 @@
 # Folio on the reMarkable 2
 
 Status: a display and pen test (`probe/`) runs on the tablet. The app itself
-is being written.
+is being written; the shell draws live ink (`shell/`), not verified on the
+device yet.
 
 - `docs/FACTS.md`: facts read from the actual tablet.
 - `docs/ARCHITECTURE.md`: the two programs and the messages between them.
 - `probe/`: the display and pen test.
-- `shell/`: the Qt display program (in progress). The Rust half is
-  `../crates/folio-remarkable`.
+- `shell/`: the Qt display program. The Rust half is `../crates/folio-remarkable`.
+- `scripts/`: Mac-side scripts to fetch a build, install it, and add books.
 
 ## Rules
 
@@ -21,3 +22,38 @@ is being written.
   `systemctl start xochitl`.
 - reMarkable's own libraries are proprietary. Use the copies on the tablet;
   do not commit them.
+
+## Mac scripts (`scripts/`)
+
+Bash, macOS. Each script takes `--help`. All use the USB key `~/.ssh/remarkable`
+with `BatchMode` (no passwords) and `StrictHostKeyChecking=yes`, so the tablet
+must already be in `~/.ssh/known_hosts` (connect once by hand to accept it).
+
+| Script | What it does |
+|---|---|
+| `fetch-build.sh [--run ID]` | Takes the newest successful `remarkable-probe.yml` run on `folio-remarkable` (or the given successful run) with `gh`, and stages `target/remarkable-kit/`: `bin/folio-remarkable`, `bin/folio-shell`, `run-on-tablet.sh` and `BUILD.txt` (run, commit, sha256). Refuses unless both binaries are 32-bit ARM. `target/` is git-ignored; `dist/` is not, so it is not used. |
+| `install.sh [--host 10.11.99.1]` | Copies the kit to `/home/root/folio` (`scp -O`, temporary names, sha256 compared on both sides, then renamed). Refuses unless the model is `reMarkable 2`, `/home` has 50 MB free and the `folio` unit is not active. Never touches `books/` or `state/`, and starts and stops nothing. |
+| `add-books.sh [--replace] [--host H] FILE...` | Copies `.epub`, `.md` and `.txt` into `books/` the same way. PDF is not supported yet. A different file with the same name is kept unless `--replace` is given. |
+| `test-scripts.sh` | Tests all three with fake `ssh`, `scp`, `gh`, `systemctl`, `df` and `sha256sum` (`test-fakes.sh`). No tablet, no network. CI runs it in the `core` job. |
+
+### Install, add books, run, restore
+
+    remarkable/scripts/fetch-build.sh
+    remarkable/scripts/install.sh
+    remarkable/scripts/add-books.sh ~/Books/*.epub
+    ssh -i ~/.ssh/remarkable root@10.11.99.1 'cd /home/root/folio && sh run-on-tablet.sh'
+
+`run-on-tablet.sh` stops `xochitl` inside a transient unit and starts the shell;
+when the unit ends, `xochitl` starts again. Log: `/home/root/folio/state/folio.log`.
+
+If the stock UI is ever left down, on the tablet:
+
+    systemctl reset-failed xochitl && systemctl start xochitl
+
+Nothing here touches power management.
+
+## Tests
+
+    bash remarkable/scripts/test-scripts.sh
+
+Runs on bash 3.2 (macOS) and on the CI runner. shellcheck runs when installed.

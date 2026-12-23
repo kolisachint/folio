@@ -40,7 +40,7 @@ public:
 
 signals:
     void presentRequested(int seq, int x, int y, int w, int h, int mode);
-    void inkChanged(bool on, int x, int y, int w, int h);
+    void inkChanged(bool on, int x, int y, int w, int h, int style);
     void done(int code);
 
 private:

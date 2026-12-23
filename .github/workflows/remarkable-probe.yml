@@ -14,6 +14,7 @@ on:
     paths:
       - "remarkable/probe/**"
       - "remarkable/shell/**"
+      - "remarkable/scripts/**"
       - "crates/**"
       - "Cargo.lock"
       - ".github/workflows/remarkable-probe.yml"
@@ -37,6 +38,11 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+
+      # The Mac scripts (install, add books, fetch) are tested with fake ssh,
+      # scp, gh and systemctl. shellcheck runs inside the test when installed.
+      - name: Test the Mac scripts
+        run: bash remarkable/scripts/test-scripts.sh
 
       - name: Install pinned toolchain
         run: rustup toolchain install
