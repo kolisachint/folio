@@ -18,7 +18,6 @@ pub mod add;
 pub mod books;
 pub mod contents;
 pub mod home;
-pub mod home_book;
 pub mod notes;
 
 /// Page width and height in pixels (portrait).

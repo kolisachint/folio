@@ -10,7 +10,7 @@ use folio_doc::{Block, Chapter as DocChapter, Run};
 use folio_layout::{paginate_from_styled, Canvas, Fonts, GrayImage, NoImages};
 use folio_remarkable::screens::books::{self, BookRow, BooksData, Sort};
 use folio_remarkable::screens::contents::{self, Chapter, ContentsData, Mark};
-use folio_remarkable::screens::home::{self, BookLine, HomeData, Lead, Paragraph};
+use folio_remarkable::screens::home::{self, BookLine, HomeData, Lead};
 use folio_remarkable::screens::notes::{self, NoteEntry, NotesData};
 use folio_remarkable::screens::{Action, Hit};
 
@@ -29,34 +29,13 @@ fn cover(w: u32, h: u32, seed: u8) -> Option<GrayImage> {
     })
 }
 
-const SAMPLE: &str = "There was a table set out under a tree in front of the house, and the March Hare and the Hatter were having tea at it: a Dormouse was sitting between them, fast asleep, and the other two were using it as a cushion, resting their elbows on it, and talking over its head. “Very uncomfortable for the Dormouse,” thought Alice; “only, as it’s asleep, I suppose it doesn’t mind.”\nThe table was a large one, but the three were all crowded together at one corner of it: “No room! No room!” they cried out when they saw Alice coming. “There’s plenty of room!” said Alice indignantly, and she sat down in a large arm-chair at one end of the table.\n“Have some wine,” the March Hare said in an encouraging tone. Alice looked all round the table, but there was nothing on it but tea. “I don’t see any wine,” she remarked.\n";
-
-const HINDI: &str = "खिड़की की रोशनी में एक लड़की बैठी थी और वह पुरानी किताब पढ़ रही थी।\nउसके पास एक छोटा सा दीया था, जिसकी लौ धीरे-धीरे हिल रही थी।\nबाहर बारिश हो रही थी और हवा में मिट्टी की खुशबू थी।\n";
-
-fn paragraphs(text: &str, marks: &[(usize, usize)]) -> Vec<Paragraph> {
-    text.split('\n')
-        .filter(|t| !t.is_empty())
-        .enumerate()
-        .map(|(i, t)| Paragraph {
-            text: t.to_string(),
-            marks: if i == 0 { marks.to_vec() } else { vec![] },
-        })
-        .collect()
-}
-
-fn lead(title: &str, author: &str, text: &str, marks: &[(usize, usize)]) -> Lead {
+fn lead(title: &str, author: &str) -> Lead {
     Lead {
         title: title.into(),
         author: author.into(),
         place: "Chapter Seven, page 8".into(),
         progress: 0.74,
         cover: cover(500, 700, 40),
-        chapter: "chapter seven".into(),
-        text: paragraphs(text, marks),
-        images: Vec::new(),
-        picture: None,
-        right_at: None,
-        next: None,
     }
 }
 
@@ -216,7 +195,7 @@ fn main() -> std::io::Result<()> {
     let mut f = Fonts::new();
     let alice = "Alice’s Adventures in Wonderland";
 
-    let main_lead = lead(alice, "Lewis Carroll", &SAMPLE.repeat(3), &[(60, 140)]);
+    let main_lead = lead(alice, "Lewis Carroll");
     save(
         dir,
         "home-night",
@@ -227,14 +206,14 @@ fn main() -> std::io::Result<()> {
         "home-morning",
         home::draw(&mut f, &home_data(Some(main_lead.clone()), true)),
     )?;
-    let hindi = lead("गोदान", "प्रेमचंद", &HINDI.repeat(3), &[]);
+    let hindi = lead("गोदान", "प्रेमचंद");
     save(
         dir,
         "home-hindi",
         home::draw(&mut f, &home_data(Some(hindi), true)),
     )?;
     let long = "Professional Cloud Architect Google Cloud Certification Guide";
-    let mut long_lead = lead(long, "Konrad Clapa", &SAMPLE.repeat(3), &[]);
+    let mut long_lead = lead(long, "Konrad Clapa");
     long_lead.cover = None;
     long_lead.place = "Chapter 2, page 61".into();
     long_lead.progress = 0.12;
@@ -243,14 +222,14 @@ fn main() -> std::io::Result<()> {
         "home-long-nocover",
         home::draw(&mut f, &home_data(Some(long_lead), false)),
     )?;
-    let mut wide = lead("Bheema the Sleepyhead", "", &SAMPLE.repeat(3), &[]);
+    let mut wide = lead("Bheema the Sleepyhead", "");
     wide.cover = cover(1400, 950, 180);
     wide.place = "Page 3 of 14".into();
     wide.progress = 0.22;
     let mut wide_data = home_data(Some(wide), true);
     wide_data.also.truncate(4);
     save(dir, "home-wide", home::draw(&mut f, &wide_data))?;
-    let mut one = lead("हिंदी की कहानियाँ", "", &HINDI.repeat(3), &[]);
+    let mut one = lead("हिंदी की कहानियाँ", "");
     one.cover = None;
     one.place = "page 1".into();
     one.progress = 0.03;

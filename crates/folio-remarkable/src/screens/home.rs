@@ -18,13 +18,6 @@ use super::{fit_line, hit, lines, measure, new_page, text, title_lines, Action, 
 use crate::draw;
 use crate::ui::{ButtonIcon, ButtonSpec, ButtonStyle, Rect, RowPiece};
 
-/// Paragraph of text (kept for the open-book module).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Paragraph {
-    pub text: String,
-    pub marks: Vec<(usize, usize)>,
-}
-
 /// The book that continues: shown as the lead with its cover.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lead {
@@ -36,14 +29,6 @@ pub struct Lead {
     pub progress: f32,
     /// The book's cover, if it has one.
     pub cover: Option<GrayImage>,
-    // Kept for `home_book` and existing callers; the new Home does
-    // not draw page text.
-    pub chapter: String,
-    pub text: Vec<Paragraph>,
-    pub images: Vec<GrayImage>,
-    pub picture: Option<GrayImage>,
-    pub right_at: Option<usize>,
-    pub next: Option<GrayImage>,
 }
 
 /// A marked passage. `page_label` is shown as given ("page 9").
@@ -606,12 +591,6 @@ mod tests {
             place: "Chapter Seven, page 8".into(),
             progress: 0.74,
             cover,
-            chapter: String::new(),
-            text: Vec::new(),
-            images: Vec::new(),
-            picture: None,
-            right_at: None,
-            next: None,
         }
     }
 

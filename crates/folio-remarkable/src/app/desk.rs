@@ -234,12 +234,6 @@ impl<L: Link> App<L> {
                 place: e.place_label.clone(),
                 progress: self.state.read_fraction(&e.rel),
                 cover: None,
-                chapter: String::new(),
-                text: Vec::new(),
-                images: Vec::new(),
-                picture: None,
-                right_at: None,
-                next: None,
             };
             match &self.held {
                 Some(Held::Text(r)) if r.rel == e.rel => {
@@ -562,7 +556,7 @@ fn stop_at(stops: &[Stop], at: u64) -> usize {
 }
 
 /// The last `n` marks made, newest first.
-#[allow(dead_code)] // used by the app tests; Home no longer shows quotes
+#[cfg(test)] // Home no longer shows quotes; the app tests pin their order
 pub(super) fn last_quotes(r: &Reader, n: usize) -> Vec<Quote> {
     let hs = &r.highlights.highlights;
     let mut order: Vec<usize> = (0..hs.len()).collect();

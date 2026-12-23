@@ -853,17 +853,6 @@ impl Reader {
         Some((base + block? + u64::from(pos.1)).min(end))
     }
 
-    /// End of the page (or spread) on screen, laid out now if need be.
-    #[allow(dead_code)] // Home no longer lays out the open book.
-    fn lay_end(&mut self, fonts: &mut Fonts, settings: &Settings) -> Pos {
-        if self.spread.is_some() {
-            self.spread_pages(fonts, settings);
-        } else {
-            self.page(fonts, settings);
-        }
-        self.display_end
-    }
-
     /// Chars of the book before the page on screen.
     pub fn book_offset(&mut self) -> u64 {
         self.offset_of(self.display_pos)
