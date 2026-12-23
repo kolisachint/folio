@@ -754,11 +754,29 @@ Content-Type: application/octet-stream\r\n\r\n"
         w.finish().unwrap().into_inner()
     }
 
+    /// The next `Received` event, skipping `Active` activity events.
     fn next_event(server: &UploadServer) -> UploadEvent {
-        server
-            .events()
-            .recv_timeout(Duration::from_secs(5))
-            .expect("upload event")
+        loop {
+            match server
+                .events()
+                .recv_timeout(Duration::from_secs(5))
+                .expect("upload event")
+            {
+                ev @ UploadEvent::Received(_) => return ev,
+                UploadEvent::Active => continue,
+            }
+        }
+    }
+
+    /// Drains queued activity events; true when no `Received` arrived.
+    fn no_received(server: &UploadServer) -> bool {
+        loop {
+            match server.events().try_recv() {
+                Ok(UploadEvent::Received(_)) => return false,
+                Ok(UploadEvent::Active) => continue,
+                Err(_) => return true,
+            }
+        }
     }
 
     fn status_line(resp: &str) -> &str {
@@ -821,7 +839,7 @@ Content-Type: application/octet-stream\r\n\r\n"
             "{resp}"
         );
         assert!(is_empty(&fx.books));
-        assert!(fx.server.events().try_recv().is_err());
+        assert!(no_received(&fx.server));
     }
 
     #[test]
@@ -846,7 +864,7 @@ Content-Length: {}\r\n\r\n",
         assert!(status_line(&resp).contains("413"), "{resp}");
         assert!(resp.contains("File too large"), "{resp}");
         assert!(is_empty(&fx.books));
-        assert!(fx.server.events().try_recv().is_err());
+        assert!(no_received(&fx.server));
     }
 
     #[test]
@@ -857,7 +875,7 @@ Content-Length: {}\r\n\r\n",
         assert!(status_line(&resp).contains("413"), "{resp}");
         assert!(resp.contains("File too large"), "{resp}");
         assert!(is_empty(&fx.books));
-        assert!(fx.server.events().try_recv().is_err());
+        assert!(no_received(&fx.server));
     }
 
     #[test]
@@ -883,7 +901,7 @@ Content-Length: {}\r\n\r\n",
         assert!(!fx.books.parent().unwrap().join("evil.md").exists());
         assert!(!fx.books.join("evil.md").exists());
         assert!(is_empty(&fx.books));
-        assert!(fx.server.events().try_recv().is_err());
+        assert!(no_received(&fx.server));
     }
 
     #[test]
@@ -1074,7 +1092,7 @@ Content-Length: {}\r\n\r\n",
         assert!(!status_line(&resp).contains("200"), "{resp}");
         assert!(is_empty(&fx.books));
         assert!(is_empty(&fx.tmp), "temp files left behind");
-        assert!(fx.server.events().try_recv().is_err());
+        assert!(no_received(&fx.server));
     }
 
     #[test]
@@ -1159,7 +1177,7 @@ Content-Length: {}\r\n\r\n",
             assert!(status_line(&resp).contains("400"), "{folder}: {resp}");
         }
         assert!(is_empty(&fx.books));
-        assert!(fx.server.events().try_recv().is_err());
+        assert!(no_received(&fx.server));
     }
 
     #[test]
