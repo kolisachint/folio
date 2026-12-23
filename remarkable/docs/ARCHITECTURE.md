@@ -68,6 +68,9 @@ while Folio runs. So Folio must always end and give it back:
   (`folio-shell --idle-minutes N`, 0 = never) the shell quits normally: STOP,
   the core saves, exit 0. A hovering pen does not count as contact.
 - Five fingers held for 2 s. This needs only the shell's GUI thread.
+  A hung core cannot block it: the finger count is taken before anything is
+  sent, sends never block (bounded queue), and the shutdown waits are bounded:
+  0.2 s to flush STOP, 5 s for the core, 1 s after terminate, 1 s after kill.
 - Watchdog: the GUI thread pings systemd every 15 s (`WatchdogSec=60`). If it
   hangs, systemd kills the shell.
 

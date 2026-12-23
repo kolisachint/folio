@@ -207,6 +207,23 @@ else
     bad "folio-app resets xochitl's counter before starting it" "ExecStopPost line: $(grep '^ExecStopPost=' "$LAUNCH_DIR/$APP")"
 fi
 
+echo "== five-finger quit with a hung core"
+# The shell blocks on a hung core for STOP + terminate + kill. That must end
+# before systemd's stop timeout, and before the watchdog even when the last
+# ping was a full period ago.
+SHELL_DIR="$LAUNCH_DIR/../shell"
+const() { sed -n "s/^constexpr int $2 = \([0-9]*\);.*/\1/p" "$SHELL_DIR/$1"; }
+unit_secs() { sed -n "s/^$1=\([0-9]*\)\$/\1/p" "$LAUNCH_DIR/$APP"; }
+flush=$(const core_link.cpp kStopFlushMs); stop=$(const core_link.cpp kStopWaitMs)
+kill_ms=$(const core_link.cpp kKillWaitMs); ping=$(const main.cpp kWatchdogPingMs)
+if [ -n "$flush" ] && [ -n "$stop" ] && [ -n "$kill_ms" ] && [ -n "$ping" ]; then
+    worst=$((flush + stop + 2 * kill_ms))
+    if [ "$worst" -lt $(($(unit_secs TimeoutStopSec) * 1000)) ]; then ok "a hung core is killed within TimeoutStopSec ($worst ms)"; else bad "a hung core is killed within TimeoutStopSec" "$worst ms"; fi
+    if [ $((worst + ping)) -lt $(($(unit_secs WatchdogSec) * 1000)) ]; then ok "and before the watchdog fires"; else bad "and before the watchdog fires" "$((worst + ping)) ms"; fi
+else
+    bad "shutdown constants found in the shell sources" "flush=$flush stop=$stop kill=$kill_ms ping=$ping"
+fi
+
 echo "== folio-app ExecStart: log cap"
 # Runs the unit's own sh line with fake paths ($$ is systemd's escape for $).
 run_exec_start() {
