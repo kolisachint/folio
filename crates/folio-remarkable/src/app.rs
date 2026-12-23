@@ -333,11 +333,28 @@ impl<L: Link> App<L> {
         self.dirty = true;
     }
 
+    /// Persist the current place (and any other pending state) before
+    /// slow work — a chapter load, a relayout, a library scan — so a
+    /// kill during that work loses nothing.
+    fn save_before_slow(&mut self) {
+        let snap = match &self.screen {
+            Screen::Reading(r) => Some(place_of(r)),
+            _ => None,
+        };
+        if let Some((rel, place)) = snap {
+            self.apply_place(&rel, place);
+        }
+        if self.dirty {
+            self.save_now();
+        }
+    }
+
     fn present_canvas(&mut self, canvas: Canvas, mode: i32) -> io::Result<()> {
         self.presenter.present(PendingScreen { canvas, mode })
     }
 
     fn show_library(&mut self, mode: i32) -> io::Result<()> {
+        self.save_before_slow();
         self.entries = library::scan(&self.books_dir(), &self.state);
         self.featured = self
             .state
@@ -382,6 +399,7 @@ impl<L: Link> App<L> {
             return Ok(());
         };
         let rel = entry.rel.clone();
+        self.save_before_slow();
         let book = match Book::open_safe(&self.books_dir(), &rel) {
             Ok(b) => b,
             Err(e) => return self.show_error(e),
@@ -415,6 +433,14 @@ impl<L: Link> App<L> {
     }
 
     fn turn(&mut self, forward: bool) -> io::Result<()> {
+        // A turn that crosses into another chapter loads it whole;
+        // save the place before that load.
+        let boundary = matches!(&self.screen, Screen::Reading(r)
+            if (forward && r.page_idx + 1 >= r.starts.len())
+                || (!forward && r.page_idx == 0));
+        if boundary {
+            self.save_before_slow();
+        }
         let settings = self.settings();
         let result = match &mut self.screen {
             Screen::Reading(reader) => {
@@ -452,13 +478,16 @@ impl<L: Link> App<L> {
             return Ok(());
         }
         self.dirty = true;
+        // Save the new font and the current place before the relayout.
+        self.save_before_slow();
         let settings = self.settings();
         if let Screen::Reading(reader) = &mut self.screen {
             reader.relayout(&mut self.fonts, &settings);
             let (rel, place) = place_of(reader);
             self.state.set_place(&rel, place);
         }
-        self.save_maybe_throttled();
+        self.dirty = true;
+        self.save_now();
         self.show_reader(MODE_UI)
     }
 
@@ -1089,6 +1118,40 @@ mod tests {
         link.push(Msg::new(STOP));
         let code = run_with_link(link, d.path());
         assert_eq!(code, 0, "queued PRESENTED must not lose to the timeout");
+    }
+
+    #[test]
+    fn state_is_saved_before_a_book_open_that_fails() {
+        // A kill during the (slow) open must lose nothing: pending
+        // state is on disk before the attempt, even when the open
+        // then fails and shows the error screen.
+        let d = tempdir().unwrap();
+        let books = d.path().join("books");
+        fs::create_dir_all(&books).unwrap();
+        fs::write(books.join("broken.epub"), b"this is not a zip").unwrap();
+        fs::write(books.join("good.txt"), long_text(5)).unwrap();
+        let link = MemoryLink::new(700, 900);
+        let mut app = App::new(link, d.path(), 700, 900, State::default());
+        app.show_library(MODE_FULL).unwrap();
+        app.state.set_font_pt(17);
+        app.dirty = true;
+        let idx = app
+            .entries
+            .iter()
+            .position(|e| e.rel == "broken.epub")
+            .unwrap();
+        let layout = app.lib_layout.clone().unwrap();
+        let rect = layout
+            .rows
+            .iter()
+            .find(|(i, _)| *i == idx)
+            .map(|(_, r)| *r)
+            .expect("broken book still lists as a row");
+        let (x, y) = rect.centre();
+        app.on_tap(x, y).unwrap();
+        assert!(matches!(app.screen, Screen::Error));
+        let disk = State::load(d.path());
+        assert_eq!(disk.font_pt, 17, "saved before the slow open");
     }
 
     #[test]
