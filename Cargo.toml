@@ -13,6 +13,7 @@ folio-hal = { path = "crates/folio-hal" }
 folio-doc = { path = "crates/folio-doc" }
 folio-parse = { path = "crates/folio-parse" }
 folio-layout = { path = "crates/folio-layout" }
+folio-pdf = { path = "crates/folio-pdf" }
 
 [profile.release]
 opt-level = 3
