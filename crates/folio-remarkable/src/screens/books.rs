@@ -107,33 +107,35 @@ pub fn draw(fonts: &mut Fonts, data: &BooksData) -> (Canvas, Vec<Hit>) {
     for (i, row) in data.rows.iter().take(ROWS_PER_PAGE).enumerate() {
         row_at(fonts, &mut c, &mut hits, row, ROW_TOP + ROW_H * i as f32);
     }
-    let tool = |icon, label: &str, action| StripItem::Tool {
-        icon,
-        label: label.into(),
-        action: Some(action),
-    };
-    let mut items = Vec::new();
+    // Home far left, then Back, then tools, then the pager at the right.
+    let mut items = vec![StripItem::tool(Icon::Home, "Home", Some(Action::Home))];
     if data.in_shelf {
-        items.push(tool(Icon::ChevronLeft, "Back", Action::ShelfUp));
+        items.push(StripItem::tool(
+            Icon::ChevronLeft,
+            "Back",
+            Some(Action::ShelfUp),
+        ));
     }
-    items.push(tool(Icon::Home, "Home", Action::Home));
-    items.push(tool(Icon::Plus, "Add books", Action::AddBooks));
+    items.push(StripItem::tool(Icon::Plus, "Add books", Some(Action::AddBooks)).with_short("Add"));
     if data.pages > 1 {
-        items.push(StripItem::Tool {
-            icon: Icon::ChevronLeft,
-            label: "Previous".into(),
-            action: (data.page > 0).then_some(Action::PrevPage),
-        });
+        items.push(
+            StripItem::tool(
+                Icon::ChevronLeft,
+                "Previous",
+                (data.page > 0).then_some(Action::PrevPage),
+            )
+            .with_short("Prev"),
+        );
         items.push(StripItem::Label(format!(
             "{} of {}",
             data.page + 1,
             data.pages
         )));
-        items.push(StripItem::Tool {
-            icon: Icon::ChevronRight,
-            label: "Next".into(),
-            action: (data.page + 1 < data.pages).then_some(Action::NextPage),
-        });
+        items.push(StripItem::tool(
+            Icon::ChevronRight,
+            "Next",
+            (data.page + 1 < data.pages).then_some(Action::NextPage),
+        ));
     }
     hits.extend(bottom_strip(fonts, &mut c, &items));
     (c, hits)
