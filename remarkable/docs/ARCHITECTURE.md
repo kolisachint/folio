@@ -40,7 +40,7 @@ is ignored. A short read or a wrong version ends the session.
 | 4 | shell | PRESENTED | seq |
 | 5 | shell | TOUCH | phase (0 down, 1 move, 2 up, 3 cancel), id, x, y, time ms |
 | 6 | shell | PEN | phase (as TOUCH), x, y, pressure, time ms |
-| 7 | core | INK | enabled (0/1), x, y, w, h: where the shell may draw live ink |
+| 7 | core | INK | enabled (0/1), x, y, w, h: where the shell may draw live ink; style (0 pen: black, 4 px; 1 highlighter: gray 200, 36 px, only ever darkens) |
 | 8 | core | QUIT | 0 |
 | 9 | shell | STOP | 0: save and exit within 2 s |
 
