@@ -13,13 +13,16 @@
 # Usage: sh run-on-tablet.sh [--pen-down N] [--pen-up N] [--root DIR]
 set -u
 
-DIR=/home/root/folio
+# FOLIO_DIR and FOLIO_MODEL_FILE let the host test (tests/) run the script
+# with fake paths; on the tablet they are unset.
+DIR=${FOLIO_DIR:-/home/root/folio}
+MODEL_FILE=${FOLIO_MODEL_FILE:-/proc/device-tree/model}
 SHELL_BIN="$DIR/bin/folio-shell"
 CORE_BIN="$DIR/bin/folio-remarkable"
 LOG="$DIR/state/folio.log"
 UNIT=folio
 
-model=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null) || model=""
+model=$(tr -d '\0' < "$MODEL_FILE" 2>/dev/null) || model=""
 case "$model" in
   "reMarkable 2"*) ;;
   *) echo "refusing: not a reMarkable 2 (model: $model)" >&2; exit 2 ;;
@@ -36,10 +39,43 @@ if [ ! -x "$CORE_BIN" ]; then
 fi
 SYSTEMCTL=$(command -v systemctl) || { echo "refusing: systemctl not found" >&2; exit 2; }
 SYSTEMD_RUN=$(command -v systemd-run) || { echo "refusing: systemd-run not found" >&2; exit 2; }
-if "$SYSTEMCTL" is-active --quiet "$UNIT"; then
-  echo "refusing: $UNIT is already running" >&2
+
+# state_of prints the unit state ("inactive", "activating", "active", ...).
+# systemctl is-active prints it even when the exit status is non-zero.
+state_of() { "$SYSTEMCTL" is-active "$UNIT" 2>/dev/null; }
+# unit_loaded: the unit name exists (running, starting, stopping or failed).
+unit_loaded() { [ "$("$SYSTEMCTL" show -p LoadState --value "$UNIT" 2>/dev/null)" = loaded ]; }
+
+st=$(state_of)
+case "$st" in
+  active|activating|deactivating|reloading)
+    echo "refusing: $UNIT is already running ($st)" >&2
+    exit 2 ;;
+esac
+if unit_loaded; then
+  echo "refusing: unit $UNIT already exists (state $st); nothing touched" >&2
   exit 2
 fi
+
+# Last resort: start xochitl again, but only when $UNIT is not live. A
+# deactivating unit is given up to 25 s to finish first.
+restore_stock() {
+  waited=0
+  while [ "$(state_of)" = deactivating ] && [ "$waited" -lt 25 ]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  st=$(state_of)
+  case "$st" in
+    active|activating|reloading)
+      echo "$UNIT is still $st: not starting xochitl" >&2
+      return 1 ;;
+  esac
+  if ! "$SYSTEMCTL" is-active --quiet xochitl; then
+    "$SYSTEMCTL" reset-failed xochitl
+    "$SYSTEMCTL" start xochitl
+  fi
+}
 
 mkdir -p "$DIR/books" "$DIR/state" || { echo "refusing: cannot create $DIR/books or state" >&2; exit 2; }
 
@@ -68,11 +104,16 @@ echo "== $(date) folio-shell start: $*" >> "$LOG"
      --core "$CORE_BIN" --root "$DIR" "$@"
 rc=$?
 
+# systemd-run failed because the unit already exists: another run owns it.
+# Touch nothing.
+if [ "$rc" -ne 0 ] && unit_loaded; then
+  echo "== $(date) folio-shell: $UNIT already exists, nothing touched, exit $rc" >> "$LOG"
+  echo "folio-shell: $UNIT already exists; nothing touched (exit $rc)" >&2
+  exit "$rc"
+fi
+
 # Belt and braces: ExecStopPost should already have done this.
-"$SYSTEMCTL" is-active --quiet xochitl || {
-  "$SYSTEMCTL" reset-failed xochitl
-  "$SYSTEMCTL" start xochitl
-}
+restore_stock
 
 echo "== $(date) folio-shell end, exit $rc" >> "$LOG"
 echo "folio-shell exit $rc; log: $LOG"

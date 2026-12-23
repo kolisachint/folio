@@ -1,0 +1,111 @@
+#!/bin/sh
+# Host test for run-on-tablet.sh. Fake systemctl and systemd-run go first on
+# PATH; FOLIO_DIR and FOLIO_MODEL_FILE point at a temp tree. Nothing touches a
+# real systemd or the tablet. Usage: sh tests/run-on-tablet-test.sh
+set -u
+
+here=$(cd "$(dirname "$0")/.." && pwd)
+script="$here/run-on-tablet.sh"
+fails=0
+total=0
+
+# run_case NAME STATES RUN_RC RUN_CREATES
+#   STATES: the "is-active folio" answers, one per line; the last one repeats.
+run_case() {
+  name=$1 states=$2 run_rc=$3 run_creates=$4
+  total=$((total + 1))
+  t=$(mktemp -d "${TMPDIR:-/tmp}/folio-test.XXXXXX") || exit 1
+  mkdir -p "$t/bin" "$t/fake" "$t/folio/bin"
+  printf 'reMarkable 2.0\n' > "$t/model"
+  printf '#!/bin/sh\nexit 0\n' > "$t/folio/bin/folio-shell"
+  printf '#!/bin/sh\nexit 0\n' > "$t/folio/bin/folio-remarkable"
+  chmod +x "$t/folio/bin/folio-shell" "$t/folio/bin/folio-remarkable"
+  printf '%s\n' $states > "$t/fake/states"
+
+  cat > "$t/bin/systemctl" <<'EOF'
+#!/bin/sh
+F="$FAKE_DIR"
+echo "systemctl $*" >> "$F/calls"
+case "$*" in
+  "is-active folio")
+    first=$(head -n 1 "$F/states")
+    if [ "$(wc -l < "$F/states")" -gt 1 ]; then
+      tail -n +2 "$F/states" > "$F/states.tmp" && mv "$F/states.tmp" "$F/states"
+    fi
+    echo "$first"; exit 0 ;;
+  "is-active xochitl"|"is-active --quiet xochitl")
+    echo inactive; exit 3 ;;
+  "show -p LoadState --value folio")
+    if [ -e "$F/unit_exists" ]; then echo loaded; else echo not-found; fi
+    exit 0 ;;
+  *) exit 0 ;;
+esac
+EOF
+  cat > "$t/bin/systemd-run" <<'EOF'
+#!/bin/sh
+echo "systemd-run $*" >> "$FAKE_DIR/calls"
+if [ "${FAKE_RUN_CREATES:-0}" = 1 ]; then : > "$FAKE_DIR/unit_exists"; fi
+exit "${FAKE_RUN_RC:-0}"
+EOF
+  chmod +x "$t/bin/systemctl" "$t/bin/systemd-run"
+
+  out=$(FAKE_DIR="$t/fake" FAKE_RUN_RC="$run_rc" FAKE_RUN_CREATES="$run_creates" \
+        FOLIO_DIR="$t/folio" FOLIO_MODEL_FILE="$t/model" \
+        PATH="$t/bin:$PATH" sh "$script" 2>&1)
+  rc=$?
+  calls=$(cat "$t/fake/calls" 2>/dev/null)
+  ok=1
+  echo "$name: exit $rc"
+  case "$name" in
+    plain)
+      [ "$rc" -eq "$run_rc" ] || ok=0
+      echo "$calls" | grep -q '^systemd-run ' || ok=0
+      echo "$calls" | grep -qx 'systemctl start xochitl' || ok=0 ;;
+    refuse-activating)
+      [ "$rc" -eq 2 ] || ok=0
+      echo "$calls" | grep -q '^systemd-run ' && ok=0
+      echo "$calls" | grep -q '^systemctl start xochitl' && ok=0 ;;
+    deactivating-then-inactive)
+      echo "$calls" | grep -qx 'systemctl start xochitl' || ok=0 ;;
+    deactivating-forever)
+      # Still deactivating after the 25 s wait: the rule is to start xochitl
+      # only when the unit is not active, so this must start it.
+      echo "$calls" | grep -qx 'systemctl start xochitl' || ok=0 ;;
+    run-failed-unit-exists)
+      [ "$rc" -eq 1 ] || ok=0
+      echo "$calls" | grep -q '^systemctl start xochitl' && ok=0
+      echo "$calls" | grep -q '^systemctl reset-failed xochitl' && ok=0 ;;
+    run-failed-no-unit)
+      [ "$rc" -eq 1 ] || ok=0
+      echo "$calls" | grep -qx 'systemctl start xochitl' || ok=0 ;;
+    active-after-run)
+      echo "$calls" | grep -q '^systemctl start xochitl' && ok=0 ;;
+  esac
+  if [ "$ok" -eq 1 ]; then
+    echo "  pass"
+  else
+    echo "  FAIL"
+    echo "  calls:"; echo "$calls" | sed 's/^/    /'
+    echo "  output:"; echo "$out" | sed 's/^/    /'
+    fails=$((fails + 1))
+  fi
+  rm -rf "$t"
+}
+
+# plain: unit inactive, run ok, xochitl started once after the run
+run_case plain "inactive" 0 0
+# activating before the run: refuse, touch nothing
+run_case refuse-activating "activating" 0 0
+# deactivating: waited on, then xochitl started (the unit is no longer live)
+run_case deactivating-then-inactive "inactive deactivating deactivating inactive" 0 0
+# deactivating past the 25 s wait is not active: xochitl started
+run_case deactivating-forever "inactive deactivating" 0 0
+# systemd-run fails because the unit exists: touch nothing
+run_case run-failed-unit-exists "inactive" 1 1
+# systemd-run fails before the unit is created: restore xochitl
+run_case run-failed-no-unit "inactive" 1 0
+# unit still active after the run: do not start xochitl
+run_case active-after-run "inactive active" 0 0
+
+echo "$((total - fails))/$total passed"
+[ "$fails" -eq 0 ]
