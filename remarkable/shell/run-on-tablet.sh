@@ -99,6 +99,12 @@ mkdir -p "$DIR/books" "$DIR/state" || { echo "refusing: cannot create $DIR/books
 echo "Manual restore, if the stock UI is ever left down:"
 echo "  systemctl reset-failed xochitl && systemctl start xochitl"
 
+# Keep the log small: over 1 MB it becomes folio.log.1 (one old copy). A failure
+# here never blocks the start.
+if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null)" -gt 1048576 ] 2>/dev/null; then
+  mv -f "$LOG" "$LOG.1" || echo "note: could not rename $LOG" >&2
+fi
+
 echo "== $(date) folio-shell start: $*" >> "$LOG"
 
 # xochitl.service allows 4 starts in 600 s, then runs its failure handler.

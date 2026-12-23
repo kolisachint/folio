@@ -207,6 +207,43 @@ else
     bad "folio-app resets xochitl's counter before starting it" "ExecStopPost line: $(grep '^ExecStopPost=' "$LAUNCH_DIR/$APP")"
 fi
 
+echo "== folio-app ExecStart: log cap"
+# Runs the unit's own sh line with fake paths ($$ is systemd's escape for $).
+run_exec_start() {
+    body=$(sed -n "s/^ExecStart=\/bin\/sh -c '\(.*\)'\$/\1/p" "$LAUNCH_DIR/$APP" \
+        | sed -e 's/\$\$/$/g' -e "s#/usr/bin/systemctl#$BIN/systemctl#g" -e "s#/home/root/folio#$FAKE_ROOT/folio#g")
+    OUT=$(sh -c "$body" 2>&1); RC=$?
+}
+app_tablet() {
+    new_tablet "$1"
+    mkdir -p "$FAKE_ROOT/folio/state"
+    printf '#!/bin/sh\necho shell ran\n' > "$FAKE_ROOT/folio/bin/folio-shell"
+    chmod +x "$FAKE_ROOT/folio/bin/folio-shell"
+    LOGF="$FAKE_ROOT/folio/state/folio.log"
+}
+size_of() { wc -c < "$1" | tr -d ' '; }
+app_tablet cap-none
+run_exec_start
+expect_rc "starts with no log" 0
+if [ "$(cat "$LOGF")" = "shell ran" ]; then ok "the shell logs to folio.log"; else bad "the shell logs to folio.log" "$OUT"; fi
+app_tablet cap-big
+dd if=/dev/zero of="$LOGF" bs=1048577 count=1 2>/dev/null
+echo older > "$LOGF.1"
+run_exec_start
+expect_rc "starts with a big log" 0
+if [ "$(size_of "$LOGF.1")" = 1048577 ] && [ "$(size_of "$LOGF")" = 10 ]; then ok "a log over 1 MB becomes folio.log.1"; else bad "a log over 1 MB becomes folio.log.1" "$OUT"; fi
+app_tablet cap-small
+dd if=/dev/zero of="$LOGF" bs=1048576 count=1 2>/dev/null
+run_exec_start
+expect_absent "a log of 1 MB is kept" "$LOGF.1"
+app_tablet cap-fail
+dd if=/dev/zero of="$LOGF" bs=1048577 count=1 2>/dev/null
+printf '#!/bin/sh\nexit 1\n' > "$BIN/mv"; chmod +x "$BIN/mv"
+run_exec_start
+rm -f "$BIN/mv"
+expect_rc "a failed rename does not block the start" 0
+if [ "$(size_of "$LOGF")" = 1048587 ]; then ok "the shell still ran after a failed rename"; else bad "the shell still ran after a failed rename" "$OUT"; fi
+
 echo "== enable"
 new_tablet enable-ok
 run_enable --yes
