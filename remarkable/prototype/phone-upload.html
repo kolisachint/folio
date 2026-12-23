@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">
+<title>Send books to Folio</title>
+<style>
+:root{--paper:#fdf8ef;--ink:#17120f;--soft:#5d544c;--rule:#b9aea0;--red:#8f272b;--bar:#8f272b;--on:#fff9ef}
+@media (prefers-color-scheme:dark){:root{--paper:#1a1613;--ink:#f3eadd;--soft:#b9ada0;--rule:#5a5048;--red:#96312f;--bar:#e58d80;--on:#fff9ef}}
+*{box-sizing:border-box}
+html{font-size:100%;-webkit-text-size-adjust:100%}
+@supports (-webkit-touch-callout:none){html{font:-apple-system-body}} /* follow the iPhone text size */
+body{margin:0;background:var(--paper);color:var(--ink);font-family:ui-serif,"New York",Charter,Georgia,"Noto Serif","Noto Serif Devanagari",serif;line-height:1.4}
+main{max-width:34rem;margin:0 auto;padding:1.25rem 1.25rem 3rem}
+[hidden]{display:none!important}
+.mast{font-size:3.4rem;font-weight:700;line-height:1;letter-spacing:-.03em;padding-bottom:.6rem;border-bottom:3px solid;margin:0}
+.mast+div{border-top:1px solid;margin-top:3px}
+h1{font-size:1.4rem;font-weight:400;line-height:1.3;margin:.8rem 0 1.4rem}
+h2{font-size:1.4rem;line-height:1.25;margin:1.8rem 0 .3rem}
+p{margin:.4rem 0}.soft{color:var(--soft)}i,.it{font-style:italic}
+label.t{display:block;font-size:1rem;color:var(--soft);margin-bottom:.25rem}
+input,select,button{font:inherit;color:inherit;border-radius:0}
+select,input[type=text]{width:100%;min-height:3.2rem;font-size:1.25rem;padding:.4rem .7rem;background:var(--paper);border:1px solid var(--ink)}
+select{-webkit-appearance:none;appearance:none;padding-right:2.6rem;text-overflow:ellipsis}
+.sel{position:relative}.sel:after{content:"";position:absolute;right:1.1rem;top:50%;width:.6rem;height:.6rem;margin-top:-.5rem;border:solid;border-width:0 2px 2px 0;transform:rotate(45deg);pointer-events:none}
+.link{background:none;border:0;padding:.7rem 0;min-height:2.9rem;text-decoration:underline;text-underline-offset:.25em;cursor:pointer}
+.btn{background:var(--red);color:var(--on);border:0;min-height:3.2rem;padding:.6rem 1.4rem;font-size:1.15rem;font-weight:700;cursor:pointer}
+.row{display:flex;gap:1.2rem;align-items:center;flex-wrap:wrap}
+.pick{position:relative;display:block;margin-top:.9rem;background:var(--red);color:var(--on);text-align:center;padding:1.5rem 1rem 1.6rem;border-radius:.5rem;cursor:pointer}
+.pick svg{display:block;margin:0 auto .5rem;width:7.5rem}
+.pick b{display:block;font-size:2rem;line-height:1.2}
+.pick input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:0}
+:focus-visible,.pick:focus-within{outline:3px solid var(--bar);outline-offset:3px}
+.note{border:1px solid var(--ink);border-left:6px solid var(--bar);padding:.8rem 1rem 1rem;margin-top:1.2rem}.note b{font-size:1.2rem}
+ul{list-style:none;margin:.6rem 0 0;padding:0}
+li{border-top:1px solid var(--rule);padding:.8rem 0}
+.f{display:flex;justify-content:space-between;gap:1rem;align-items:baseline}
+.f span:first-child{font-size:1.15rem;overflow-wrap:anywhere}.f span+span{flex:none}
+progress{-webkit-appearance:none;appearance:none;display:block;width:100%;height:.5rem;margin-top:.5rem;border:0;background:var(--rule)}
+progress::-webkit-progress-bar{background:var(--rule)}progress::-webkit-progress-value{background:var(--bar)}progress::-moz-progress-bar{background:var(--bar)}
+#code{width:11rem;font-size:2rem;letter-spacing:.35em;padding-left:.8rem}
+</style></head><body><main>
+<p class="mast">Folio</p><div></div>
+<h1>Send books to your reMarkable</h1>
+
+<form id="ask" hidden>
+ <label class="t" for="code">Type the 4-digit code from your tablet</label>
+ <div class="row"><input type="text" id="code" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off"><button class="btn">Continue</button></div>
+ <p id="bad" role="alert" hidden>That is not the code. Check the tablet and try again.</p>
+ <p class="soft">It is on the Add books page, under the address.</p>
+</form>
+
+<section id="send" hidden>
+ <label class="t" for="shelf">Put them on this shelf</label>
+ <div class="sel"><select id="shelf"></select></div>
+ <button class="link" id="new">New shelf</button>
+ <form id="make" hidden>
+  <label class="t" for="name">Name of the new shelf</label><input type="text" id="name" maxlength="60" autocomplete="off">
+  <p id="why" role="alert" hidden></p>
+  <div class="row" style="margin-top:.7rem"><button class="btn">Add shelf</button><button class="link" type="button" id="cancel">Cancel</button></div>
+ </form>
+ <div class="note" id="stop" role="alert" hidden><b></b><p></p><button class="btn" id="again">Try again</button></div>
+ <label class="pick" id="pick"><svg viewBox="0 0 120 70" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" aria-hidden="true"><path d="M60 14C48 4 28 3 14 8V54C28 49 48 50 60 60 72 50 92 49 106 54V8C92 3 72 4 60 14ZM60 14V60M14 14H6V62C26 57 46 58 60 66 74 58 94 57 114 62V14H106"/></svg>
+  <b id="verb">Choose books</b>EPUB, PDF, Markdown, text<input type="file" id="files" multiple accept=".epub,.pdf,.md,.txt" aria-labelledby="verb"></label>
+ <h2 id="sum" role="status"></h2>
+ <ul id="list"></ul>
+</section>
+</main>
+<script>
+'use strict';
+/* The tablet answers three requests. Every one carries the code in the X-Folio-Code header.
+   GET /api/shelves -> {"shelves":["Hindi","Hindi/Stories"]}   GET /api/alive -> 204, does not count as activity
+   PUT /api/book?name=..&shelf=..  (the file is the body) -> {"name":"Heidi (2)"}
+   403 wrong code, 413 too big, 415 wrong kind, 422 damaged, 507 no space. No answer: the page on the tablet is closed. */
+let server={
+ get(path){return fetch(path,{headers:{'X-Folio-Code':code},cache:'no-store'}).then(r=>{if(!r.ok)throw{status:r.status};return r.status===204?null:r.json()},()=>{throw{status:0}})},
+ shelves(){return this.get('/api/shelves').then(r=>r.shelves)},
+ alive(){return this.get('/api/alive')},
+ send(file,shelf,step){return new Promise((ok,no)=>{const x=new XMLHttpRequest();
+  x.open('PUT','/api/book?name='+encodeURIComponent(file.name)+'&shelf='+encodeURIComponent(shelf));x.setRequestHeader('X-Folio-Code',code);
+  x.upload.onprogress=e=>step(e.loaded/e.total);x.onerror=()=>no({status:0});
+  x.onload=()=>x.status===200?ok(JSON.parse(x.responseText).name):no({status:x.status});x.send(file)})}};
+const $=id=>document.getElementById(id),WHY={413:'This file is too big for Folio',415:'Folio cannot read this kind of file',422:'This file is damaged or locked'};
+let code='',shelves=[],items=[],busy=false,stop='';
+const show=(id,on)=>{$(id).hidden=!on},label=s=>s?s.split('/').join(', '):'No shelf';
+function fill(pick){$('shelf').replaceChildren(...['',...shelves].map(s=>new Option(label(s),s)));$('shelf').value=pick||''}
+function draw(){
+ const done=items.filter(i=>i.is==='done').length,open=items.filter(i=>i.is==='wait'||i.is==='go').length,n=k=>k===1?'1 book is':k+' books are';
+ $('sum').textContent=!items.length?'':open?(stop?`${open} not sent yet`:`Sending ${done+1} of ${done+open}`):done?`${n(done)} on your tablet`:'Nothing was sent';
+ $('verb').textContent=items.length&&!open?'Send more':'Choose books';
+ show('stop',stop);show('pick',!stop);
+ if(stop){const f=stop==='full';$('stop').children[0].textContent=f?'No space left on your tablet':'Your tablet is not answering';$('stop').children[1].textContent=f?'Remove something from the tablet, then try again.':'Open Add books on your tablet again. Check that both are on the same Wi-Fi.'}
+ $('list').replaceChildren(...items.map(i=>{const li=document.createElement('li'),f=document.createElement('div'),a=document.createElement('span'),b=document.createElement('span');f.className='f';
+  a.textContent=i.file.name;b.textContent={wait:stop?'Not sent':'Waiting',go:Math.round(i.p*100)+'%',done:'✓ On your tablet',no:'Not sent'}[i.is];if(i.is!=='go')b.className='it';f.append(a,b);li.append(f);
+  if(i.is==='go'){const p=document.createElement('progress');p.value=i.p;p.setAttribute('aria-label',i.file.name);li.append(p)}
+  const t=i.why||(i.as?`You already had this name, so both are kept. This one is “${i.as}”.`:'');if(t){const p=document.createElement('p');p.className='it soft';p.textContent=t;li.append(p)}
+  return li}))}
+function fail(e){if(e.status===403){show('send',0);show('ask',1);show('bad',code);return}stop=e.status===507?'full':'lost';draw()}
+async function run(){if(busy||stop)return;busy=true;let i;
+ while(!stop&&(i=items.find(x=>x.is==='wait'))){i.is='go';i.p=0;draw();
+  try{const name=await server.send(i.file,i.shelf,p=>{i.p=p;draw()});i.is='done';if(name!==i.file.name.replace(/\.[^.]+$/,''))i.as=name}
+  catch(e){if(WHY[e.status]){i.is='no';i.why=WHY[e.status]}else{i.is='wait';fail(e);if(e.status===403)break}}
+  draw()}
+ busy=false}
+function add(files){if(!items.some(i=>i.is==='wait'||i.is==='go'))items=[];
+ for(const file of files){const ok=/\.(epub|pdf|md|txt)$/i.test(file.name);items.push({file,shelf:$('shelf').value,is:ok?'wait':'no',p:0,why:ok?'':WHY[415]})}
+ draw();run()}
+async function enter(){try{shelves=await server.shelves();const s=$('shelf').value;fill(shelves.includes(s)?s:'');try{sessionStorage.code=code}catch(e){}
+  stop='';show('ask',0);show('send',1);draw();run()}catch(e){if(e.status!==403)show('send',1);fail(e)}}
+$('ask').onsubmit=e=>{e.preventDefault();code=$('code').value.trim();if(!/^\d{4}$/.test(code)){show('bad',1);return}enter()};
+$('files').onchange=e=>{add([...e.target.files]);e.target.value=''};
+$('again').onclick=enter;
+$('new').onclick=()=>{show('make',1);show('new',0);$('name').focus()};
+const shut=()=>{show('make',0);show('new',1);show('why',0);$('name').value=''};$('cancel').onclick=shut;
+$('make').onsubmit=e=>{e.preventDefault();const n=$('name').value.trim(),bad=!n?'Type a name first.':/[\/\\:]|^\./.test(n)?'A name cannot have / \\ : or start with a dot.':'';
+ if(bad){$('why').textContent=bad;show('why',1);return}
+ const old=shelves.find(s=>s.toLowerCase()===n.toLowerCase());if(!old)shelves=[...shelves,n].sort((a,b)=>a.localeCompare(b));fill(old||n);shut()};
+/* Notice a closed tablet page while this one is in front. */
+const check=()=>{if(!document.hidden&&!busy&&!stop&&!$('send').hidden)server.alive().catch(fail)};
+setInterval(check,15000);document.addEventListener('visibilitychange',check);
+/* The QR address ends in #4821, so a scan goes straight in. The code never leaves the page in an address. */
+addEventListener('DOMContentLoaded',()=>{let old='';try{old=sessionStorage.code||''}catch(e){}
+ const m=/^#(\d{4})$/.exec(location.hash);code=m?m[1]:old;if(m)history.replaceState(null,'',location.pathname);
+ if(code)enter();else show('ask',1)});
+</script>
+<!-- FAKE SERVER: for the prototype only. Delete from here to END FAKE before shipping. Try phone-upload.html#state=sending -->
+<style>#fk{position:fixed;inset:auto 0 0;background:#f2f2f4;color:#111;font:17px system-ui,sans-serif;padding:14px 18px 20px;border-top:1px solid #888;z-index:9;max-height:85%;overflow:auto}#fk label{display:flex;gap:12px;padding:10px 0;border-bottom:1px solid #ccc}#fk input{width:20px;height:20px}#fk div{display:flex;justify-content:space-between;padding-bottom:6px}#fk button{border:0;background:none;color:#0a58ca;padding:8px 0;font-weight:600}</style>
+<script>
+const FAKE={down:false,full:false,has:new Set(),shelves:['English','English/Classics','English/Picture Books','English/Stories','Hindi','Hindi/Picture Books','Hindi/Stories','Marathi','Marathi/Picture Books','Marathi/Stories'],
+ state:window.name||(/state=([\w-]+)/.exec(location.hash)||[])[1]||'ready',
+ files:['Heidi.epub','The Secret Garden.epub','ईदगाह.epub','श्यामची आई.epub','The Wind in the Willows.epub','notes.docx','damaged.epub'].map(name=>({name})),
+ tell(m){if(parent!==window)parent.postMessage({folio:m},'*')}};
+const wait=ms=>new Promise(r=>setTimeout(r,ms)),gate=()=>{if(FAKE.down)throw{status:0};if(code!=='4821')throw{status:403}};
+server={async shelves(){await wait(60);gate();return[...new Set([...FAKE.shelves,...shelves])]},async alive(){gate()},
+ async send(f,shelf,step){const n=f.name.replace(/\.[^.]+$/,'');for(let i=0;i<=10;i++){gate();if(FAKE.full)throw{status:507};step(i/10);FAKE.tell({name:n,p:i/10,shelf});await wait(260)}
+  if(n==='damaged'){FAKE.tell({name:n,no:WHY[422],file:f.name});throw{status:422}}
+  let as=n,k=2;while(FAKE.has.has(shelf+'/'+as))as=`${n} (${k++})`;FAKE.has.add(shelf+'/'+as);FAKE.tell({name:n,as,done:1,shelf});return as}};
+$('files').addEventListener('click',e=>{e.preventDefault();if(document.getElementById('fk'))return;const d=document.createElement('form');d.id='fk';
+ d.innerHTML='<div><button type="button">Cancel</button><b>Sample files</b><button>Open</button></div>'+FAKE.files.map((f,i)=>`<label><input type="checkbox" value="${i}"${i<3?' checked':''}>${f.name}</label>`).join('');
+ d.onsubmit=v=>{v.preventDefault();const l=[...d.querySelectorAll(':checked')].map(c=>FAKE.files[c.value]);d.remove();if(l.length)add(l)};d.querySelector('button').onclick=()=>d.remove();document.body.append(d)});
+addEventListener('message',e=>{if(e.data&&'down' in e.data){const was=FAKE.down;FAKE.down=e.data.down;FAKE.full=!!e.data.full;if(FAKE.live&&!was&&FAKE.down)check()}});
+if(!/code/.test(FAKE.state))code='4821';
+addEventListener('DOMContentLoaded',()=>{try{sessionStorage.removeItem('code')}catch(e){}const s=FAKE.state;code=/code/.test(s)?'':'4821';if(!code){show('send',0);show('ask',1)}else enter();
+ setTimeout(()=>{const I=(n,is,p,x)=>({file:{name:n},shelf:'Hindi/Stories',is,p:p||0,...x}),set=(...l)=>{items=l;fill('Hindi/Stories');draw()};
+  if(s==='wrong-code'){$('code').value='4812';show('bad',1)}
+  if(s==='new-shelf'){$('new').click();$('name').value='Bedtime'}
+  if(s==='sending'){busy=true;set(I('Heidi.epub','done'),I('ईदगाह.epub','go',.6),I('The Secret Garden.epub','wait'))}
+  if(s==='finished')set(I('Heidi.epub','done'),I('ईदगाह.epub','done'),I('श्यामची आई.epub','done'));
+  if(s==='refused')set(I('Heidi.epub','done'),I('notes.docx','no',0,{why:WHY[415]}),I('damaged.epub','no',0,{why:WHY[422]}));
+  if(s==='same-name')set(I('Heidi.epub','done',0,{as:'Heidi (2)'}));
+  if(s==='lost'||s==='no-space'){stop=s==='lost'?'lost':'full';set(I('Heidi.epub','done'),I('The Secret Garden.epub','wait'))}
+  FAKE.live=1},250)});
+</script>
+<!-- END FAKE -->
+</body></html>

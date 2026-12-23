@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Folio for reMarkable 2, v3</title>
+<style>
+@font-face{font-family:Book;src:url(../../assets/fonts/NotoSerif-Regular.ttf)}
+@font-face{font-family:Book;font-weight:700;src:url(../../assets/fonts/NotoSerif-Bold.ttf)}
+@font-face{font-family:Book;font-style:italic;src:url(../../assets/fonts/NotoSerif-Italic.ttf)}
+@font-face{font-family:BookHi;src:url(../../assets/fonts/NotoSerifDevanagari_400Regular.ttf)}
+@font-face{font-family:BookHi;font-weight:700;src:url(../../assets/fonts/NotoSerifDevanagari_700Bold.ttf)}
+@font-face{font-family:Ui;src:url(../../assets/fonts/NotoSans-Regular.ttf)}
+@font-face{font-family:Ui;font-weight:700;src:url(../../assets/fonts/NotoSans-Bold.ttf)}
+@font-face{font-family:UiHi;src:url(../../assets/fonts/NotoSansDevanagari_400Regular.ttf)}
+@font-face{font-family:UiHi;font-weight:700;src:url(../../assets/fonts/NotoSansDevanagari_700Bold.ttf)}
+/* E-ink: ink 0, soft 68 (#444), rule 85 (#555); lighter grays are fills only. Nothing moves, turns or fades. */
+*{box-sizing:border-box}
+body{margin:0;background:#c9c7c1;color:#222;font:14px Ui,UiHi,sans-serif}
+#strip{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;padding:8px 14px}
+#strip button{font:inherit;padding:5px 9px;border:1px solid #888;background:#eee;color:#222;cursor:pointer}
+#strip button.on{background:#222;color:#fff}#strip span{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+#stage{display:flex;justify-content:center;gap:36px;align-items:flex-start}#phone{flex:none;overflow:hidden;border:9px solid #222;border-radius:34px;background:#222}#phone iframe{border:0;display:block;transform-origin:0 0;background:#fff}.bare #phone{border:0;border-radius:0}
+#case{flex:none;background:#f4f3ef;border:1px solid #888;position:relative}
+#t{position:absolute;transform-origin:0 0;background:#fff;color:#000;overflow:hidden;user-select:none;-webkit-user-select:none;font:30px/42px Book,BookHi,serif;font-synthesis:none}
+body.bare{background:#fff;overflow:hidden}.bare #strip{display:none}.bare #case{border:0;margin:0}
+#t :where(button){font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;text-align:left;cursor:pointer}
+#t svg{display:block}
+.abs{position:absolute}#t .ui{font-family:Ui,UiHi,sans-serif}#t .it{font-style:italic}#t .b{font-weight:700}.soft{color:#444}
+#t :lang(hi){font-style:normal!important}
+.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:var(--n,4);overflow:hidden}
+.line{border:3px solid #000!important;height:100px;padding:0 30px!important;display:inline-flex;align-items:center;justify-content:center;gap:14px;background:#fff!important;font:700 29px Ui,UiHi,sans-serif!important;white-space:nowrap}
+.line.k{background:#000!important;color:#fff!important}
+.bot{position:absolute;left:0;right:0;bottom:0;height:148px;background:#fff;border-top:3px solid #000}
+.bot .say{position:absolute;left:64px;right:64px;top:6px;height:36px;display:flex;justify-content:space-between;font:25px/36px Ui,UiHi,sans-serif;color:#444}
+.bot .tools{position:absolute;left:40px;right:40px;bottom:4px;height:100px;display:flex;justify-content:space-between;align-items:center}
+.bot.big .tools{bottom:22px}
+.tool{height:100px;min-width:100px;display:flex;align-items:center;justify-content:center;gap:12px;padding:0 16px!important;font:28px Ui,UiHi,sans-serif!important;white-space:nowrap}
+.tool svg,.line svg{width:40px;height:40px;flex:none}
+.off{visibility:hidden}
+/* reading */
+.win{position:absolute;overflow:hidden}
+.flow{position:absolute;top:0;left:0;height:100%;column-fill:auto;text-align:justify;hyphens:auto;-webkit-hyphens:auto}
+.flow p,.mini p{margin:0;text-indent:1.4em;orphans:2;widows:2}.flow p.f,.mini p.f{text-indent:0}
+.flow h2{break-before:column;font-weight:400;text-align:left;hyphens:none;margin:0;font-size:1.6em}
+.flow h2 small{display:block;font-size:.55em;color:#444}
+.h{background:#ccc}
+.ini{float:left}.big1{font-size:1.75em;font-weight:700;line-height:0}
+.mini{position:absolute;overflow:hidden;text-align:justify;hyphens:auto;-webkit-hyphens:auto;column-fill:auto}
+#ink{position:absolute;inset:0;pointer-events:none;mix-blend-mode:multiply}
+</style></head><body>
+<div id="strip"></div><div id="stage"><div id="case"><div id="t"></div></div><div id="phone"></div></div>
+<!-- A copy of phone-upload.html, shown in the phone. Edit that file, then copy it here. -->
+<script type="text/plain" id="phonesrc"><!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">
+<title>Send books to Folio</title>
+<style>
+:root{--paper:#fdf8ef;--ink:#17120f;--soft:#5d544c;--rule:#b9aea0;--red:#8f272b;--bar:#8f272b;--on:#fff9ef}
+@media (prefers-color-scheme:dark){:root{--paper:#1a1613;--ink:#f3eadd;--soft:#b9ada0;--rule:#5a5048;--red:#96312f;--bar:#e58d80;--on:#fff9ef}}
+*{box-sizing:border-box}
+html{font-size:100%;-webkit-text-size-adjust:100%}
+@supports (-webkit-touch-callout:none){html{font:-apple-system-body}} /* follow the iPhone text size */
+body{margin:0;background:var(--paper);color:var(--ink);font-family:ui-serif,"New York",Charter,Georgia,"Noto Serif","Noto Serif Devanagari",serif;line-height:1.4}
+main{max-width:34rem;margin:0 auto;padding:1.25rem 1.25rem 3rem}
+[hidden]{display:none!important}
+.mast{font-size:3.4rem;font-weight:700;line-height:1;letter-spacing:-.03em;padding-bottom:.6rem;border-bottom:3px solid;margin:0}
+.mast+div{border-top:1px solid;margin-top:3px}
+h1{font-size:1.4rem;font-weight:400;line-height:1.3;margin:.8rem 0 1.4rem}
+h2{font-size:1.4rem;line-height:1.25;margin:1.8rem 0 .3rem}
+p{margin:.4rem 0}.soft{color:var(--soft)}i,.it{font-style:italic}
+label.t{display:block;font-size:1rem;color:var(--soft);margin-bottom:.25rem}
+input,select,button{font:inherit;color:inherit;border-radius:0}
+select,input[type=text]{width:100%;min-height:3.2rem;font-size:1.25rem;padding:.4rem .7rem;background:var(--paper);border:1px solid var(--ink)}
+select{-webkit-appearance:none;appearance:none;padding-right:2.6rem;text-overflow:ellipsis}
+.sel{position:relative}.sel:after{content:"";position:absolute;right:1.1rem;top:50%;width:.6rem;height:.6rem;margin-top:-.5rem;border:solid;border-width:0 2px 2px 0;transform:rotate(45deg);pointer-events:none}
+.link{background:none;border:0;padding:.7rem 0;min-height:2.9rem;text-decoration:underline;text-underline-offset:.25em;cursor:pointer}
+.btn{background:var(--red);color:var(--on);border:0;min-height:3.2rem;padding:.6rem 1.4rem;font-size:1.15rem;font-weight:700;cursor:pointer}
+.row{display:flex;gap:1.2rem;align-items:center;flex-wrap:wrap}
+.pick{position:relative;display:block;margin-top:.9rem;background:var(--red);color:var(--on);text-align:center;padding:1.5rem 1rem 1.6rem;border-radius:.5rem;cursor:pointer}
+.pick svg{display:block;margin:0 auto .5rem;width:7.5rem}
+.pick b{display:block;font-size:2rem;line-height:1.2}
+.pick input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:0}
+:focus-visible,.pick:focus-within{outline:3px solid var(--bar);outline-offset:3px}
+.note{border:1px solid var(--ink);border-left:6px solid var(--bar);padding:.8rem 1rem 1rem;margin-top:1.2rem}.note b{font-size:1.2rem}
+ul{list-style:none;margin:.6rem 0 0;padding:0}
+li{border-top:1px solid var(--rule);padding:.8rem 0}
+.f{display:flex;justify-content:space-between;gap:1rem;align-items:baseline}
+.f span:first-child{font-size:1.15rem;overflow-wrap:anywhere}.f span+span{flex:none}
+progress{-webkit-appearance:none;appearance:none;display:block;width:100%;height:.5rem;margin-top:.5rem;border:0;background:var(--rule)}
+progress::-webkit-progress-bar{background:var(--rule)}progress::-webkit-progress-value{background:var(--bar)}progress::-moz-progress-bar{background:var(--bar)}
+#code{width:11rem;font-size:2rem;letter-spacing:.35em;padding-left:.8rem}
+</style></head><body><main>
+<p class="mast">Folio</p><div></div>
+<h1>Send books to your reMarkable</h1>
+
+<form id="ask" hidden>
+ <label class="t" for="code">Type the 4-digit code from your tablet</label>
+ <div class="row"><input type="text" id="code" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off"><button class="btn">Continue</button></div>
+ <p id="bad" role="alert" hidden>That is not the code. Check the tablet and try again.</p>
+ <p class="soft">It is on the Add books page, under the address.</p>
+</form>
+
+<section id="send" hidden>
+ <label class="t" for="shelf">Put them on this shelf</label>
+ <div class="sel"><select id="shelf"></select></div>
+ <button class="link" id="new">New shelf</button>
+ <form id="make" hidden>
+  <label class="t" for="name">Name of the new shelf</label><input type="text" id="name" maxlength="60" autocomplete="off">
+  <p id="why" role="alert" hidden></p>
+  <div class="row" style="margin-top:.7rem"><button class="btn">Add shelf</button><button class="link" type="button" id="cancel">Cancel</button></div>
+ </form>
+ <div class="note" id="stop" role="alert" hidden><b></b><p></p><button class="btn" id="again">Try again</button></div>
+ <label class="pick" id="pick"><svg viewBox="0 0 120 70" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" aria-hidden="true"><path d="M60 14C48 4 28 3 14 8V54C28 49 48 50 60 60 72 50 92 49 106 54V8C92 3 72 4 60 14ZM60 14V60M14 14H6V62C26 57 46 58 60 66 74 58 94 57 114 62V14H106"/></svg>
+  <b id="verb">Choose books</b>EPUB, PDF, Markdown, text<input type="file" id="files" multiple accept=".epub,.pdf,.md,.txt" aria-labelledby="verb"></label>
+ <h2 id="sum" role="status"></h2>
+ <ul id="list"></ul>
+</section>
+</main>
+<script>
+'use strict';
+/* The tablet answers three requests. Every one carries the code in the X-Folio-Code header.
+   GET /api/shelves -> {"shelves":["Hindi","Hindi/Stories"]}   GET /api/alive -> 204, does not count as activity
+   PUT /api/book?name=..&shelf=..  (the file is the body) -> {"name":"Heidi (2)"}
+   403 wrong code, 413 too big, 415 wrong kind, 422 damaged, 507 no space. No answer: the page on the tablet is closed. */
+let server={
+ get(path){return fetch(path,{headers:{'X-Folio-Code':code},cache:'no-store'}).then(r=>{if(!r.ok)throw{status:r.status};return r.status===204?null:r.json()},()=>{throw{status:0}})},
+ shelves(){return this.get('/api/shelves').then(r=>r.shelves)},
+ alive(){return this.get('/api/alive')},
+ send(file,shelf,step){return new Promise((ok,no)=>{const x=new XMLHttpRequest();
+  x.open('PUT','/api/book?name='+encodeURIComponent(file.name)+'&shelf='+encodeURIComponent(shelf));x.setRequestHeader('X-Folio-Code',code);
+  x.upload.onprogress=e=>step(e.loaded/e.total);x.onerror=()=>no({status:0});
+  x.onload=()=>x.status===200?ok(JSON.parse(x.responseText).name):no({status:x.status});x.send(file)})}};
+const $=id=>document.getElementById(id),WHY={413:'This file is too big for Folio',415:'Folio cannot read this kind of file',422:'This file is damaged or locked'};
+let code='',shelves=[],items=[],busy=false,stop='';
+const show=(id,on)=>{$(id).hidden=!on},label=s=>s?s.split('/').join(', '):'No shelf';
+function fill(pick){$('shelf').replaceChildren(...['',...shelves].map(s=>new Option(label(s),s)));$('shelf').value=pick||''}
+function draw(){
+ const done=items.filter(i=>i.is==='done').length,open=items.filter(i=>i.is==='wait'||i.is==='go').length,n=k=>k===1?'1 book is':k+' books are';
+ $('sum').textContent=!items.length?'':open?(stop?`${open} not sent yet`:`Sending ${done+1} of ${done+open}`):done?`${n(done)} on your tablet`:'Nothing was sent';
+ $('verb').textContent=items.length&&!open?'Send more':'Choose books';
+ show('stop',stop);show('pick',!stop);
+ if(stop){const f=stop==='full';$('stop').children[0].textContent=f?'No space left on your tablet':'Your tablet is not answering';$('stop').children[1].textContent=f?'Remove something from the tablet, then try again.':'Open Add books on your tablet again. Check that both are on the same Wi-Fi.'}
+ $('list').replaceChildren(...items.map(i=>{const li=document.createElement('li'),f=document.createElement('div'),a=document.createElement('span'),b=document.createElement('span');f.className='f';
+  a.textContent=i.file.name;b.textContent={wait:stop?'Not sent':'Waiting',go:Math.round(i.p*100)+'%',done:'✓ On your tablet',no:'Not sent'}[i.is];if(i.is!=='go')b.className='it';f.append(a,b);li.append(f);
+  if(i.is==='go'){const p=document.createElement('progress');p.value=i.p;p.setAttribute('aria-label',i.file.name);li.append(p)}
+  const t=i.why||(i.as?`You already had this name, so both are kept. This one is “${i.as}”.`:'');if(t){const p=document.createElement('p');p.className='it soft';p.textContent=t;li.append(p)}
+  return li}))}
+function fail(e){if(e.status===403){show('send',0);show('ask',1);show('bad',code);return}stop=e.status===507?'full':'lost';draw()}
+async function run(){if(busy||stop)return;busy=true;let i;
+ while(!stop&&(i=items.find(x=>x.is==='wait'))){i.is='go';i.p=0;draw();
+  try{const name=await server.send(i.file,i.shelf,p=>{i.p=p;draw()});i.is='done';if(name!==i.file.name.replace(/\.[^.]+$/,''))i.as=name}
+  catch(e){if(WHY[e.status]){i.is='no';i.why=WHY[e.status]}else{i.is='wait';fail(e);if(e.status===403)break}}
+  draw()}
+ busy=false}
+function add(files){if(!items.some(i=>i.is==='wait'||i.is==='go'))items=[];
+ for(const file of files){const ok=/\.(epub|pdf|md|txt)$/i.test(file.name);items.push({file,shelf:$('shelf').value,is:ok?'wait':'no',p:0,why:ok?'':WHY[415]})}
+ draw();run()}
+async function enter(){try{shelves=await server.shelves();const s=$('shelf').value;fill(shelves.includes(s)?s:'');try{sessionStorage.code=code}catch(e){}
+  stop='';show('ask',0);show('send',1);draw();run()}catch(e){if(e.status!==403)show('send',1);fail(e)}}
+$('ask').onsubmit=e=>{e.preventDefault();code=$('code').value.trim();if(!/^\d{4}$/.test(code)){show('bad',1);return}enter()};
+$('files').onchange=e=>{add([...e.target.files]);e.target.value=''};
+$('again').onclick=enter;
+$('new').onclick=()=>{show('make',1);show('new',0);$('name').focus()};
+const shut=()=>{show('make',0);show('new',1);show('why',0);$('name').value=''};$('cancel').onclick=shut;
+$('make').onsubmit=e=>{e.preventDefault();const n=$('name').value.trim(),bad=!n?'Type a name first.':/[\/\\:]|^\./.test(n)?'A name cannot have / \\ : or start with a dot.':'';
+ if(bad){$('why').textContent=bad;show('why',1);return}
+ const old=shelves.find(s=>s.toLowerCase()===n.toLowerCase());if(!old)shelves=[...shelves,n].sort((a,b)=>a.localeCompare(b));fill(old||n);shut()};
+/* Notice a closed tablet page while this one is in front. */
+const check=()=>{if(!document.hidden&&!busy&&!stop&&!$('send').hidden)server.alive().catch(fail)};
+setInterval(check,15000);document.addEventListener('visibilitychange',check);
+/* The QR address ends in #4821, so a scan goes straight in. The code never leaves the page in an address. */
+addEventListener('DOMContentLoaded',()=>{let old='';try{old=sessionStorage.code||''}catch(e){}
+ const m=/^#(\d{4})$/.exec(location.hash);code=m?m[1]:old;if(m)history.replaceState(null,'',location.pathname);
+ if(code)enter();else show('ask',1)});
+<\/script>
+<\!-- FAKE SERVER: for the prototype only. Delete from here to END FAKE before shipping. Try phone-upload.html#state=sending -->
+<style>#fk{position:fixed;inset:auto 0 0;background:#f2f2f4;color:#111;font:17px system-ui,sans-serif;padding:14px 18px 20px;border-top:1px solid #888;z-index:9;max-height:85%;overflow:auto}#fk label{display:flex;gap:12px;padding:10px 0;border-bottom:1px solid #ccc}#fk input{width:20px;height:20px}#fk div{display:flex;justify-content:space-between;padding-bottom:6px}#fk button{border:0;background:none;color:#0a58ca;padding:8px 0;font-weight:600}</style>
+<script>
+const FAKE={down:false,full:false,has:new Set(),shelves:['English','English/Classics','English/Picture Books','English/Stories','Hindi','Hindi/Picture Books','Hindi/Stories','Marathi','Marathi/Picture Books','Marathi/Stories'],
+ state:window.name||(/state=([\w-]+)/.exec(location.hash)||[])[1]||'ready',
+ files:['Heidi.epub','The Secret Garden.epub','ईदगाह.epub','श्यामची आई.epub','The Wind in the Willows.epub','notes.docx','damaged.epub'].map(name=>({name})),
+ tell(m){if(parent!==window)parent.postMessage({folio:m},'*')}};
+const wait=ms=>new Promise(r=>setTimeout(r,ms)),gate=()=>{if(FAKE.down)throw{status:0};if(code!=='4821')throw{status:403}};
+server={async shelves(){await wait(60);gate();return[...new Set([...FAKE.shelves,...shelves])]},async alive(){gate()},
+ async send(f,shelf,step){const n=f.name.replace(/\.[^.]+$/,'');for(let i=0;i<=10;i++){gate();if(FAKE.full)throw{status:507};step(i/10);FAKE.tell({name:n,p:i/10,shelf});await wait(260)}
+  if(n==='damaged'){FAKE.tell({name:n,no:WHY[422],file:f.name});throw{status:422}}
+  let as=n,k=2;while(FAKE.has.has(shelf+'/'+as))as=`${n} (${k++})`;FAKE.has.add(shelf+'/'+as);FAKE.tell({name:n,as,done:1,shelf});return as}};
+$('files').addEventListener('click',e=>{e.preventDefault();if(document.getElementById('fk'))return;const d=document.createElement('form');d.id='fk';
+ d.innerHTML='<div><button type="button">Cancel</button><b>Sample files</b><button>Open</button></div>'+FAKE.files.map((f,i)=>`<label><input type="checkbox" value="${i}"${i<3?' checked':''}>${f.name}</label>`).join('');
+ d.onsubmit=v=>{v.preventDefault();const l=[...d.querySelectorAll(':checked')].map(c=>FAKE.files[c.value]);d.remove();if(l.length)add(l)};d.querySelector('button').onclick=()=>d.remove();document.body.append(d)});
+addEventListener('message',e=>{if(e.data&&'down' in e.data){const was=FAKE.down;FAKE.down=e.data.down;FAKE.full=!!e.data.full;if(FAKE.live&&!was&&FAKE.down)check()}});
+if(!/code/.test(FAKE.state))code='4821';
+addEventListener('DOMContentLoaded',()=>{try{sessionStorage.removeItem('code')}catch(e){}const s=FAKE.state;code=/code/.test(s)?'':'4821';if(!code){show('send',0);show('ask',1)}else enter();
+ setTimeout(()=>{const I=(n,is,p,x)=>({file:{name:n},shelf:'Hindi/Stories',is,p:p||0,...x}),set=(...l)=>{items=l;fill('Hindi/Stories');draw()};
+  if(s==='wrong-code'){$('code').value='4812';show('bad',1)}
+  if(s==='new-shelf'){$('new').click();$('name').value='Bedtime'}
+  if(s==='sending'){busy=true;set(I('Heidi.epub','done'),I('ईदगाह.epub','go',.6),I('The Secret Garden.epub','wait'))}
+  if(s==='finished')set(I('Heidi.epub','done'),I('ईदगाह.epub','done'),I('श्यामची आई.epub','done'));
+  if(s==='refused')set(I('Heidi.epub','done'),I('notes.docx','no',0,{why:WHY[415]}),I('damaged.epub','no',0,{why:WHY[422]}));
+  if(s==='same-name')set(I('Heidi.epub','done',0,{as:'Heidi (2)'}));
+  if(s==='lost'||s==='no-space'){stop=s==='lost'?'lost':'full';set(I('Heidi.epub','done'),I('The Secret Garden.epub','wait'))}
+  FAKE.live=1},250)});
+<\/script>
+<\!-- END FAKE -->
+</body></html>
+</script>
+<div id="probe" style="position:absolute;visibility:hidden;left:0;top:0;width:10px;height:10px;overflow:hidden;font:30px/42px Book,BookHi,serif"></div>
+<script>
+'use strict';
+const $=s=>document.querySelector(s), icon=d=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const IC={home:icon('<path d="M3 11.500L12 4l9 7.500M5.500 10v10h13V10"/>'),
+ list:icon('<path d="M8 6h12M8 12h12M8 18h12M3 6h.01M3 12h.01M3 18h.01"/>'),
+ pen:icon('<path d="M4 20l1-5L16 4l4 4L9 19zM13.500 6.500l4 4"/>'),
+ open:icon('<path d="M12 6c-2-2-6-2-9-1v14c3-1 7-1 9 1 2-2 6-2 9-1V5c-3-1-7-1-9 1zM12 6v14"/>'),
+ page:icon('<path d="M6 3h12v18H6zM9 8h6M9 12h6"/>'),
+ undo:icon('<path d="M8 3L3 8l5 5M3 8h11a6 6 0 0 1 0 12h-2"/>'),
+ exit:icon('<path d="M10 4H4v16h6M9 12h12M17 8l4 4-4 4"/>'),
+ left:icon('<path d="M15 4l-8 8 8 8"/>'),
+ plus:icon('<path d="M12 5v14M5 12h14"/>'),ok:icon('<path d="M4 12.500l5.500 5.500L20 6.500"/>'),shelf:icon('<path d="M3 20h18M6 20V6h4v14M10 20V9h4v11M14 20V4h4v16"/>'),
+ right:icon('<path d="M9 4l8 8-8 8"/>')};
+
+/* ---------- books: t title, a author, ch [name, title, text], hl [quote, note] ---------- */
+const NOTEXT='The text of this chapter is not in the prototype.';
+const MOBY=`Loomings|The Carpet-Bag|The Spouter-Inn|The Counterpane|Breakfast|The Street|The Chapel|The Pulpit|The Sermon|A Bosom Friend|Nightgown|Biographical|Wheelbarrow|Nantucket|Chowder|The Ship|The Ramadan|His Mark|The Prophet|All Astir|Going Aboard|Merry Christmas|The Lee Shore|The Advocate|Postscript|Knights and Squires|Knights and Squires|Ahab|Enter Ahab; to Him, Stubb|The Pipe|Queen Mab|Cetology|The Specksnyder|The Cabin-Table|The Mast-Head|The Quarter-Deck|Sunset|Dusk|First Night-Watch|Midnight, Forecastle|Moby Dick|The Whiteness of the Whale|Hark!|The Chart|The Affidavit|Surmises|The Mat-Maker|The First Lowering|The Hyena|Ahab’s Boat and Crew. Fedallah|The Spirit-Spout|The Albatross|The Gam|The Town-Ho’s Story|Of the Monstrous Pictures of Whales|Of the Less Erroneous Pictures of Whales, and the True Pictures of Whaling Scenes|Of Whales in Paint; in Teeth; in Wood; in Sheet-Iron; in Stone; in Mountains; in Stars|Brit|Squid|The Line`.split('|');
+const BOOKS={
+alice:{t:'Alice’s Adventures in Wonderland',a:'Lewis Carroll',start:'There was a table',ch:[['Chapter One','Down the Rabbit-Hole',`Alice was beginning to get very tired of sitting by her sister on the bank, and of having nothing to do: once or twice she had peeped into the book her sister was reading, but it had no pictures or conversations in it, “and what is the use of a book,” thought Alice “without pictures or conversations?”
+So she was considering in her own mind (as well as she could, for the hot day made her feel very sleepy and stupid), whether the pleasure of making a daisy-chain would be worth the trouble of getting up and picking the daisies, when suddenly a White Rabbit with pink eyes ran close by her.
+There was nothing so very remarkable in that; nor did Alice think it so very much out of the way to hear the Rabbit say to itself, “Oh dear! Oh dear! I shall be late!” (when she thought it over afterwards, it occurred to her that she ought to have wondered at this, but at the time it all seemed quite natural); but when the Rabbit actually took a watch out of its waistcoat-pocket, and looked at it, and then hurried on, Alice started to her feet, for it flashed across her mind that she had never before seen a rabbit with either a waistcoat-pocket, or a watch to take out of it, and burning with curiosity, she ran across the field after it, and fortunately was just in time to see it pop down a large rabbit-hole under the hedge.
+In another moment down went Alice after it, never once considering how in the world she was to get out again.
+The rabbit-hole went straight on like a tunnel for some way, and then dipped suddenly down, so suddenly that Alice had not a moment to think about stopping herself before she found herself falling down a very deep well.
+Either the well was very deep, or she fell very slowly, for she had plenty of time as she went down to look about her and to wonder what was going to happen next. First, she tried to look down and make out what she was coming to, but it was too dark to see anything; then she looked at the sides of the well, and noticed that they were filled with cupboards and book-shelves; here and there she saw maps and pictures hung upon pegs. She took down a jar from one of the shelves as she passed; it was labelled “ORANGE MARMALADE”, but to her great disappointment it was empty: she did not like to drop the jar for fear of killing somebody underneath, so managed to put it into one of the cupboards as she fell past it.
+“Well!” thought Alice to herself, “after such a fall as this, I shall think nothing of tumbling down stairs! How brave they’ll all think me at home! Why, I wouldn’t say anything about it, even if I fell off the top of the house!” (Which was very likely true.)
+Down, down, down. Would the fall never come to an end? “I wonder how many miles I’ve fallen by this time?” she said aloud. “I must be getting somewhere near the centre of the earth.”`],
+['Chapter Two','The Pool of Tears',`“Curiouser and curiouser!” cried Alice (she was so much surprised, that for the moment she quite forgot how to speak good English); “now I’m opening out like the largest telescope that ever was! Good-bye, feet!” (for when she looked down at her feet, they seemed to be almost out of sight, they were getting so far off).
+“Oh, my poor little feet, I wonder who will put on your shoes and stockings for you now, dears? I’m sure I shan’t be able! I shall be a great deal too far off to trouble myself about you: you must manage the best way you can;—but I must be kind to them,” thought Alice, “or perhaps they won’t walk the way I want to go! Let me see: I’ll give them a new pair of boots every Christmas.”
+Alice took up the fan and gloves, and, as the hall was very hot, she kept fanning herself all the time she went on talking: “Dear, dear! How queer everything is to-day! And yesterday things went on just as usual. I wonder if I’ve been changed in the night? Let me think: was I the same when I got up this morning? I almost think I can remember feeling a little different. But if I’m not the same, the next question is, Who in the world am I? Ah, that’s the great puzzle!”`],
+['Chapter Three','A Caucus-Race and a Long Tale',`They were indeed a queer-looking party that assembled on the bank—the birds with draggled feathers, the animals with their fur clinging close to them, and all dripping wet, cross, and uncomfortable.
+The first question of course was, how to get dry again: they had a consultation about this, and after a few minutes it seemed quite natural to Alice to find herself talking familiarly with them, as if she had known them all her life.`],
+['Chapter Four','The Rabbit Sends in a Little Bill',`It was the White Rabbit, trotting slowly back again, and looking anxiously about as it went, as if it had lost something; and she heard it muttering to itself “The Duchess! The Duchess! Oh my dear paws! Oh my fur and whiskers!”`],
+['Chapter Five','Advice from a Caterpillar',`The Caterpillar and Alice looked at each other for some time in silence: at last the Caterpillar took the hookah out of its mouth, and addressed her in a languid, sleepy voice.
+“Who are you?” said the Caterpillar.
+This was not an encouraging opening for a conversation. Alice replied, rather shyly, “I—I hardly know, sir, just at present—at least I know who I was when I got up this morning, but I think I must have been changed several times since then.”`],
+['Chapter Six','Pig and Pepper',`The Cat only grinned when it saw Alice. It looked good-natured, she thought: still it had very long claws and a great many teeth, so she felt that it ought to be treated with respect.
+“Cheshire Puss,” she began, rather timidly, as she did not at all know whether it would like the name: however, it only grinned a little wider. “Come, it’s pleased so far,” thought Alice, and she went on. “Would you tell me, please, which way I ought to go from here?”
+“That depends a good deal on where you want to get to,” said the Cat.
+“I don’t much care where—” said Alice.
+“Then it doesn’t matter which way you go,” said the Cat.
+“—so long as I get somewhere,” Alice added as an explanation.
+“Oh, you’re sure to do that,” said the Cat, “if you only walk long enough.”
+Alice felt that this could not be denied, so she tried another question. “What sort of people live about here?”
+“In that direction,” the Cat said, waving its right paw round, “lives a Hatter: and in that direction,” waving the other paw, “lives a March Hare. Visit either you like: they’re both mad.”
+“But I don’t want to go among mad people,” Alice remarked.
+“Oh, you can’t help that,” said the Cat: “we’re all mad here. I’m mad. You’re mad.”`],
+['Chapter Seven','A Mad Tea-Party',`There was a table set out under a tree in front of the house, and the March Hare and the Hatter were having tea at it: a Dormouse was sitting between them, fast asleep, and the other two were using it as a cushion, resting their elbows on it, and talking over its head. “Very uncomfortable for the Dormouse,” thought Alice; “only, as it’s asleep, I suppose it doesn’t mind.”
+The table was a large one, but the three were all crowded together at one corner of it: “No room! No room!” they cried out when they saw Alice coming. “There’s plenty of room!” said Alice indignantly, and she sat down in a large arm-chair at one end of the table.
+“Have some wine,” the March Hare said in an encouraging tone.
+Alice looked all round the table, but there was nothing on it but tea. “I don’t see any wine,” she remarked.
+“There isn’t any,” said the March Hare.
+“Then it wasn’t very civil of you to offer it,” said Alice angrily.
+“It wasn’t very civil of you to sit down without being invited,” said the March Hare.
+“I didn’t know it was your table,” said Alice; “it’s laid for a great many more than three.”
+“Your hair wants cutting,” said the Hatter. He had been looking at Alice for some time with great curiosity, and this was his first speech.
+“You should learn not to make personal remarks,” Alice said with some severity; “it’s very rude.”
+The Hatter opened his eyes very wide on hearing this; but all he said was, “Why is a raven like a writing-desk?”
+“Come, we shall have some fun now!” thought Alice. “I’m glad they’ve begun asking riddles.—I believe I can guess that,” she added aloud.
+“Do you mean that you think you can find out the answer to it?” said the March Hare.
+“Exactly so,” said Alice.
+“Then you should say what you mean,” the March Hare went on.
+“I do,” Alice hastily replied; “at least—at least I mean what I say—that’s the same thing, you know.”
+“Not the same thing a bit!” said the Hatter. “You might just as well say that ‘I see what I eat’ is the same thing as ‘I eat what I see’!”`],
+['Chapter Eight','The Queen’s Croquet-Ground',`A large rose-tree stood near the entrance of the garden: the roses growing on it were white, but there were three gardeners at it, busily painting them red.`],
+['Chapter Nine','The Mock Turtle’s Story',`“You can’t think how glad I am to see you again, you dear old thing!” said the Duchess, as she tucked her arm affectionately into Alice’s, and they walked off together.`],
+['Chapter Ten','The Lobster Quadrille',`The Mock Turtle sighed deeply, and drew the back of one flapper across his eyes.`],
+['Chapter Eleven','Who Stole the Tarts?',`The King and Queen of Hearts were seated on their throne when they arrived, with a great crowd assembled about them.`],
+['Chapter Twelve','Alice’s Evidence',`“Here!” cried Alice, quite forgetting in the flurry of the moment how large she had grown in the last few minutes.`]],
+ hl:[['“and what is the use of a book,” thought Alice “without pictures or conversations?”'],['Who in the world am I? Ah, that’s the great puzzle!”'],['“Then it doesn’t matter which way you go,” said the Cat.'],['“There’s plenty of room!” said Alice indignantly,'],['“Why is a raven like a writing-desk?”','No answer is ever given.']]},
+pride:{t:'Pride and Prejudice',a:'Jane Austen',at:.4,ch:[['Chapter 1','The news of Netherfield',`It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife.
+However little known the feelings or views of such a man may be on his first entering a neighbourhood, this truth is so well fixed in the minds of the surrounding families, that he is considered as the rightful property of some one or other of their daughters.
+“My dear Mr. Bennet,” said his lady to him one day, “have you heard that Netherfield Park is let at last?”
+Mr. Bennet replied that he had not.
+“But it is,” returned she; “for Mrs. Long has just been here, and she told me all about it.”
+Mr. Bennet made no answer.
+“Do not you want to know who has taken it?” cried his wife impatiently.
+“You want to tell me, and I have no objection to hearing it.”
+This was invitation enough.`]],hl:[]},
+moby:{t:'Moby-Dick',a:'Herman Melville',at:.38,ch:[['Chapter 1','Loomings',`Call me Ishmael. Some years ago—never mind how long precisely—having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little and see the watery part of the world. It is a way I have of driving off the spleen and regulating the circulation. Whenever I find myself growing grim about the mouth; whenever it is a damp, drizzly November in my soul; whenever I find myself involuntarily pausing before coffin warehouses, and bringing up the rear of every funeral I meet; and especially whenever my hypos get such an upper hand of me, that it requires a strong moral principle to prevent me from deliberately stepping into the street, and methodically knocking people’s hats off—then, I account it high time to get to sea as soon as I can. This is my substitute for pistol and ball. With a philosophical flourish Cato throws himself upon his sword; I quietly take to the ship. There is nothing surprising in this. If they but knew it, almost all men in their degree, some time or other, cherish very nearly the same feelings towards the ocean with me.
+There now is your insular city of the Manhattoes, belted round by wharves as Indian isles by coral reefs—commerce surrounds it with her surf. Right and left, the streets take you waterward. Its extreme downtown is the battery, where that noble mole is washed by waves, and cooled by breezes, which a few hours previous were out of sight of land. Look at the crowds of water-gazers there.
+Circumambulate the city of a dreamy Sabbath afternoon. Go from Corlears Hook to Coenties Slip, and from thence, by Whitehall, northward. What do you see?—Posted like silent sentinels all around the town, stand thousands upon thousands of mortal men fixed in ocean reveries.`]].concat(MOBY.slice(1).map((t,i)=>[`Chapter ${i+2}`,t,NOTEXT])),hl:[['whenever it is a damp, drizzly November in my soul;']]},
+hindi:{t:'खिड़की की रोशनी',a:'फ़ोलियो की कहानी',hi:1,ch:[['पहला भाग','पुराना मकान',`गली के आख़िरी मकान की ऊपरी खिड़की में हर रात एक दीया जलता था। मोहल्ले में किसी को ठीक-ठीक याद नहीं था कि यह कब से चल रहा है। बच्चे कहते थे कि वहाँ कोई जादूगर रहता है, और बड़े कहते थे कि बच्चों को जल्दी सो जाना चाहिए।
+मीरा को दोनों बातों पर भरोसा नहीं था। वह अपनी छत पर बैठकर उस रोशनी को देखती और सोचती कि जो आदमी इतनी देर तक जागता है, वह ज़रूर कुछ पढ़ रहा होगा। किताब के बिना रात इतनी लंबी नहीं हो सकती।
+एक शाम बारिश हुई और पूरे मोहल्ले की बिजली चली गई। सारे घर अँधेरे में डूब गए, पर वह खिड़की वैसे ही चमकती रही। मीरा ने छाता उठाया, चप्पल पहनी और बिना किसी से कुछ कहे गली पार कर ली।
+दरवाज़ा खुला था। सीढ़ियों पर पुराने काग़ज़ की गंध थी, जैसे बरसों से किसी ने यहाँ सिर्फ़ किताबें ही रखी हों। ऊपर पहुँचकर उसने देखा कि एक बूढ़ी औरत मेज़ पर झुकी हुई कुछ लिख रही है।
+“आओ,” उसने सिर उठाए बिना कहा, “मैं सोच ही रही थी कि तुम कब आओगी।”
+मीरा चौंक गई। “आप मुझे जानती हैं?”
+“जो रोज़ रात को किसी की खिड़की देखता है, उसे खिड़की भी देखती है,” बूढ़ी औरत मुस्कुराई। उसने एक मोटी कॉपी मीरा की ओर बढ़ा दी। हर पन्ने पर एक तारीख़ थी, और हर तारीख़ के नीचे मोहल्ले की एक छोटी-सी बात लिखी थी।`],
+ ['दूसरा भाग','कॉपी के पन्ने',`पहले पन्ने पर लिखा था कि आज नीम के पेड़ पर पहला पत्ता आया। दूसरे पर लिखा था कि डाकिया बिना चिट्ठी के भी मुस्कुराकर गया। मीरा पढ़ती गई और उसे लगा कि वह अपनी ही गली को पहली बार देख रही है।
+“इतनी छोटी बातें कौन याद रखता है?” उसने पूछा।
+“बड़ी बातें तो सब याद रखते हैं,” जवाब मिला, “छोटी बातों को ही एक खिड़की की ज़रूरत होती है।”
+उस रात जब बिजली लौटी, तो किसी ने ध्यान नहीं दिया कि गली में अब दो खिड़कियाँ देर तक जल रही थीं।`]],hl:[['किताब के बिना रात इतनी लंबी नहीं हो सकती।'],['“छोटी बातों को ही एक खिड़की की ज़रूरत होती है।”']]},
+time:{t:'The Time Machine',a:'H. G. Wells',ch:[['Chapter I','Introduction',`The Time Traveller (for so it will be convenient to speak of him) was expounding a recondite matter to us. His pale grey eyes shone and twinkled, and his usually pale face was flushed and animated. The fire burnt brightly, and the soft radiance of the incandescent lights in the lilies of silver caught the bubbles that flashed and passed in our glasses.
+“You must follow me carefully. I shall have to controvert one or two ideas that are almost universally accepted. The geometry, for instance, they taught you at school is founded on a misconception.”
+“Is not that rather a large thing to expect us to begin upon?” said Filby, an argumentative person with red hair.`]],hl:[]},
+crusoe:{t:'The Life and Strange Surprizing Adventures of Robinson Crusoe, of York, Mariner: Who Lived Eight and Twenty Years, All Alone in an Un-inhabited Island on the Coast of America',a:'Daniel Defoe',ch:[['Chapter I','Start in Life',`I was born in the year 1632, in the city of York, of a good family, though not of that country, my father being a foreigner of Bremen, who settled first at Hull. He got a good estate by merchandise, and leaving off his trade, lived afterwards at York, from whence he had married my mother, whose relations were named Robinson, a very good family in that country, and from whom I was called Robinson Kreutznaer; but, by the usual corruption of words in England, we are now called—nay we call ourselves and write our name—Crusoe; and so my companions always called me.
+Being the third son of the family and not bred to any trade, my head began to be filled very early with rambling thoughts.`],['Chapter II','Slavery and Escape',NOTEXT],['Chapter III','Wrecked on a Desert Island',NOTEXT]],hl:[['my head began to be filled very early with rambling thoughts.']]},
+tides:{t:'Reading a Tide Table',a:'PDF, 3 pages',pdf:1,pos:0,hl:[]}};
+BOOKS.hindi.ch.push(['तीसरा भाग','दो खिड़कियाँ',`अगली सुबह गली वही थी, पर मीरा के लिए नई थी। उसने अपनी कॉपी खोली, तारीख़ लिखी और नीचे पहली बात लिखी: आज नीम पर एक चिड़िया देर तक बैठी रही।`]);
+[['गोदान','प्रेमचंद'],['Emma','Jane Austen'],['Walden','Henry David Thoreau'],['निर्मला','प्रेमचंद'],['Dracula','Bram Stoker'],['Middlemarch','George Eliot'],['Jane Eyre','Charlotte Brontë'],['Great Expectations','Charles Dickens'],['The Odyssey','Homer'],['चंद्रकांता','देवकीनन्दन खत्री'],['Frankenstein','Mary Shelley'],['Gulliver’s Travels','Jonathan Swift'],['Kim','Rudyard Kipling'],['Treasure Island','Robert Louis Stevenson'],['The Jungle Book','Rudyard Kipling'],['Dubliners','James Joyce'],['Meditations','Marcus Aurelius']]
+ .forEach(([t,a],i)=>{const hi=/[ऀ-ॿ]/.test(t);BOOKS['x'+i]={t,a,hi,ch:[[hi?'भाग 1':'Chapter 1',t,hi?'इस किताब का पाठ प्रोटोटाइप में नहीं है।':'The text of this book is not in the prototype.']],hl:[]}});
+/* Shelves: folders inside books/. The number beside a shelf counts every book under it. */
+const SH={'English/Classics':'pride moby time crusoe x1 x2 x4 x5 x6 x7 x8 x10 x11 x13'.split(' '),'English/Stories':['x14'],'Hindi/Stories':['hindi','x0','x3','x9']};
+const MORE={
+'English/Stories':'Just So Stories|Rudyard Kipling;The Happy Prince|Oscar Wilde;Grimms’ Fairy Tales|Jacob and Wilhelm Grimm;Aesop’s Fables|Aesop',
+'English/Picture Books':'The Tale of Peter Rabbit|Beatrix Potter;The Tale of Jemima Puddle-Duck|Beatrix Potter;The Tale of Tom Kitten|Beatrix Potter;The House That Jack Built|Randolph Caldecott;Under the Window|Kate Greenaway;Johnny Crow’s Garden|L. Leslie Brooke',
+'Hindi/Stories':'पंच परमेश्वर|प्रेमचंद;बड़े घर की बेटी|प्रेमचंद;नमक का दारोग़ा|प्रेमचंद;दो बैलों की कथा|प्रेमचंद;पूस की रात|प्रेमचंद;उसने कहा था|चंद्रधर शर्मा गुलेरी;पुरस्कार|जयशंकर प्रसाद;आकाशदीप|जयशंकर प्रसाद;काबुलीवाला|रवीन्द्रनाथ ठाकुर',
+'Hindi/Picture Books':'शेर और ख़रगोश|पंचतंत्र;बंदर और मगरमच्छ|पंचतंत्र;नीला सियार|पंचतंत्र;कछुआ और हंस|पंचतंत्र;प्यासा कौआ|लोककथा;चींटी और टिड्डा|लोककथा;लोमड़ी और अंगूर|लोककथा;कछुआ और ख़रगोश|लोककथा;टोपीवाला और बंदर|लोककथा;सोने का अंडा|लोककथा;शेर और चूहा|लोककथा;चार मित्र|पंचतंत्र',
+'Marathi/Stories':'अकबर आणि बिरबल|लोककथा;तेनालीराम|लोककथा;विक्रम आणि वेताळ|लोककथा;सिंहासन बत्तिशी|लोककथा;हितोपदेश|नारायण पंडित;इसापनीती|इसाप;पंचतंत्र|विष्णुशर्मा;बावनकशी सुबोध रत्नाकर|सावित्रीबाई फुले;काव्यफुले|सावित्रीबाई फुले;गुलामगिरी|जोतीराव फुले;दासबोध|समर्थ रामदास;मनाचे श्लोक|समर्थ रामदास;ज्ञानेश्वरी|संत ज्ञानेश्वर',
+'Marathi/Picture Books':'ससा आणि कासव|लोककथा;चिमणी आणि कावळा|लोककथा;म्हातारी आणि भोपळा|लोककथा;तहानलेला कावळा|लोककथा;सिंह आणि उंदीर|लोककथा;कोल्हा आणि द्राक्षे|लोककथा;माकड आणि मगर|पंचतंत्र;बोलके झाड|लोककथा;टोपीवाला आणि माकडे|लोककथा;लाकूडतोड्या|लोककथा;राजा आणि माळी|लोककथा;उंदराची टोपी|लोककथा;निळा कोल्हा|पंचतंत्र'};
+let mi=0;for(const p in MORE)for(const e of MORE[p].split(';')){const[t,a]=e.split('|'),id='m'+mi++,hi=p[0]!=='E';BOOKS[id]={t,a,hi,ch:[[hi?'भाग 1':'Chapter 1',t,p[0]==='M'?'या पुस्तकाचा मजकूर प्रोटोटाइपमध्ये नाही.':hi?'इस किताब का पाठ प्रोटोटाइप में नहीं है।':'The text of this book is not in the prototype.']],hl:[]};(SH[p]=SH[p]||[]).push(id)}
+for(const p in SH)SH[p].forEach(k=>BOOKS[k].shelf=p);
+/* Books that can arrive from the phone. */
+const COME={'Heidi':['Johanna Spyri','Up the Mountain',`From the old and pleasantly situated village of Mayenfeld, a footpath winds through green and shady fields to the foot of the mountains, which on this side look down from their stern and lofty heights upon the valley below.
+On a clear sunny morning in June two figures might be seen climbing the narrow mountain path; one, a tall strong-looking girl, the other a child whom she was leading by the hand.`],
+'The Secret Garden':['Frances Hodgson Burnett','There Is No One Left',`When Mary Lennox was sent to Misselthwaite Manor to live with her uncle everybody said she was the most disagreeable-looking child ever seen. It was true, too.`],
+'ईदगाह':['प्रेमचंद','ईद की सुबह',`रमज़ान के पूरे तीस रोज़ों के बाद ईद आयी है। कितना मनोहर, कितना सुहावना प्रभात है। वृक्षों पर कुछ अजीब हरियाली है, खेतों में कुछ अजीब रौनक है, आसमान पर कुछ अजीब लालिमा है।`],
+'श्यामची आई':['साने गुरुजी','सुरुवात',`या पुस्तकाचा मजकूर प्रोटोटाइपमध्ये नाही. हे वाक्य फक्त मराठी अक्षरे कशी दिसतात ते दाखवण्यासाठी आहे.`],
+'The Wind in the Willows':['Kenneth Grahame','The River Bank',`The Mole had been working very hard all the morning, spring-cleaning his little home. First with brooms, then with dusters; then on ladders and steps and chairs, with a brush and a pail of whitewash.`],
+'Black Beauty':['Anna Sewell','My Early Home',`The first place that I can well remember was a large pleasant meadow with a pond of clear water in it.`],
+'गिल्लू और पेड़':['लोककथा','पेड़',`इस किताब का पाठ प्रोटोटाइप में नहीं है।`]};
+const HL=[]; /* {b: book, a: first word, z: last word, n: note} */
+function load(id){const b=BOOKS[id];if(b.pdf)return;b.w=[];b.starts=[];b.paras=[];
+ b.ch.forEach(([, ,x])=>{b.starts.push(b.w.length);x.split('\n').forEach(p=>{b.paras.push(b.w.length);b.w.push(...p.split(' '))})});
+ const find=q=>{const n=q.split(' ').length;for(let i=0;i<b.w.length;i++)if(b.w.slice(i,i+n).join(' ')===q)return i;console.warn('not found',q);return -1};
+ b.hl.forEach(([q,n])=>{const i=find(q);if(i>=0)HL.push({b:id,a:i,z:i+q.split(' ').length-1,n})});
+ b.pos=b.start?find(b.start):Math.floor((b.at||0)*b.w.length)}
+Object.keys(BOOKS).forEach(load);
+
+/* ---------- state ---------- */
+const S={screen:'read',book:'alice',size:34,menu:0,pop:null,undo:null,mark:null,fit:1,bare:0,np:0,cp:null,lp:0,sort:'recent',zoom:0,trim:1,vx:0,vy:0,from:'read',empty:0,shelf:'',add:'ready',back:'home',arr:[],ap:0,view:'pair',phone:'ready',recent:Object.keys(BOOKS)};
+const B=()=>BOOKS[S.book], la=b=>b.hi?'lang="hi"':'lang="en"', esc=s=>s;
+const quote=h=>BOOKS[h.b].w.slice(h.a,h.z+1).join(' '), marked=(id,i)=>HL.some(h=>h.b===id&&h.a<=i&&h.z>=i);
+const chap=(b,p)=>{let i=0;b.starts.forEach((s,k)=>{if(s<=p)i=k});return i};
+const pct=b=>b.pdf?(b.pos+1)/3:b.pos/b.w.length;
+
+/* ---------- page layout: the whole book in CSS columns, one column = one page ---------- */
+const W=1080,GAP=80; /* one measure for both reading layouts, so line breaks never change */
+const X_CENTRE=162,X_LEFT=56,X_NOTE=1168,W_NOTE=212;
+function geo(land){const b=B(),fs=land?S.size-3:S.size,lh=Math.round(fs*(b.hi?1.62:1.48)),max=land?1150:1580;
+ return{land,w:land?752:W,gap:land?144:GAP,y:land?84:120,h:Math.floor(max/lh)*lh,n:land?2:1,fs,lh}}
+/* Chapter initial: the letter in a ruled box over a ground of level lines, 3 text lines tall. */
+function initial(c,lh){const s=3*lh-14,L=[];for(let y=16;y<s-12;y+=8)L.push(`<path d="M12 ${y}H${s-12}"/>`);
+ return `<svg class="ini" width="${s}" height="${s}" style="margin:8px 20px 0 0"><g stroke="#777" stroke-width="2">${L.join('')}</g><rect x="2" y="2" width="${s-4}" height="${s-4}" fill="none" stroke="#000" stroke-width="4"/><rect x="9" y="9" width="${s-18}" height="${s-18}" fill="none" stroke="#000" stroke-width="2"/><text x="${s/2}" y="${s*.77}" text-anchor="middle" font-family="Book" font-weight="700" font-size="${s*.76}" stroke="#fff" stroke-width="14" stroke-linejoin="round" paint-order="stroke">${c}</text></svg>`}
+function flow(b,g){let o='',c=0;const ps=new Set(b.paras),cs=new Set(b.starts);
+ b.w.forEach((w,i)=>{if(ps.has(i)){if(i)o+='</p>';
+   if(cs.has(i)){const[n,t]=b.ch[c++];o+=`<h2 ${la(b)} style="line-height:${g.lh*1.5}px;padding:0 0 ${g.lh}px"><small style="line-height:${g.lh}px">${n}</small>${t}</h2><p class="f">`;
+    const m=/^[“‘"]?([A-Z])(.*)$/.exec(w);w=b.hi?`<span class="big1">${w}</span>`:m?initial(m[1],g.lh)+m[2]:w}else o+='<p>'}
+  const h=marked(S.book,i);o+=`<w id="w${i}"${h?' class="h"':''}>${w}</w>${h&&marked(S.book,i+1)&&!ps.has(i+1)?'<w class="h"> </w>':' '}`});return o+'</p>'}
+const flowDiv=(b,g)=>`<div class="flow" id="flow" ${la(b)} style="width:${g.w}px;column-width:${g.w}px;column-gap:${g.gap}px;font-size:${g.fs}px;line-height:${g.lh}px">${flow(b,g)}</div>`;
+let cache={};
+function pages(land){const k=S.book+S.size+!!land;if(cache[k])return cache[k];
+ const b=B(),g=geo(land),p=$('#probe');p.innerHTML=`<div style="position:relative;width:${g.w}px;height:${g.h}px">${flowDiv(b,g).replace('id="flow"','')}</div>`;
+ const f=[],at=[...p.querySelectorAll('w[id]')].map((e,i)=>{const r=e.offsetLeft,c=Math.floor((r+4)/(g.w+g.gap));if(f[c]==null)f[c]=i;return c});
+ p.innerHTML='';return cache[k]={at,first:f,n:at[at.length-1]+1}}
+const pageOf=i=>pages(0).at[i]+1;
+
+/* ---------- shared pieces ---------- */
+const tool=(d,i,t,c='')=>`<button class="tool ${c}" data-do="${d}">${i}${t}</button>`;
+const bottom=(tools,say='')=>`<div class="bot ${say?'':'big'}">${say?`<div class="say">${say}</div>`:''}<div class="tools">${tools}</div></div>`;
+const pager=(k,p,n)=>tool(k+':-1',IC.left,'Previous',p>0?'':'off')+`<span class="ui" style="font-size:28px">${n>1?`${p+1} of ${n}`:''}</span>`+tool(k+':1','','Next '+IC.right,p<n-1?'':'off');
+const title=t=>`<div class="abs b one" ${la(B())} style="left:112px;right:112px;top:76px;font-size:60px;line-height:80px">${t}</div>`;
+
+/* ---------- home ---------- */
+function openBook(b){let i=pages(0).first[pages(0).at[b.pos]],o=`<p class="f">`;const g=b.hi?32:28;
+ for(const e=Math.min(b.w.length,i+230),s=i;i<e;i++){if(i>s&&b.starts.includes(i))break;if(i>s&&b.paras.includes(i))o+='</p><p>';const h=marked(S.book,i);o+=h?`<span class="h">${b.w[i]}${marked(S.book,i+1)?' ':''}</span>${marked(S.book,i+1)?'':' '}`:b.w[i]+' '}
+ const ed=[0,1,2,3].map(k=>`<path d="M${20+k*10} 40V${566-k*3}M${796-k*10} 40V${566-k*3}M${20+k*10} ${582-k*7}C190 ${570-k*7} 340 ${572-k*7} 408 ${598-k*6}C476 ${572-k*7} 626 ${570-k*7} ${796-k*10} ${582-k*7}"/>`).join('');
+ return `<svg class="abs" style="left:0;top:0" width="816" height="680" fill="none" stroke="#000"><path d="M3 44H813V600H440Q408 616 376 600H3Z" fill="#222" stroke-width="4"/><path d="M12 38H804V588H440L408 602L376 588H12Z" fill="#fff" stroke-width="2"/><g stroke="#555" stroke-width="2">${ed}</g>
+ <path d="M58 24C170 2 330 0 408 34C486 0 646 2 758 24V552C640 534 486 538 408 574C330 538 176 534 58 552Z" fill="#fff" stroke-width="4"/><path d="M408 34V574" stroke-width="3"/>
+ <path d="M436 562V664L455 644L474 664V550Z" fill="#555" stroke-width="3"/></svg>
+ <div class="mini" ${la(b)} style="left:84px;top:52px;width:648px;height:${Math.floor(476/g)*g}px;column-width:296px;column-gap:56px;font-size:20px;line-height:${g}px">${o}</p></div>`}
+function home(){
+ const hd=`<div class="abs b" style="left:60px;top:30px;font-size:164px;line-height:170px;letter-spacing:-4px">Folio</div><button class="abs" data-do="screen:closed" style="right:64px;top:74px;width:160px;height:120px;text-align:right;font-size:38px">Close</button>
+ <div class="abs" style="left:64px;right:64px;top:210px;height:12px;border-top:5px solid #000;border-bottom:2px solid #000"></div><div class="abs" style="left:64px;top:230px;font-size:28px">${new Date().toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric'})}</div>`;
+ if(S.empty)return hd+`<div class="abs b" style="left:64px;right:64px;top:330px;font-size:76px;line-height:88px">Your first book goes here</div>
+ <div class="abs" style="left:64px;top:470px;width:816px;font-size:36px;line-height:54px">Send it from your phone over Wi-Fi. Or copy an EPUB or PDF file into the <b>books</b> folder over USB, then tap Look again.</div>
+ <div class="abs" style="left:294px;top:720px;width:816px;height:680px">${openBookEmpty()}</div><button class="line k abs" data-do="screen:add" style="left:64px;top:1480px">Add books</button><button class="line abs" data-do="look" style="left:330px;top:1480px">Look again</button>`;
+ const b=B(),long=b.t.length>44,l=HL.filter(h=>h.b===S.book).slice(-3).reverse(),al=S.recent.filter(k=>k!==S.book&&!BOOKS[k].pdf).slice(0,3),c=b.ch[chap(b,b.pos)];
+ return hd+`<button class="abs" data-do="book:${S.book}" style="left:64px;top:296px;width:816px;height:976px">
+ <div class="abs b clamp" ${la(b)} style="--n:${long?3:2};left:0;top:0;width:816px;font-size:${long?50:74}px;line-height:${long?62:b.hi?100:88}px">${b.t}</div>
+ <div class="abs one it" ${la(b)} id="by" style="left:0;top:${long||b.t.length>20?196:112}px;width:816px;font-size:36px;line-height:52px">${b.a}, ${/[IVX]$/.test(c[0])?c[0].replace('C','c'):c[0].toLowerCase()}</div>
+ <div class="abs" style="left:0;top:284px;width:816px;height:680px">${openBook(b)}</div></button>
+ <div class="abs" style="left:920px;top:300px;height:960px;border-left:2px solid #000"></div>
+ <div class="abs b" style="left:956px;top:292px;font-size:52px;line-height:70px">Marked</div>
+ <div class="abs" style="left:956px;top:384px;width:384px">${l.map(h=>`<button data-do="goto:${h.a}" style="display:block;width:384px;margin-bottom:34px"><span class="it clamp" ${la(b)} style="--n:4;font-size:31px;line-height:44px">${quote(h)}</span><span style="display:block;font-size:26px;line-height:42px">page ${pageOf(h.a)}</span></button>`).join('')||`<div style="font-size:32px;line-height:48px">Draw over any line with the pen, and it will be kept here.</div>`}</div>
+ ${l.length?`<button class="abs" data-do="screen:notes" style="left:956px;top:1172px;width:384px;height:100px;font-size:34px">All notes</button>`:''}
+ <div class="abs" style="left:64px;right:64px;top:1300px;border-top:3px solid #000"></div><div class="abs b" style="left:64px;top:1318px;font-size:52px;line-height:70px">Also reading</div>
+ ${al.map((k,i)=>{const o=BOOKS[k],x=64+i*438;return `${i?`<div class="abs" style="left:${x-32}px;top:1412px;height:236px;border-left:2px solid #000"></div>`:''}<button class="abs" data-do="book:${k}" style="left:${x}px;top:1404px;width:${i<2?376:400}px;height:250px"><span class="abs b clamp" ${la(o)} style="--n:2;left:0;right:0;top:0;font-size:35px;line-height:50px">${o.t}</span><span class="abs one it" ${la(o)} style="left:0;right:0;top:118px;font-size:31px;line-height:50px">${o.a}</span><span class="abs" style="left:0;right:0;top:207px;height:2px;background:#555"></span><span class="abs" style="left:0;top:204px;height:8px;width:${pct(o)*100}%;background:#000"></span></button>`}).join('')}
+ <button class="abs it" data-do="screen:books" style="left:64px;top:1706px;width:560px;height:110px;font-size:44px">All ${Object.keys(BOOKS).length} books</button><button class="abs it" data-do="screen:add" style="right:64px;top:1706px;width:560px;height:110px;text-align:right;font-size:44px">Add books</button>`}
+const openBookEmpty=()=>{const b=BOOKS.alice,s=S.book;S.book='alice';const o=openBook(b).replace(/<div class="mini"[\s\S]*$/,'');S.book=s;return o};
+
+/* ---------- all books and shelves ---------- */
+const under=p=>Object.keys(BOOKS).filter(k=>BOOKS[k].shelf===p||(BOOKS[k].shelf||'').startsWith(p+'/')),shelfName=p=>p.split('/').join(', ');
+const subs=p=>[...new Set(Object.values(BOOKS).map(b=>b.shelf||'').filter(q=>q.startsWith(p?p+'/':'')&&q!==p).map(q=>(p?p+'/':'')+q.slice(p?p.length+1:0).split('/')[0]).filter(Boolean))].sort();
+/* One spine for each book, 32 at most; widths, heights and fills repeat, so the same shelf always looks the same. */
+function spines(n){let x=1,o='';for(let i=0;i<Math.min(n,32);i++){const w=[9,12,8,10,14,8,11][i%7],h=[62,54,70,58,66,50,74,60,68,56,64][i%11];o+=`<rect x="${x}" y="${82-h}" width="${w}" height="${h}" fill="${i%5===3?'#444':i%7===5?'#ccc':'#fff'}"/>`;x+=w}
+ return `<svg width="350" height="92" stroke="#000" stroke-width="2"><g transform="translate(${344-x} 0)">${o}</g><path d="M0 84H350" stroke-width="4"/></svg>`}
+function books(){const per=11,key={recent:null,title:b=>b.t.replace(/^(The|A|An) /,''),author:b=>b.a.split(' ').pop()}[S.sort],ids=S.recent.filter(k=>(BOOKS[k].shelf||'')===S.shelf);
+ if(key)ids.sort((x,y)=>key(BOOKS[x]).localeCompare(key(BOOKS[y]),'en'));const all=[...subs(S.shelf).map(p=>({p})),...ids.map(k=>({k}))],n=Math.max(1,Math.ceil(all.length/per));S.lp=Math.min(n-1,Math.max(0,S.lp));
+ return `<div class="abs b one" style="left:112px;top:76px;width:760px;font-size:60px;line-height:80px">${S.shelf?shelfName(S.shelf):'All books'}</div><div class="abs" style="right:112px;top:66px;display:flex;gap:20px">${['recent','title','author'].map(k=>`<button data-do="sort:${k}" class="ui" style="height:100px;min-width:110px;text-align:center;font-size:29px"><span style="display:inline-block;padding:4px 6px;border-bottom:${S.sort===k?'5px solid #000':'5px solid #fff'};font-weight:${S.sort===k?700:400}">${k[0].toUpperCase()+k.slice(1)}</span></button>`).join('')}</div>
+ <div class="abs" style="left:112px;right:112px;top:196px;border-top:3px solid #000">${all.slice(S.lp*per,S.lp*per+per).map(({p,k})=>{const row='style="display:flex;width:100%;height:136px;align-items:center;gap:40px;border-bottom:2px solid #555"';
+  if(p){const c=under(p).length,q=subs(p).map(x=>x.split('/').pop()).join(', ');return `<button data-do="shelf:${p}" ${row}><span style="flex:1;min-width:0"><span class="one b" style="display:block;font-size:40px;line-height:58px">${p.split('/').pop()}</span>${q?`<span class="one it soft" style="display:block;font-size:29px;line-height:44px">${q}</span>`:''}</span>${spines(c)}<span style="width:130px;text-align:right;font-size:29px">${c} book${c===1?'':'s'}</span></button>`}
+  const b=BOOKS[k],v=Math.round(pct(b)*100);return `<button data-do="book:${k}" ${row}><span ${la(b)} style="flex:1;min-width:0"><span class="one" style="display:block;font-size:40px;line-height:58px">${b.t}</span><span class="one it soft" ${la(b)} style="display:block;font-size:29px;line-height:44px">${b.a}</span></span><span style="font-size:29px">${b.pdf?`page ${b.pos+1} of 3`:v?v+'%':'New'}</span></button>`}).join('')}</div>`
+ +bottom((S.shelf?tool('shelf:'+S.shelf.split('/').slice(0,-1).join('/'),IC.left,'Back'):'')+tool('screen:home',IC.home,'Home')+tool('screen:add',IC.plus,'Add books')+(n>1?pager('lp',S.lp,n):''))}
+
+/* ---------- add books ---------- */
+const ADDR='192.0.2.24:8080',CODE='4821'; /* 192.0.2.x is reserved for examples */
+/* A small QR encoder: version 3 (29 x 29), level M, byte mode, mask 0. Room for 42 bytes. */
+function qr(text){const N=29,D=44,E=26,bytes=[...new TextEncoder().encode(text)];let bits='0100'+bytes.length.toString(2).padStart(8,'0')+bytes.map(b=>b.toString(2).padStart(8,'0')).join('')+'0000';
+ bits=bits.padEnd(Math.ceil(bits.length/8)*8,'0');const d=bits.match(/.{8}/g).map(b=>parseInt(b,2));for(let p=0;d.length<D;p^=1)d.push(p?17:236);
+ const mul=(a,b)=>{let r=0;for(;b;b>>=1){if(b&1)r^=a;a=a<<1^(a>127?285:0)}return r};
+ let g=[1],x=1;for(let i=0;i<E;i++){g=[...g,0].map((v,k)=>v^(k?mul(g[k-1],x):0));x=mul(x,2)}
+ const e=d.concat(Array(E).fill(0));for(let i=0;i<D;i++){const f=e[i];g.forEach((v,k)=>e[i+k]^=mul(v,f))}
+ const all=d.concat(e.slice(D)),m=Array.from({length:N},()=>Array(N).fill(null)),put=(c,r,v)=>{if(c>=0&&r>=0&&c<N&&r<N)m[r][c]=v?1:0};
+ for(const[a,b]of[[3,3],[N-4,3],[3,N-4]])for(let i=-4;i<5;i++)for(let j=-4;j<5;j++){const q=Math.max(Math.abs(i),Math.abs(j));put(a+i,b+j,q!==2&&q!==4)}
+ for(let i=-2;i<3;i++)for(let j=-2;j<3;j++)put(22+i,22+j,Math.max(Math.abs(i),Math.abs(j))!==1);
+ for(let i=8;i<N-8;i++){put(i,6,i%2===0);put(6,i,i%2===0)}
+ const F=0b101010000010010,b=i=>F>>i&1;for(let i=0;i<6;i++)put(8,i,b(i));put(8,7,b(6));put(8,8,b(7));put(7,8,b(8));for(let i=9;i<15;i++)put(14-i,8,b(i));
+ for(let i=0;i<8;i++)put(N-1-i,8,b(i));for(let i=8;i<15;i++)put(8,N-15+i,b(i));put(8,N-8,1);
+ let k=0,up=true;for(let c=N-1;c>0;c-=2){if(c===6)c=5;for(let i=0;i<N;i++){const r=up?N-1-i:i;for(const q of[c,c-1])if(m[r][q]===null){const v=k<all.length*8?all[k>>3]>>(7-k%8)&1:0;k++;m[r][q]=v^((r+q)%2===0?1:0)}}up=!up}
+ return m}
+const qrSvg=(t,z)=>`<svg width="${29*z}" height="${29*z}" shape-rendering="crispEdges"><path d="${qr(t).map((r,y)=>r.map((v,x)=>v?`M${x*z} ${y*z}h${z}v${z}h-${z}z`:'').join('')).join('')}" fill="#000"/></svg>`;
+const teeth=(n,a,b)=>Array(n).fill(`l${4*a} ${4*b}a6 6 0 0 0 ${12*a} ${12*b}`).join('')+`l${4*a} ${4*b}`;
+const stamp=`<svg width="234" height="186" fill="none" stroke="#000" stroke-width="3" stroke-linejoin="round"><path d="M3 3${teeth(14,1,0)}${teeth(11,0,1)}${teeth(14,-1,0)}${teeth(11,0,-1)}z" fill="#fff"/><rect x="22" y="22" width="190" height="142" fill="#ddd" stroke-width="2"/><path d="M36 58H198V146H126Q117 151 108 146H36Z" fill="#222"/><path d="M42 54H192V140H126L117 145 108 140H42Z" fill="#fff" stroke-width="2"/><path d="M50 44C74 38 102 38 117 50 132 38 160 38 184 44V130C160 125 132 126 117 138 102 126 74 125 50 130Z" fill="#fff"/><path d="M117 50V138"/><path d="M62 62H104M62 74H104M62 86H104M62 98H104M62 110H92M130 62H172M130 74H172M130 86H172M130 98H160" stroke="#555" stroke-width="2"/><path d="M123 134V160L129 154 135 160V130Z" fill="#555" stroke-width="2"/></svg>`;
+function add(){const st=S.add,on=st==='ready',per=5,l=S.arr,n=Math.max(1,Math.ceil(l.length/per));S.ap=Math.min(n-1,Math.max(0,S.ap));
+ const say={starting:['Getting ready…','This takes a few seconds.'],'no-wifi':['No Wi-Fi','Turn it on in reMarkable’s own settings, then come back.','Try again'],'no-space':['No space left','Remove something from the tablet, then try again. Books that arrived are safe.','Try again'],closed:['This page is closed','Nothing came for 10 minutes, so Folio stopped listening. Books that arrived are safe.','Open again']}[st];
+ const card=on?`<div class="abs" style="left:176px;top:328px">${qrSvg(`http://${ADDR}/#${CODE}`,16)}</div><div class="abs" style="left:706px;top:296px;height:528px;border-left:2px solid #000"></div><div class="abs" style="left:1016px;top:292px">${stamp}</div>
+  ${[['On your phone, open',34,520],[ADDR,43,622],['Code '+CODE,43,724]].map(([t,f,y])=>`<div class="abs one" style="left:750px;top:${y}px;width:500px;height:84px;font-size:${f}px;line-height:80px;border-bottom:2px solid #555">${t}</div>`).join('')}`
+  :`<div class="abs" style="left:176px;top:${say[2]?380:470}px;width:800px"><div class="b" style="font-size:52px;line-height:70px">${say[0]}</div><div style="font-size:36px;line-height:54px;margin:12px 0 40px">${say[1]}</div>${say[2]?`<button class="line k" data-do="retry">${say[2]}</button>`:''}</div><div class="abs" style="left:1016px;top:292px">${stamp}</div>`;
+ const row=a=>{const b=BOOKS[a.id],tt=b?b.t:a.name,hi=/[ऀ-ॿ]/.test(tt)?'lang="hi"':'',sub=a.no?a.no:b?b.a+(b.shelf?`<span style="font-style:normal">, on shelf </span>${shelfName(b.shelf)}`:''):'';
+  return `<button ${a.id?`data-do="book:${a.id}"`:''} style="position:relative;display:flex;width:100%;height:128px;align-items:center;gap:40px;border-bottom:2px solid #555"><span style="flex:1;min-width:0"><span class="one" ${hi} style="display:block;font-size:40px;line-height:56px">${tt}</span>${sub?`<span class="one it soft" ${b&&b.hi?'lang="hi"':''} style="display:block;font-size:29px;line-height:44px">${sub}</span>`:'<span style="display:block;height:44px"></span>'}</span><span style="font-size:29px">${a.no?'Not added':a.p!=null?a.p+'%':'New'}</span>${a.p!=null?`<span class="abs" style="left:0;top:88px;width:1180px;height:2px;background:#555"></span><span class="abs" style="left:0;top:85px;height:8px;width:${a.p}%;background:#000"></span>`:''}</button>`};
+ return `<div class="abs b" style="left:112px;top:64px;font-size:74px;line-height:88px">Send books here</div>${on?'<div class="abs it" style="left:112px;top:164px;font-size:36px;line-height:52px">Scan with your phone. It must be on the same Wi-Fi.</div>':''}
+ <div class="abs" style="left:112px;top:250px;width:1180px;height:620px;border:4px solid #000"></div><div class="abs" style="left:124px;top:262px;width:1156px;height:596px;border:2px solid #000"></div>${card}
+ <div class="abs soft" style="left:112px;top:882px;font-size:28px">Books can be sent only while this page is open.</div>
+ <div class="abs" style="left:112px;right:112px;top:950px;border-top:3px solid #000"></div><div class="abs b" style="left:112px;top:966px;font-size:52px;line-height:70px">Just arrived</div>
+ <div class="abs" style="left:112px;right:112px;top:1050px">${l.slice(S.ap*per,S.ap*per+per).map(row).join('')||`<div style="font-size:36px;line-height:54px;margin-top:10px;width:900px">${on||st==='starting'?'Nothing yet. Each book you send will appear here. Tap it to start reading.':'Nothing yet.'}</div>`}</div>`
+ +bottom(tool('done',IC.ok,'Done')+tool('screen:books',IC.books,'All books')+(n>1?pager('ap',S.ap,n):''))}
+function arrive(name,shelf,as){const c=COME[name];if(!c)return;let id='n'+name,k=2;while(BOOKS[id])id='n'+name+k++;const hi=/[ऀ-ॿ]/.test(name);
+ BOOKS[id]={t:as||name,a:c[0],hi,shelf:shelf||'',ch:[[hi?'भाग 1':'Chapter 1',c[1],c[2]]],hl:[],came:1};load(id);S.recent.unshift(id);S.empty=0;return id}
+/* News from the phone. The tablet redraws only when a book starts, passes 20, 40, 60 or 80%, or ends. */
+addEventListener('message',e=>{const m=e.data&&e.data.folio;if(!m||S.screen!=='add')return;const c=S.arr.find(a=>a.p!=null&&a.name===m.name),step=Math.min(80,Math.floor(m.p*5)*20);
+ if(m.no||m.done){if(c)S.arr.splice(S.arr.indexOf(c),1);S.arr.unshift(m.no?{name:m.file,no:m.no}:{id:arrive(m.name,m.shelf,m.as)})}
+ else if(!c)S.arr.unshift({name:m.name,p:step});else if(c.p!==step)c.p=step;else return;
+ S.ap=0;render()});
+
+/* ---------- reading ---------- */
+let PG={p:0,n:1,at:[]};
+const readTools=land=>tool('screen:home',IC.home,'Home')+tool('screen:contents',IC.list,'Contents')+tool('screen:notes',IC.pen,'Notes')+tool('screen:'+(land?'read':'spread'),land?IC.page:IC.open,land?'One page':'Two pages')+tool('size:-3','','<span style="font:32px Book">A−</span>')+tool('size:3','','<span style="font:46px Book">A+</span>');
+function reader(){const land=S.screen==='spread',b=B(),g=geo(land),P=pages(land);let p=P.at[b.pos];if(land)p-=p%2;PG={...P,p,g};
+ const mine=HL.filter(h=>h.b===S.book&&P.at[h.z]>=p&&P.at[h.a]<p+g.n).sort((x,y)=>x.a-y.a),notes=!land&&mine.length>0;
+ const x=land?112:notes?X_LEFT:X_CENTRE;PG.x=x;
+ return `<div class="win" style="left:${x}px;top:${g.y}px;width:${g.w*g.n+g.gap*(g.n-1)}px;height:${g.h}px">${flowDiv(b,g).replace('style="',`style="left:${-p*(g.w+g.gap)}px;`)}</div>
+ ${land?`<div class="abs" style="left:935px;top:84px;height:1150px;border-left:2px solid #555"></div>`:''}<div id="over"></div><canvas id="ink" width="${land?1872:1404}" height="${land?1404:1872}"></canvas>`}
+/* The journey of the whole book: a 2 px line, a tick at each chapter, 8 px for what is read. */
+function progress(land){const b=B(),x=land?112:X_CENTRE,w=land?1648:W,y=land?1318:1796,at=i=>x+w*PG.at[i]/PG.n,end=x+w*Math.min(PG.n,PG.p+PG.g.n)/PG.n;
+ return `<div class="abs" style="left:${x}px;top:${y}px;width:${w}px;height:2px;background:#555"></div><div class="abs" style="left:${x}px;top:${y-3}px;width:${end-x}px;height:8px;background:#000"></div>`+
+  (b.starts.length>60?[]:b.starts.slice(1)).map(s=>`<div class="abs" style="left:${at(s)-1}px;top:${y-11}px;width:2px;height:24px;background:#000"></div>`).join('')}
+function over(){const b=B(),{p,n,at,g}=PG,land=g.land,c=chap(b,PG.first[p]),k=S.scale,T0=$('#t').getBoundingClientRect().top;
+ const top=i=>{const r=$('#w'+i).getClientRects();return(r[r.length-1].top-T0)/k};
+ let o=S.menu?bottom(readTools(land),`<span ${la(b)}>${b.ch[c][0]}: ${b.ch[c][1]}</span><span>Page ${p+1} of ${n}</span>`):progress(land),placed=0;
+ if(!land){let y=0;HL.filter(h=>h.b===S.book&&at[h.z]>=p&&at[h.a]<=p).sort((u,v)=>u.a-v.a).forEach(h=>{const s=at[h.a]<p?PG.first[p]:h.a,yy=Math.max(y,top(s)),un=S.undo&&S.mark===h;
+  if(yy>1600)return;y=yy+(un?124:176);if(un)placed=1;
+  o+=un?`<button class="line abs" data-do="undo" style="left:${X_NOTE}px;top:${yy}px;width:200px;padding:0!important">${IC.undo}Undo</button>`:
+  `<button class="abs ${h.n?'ui':'it'}" data-do="pop:${HL.indexOf(h)}" ${la(b)} style="left:${X_NOTE-18}px;top:${yy}px;width:${W_NOTE+18}px;min-height:80px;border-left:5px solid #000;padding-left:15px;font-size:25px;line-height:37px"><span class="clamp" style="--n:4">${h.n||quote(h)}</span></button>`})}
+ if(S.undo&&!placed&&!S.menu)o+=`<div class="abs" style="right:${land?112:162}px;bottom:${land?20:24}px;background:#fff;padding-left:24px"><button class="line" data-do="undo">${IC.undo}Undo</button></div>`;
+ if(S.pop!=null&&HL[S.pop]){const h=HL[S.pop];o+=`<div class="abs" style="left:0;right:0;bottom:0;background:#fff;border-top:3px solid #000;padding:36px ${land?300:162}px 40px"><div class="it clamp" ${la(b)} style="--n:6;font-size:38px;line-height:58px">${quote(h)}</div>${h.n?`<div class="ui" style="margin-top:14px">${h.n}</div>`:''}<div class="soft" style="margin:12px 0 28px">page ${at[h.a]+1}</div><div style="display:flex;gap:24px"><button class="line" data-do="remove">Remove</button><button class="line" data-do="screen:notes">All notes</button><i style="flex:1"></i><button class="line k" data-do="shut">Done</button></div></div>`}
+ $('#over').innerHTML=o}
+function clear(){S.menu=0;S.pop=S.undo=S.mark=null}
+function turn(d){const p=PG.p+d*PG.g.n;clear();if(p>=0&&p<PG.n)B().pos=PG.first[p];render()}
+
+/* ---------- pen ---------- */
+let pen=null;
+const pt=e=>{const r=$('#t').getBoundingClientRect();return{x:(e.clientX-r.left)/S.scale,y:(e.clientY-r.top)/S.scale}};
+function nearest(x,y){let best=null,bd=1e9;const r0=$('#t').getBoundingClientRect(),k=S.scale;
+ for(let i=PG.first[PG.p];i<PG.at.length&&PG.at[i]<PG.p+PG.g.n;i++)for(const r of $('#w'+i).getClientRects()){
+  const l=(r.left-r0.left)/k,t=(r.top-r0.top)/k,d=Math.max(l-x,0,x-l-r.width/k)+Math.abs(t+r.height/k/2-y)*4;if(d<bd){bd=d;best=i}}
+ return best}
+function snap(pts){let a=pts[0],z=pts[pts.length-1];const xs=pts.map(p=>p.x),ys=pts.map(p=>p.y);
+ if(Math.max(...ys)-Math.min(...ys)<S.size*1.3){const y=ys.reduce((s,v)=>s+v,0)/ys.length;a={x:Math.min(...xs),y};z={x:Math.max(...xs),y}} /* one rough line */
+ let i=nearest(a.x,a.y),j=nearest(z.x,z.y);if(i==null)return;if(i>j)[i,j]=[j,i];addMark(i,j)}
+function addMark(i,j){const old=HL.slice();let n;for(let k=HL.length-1;k>=0;k--){const h=HL[k];if(h.b===S.book&&h.a<=j&&h.z>=i){i=Math.min(i,h.a);j=Math.max(j,h.z);n=n||h.n;HL.splice(k,1)}}
+ clear();S.mark={b:S.book,a:i,z:j,n};HL.push(S.mark);S.undo=old}
+$('#t').addEventListener('pointerdown',e=>{if(e.target.closest('[data-do],.bot'))return;pen={pts:[pt(e)],drag:0,target:e.target}});
+addEventListener('pointermove',e=>{if(!pen||!$('#ink'))return;const p=pt(e),a=pen.pts[0];pen.pts.push(p);
+ if(!pen.drag&&Math.hypot(p.x-a.x,p.y-a.y)<14)return;pen.drag=1;
+ const c=$('#ink'),x=c.getContext('2d');x.clearRect(0,0,c.width,c.height);x.strokeStyle='#bbb';x.lineWidth=36;x.lineCap=x.lineJoin='round';x.beginPath();pen.pts.forEach(q=>x.lineTo(q.x,q.y));x.stroke()});
+addEventListener('pointerup',()=>{if(!pen)return;const q=pen;pen=null;const{x,y}=q.pts[0];
+ if(S.screen==='pdf')return pdfTurn(x<468?-1:1);
+ if(!$('#flow'))return;
+ if(q.drag){snap(q.pts);return render()}
+ if(S.menu||S.pop!=null){clear();return render()}
+ const w=q.target.closest('w.h');
+ if(w){const i=+(w.id?w:w.previousSibling).id.slice(1);clear();S.pop=HL.findIndex(h=>h.b===S.book&&h.a<=i&&h.z>=i);return render()}
+ const H=S.screen==='spread'?1404:1872;if(y<110||y>H-148){clear();S.menu=1;return render()}
+ turn(x<(S.screen==='spread'?1872:1404)/3?-1:1)});
+
+/* ---------- contents: the journey line ---------- */
+function contents(){const b=B(),N=b.ch.length,per=12,rh=N>8?122:176,cur=chap(b,b.pos),n=Math.ceil(N/per);if(S.cp==null)S.cp=Math.floor(cur/per);S.cp=Math.min(n-1,Math.max(0,S.cp));
+ const s=S.cp*per,Y0=270,X=i=>300+(i%2?14:-14),Y=i=>Y0+(i-s)*rh,len=i=>(b.starts[i+1]??b.w.length)-b.starts[i];
+ const cub=i=>{const x=X(i),y=Y(i),q=i%2?48:-48;return[[x,y],[x+q,y+rh*.33],[X(i+1)+q,y+rh*.67],[X(i+1),y+rh]]};
+ const mix=(a,c,t)=>[a[0]+(c[0]-a[0])*t,a[1]+(c[1]-a[1])*t];
+ const split=(c,t)=>{const a=mix(c[0],c[1],t),m=mix(c[1],c[2],t),d=mix(c[2],c[3],t),e=mix(a,m,t),f=mix(m,d,t),g=mix(e,f,t);return[[c[0],a,e,g],[g,f,d,c[3]]]};
+ const path=(c,on)=>`<path d="M${c[0]}C${c[1]} ${c[2]} ${c[3]}" stroke="#000" stroke-width="${on?8:5}" ${on?'':'stroke-dasharray="5 11"'}/>`;
+ let lines='',top='',rows='';
+ if(s)lines+=path([[X(s),Y0-60],[X(s),Y0-40],[X(s),Y0-20],[X(s),Y0]],s<=cur);
+ for(let i=s;i<Math.min(N,s+per);i++){const c=cub(i),f=i===cur?(b.pos-b.starts[i])/len(i):i<cur?1:0,last=i===N-1;
+  const cc=last?[c[0],mix(c[0],[X(i),Y(i)+rh*.5],.33),mix(c[0],[X(i),Y(i)+rh*.5],.67),[X(i),Y(i)+rh*.5]]:c;
+  if(f>=1)lines+=path(cc,1);else if(f<=0)lines+=path(cc,0);else{const[u,v]=split(cc,f);lines+=path(v,0)+path(u,1)}
+  HL.filter(h=>h.b===S.book&&chap(b,h.a)===i).forEach(h=>{const g=split(cc,Math.min(.86,Math.max(.2,(h.a-b.starts[i])/len(i))))[1][0];top+=`<path d="M${g[0]-20} ${g[1]}H${g[0]+20}" stroke="#555" stroke-width="7"/>`});
+  top+=`<circle cx="${X(i)}" cy="${Y(i)}" r="15" fill="${i<=cur?'#000':'#fff'}" stroke="#000" stroke-width="5"/>`;
+  if(i===cur){const g=split(cc,f)[1][0];top+=`<path d="M${g[0]} ${g[1]}H212V${g[1]-52}" stroke="#000" stroke-width="3"/><path d="M212 ${g[1]-54}V${g[1]-22}L176 ${g[1]-38}Z" fill="#000" stroke="none"/><text x="200" y="${g[1]+10}" text-anchor="end" font-family="Book" font-style="italic" font-size="26" fill="#000" stroke="none">You are here</text>`}
+  rows+=`<button class="abs" data-do="goto:${b.starts[i]}" ${la(b)} style="left:260px;top:${Y(i)-rh/2}px;width:1032px;height:${rh}px;display:flex;align-items:center;gap:40px;padding-left:120px"><span class="clamp" style="--n:2;flex:1;font-size:37px;line-height:${b.hi?54:48}px;font-weight:${i===cur?700:400}">${b.ch[i][1]}</span><span style="font-size:33px">${pageOf(b.starts[i])}</span></button>`}
+ return title(b.t)+`<svg class="abs" style="left:0;top:0" width="1404" height="1724" fill="none">${lines}${top}</svg>${rows}`+bottom(tool('screen:'+S.from,IC.left,'Back to the page')+tool('screen:home',IC.home,'Home')+tool('screen:notes',IC.pen,'Notes')+(n>1?pager('cp',S.cp,n):''))}
+
+/* ---------- notes ---------- */
+function notes(){const b=B(),l=HL.filter(h=>h.b===S.book).sort((x,y)=>x.a-y.a),per=6,n=Math.max(1,Math.ceil(l.length/per));S.np=Math.min(n-1,Math.max(0,S.np));let c0=-1;
+ return title(b.t)+`<div class="abs soft" style="left:112px;top:160px">${l.length===1?'1 passage':l.length+' passages'} marked</div><div class="abs" style="left:112px;right:112px;top:226px">${l.slice(S.np*per,S.np*per+per).map(h=>{const c=chap(b,h.a),hd=c!==c0;c0=c;
+  return (hd?`<div class="b one" ${la(b)} style="border-top:3px solid #000;padding-top:14px;margin-top:14px;font-size:32px;line-height:50px">${b.ch[c][1]}</div>`:'')+`<button data-do="goto:${h.a}" style="display:flex;gap:40px;width:100%;min-height:100px;padding:10px 0 20px"><span style="flex:1"><span class="it clamp" ${la(b)} style="--n:3;font-size:35px;line-height:52px">${quote(h)}</span>${h.n?`<span class="ui" style="display:block;font-size:28px">${h.n}</span>`:''}</span><span style="font-size:29px;line-height:52px">page ${pageOf(h.a)}</span></button>`}).join('')||'<div style="font-size:36px;line-height:54px;margin-top:40px">Draw over any line with the pen, and it will be kept here.</div>'}</div>`
+ +bottom(tool('screen:'+S.from,IC.left,'Back to the page')+tool('screen:home',IC.home,'Home')+tool('screen:contents',IC.list,'Contents')+(n>1?pager('np',S.np,n):''))}
+
+/* ---------- PDF ---------- */
+const PW=1240,PH=1605,TR={x:112,y:180,w:1016,h:1240};
+const curve=(h,f)=>`<svg viewBox="0 0 1000 ${h}" width="1000" height="${h}" style="margin:26px 0 10px"><path d="M40 10V${h-40}H990" fill="none" stroke="#000" stroke-width="3"/>${[1,2,3,4].map(i=>`<path d="M40 ${(h-40)*i/5}H990" stroke="#777" stroke-width="2"/>`).join('')}<path d="M40 ${h/2} ${Array.from({length:96},(_,i)=>`L${40+i*10} ${(h/2-20-f(i)*(h/2-50)).toFixed(1)}`).join(' ')}" fill="none" stroke="#000" stroke-width="5"/>${[0,6,12,18,24].map(t=>`<text x="${40+t*38}" y="${h-6}" font-size="22" font-family="Ui" text-anchor="${t?t>23?'end':'middle':'start'}">${t}:00</text>`).join('')}</svg>`;
+const two=(a)=>`<div style="columns:2;column-gap:40px;text-align:justify;hyphens:auto">${a.map(p=>`<p style="margin:0 0 14px">${p}</p>`).join('')}</div>`;
+const PDF=[
+`<div style="font-size:54px;line-height:66px;font-weight:700">Reading a Tide Table</div><div style="font-size:24px;margin:10px 0 28px">A short guide for people who walk on beaches</div>`+two(['A tide table answers one question: how much water will be here, and when? It lists the times of high and low water for one harbour, with the height of each above a fixed level called the chart datum.','Most coasts see two high waters and two low waters in a little more than a day. Each high water comes about fifty minutes later than it did the day before, because the moon has moved on in its orbit while the earth was turning.','The height is not the depth. To find the depth at a place, add the height of the tide to the depth printed on the chart. On a drying bank, take the printed height away instead.','The difference between a high water and the next low water is the range. A large range means that the water moves far and fast; a small range means a quiet day.'])+curve(330,i=>Math.sin(i/95*Math.PI*4-.6)*.9)+`<div style="font-size:22px">Figure 1. Height of the tide over one day. Two high waters, two low waters.</div>`,
+`<div style="font-size:36px;font-weight:700;margin-bottom:18px">The rule of twelfths</div>`+two(['The water does not rise at an even speed. It starts slowly, runs fastest in the middle, and slows again before it turns. Sailors remember this as the rule of twelfths.','In the first hour after low water the tide rises by one twelfth of its range. In the second hour it rises by two twelfths, and in the third and fourth by three twelfths each. Then it slows: two twelfths, and one.','So half of all the water arrives in the two middle hours. A path that is dry at the start of the third hour may be under water before the fourth is over.'])+`<svg viewBox="0 0 1000 500" width="1000" height="500" style="margin:30px 0 10px">${[1,2,3,3,2,1].map((v,i)=>`<rect x="${70+i*152}" y="${430-v*125}" width="100" height="${v*125}" fill="${v===3?'#333':v===2?'#999':'#ddd'}" stroke="#000" stroke-width="3"/><text x="${120+i*152}" y="${418-v*125}" text-anchor="middle" font-size="26">${v}/12</text><text x="${120+i*152}" y="468" text-anchor="middle" font-size="24">Hour ${i+1}</text>`).join('')}<path d="M30 430H980" stroke="#000" stroke-width="3"/></svg><div style="font-size:22px">Figure 2. Share of the range that arrives in each hour.</div>`,
+`<div style="font-size:36px;font-weight:700;margin-bottom:18px">Springs and neaps</div>`+two(['When the sun and the moon pull along one line, at new moon and at full moon, their effects add up. High waters are higher and low waters are lower. These are spring tides, and the name has nothing to do with the season.','A week later the two pull at right angles and partly cancel. The range is small. These are neap tides.','For a long walk on the sand, choose a spring low water and set out two hours before it. Turn back when the water turns, not when you see it coming.'])+curve(420,i=>Math.sin(i*.9)*(.55+.4*Math.cos(i/95*Math.PI*4))).replace(/\d+:00/g,m=>'Day '+(parseInt(m)+1))+`<div style="font-size:22px">Figure 3. A month of tides. The range swells at the springs and shrinks at the neaps.</div>`];
+const VW=1404,VH=1872-148;
+function pv(){const box=S.trim?TR:{x:0,y:0,w:PW,h:PH},k0=Math.min((VW-56)/box.w,(VH-56)/box.h),k=k0*[1,1.5,2,3][S.zoom],
+ mx=Math.max(0,box.w*k+56-VW),my=Math.max(0,box.h*k+56-VH);S.vx=Math.min(1,Math.max(0,S.vx));S.vy=Math.min(1,Math.max(0,S.vy));
+ const ox=mx?28-S.vx*mx:(VW-box.w*k)/2,oy=my?28-S.vy*my:28;return{box,k,mx,my,ox,oy}}
+function pdf(){const v=pv(),{box,k,ox,oy}=v,p=BOOKS.tides.pos,m=.13,L=ox-box.x*k,Tp=oy-box.y*k;
+ const pg=i=>`<div  lang="en" style="position:absolute;left:120px;top:190px;width:1000px;font-size:26px;line-height:39px">${PDF[i]}</div><div class="abs" style="left:0;width:${PW}px;text-align:center;top:1500px;font-size:22px">${i+1}</div>`;
+ const vx=Math.max(0,-L/k),vy=Math.max(0,-Tp/k),vw=Math.min(PW-vx,VW/k),vh=Math.min(PH-vy,VH/k);
+ return `<div class="abs" style="left:0;top:0;width:${VW}px;height:${VH}px;overflow:hidden"><div class="abs" style="left:${L}px;top:${Tp}px;width:${PW}px;height:${PH}px;transform-origin:0 0;transform:scale(${k});${S.trim?'':'outline:2px solid #555'}">${pg(p)}</div></div>
+ ${S.zoom?`<button class="abs" data-do="map" id="map" style="right:28px;top:${VH-PH*m-28}px;width:${PW*m}px;height:${PH*m}px;border:3px solid #000;background:#fff;overflow:hidden"><div class="abs" style="left:0;top:0;width:${PW}px;height:${PH}px;transform-origin:0 0;transform:scale(${m});pointer-events:none">${pg(p)}</div><div class="abs" style="left:${vx*m}px;top:${vy*m}px;width:${vw*m-6}px;height:${vh*m-6}px;border:5px solid #000"></div></button>`:''}
+ `+bottom(tool('screen:home',IC.home,'Home')+tool('trim',IC.page,S.trim?'Show margins':'Trim margins')+`<span class="ui">Page ${p+1} of 3</span>`+tool('zoom:-1','','<span style="font-size:50px">−</span>',S.zoom?'':'off')+`<span class="ui" style="width:80px;text-align:center">${['Fit','1.5×','2×','3×'][S.zoom]}</span>`+tool('zoom:1','','<span style="font-size:50px">+</span>',S.zoom<3?'':'off'))}
+/* A tap moves through a zoomed page in reading order, then to the next page. */
+function pdfTurn(d){const v=pv(),b=BOOKS.tides,sx=v.mx?(VW-160)/v.mx:9,sy=v.my?(VH-160)/v.my:9,far=x=>d>0?x>=.999:x<=.001;
+ if(v.my&&!far(S.vy))S.vy+=d*sy;else if(v.mx&&!far(S.vx)){S.vx+=d*sx;S.vy=d>0?0:1}
+ else if(b.pos+d>=0&&b.pos+d<3){b.pos+=d;S.vx=S.vy=d>0?0:1}
+ render()}
+
+
+/* ---------- actions, strip, render ---------- */
+const DO={
+ screen(v){if(v==='add'&&S.screen!=='add')S.back=S.screen==='books'?'books':'home';if((v==='notes'||v==='contents')&&(S.screen==='read'||S.screen==='spread'))S.from=S.screen;else if(S.screen==='home')S.from='read';S.screen=v;S.np=0;S.cp=null;clear();if(v==='books'){S.shelf='';S.lp=0}if(v==='add'){S.arr=S.arr.filter(a=>a.p==null);S.ap=0;DO.retry()}},
+ book(v){S.book=v;S.recent=[v,...S.recent.filter(k=>k!==v)];S.screen=BOOKS[v].pdf?'pdf':'read';S.from='read';S.zoom=0;clear()},
+ retry(){S.add='starting';setTimeout(()=>{if(S.add==='starting'){S.add='ready';if(S.screen==='add')render()}},1200)},done(){S.screen=S.back;S.arr=[];clear()},shelf(v){S.shelf=v;S.lp=0},ap(v){S.ap+=+v},view(v){S.view=v},phone(v){S.phone=v;S.view=S.view==='tablet'?'pair':S.view;S.fresh=1},
+ goto(v){B().pos=+v;S.screen=S.from;clear()},look(){S.empty=0},
+ size(v){S.size=Math.min(49,Math.max(28,S.size+ +v))},
+ pop(v){clear();S.pop=+v},shut(){S.pop=null},
+ remove(){const o=HL.slice();HL.splice(S.pop,1);clear();S.undo=o},undo(){HL.splice(0,HL.length,...S.undo);clear()},
+ np(v){S.np+=+v},cp(v){S.cp+=+v},lp(v){S.lp+=+v},sort(v){S.sort=v;S.lp=0},
+ zoom(v){S.zoom=Math.min(3,Math.max(0,S.zoom+ +v))},trim(){S.trim=1-S.trim},
+ map(_,e){const r=$('#map').getBoundingClientRect(),c=x=>(x-.2)/.6;S.vx=c((e.clientX-r.left)/r.width);S.vy=c((e.clientY-r.top)/r.height)},
+ fit(v){S.fit=+v},show(v){const[s,t]=v.split('/');state(s,t)}};
+/* Every screen and state the strip or the hash can ask for. */
+const STATES={add:['ready','starting','receiving','arrived-1','arrived-3','arrived-many','refused','no-wifi','no-space','closed'],read:['start','plain','chapter','quote','hindi','tools','undo','undo-bottom','quote-open'],home:['main','hindi','long-title','no-marks','first-run'],books:['recent','title','author','shelf','sub-shelf'],contents:['twelve','three-hindi','sixty'],notes:['main','hindi','none'],spread:['main','tools'],pdf:['fit','zoom','margins'],closed:['main']};
+const PHONE=['ready','code','wrong-code','new-shelf','sending','finished','refused','same-name','lost','no-space'],NAMES={add:'Add books',read:'Reading',home:'Home',books:'All books',contents:'Contents',notes:'Notes',spread:'Two pages',pdf:'PDF',closed:'Closed'},HL0=HL.slice(),POS0=Object.fromEntries(Object.entries(BOOKS).map(([k,b])=>[k,b.pos]));
+function state(s,t){if(!STATES[s])return;t=STATES[s].includes(t)?t:STATES[s][0];S.state=t;HL.splice(0,HL.length,...HL0);for(const k in BOOKS)if(BOOKS[k].came){delete BOOKS[k];S.recent=S.recent.filter(r=>r!==k)}for(const k in POS0)BOOKS[k].pos=POS0[k];
+ clear();Object.assign(S,{screen:s,book:'alice',empty:0,zoom:0,trim:1,cp:null,np:0,lp:0,from:'read',vx:0,vy:0,size:34});const b=BOOKS.alice;
+ if(/hindi/.test(t)){S.book='hindi';if(s!=='read')BOOKS.hindi.pos=60}if(t==='long-title')S.book='crusoe';if(t==='no-marks'||t==='none')S.book='time';if(t==='first-run')S.empty=1;
+ if(t==='plain')b.pos=330;if(t==='chapter')b.pos=b.starts[2];if(t==='quote')b.pos=b.starts[1];if(t==='sixty'){S.book='moby';BOOKS.moby.pos=BOOKS.moby.starts[27]+5};if(t==='tools')S.menu=1;
+ if(s==='home'&&S.book==='alice'||t==='twelve')b.pos=b.starts[6]+60;
+ if(t==='undo'){const i=b.w.indexOf('uncomfortable',b.starts[6]);addMark(i,i+5)}
+ if(t==='undo-bottom'){S.pop=HL.length-1;S.pop=HL.findIndex(h=>h.b==='alice'&&h.a>b.starts[6]);DO.remove()}
+ if(t==='quote-open')S.pop=HL.findIndex(h=>h.b==='alice'&&h.a>b.starts[6]);
+ S.arr=[];S.ap=0;S.shelf='';
+ if(s==='books'){S.sort=/shelf/.test(t)?'recent':t;S.shelf={shelf:'Hindi','sub-shelf':'Hindi/Stories'}[t]||''}
+ if(s==='add'){S.back='home';S.add=/^(starting|no-|closed)/.test(t)?t:'ready';const put=(...l)=>l.forEach(([n,p])=>S.arr.unshift({id:arrive(n,p)}));
+  if(t==='arrived-1'||t==='receiving'||t==='no-space')put(['ईदगाह','Hindi/Stories']);if(t==='arrived-3'||t==='refused')put(['The Secret Garden',''],['श्यामची आई','Marathi/Stories'],['ईदगाह','Hindi/Stories']);if(t==='arrived-many')put(...Object.keys(COME).map(n=>[n,/[ऀ-ॿ]/.test(n)?'Hindi/Stories':'English/Classics']));
+  if(t==='receiving')S.arr.unshift({name:'Heidi',p:60});if(t==='refused')S.arr.unshift({name:'damaged.epub',no:'This file is damaged or locked'});
+  S.phone={receiving:'sending','arrived-1':'finished','arrived-3':'finished','arrived-many':'finished',refused:'refused','no-space':'no-space',closed:'lost','no-wifi':'lost'}[t]||'ready';S.fresh=1}if(s==='pdf'){S.book='tides';if(t==='zoom')S.zoom=2;if(t==='margins')S.trim=0}}
+document.addEventListener('click',e=>{const el=e.target.closest('[data-do]');if(!el)return;const[k,...v]=el.dataset.do.split(':');DO[k](v.join(':'),e);render()});
+addEventListener('keydown',e=>{const d=e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:0;if(!d)return;if(S.screen==='pdf')pdfTurn(d);else if($('#flow'))turn(d)});
+const VIEW={add,read:reader,spread:reader,home,books,contents,notes,pdf,closed:()=>`<div class="abs" style="left:162px;right:162px;top:700px;font-size:52px;line-height:76px">Folio is closed.<div style="font-size:35px;line-height:54px;margin:20px 0 50px">Your place and notes are saved. In the prototype, open Folio again to land on your page.</div><button class="line k" data-do="book:${S.book}">Open Folio</button></div>`};
+/* The phone keeps running while the tablet redraws; it is loaded again only for a new state. */
+function phoneShow(on,k){const p=$('#phone');p.style.display=on?'':'none';if(!on)return;let f=p.firstChild;
+ if(!f||S.fresh){S.fresh=0;p.innerHTML='';f=document.createElement('iframe');f.name=S.phone;f.title='Phone';f.srcdoc=$('#phonesrc').textContent.replace(/<\\\/script>/g,'</'+'script>').replace(/<\\!--/g,'<!--');f.onload=tellPhone;p.append(f)}
+ const b=S.bare?0:18;p.style.width=390*k+b+'px';p.style.height=844*k+b+'px';f.style.cssText=`width:390px;height:844px;transform:scale(${k})`;tellPhone()}
+function tellPhone(){const f=$('#phone iframe');if(f&&f.contentWindow)f.contentWindow.postMessage({down:S.screen!=='add'||!/ready|no-space/.test(S.add),full:S.add==='no-space'},'*')}
+function render(){const land=S.screen==='spread',w=land?1872:1404,h=land?1404:1872,t=$('#t');if(B().pdf&&/read|spread|notes|contents/.test(S.screen))S.screen='pdf';if(B().pdf&&S.screen==='home')S.book=S.recent.find(k=>!BOOKS[k].pdf);
+ document.body.className=S.bare?'bare':'';const b=(d,l,on)=>`<button data-do="${d}" class="${on?'on':''}">${l}</button>`;
+ $('#strip').innerHTML=`<span>${Object.keys(STATES).map(k=>b('show:'+k,NAMES[k],S.screen===k)).join('')}</span><span>State ${STATES[S.screen].map(k=>b(`show:${S.screen}/${k}`,k.replace(/-/g,' '),S.state===k)).join('')}</span><span>View ${['pair','tablet','phone'].map(k=>b('view:'+k,k,S.view===k)).join('')}</span><span>Phone ${PHONE.map(k=>b('phone:'+k,k.replace(/-/g,' '),S.view!=='tablet'&&S.phone===k)).join('')}</span><span>${b('fit:1','Fit',S.fit)}${b('fit:0','1:1',!S.fit)}</span><span>Click: finger. Drag over text: pen. Top or bottom edge: tools.</span>`;
+ const pad=S.bare?0:24,sh=S.bare?0:$('#strip').offsetHeight;
+ const pair=S.view!=='tablet',room=innerHeight-sh-20,ps=S.bare?1:Math.min(1,(room-18)/844);
+ S.scale=S.bare||!S.fit?1:Math.min((innerWidth-2*pad-20-(pair?390*ps+54:0))/w,(room-2*pad)/h);phoneShow(pair,ps);
+ t.style.cssText=`width:${w}px;height:${h}px;left:${pad}px;top:${pad}px;transform:scale(${S.scale})`;$('#case').style.cssText=`width:${w*S.scale+2*pad}px;height:${h*S.scale+2*pad}px;${S.view==='phone'?'display:none':''}`;
+ t.innerHTML=VIEW[S.screen]();if($('#flow'))over();
+ history.replaceState(null,'','#'+new URLSearchParams({screen:S.screen,state:S.state||'',view:S.view,...(S.view==='tablet'?{}:{phone:S.phone}),...(S.bare?{bare:1}:{})}))}
+/* Hash: screen, state, view=pair|tablet|phone, phone=<state>, bare=1. No hash: Add books beside a phone. */
+function fromHash(){const q=new URLSearchParams(location.hash.slice(1));S.bare=q.get('bare')==='1'?1:0;const s=q.get('screen');state(STATES[s]?s:'add',q.get('state'));S.view=/^(pair|tablet|phone)$/.test(q.get('view'))?q.get('view'):s?'tablet':'pair';if(PHONE.includes(q.get('phone')))S.phone=q.get('phone');render()}
+addEventListener('hashchange',fromHash);addEventListener('resize',render);
+Promise.all(['Book','BookHi','Ui','UiHi'].flatMap(f=>[400,700].map(w=>document.fonts.load(`${w} 30px ${f}`,'aक'))).concat(document.fonts.load('italic 30px Book'))).then(()=>{cache={};fromHash()});
+</script></body></html>
