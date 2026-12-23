@@ -41,7 +41,13 @@ first run on the tablet is the test.
 - Touch: only touch-screen devices are accepted. Pen-made mouse events never
   become taps (no mouse buttons are accepted).
 - Ink: off until the core sends INK enabled. It is drawn only inside the INK
-  rectangle, and a PRESENT replaces it.
+  rectangle, and a PRESENT replaces it. The INK style sets the look:
+  0 (pen) is black, 4 px; 1 (highlighter) is a 36 px disc, gray 200, and only
+  ever darkens (each pixel becomes min(old, 200)), so text stays black and
+  repeated passes do not get darker. An unknown style is drawn as the pen.
+  Highlighter stamps are at most a quarter of the width apart, so a fast
+  stroke stays solid. Each draw calls `update()` with only the changed box.
+  Ink is drawn on the shell's page copy, never on the shared frame.
 - Refresh mode: logged only. `refreshFor()` in `page_view.cpp` is where
   `EPScreenModeItem` goes once its use is known.
 - Way out that never depends on the core: five fingers held for 2 s quits.
@@ -58,9 +64,12 @@ first run on the tablet is the test.
 
 ## Run on the tablet
 
-    scp -O build/folio-shell run-on-tablet.sh root@10.11.99.1:/home/root/folio/bin/
-    ssh root@10.11.99.1
-    cd /home/root/folio && sh bin/run-on-tablet.sh
+On the Mac, `remarkable/scripts/fetch-build.sh` and then
+`remarkable/scripts/install.sh` put the kit in `/home/root/folio`
+(`bin/folio-shell`, `bin/folio-remarkable`, `run-on-tablet.sh`). Then:
+
+    ssh -i ~/.ssh/remarkable root@10.11.99.1
+    cd /home/root/folio && sh run-on-tablet.sh
 
 The script refuses unless the model is reMarkable 2 and both binaries are
 present, and refuses if `folio` is already running. It stops `xochitl` inside
