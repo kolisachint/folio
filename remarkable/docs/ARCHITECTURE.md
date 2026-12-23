@@ -55,7 +55,8 @@ gets its PRESENTED.
 
 While the pen is in range, and for 500 ms after, the shell sends no new touch
 downs and cancels any touch in progress. PEN is sent only for real contact:
-BTN_TOUCH alone is not trusted, so pressure must also pass a threshold. Five
+BTN_TOUCH alone is not trusted, so pressure and height above the page must also
+pass thresholds (a worn tip sticks pressed and reports full pressure in the air). Five
 fingers held for 2 s quit the shell, whatever the core does.
 
 ## Milestones

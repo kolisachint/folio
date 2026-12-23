@@ -98,6 +98,10 @@ int main(int argc, char *argv[])
             g_pen_options.penDown = atoi(argv[++i]);
         else if (a == "--pen-up" && i + 1 < argc)
             g_pen_options.penUp = atoi(argv[++i]);
+        else if (a == "--dist-down" && i + 1 < argc)
+            g_pen_options.distDown = atoi(argv[++i]);
+        else if (a == "--dist-up" && i + 1 < argc)
+            g_pen_options.distUp = atoi(argv[++i]);
         else if (a == "--seconds" && i + 1 < argc)
             seconds = atoi(argv[++i]);
         else if (a.rfind("--seconds=", 0) == 0)
@@ -110,7 +114,8 @@ int main(int argc, char *argv[])
     qInfo() << "probe: pen options swap-xy" << g_pen_options.swapXY
             << "invert-x" << g_pen_options.invertX << "invert-y" << g_pen_options.invertY;
     qInfo() << "probe: contact needs pressure" << g_pen_options.penDown
-            << "and ends below" << g_pen_options.penUp;
+            << "and ends below" << g_pen_options.penUp << "; distance at most"
+            << g_pen_options.distDown << "and ends above" << g_pen_options.distUp;
     logEpMeta();
 
     // Signals go through a pipe into the Qt loop; Qt is never called in the handler.

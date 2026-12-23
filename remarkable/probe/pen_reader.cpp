@@ -114,7 +114,7 @@ void PenReader::run(QObject *target, Sink sink, std::string path)
     int pressure = 0, distance = 0;
     // Pressure counts in steps of 50, split by BTN_TOUCH, to choose thresholds.
     std::array<int, 82> histOff{}, histOn{};
-    int maxDistOn = 0;
+    std::array<int, 64> histDist{};  // distance in steps of 4, while BTN_TOUCH is on
     struct pollfd pfd = {fd, POLLIN, 0};
 
     while (!stop_) {
@@ -139,8 +139,9 @@ void PenReader::run(QObject *target, Sink sink, std::string path)
             } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
                 (btn ? histOn : histOff)[std::clamp(pressure / 50, 0, 81)]++;
                 if (btn)
-                    maxDistOn = std::max(maxDistOn, distance);
-                touch = btn && pressure >= (lastTouch ? opt.penUp : opt.penDown);
+                    histDist[std::clamp(distance / 4, 0, 63)]++;
+                touch = btn && pressure >= (lastTouch ? opt.penUp : opt.penDown)
+                    && distance <= (lastTouch ? opt.distUp : opt.distDown);
                 if (!touch && !lastTouch)
                     continue;  // hover: drop
                 PenSample s;
@@ -173,6 +174,8 @@ void PenReader::run(QObject *target, Sink sink, std::string path)
         if (histOff[i] || histOn[i])
             qInfo() << "pen: pressure" << i * 50 << "+ reports: BTN_TOUCH off" << histOff[i]
                     << "on" << histOn[i];
-    qInfo() << "pen: largest distance while BTN_TOUCH on" << maxDistOn;
+    for (int i = 0; i < 64; ++i)
+        if (histDist[i])
+            qInfo() << "pen: distance" << i * 4 << "+ reports with BTN_TOUCH on" << histDist[i];
     close(fd);
 }

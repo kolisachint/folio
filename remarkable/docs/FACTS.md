@@ -19,6 +19,8 @@ change these; read them again after one.
 | Touch | `pt_mt` (event2 at the time; find it by name) |
 | Pen | `Wacom I2C Digitizer` (event1 at the time) |
 | Pen axes | x 0..20966 (long side), y 0..15725 |
+| Pen height | `ABS_DISTANCE` 0..255: about 2 at contact, 70 to 115 entering or leaving range |
+| Owner's pen | tip sticks pressed after the first contact: BTN_TOUCH on, pressure about 4000 in the air |
 | Refresh modes | `EPScreenModeItem::Mode`: Pen 0, Mono 1, Animation 2, UI 3, Content 4, Sleep 5, Overlay 6 |
 | Drawing | the epaper backend refuses `createImageNode` (then crashes); use `QQuickPaintedItem` |
 | Power key | `30370000.snvs:snvs-powerkey` (event0 at the time) |

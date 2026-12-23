@@ -27,8 +27,10 @@ public:
     explicit PageView(QQuickItem *parent = nullptr);
     ~PageView() override;
 
-    // Pen contact thresholds on raw ABS_PRESSURE (0..4095).
-    void setPenThresholds(int penDown, int penUp);
+    // Pen contact thresholds on raw ABS_PRESSURE (0..4095) and ABS_DISTANCE
+    // (0..255). Distance matters because a worn tip can stick pressed and then
+    // reports near full pressure in the air.
+    void setPenThresholds(int penDown, int penUp, int distDown, int distUp);
     // Connects the core's PRESENT and INK messages and sends PRESENTED and TOUCH/PEN.
     void attachCore(CoreLink *core);
 
@@ -58,6 +60,8 @@ private:
     PenReader pen_;
     int penDown_ = 200;
     int penUp_ = 100;
+    int distDown_ = 12;
+    int distUp_ = 20;
 
     // Pen contact (GUI thread).
     bool inRange_ = false;

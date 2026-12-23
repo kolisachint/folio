@@ -4,9 +4,10 @@
 //
 // Usage (run-on-tablet.sh passes these):
 //   folio-shell [-platform epaper] [--core PATH] [--root DIR]
-//               [--pen-down N] [--pen-up N]
+//               [--pen-down N] [--pen-up N] [--dist-down N] [--dist-up N]
 // Defaults: core = folio-remarkable next to this binary, root = /home/root/folio,
-// pen-down 200, pen-up 100 (raw ABS_PRESSURE). Not verified on device yet.
+// pen-down 200, pen-up 100 (raw ABS_PRESSURE), dist-down 12, dist-up 20 (raw
+// ABS_DISTANCE). Not verified on device yet.
 
 #include "core_link.h"
 #include "page_view.h"
@@ -52,7 +53,8 @@ bool isRm2()
 void usage()
 {
     fprintf(stderr,
-            "usage: folio-shell [--core PATH] [--root DIR] [--pen-down N] [--pen-up N]\n");
+            "usage: folio-shell [--core PATH] [--root DIR] [--pen-down N] [--pen-up N]\n"
+            "                   [--dist-down N] [--dist-up N]\n");
 }
 
 } // namespace
@@ -70,6 +72,8 @@ int main(int argc, char *argv[])
     std::string root = "/home/root/folio";
     int penDown = 200;
     int penUp = 100;
+    int distDown = 12;
+    int distUp = 20;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         const bool hasNext = i + 1 < argc;
@@ -81,6 +85,10 @@ int main(int argc, char *argv[])
             penDown = atoi(argv[++i]);
         else if (a == "--pen-up" && hasNext)
             penUp = atoi(argv[++i]);
+        else if (a == "--dist-down" && hasNext)
+            distDown = atoi(argv[++i]);
+        else if (a == "--dist-up" && hasNext)
+            distUp = atoi(argv[++i]);
         else if (a == "-h" || a == "--help") {
             usage();
             return 0;
@@ -88,6 +96,11 @@ int main(int argc, char *argv[])
     }
     if (penDown < 0 || penDown > 4095 || penUp < 0 || penUp >= penDown) {
         fprintf(stderr, "folio-shell: need 0 <= pen-up < pen-down <= 4095\n");
+        return 2;
+    }
+
+    if (distDown < 0 || distDown > distUp || distUp > 255) {
+        fprintf(stderr, "folio-shell: need 0 <= dist-down <= dist-up <= 255\n");
         return 2;
     }
 
@@ -145,7 +158,7 @@ int main(int argc, char *argv[])
         link.shutdown(1);
         return 1;
     }
-    page->setPenThresholds(penDown, penUp);
+    page->setPenThresholds(penDown, penUp, distDown, distUp);
     page->attachCore(&link);
     QObject::connect(page, &PageView::exitRequested, &app, [&link] {
         qInfo() << "shell: five fingers held, quitting";

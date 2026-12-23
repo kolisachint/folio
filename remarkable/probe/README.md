@@ -38,7 +38,8 @@ To build by hand, on Linux, with the SDK installed:
     sh run-on-tablet.sh --seconds 60
 
 Options: `--seconds N` (5..600, default 120), `--swap-xy`, `--invert-x`,
-`--invert-y`, `--pen-down N`, `--pen-up N` (pressure, 0..4095). On this
+`--invert-y`, `--pen-down N`, `--pen-up N` (pressure, 0..4095),
+`--dist-down N`, `--dist-up N` (height above the page, 0..255). On this
 tablet use `--swap-xy --invert-y`. Pick the pen mapping that matches the drawn stroke. The first
 run may need a different combination (verify).
 

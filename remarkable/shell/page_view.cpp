@@ -58,11 +58,14 @@ PageView::~PageView()
     pen_.stop();  // join the reader thread before the item goes away
 }
 
-void PageView::setPenThresholds(int penDown, int penUp)
+void PageView::setPenThresholds(int penDown, int penUp, int distDown, int distUp)
 {
     penDown_ = penDown;
     penUp_ = penUp;
-    qInfo() << "pen: thresholds down" << penDown_ << "up" << penUp_;
+    distDown_ = distDown;
+    distUp_ = distUp;
+    qInfo() << "pen: pressure down" << penDown_ << "up" << penUp_ << "distance down"
+            << distDown_ << "up" << distUp_;
 }
 
 void PageView::attachCore(CoreLink *core)
@@ -129,9 +132,9 @@ void PageView::onPen(const PenSnapshot &s)
         penUpAt();
     }
     if (!contact_) {
-        if (s.inRange && s.touch && s.pressure >= penDown_)
+        if (s.inRange && s.touch && s.pressure >= penDown_ && s.distance <= distDown_)
             penDownAt(s);
-    } else if (s.inRange && s.touch && s.pressure >= penUp_) {
+    } else if (s.inRange && s.touch && s.pressure >= penUp_ && s.distance <= distUp_) {
         penMoveTo(s);
     } else {
         penUpAt();
@@ -142,7 +145,7 @@ void PageView::penDownAt(const PenSnapshot &s)
 {
     contact_ = true;
     last_ = s;
-    qInfo() << "pen: down" << s.x << s.y << "pressure" << s.pressure;
+    qInfo() << "pen: down" << s.x << s.y << "pressure" << s.pressure << "distance" << s.distance;
     if (core_)
         core_->sendPen(folio::kDown, s.x, s.y, s.pressure, timeField(s.tMs));
     if (inkOn_)
