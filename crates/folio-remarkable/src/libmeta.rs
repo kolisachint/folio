@@ -44,10 +44,13 @@ impl LibMetaCache {
         root.join("state").join("library.json")
     }
 
-    /// Loads the cache. Missing means empty. Unparsable (or wrong
-    /// version) is renamed aside and empty is returned; never fails.
-    /// Version 2: titles that are file names are replaced on refill,
-    /// so version 1 entries (which kept them) are dropped wholesale.
+    /// Loads the cache. Missing means empty. A file from another
+    /// version (parsable, but not this format version) is set aside
+    /// with an "older version, rebuilding" note; real damage keeps
+    /// the "unreadable" note. Either way empty is returned; never
+    /// fails. Version 2: titles that are file names are replaced on
+    /// refill, so version 1 entries (which kept them) are dropped
+    /// wholesale.
     pub fn load(root: &Path) -> Self {
         let dir = root.join("state");
         cleanup_tmp(&dir);
@@ -61,13 +64,20 @@ impl LibMetaCache {
                 map: f.entries,
                 dirty: false,
             },
-            Ok(_) | Err(_) => {
+            Ok(_) => {
+                eprintln!(
+                    "folio-remarkable: {} is an older version; rebuilding",
+                    path.display()
+                );
+                set_aside(&path);
+                Self::default()
+            }
+            Err(_) => {
                 eprintln!(
                     "folio-remarkable: {} is unreadable; setting it aside",
                     path.display()
                 );
-                let aside = path.with_extension("json.corrupt");
-                let _ = fs::rename(&path, &aside);
+                set_aside(&path);
                 Self::default()
             }
         }
@@ -215,6 +225,12 @@ fn first_md(dir: &Path) -> Option<PathBuf> {
     out.into_iter().next()
 }
 
+/// Renames a rejected cache file to `library.json.corrupt`.
+fn set_aside(path: &Path) {
+    let aside = path.with_extension("json.corrupt");
+    let _ = fs::rename(path, &aside);
+}
+
 /// Removes leftover `library.json.tmp*` files from a killed save.
 fn cleanup_tmp(dir: &Path) {
     let Ok(rd) = fs::read_dir(dir) else { return };
@@ -226,5 +242,51 @@ fn cleanup_tmp(dir: &Path) {
         {
             let _ = fs::remove_file(entry.path());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_cache(dir: &Path, body: &str) {
+        let state = dir.join("state");
+        fs::create_dir_all(&state).unwrap();
+        fs::write(state.join("library.json"), body).unwrap();
+    }
+
+    #[test]
+    fn an_older_version_is_set_aside_and_rebuilt_empty() {
+        let d = tempfile::tempdir().unwrap();
+        write_cache(
+            d.path(),
+            r#"{"v":1,"entries":{"a.epub":{"size":1,"mtime_ns":2,"title":"A"}}}"#,
+        );
+        let c = LibMetaCache::load(d.path());
+        assert!(c.is_empty());
+        assert!(!LibMetaCache::file_path(d.path()).exists());
+        assert!(
+            LibMetaCache::file_path(d.path())
+                .with_extension("json.corrupt")
+                .exists(),
+            "the old file is kept aside, not deleted"
+        );
+    }
+
+    #[test]
+    fn real_damage_is_set_aside_too_and_valid_v2_loads() {
+        let d = tempfile::tempdir().unwrap();
+        write_cache(d.path(), "{ not json !!");
+        assert!(LibMetaCache::load(d.path()).is_empty());
+        assert!(LibMetaCache::file_path(d.path())
+            .with_extension("json.corrupt")
+            .exists());
+        write_cache(
+            d.path(),
+            r#"{"v":2,"entries":{"a.epub":{"size":1,"mtime_ns":2,"title":"A","author":"B"}}}"#,
+        );
+        let c = LibMetaCache::load(d.path());
+        assert_eq!(c.len(), 1);
+        assert_eq!(c.get("a.epub", 1, 2).unwrap().0, "A");
     }
 }
