@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Folio for reMarkable 2: home ideas and buttons</title>
+<style>
+@font-face{font-family:Book;src:url(../../assets/fonts/NotoSerif-Regular.ttf)}
+@font-face{font-family:Book;font-weight:700;src:url(../../assets/fonts/NotoSerif-Bold.ttf)}
+@font-face{font-family:Book;font-style:italic;src:url(../../assets/fonts/NotoSerif-Italic.ttf)}
+@font-face{font-family:BookHi;src:url(../../assets/fonts/NotoSerifDevanagari_400Regular.ttf)}
+@font-face{font-family:BookHi;font-weight:700;src:url(../../assets/fonts/NotoSerifDevanagari_700Bold.ttf)}
+@font-face{font-family:Ui;src:url(../../assets/fonts/NotoSans-Regular.ttf)}
+@font-face{font-family:Ui;font-weight:700;src:url(../../assets/fonts/NotoSans-Bold.ttf)}
+@font-face{font-family:UiHi;src:url(../../assets/fonts/NotoSansDevanagari_400Regular.ttf)}
+@font-face{font-family:UiHi;font-weight:700;src:url(../../assets/fonts/NotoSansDevanagari_700Bold.ttf)}
+*{box-sizing:border-box}
+body{margin:0;background:#d8d6d0;color:#111;font:16px/1.45 Ui,UiHi,sans-serif;font-synthesis:none}
+nav{position:sticky;top:0;z-index:2;background:#fff;border-bottom:2px solid #000;padding:10px 24px;display:flex;gap:8px 20px;flex-wrap:wrap;align-items:center}
+nav b{font:700 22px Book}a.b{display:inline-block;padding:6px 14px;border:2px solid #000;border-radius:5px;background:#fff;color:#000;text-decoration:none;font-weight:700}a.b.on{background:#000;color:#fff}
+main{padding:20px 24px 60px}h2{font:700 30px/1.2 Book;margin:36px 0 10px}h2:first-child{margin-top:4px}p,ol{max-width:860px;margin:8px 0}
+.sheet{display:grid;grid-template-columns:repeat(auto-fill,minmax(410px,1fr));gap:28px 24px}.card svg.pg{border:1px solid #555;width:410px;height:547px;display:block}.card h3{font:700 21px Book;margin:10px 0 2px}.card p{margin:2px 0;max-width:410px}
+svg.pg{background:#fff;display:block}svg text{white-space:pre}
+.pick{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0}.pick span{width:70px;font-weight:700}.pick a.b{padding:4px 11px}
+.mix{display:flex;gap:30px;flex-wrap:wrap;align-items:flex-start}.no{width:560px;border:3px solid #000;background:#fff;padding:26px;font-size:20px}
+.one{overflow:auto}.spec{background:#fff;padding:0;width:1404px}.scroll{overflow-x:auto}
+body.bare{background:#fff}.bare nav{display:none}.bare main{padding:0}
+</style></head><body><nav></nav><main></main>
+<!-- Real covers for a local review only. They are never in the repository; without them every cover is drawn. -->
+<script src="file:///tmp/rm-covers/index.js"></script>
+<script>
+'use strict';
+const $=s=>document.querySelector(s);
+/* ---------- from v4: icons, drawn covers, the room ---------- */
+const icon=d=>`<svg viewBox="0 0 24 24">${d}</svg>`;
+const IC={home:icon('<path d="M3 11.500L12 4l9 7.500M5.500 10v10h13V10"/>'),
+ list:icon('<path d="M8 6h12M8 12h12M8 18h12M3 6h.01M3 12h.01M3 18h.01"/>'),
+ pen:icon('<path d="M4 20l1-5L16 4l4 4L9 19zM13.500 6.500l4 4"/>'),
+ open:icon('<path d="M12 6c-2-2-6-2-9-1v14c3-1 7-1 9 1 2-2 6-2 9-1V5c-3-1-7-1-9 1zM12 6v14"/>'),
+ page:icon('<path d="M6 3h12v18H6zM9 8h6M9 12h6"/>'),
+ undo:icon('<path d="M8 3L3 8l5 5M3 8h11a6 6 0 0 1 0 12h-2"/>'),
+ exit:icon('<path d="M10 4H4v16h6M9 12h12M17 8l4 4-4 4"/>'),
+ left:icon('<path d="M15 4l-8 8 8 8"/>'),
+ plus:icon('<path d="M12 5v14M5 12h14"/>'),ok:icon('<path d="M4 12.500l5.500 5.500L20 6.500"/>'),shelf:icon('<path d="M3 20h18M6 20V6h4v14M10 20V9h4v11M14 20V4h4v16"/>'),
+ exit:icon('<path d="M10 4H4v16h6M9 12h12M17 8l4 4-4 4"/>'),map:icon('<path d="M4 3h16v18H4zM12 12h5v6h-5z"/>'),
+ right:icon('<path d="M9 4l8 8-8 8"/>')};
+
+const wave=(y,a,c)=>`<path d="M0 ${y}${'q25 -14 50 0t50 0'.repeat(3)}" fill="none" stroke="${c}" stroke-width="${a}"/>`;
+const T=(x,y,s,t,o='')=>`<text x="${x}" y="${y}" font-size="${s}" ${o}>${t}</text>`;
+/* Drawn covers for three public-domain books, 300 x 420. */
+const ART={alice:`<rect width="300" height="420" fill="#000"/><g fill="#fff"><path d="M58 150Q92 106 128 150 92 176 58 150ZM172 150Q208 106 242 150 208 176 172 150Z"/><path d="M34 208Q150 262 266 208 250 322 150 324 50 322 34 208Z"/></g><path d="M93 122V166M207 122V166" stroke="#000" stroke-width="11"/><path d="M44 246Q150 300 256 246M74 224V292M104 234V312M135 240V324M165 240V324M196 234V312M226 224V292" fill="none" stroke="#000" stroke-width="5"/><g fill="none" stroke="#777" stroke-width="4"><path d="M8 176L42 188M4 204H36M292 176L258 188M296 204H264"/></g><text x="150" y="82" text-anchor="middle" font-size="72" font-weight="700" fill="#fff">ALICE</text><text x="150" y="366" text-anchor="middle" font-size="25" fill="#fff">in Wonderland</text><text x="150" y="398" text-anchor="middle" font-size="16" fill="#ccc">Lewis Carroll</text>`,
+moby:`<rect width="300" height="420" fill="#111"/><path d="M-10 300C40 150 190 130 310 190V340H-10z" fill="#fff"/><circle cx="66" cy="266" r="5"/><path d="M0 306q70 0 110-24" fill="none" stroke="#000" stroke-width="2.500"/><path d="M0 330${'q25 -14 50 0t50 0'.repeat(3)}V420H0z" fill="#111"/>${wave(352,2,'#fff')}${wave(376,1.5,'#aaa')}`+T(26,72,50,'MOBY-','fill="#fff" font-weight="700"')+T(26,120,50,'DICK','fill="#fff" font-weight="700"')+T(26,404,13,'HERMAN MELVILLE','fill="#fff" letter-spacing="1.500"'),pride:`<rect width="300" height="420" fill="#eee"/><rect x="14" y="14" width="272" height="392" fill="none" stroke="#000" stroke-width="2"/>`+T(150,290,250,'&amp;','text-anchor="middle"  fill="#777"')+T(150,82,44,'Pride','text-anchor="middle" font-weight="700"')+T(150,346,40,'Prejudice','text-anchor="middle" font-weight="700"')+T(150,386,13,'JANE AUSTEN','text-anchor="middle" letter-spacing="1.500"')};
+const seedOf=t=>[...t].reduce((h,c)=>(h*31+c.codePointAt(0))>>>0,7);
+const run=(n,f)=>Array.from({length:n},(_,i)=>f(i)).join('');
+/* Eight patterns; a, b are the strong and the middle tone on ground g. */
+const PAT=[
+(a,b)=>`<circle cx="150" cy="330" r="96" fill="${a}"/>`+run(17,i=>{const t=Math.PI*(1+i/16),c=Math.cos(t),n=Math.sin(t);return`<path d="M${150+c*116} ${330+n*116}L${150+c*330} ${330+n*330}" stroke="${i%2?b:a}" stroke-width="${i%2?8:16}"/>`}),
+(a,b)=>run(7,i=>`<path d="M-20 ${190+i*36}q40 -44 80 0t80 0 80 0 80 0 80 0" fill="none" stroke="${i%2?b:a}" stroke-width="${i%2?8:18}"/>`),
+(a,b)=>`<circle cx="214" cy="214" r="46" fill="${a}"/><path d="M-10 420V318L84 214 150 300 204 250 310 352V420Z" fill="${b}"/><path d="M-10 420V384L70 316 160 392 240 330 310 380V420Z" fill="${a}"/>`,
+(a,b)=>run(20,i=>{const x=i%4*75,y=170+(i>>2)*75;return(i*7+(i>>2))%3?`<path d="M${x} ${y}h75v75z" fill="${i%2?a:b}"/>`:`<path d="M${x} ${y}v75h75z" fill="${a}"/>`}),
+(a,b)=>run(20,i=>{const x=i%4*75,y=170+(i>>2)*75,k=(i*5+(i>>2)*3)%4;return[`<path d="M${x} ${y}h75a75 75 0 0 1 -75 75z" fill="${a}"/>`,`<path d="M${x+75} ${y}v75a75 75 0 0 1 -75 -75z" fill="${b}"/>`,`<path d="M${x+75} ${y+75}h-75a75 75 0 0 1 75 -75z" fill="${a}"/>`,`<circle cx="${x+37}" cy="${y+37}" r="24" fill="${b}"/>`][k]}),
+(a,b)=>run(7,i=>`<circle cx="150" cy="306" r="${166-i*24}" fill="${['',a,'G',b,'G',a,'G'][i]||a}"/>`),
+(a,b)=>`<path d="M150 430V190" stroke="${a}" stroke-width="10"/>`+run(5,i=>{const y=402-i*46,w=104-i*13;return`<path d="M150 ${y}q${w*.5} -64 ${w} -52 -14 50 ${-w} 52z" fill="${i%2?b:a}"/><path d="M150 ${y}q${-w*.5} -64 ${-w} -52 14 50 ${w} 52z" fill="${i%2?a:b}"/>`})+`<circle cx="150" cy="184" r="17" fill="${a}"/>`,
+(a,b)=>run(15,i=>{const x=i%3*100+50,y=212+(i/3|0)*62;return`<path d="M${x} ${y-40}L${x+44} ${y}L${x} ${y+40}L${x-44} ${y}Z" fill="${i%2?a:b}"/><circle cx="${x}" cy="${y}" r="11" fill="G"/>`})];
+const TONE=[['#000','#fff','#999'],['#ddd','#000','#777'],['#444','#fff','#aaa'],['#fff','#000','#888'],['#111','#ddd','#666']];
+const pen2=document.createElement('canvas').getContext('2d');
+function wrap(t,size,w){pen2.font=`700 ${size}px Book,BookHi`;const o=[];let l='';for(const x of t.split(' ')){const n=l?l+' '+x:x;if(l&&pen2.measureText(n).width>w){o.push(l);l=x}else l=n}o.push(l);return o}
+const wide=(l,s)=>{pen2.font=`700 ${s}px Book,BookHi`;return Math.max(...l.map(x=>pen2.measureText(x).width))};
+/* The pattern comes from the title, so a book always gets the same cover. The title has the top 150 px to itself. */
+function drawn(t,a,only){const h=seedOf(t),[g,f,m]=TONE[h%5],p=PAT[(h>>>4)%8](f,m).replace(/"G"/g,`"${g}"`),hi=/[ऀ-ॿ]/.test(t);if(only)return`<rect width="300" height="420" fill="${g}"/><g transform="translate(0 -85)">${p}</g>`;
+ let s=hi?56:52,l;for(;s>20;s-=4){l=wrap(t,s,264);if(l.length*s*(hi?1.35:1.12)<=128&&wide(l,s)<=264)break}if(s<=20)l=l.slice(0,5);const lh=s*(hi?1.35:1.12),y=22+(128-l.length*lh)/2+s*(hi?1:.86);
+ return`<rect width="300" height="420" fill="${g}"/>${p}<rect width="300" height="166" fill="${g}"/><rect x="18" y="160" width="264" height="6" fill="${f}"/>${l.map((x,i)=>`<text x="18" y="${y+i*lh}" font-size="${s}" font-weight="700" fill="${f}">${x}</text>`).join('')}${a?`<rect y="378" width="300" height="42" fill="${f}"/><text x="18" y="406" font-size="19" fill="${g}">${a.slice(0,30)}</text>`:''}`}
+/* The reading room, 1404 x 640. Only the tones, the sky and the lamp change with the hour. */
+function scene(tod){const N=tod==='night',E=tod==='evening',sky=N?'#000':E?'#666':'#ddd',wall=N?'#444':E?'#888':'#bbb',hill=N?'#333':E?'#222':'#999',near=N?'#1a1a1a':E?'#000':'#666',ink=N||E?'#fff':'#000',lit=N?'#999':'#ccc';
+ let sp='',q=5;const rnd=n=>(q=(q*73+41)%997)%n;
+ for(let r=0;r<4;r++){let x=1040;const y=128+r*150;while(x<1396){const w=16+rnd(26),h=84+rnd(38),c=['#fff','#aaa','#ddd','#777','#fff','#555'][rnd(6)];if(x+w>1400)break;if(rnd(9)===0){sp+=`<circle cx="${x+30}" cy="${y-26}" r="24" fill="#ddd"/><path d="M${x+14} ${y}h32" stroke="#ddd" stroke-width="8"/>`;x+=66;continue}
+   sp+=`<rect x="${x}" y="${y-h}" width="${w}" height="${h}" fill="${c}"/>`;if(w>24)sp+=`<path d="M${x} ${y-h+14}h${w}M${x} ${y-18}h${w}" stroke="#000" stroke-width="4"/>`;x+=w+3}sp+=`<rect x="1026" y="${y}" width="378" height="12" fill="#ddd"/>`}
+ const star=(x,y,r)=>`<path d="M${x} ${y-r}L${x+r*.24} ${y-r*.24}L${x+r} ${y}L${x+r*.24} ${y+r*.24}L${x} ${y+r}L${x-r*.24} ${y+r*.24}L${x-r} ${y}L${x-r*.24} ${y-r*.24}Z" fill="#fff"/>`;
+ const heaven=N?`<circle cx="764" cy="140" r="62" fill="#fff"/><circle cx="738" cy="124" r="54" fill="${sky}"/>`+[[600,100,18],[660,196,12],[560,214,9],[120,280,12],[250,300,8],[420,276,14],[520,330,8],[700,290,16],[800,250,9],[340,350,7],[180,356,9]].map(a=>star(...a)).join('')
+  :E?`<path d="M64 250H848M64 290H848M64 326H848" stroke="#888" stroke-width="12"/><circle cx="610" cy="384" r="84" fill="#fff"/><path d="M640 120q22 -20 38 0 16 -20 38 0M730 170q16 -14 28 0 12 -14 28 0" fill="none" stroke="#000" stroke-width="5"/>`
+  :`<circle cx="744" cy="146" r="56" fill="#fff" stroke="#000" stroke-width="6"/>`+run(12,i=>{const t=i*Math.PI/6;return`<path d="M${744+Math.cos(t)*72} ${146+Math.sin(t)*72}L${744+Math.cos(t)*92} ${146+Math.sin(t)*92}" stroke="#000" stroke-width="7"/>`})+`<path d="M150 330q6 -34 42 -30 20 -34 58 -14 40 -4 40 44z M400 296q6 -26 34 -24 18 -26 48 -10 30 0 30 34z" fill="#fff"/>`;
+ const houses=[[120,440,64,70],[196,424,50,86],[420,446,70,64],[700,430,56,80],[768,448,60,62]].map(([x,y,w,h],i)=>`<path d="M${x} ${y+h}V${y}L${x+w/2} ${y-34}L${x+w} ${y}V${y+h}Z" fill="${near}"/><rect x="${x+14}" y="${y+16}" width="14" height="18" fill="${N||E?'#fff':'#ddd'}"/>${i%2?'':`<rect x="${x+w-26}" y="${y+16}" width="14" height="18" fill="${N||E?'#fff':'#ddd'}"/>`}`).join('');
+ return `<svg class="abs" style="left:0;top:0" width="1404" height="652" viewBox="0 0 1404 652" font-family="Book"><rect width="1404" height="652" fill="${wall}"/>
+ <svg x="56" y="36" width="800" height="484" viewBox="56 36 800 484"><rect x="56" y="36" width="800" height="484" fill="${sky}"/>${heaven}<path d="M56 420Q180 330 330 400T610 380 860 400V520H56Z" fill="${hill}"/>${houses}<path d="M56 500Q260 470 460 496T860 486V520H56Z" fill="${near}"/></svg>
+ <path d="M322 256V514M590 256V514M56 256H856" stroke="#fff" stroke-width="12"/><rect x="56" y="36" width="800" height="484" fill="none" stroke="#fff" stroke-width="16"/><rect x="48" y="28" width="816" height="500" fill="none" stroke="#000" stroke-width="5"/><rect x="24" y="516" width="864" height="24" fill="#fff" stroke="#000" stroke-width="5"/>
+ <text x="92" y="206" font-size="184" font-weight="700" letter-spacing="-5" fill="${ink}">Folio</text>
+ <path d="M110 516V470H176V516Z" fill="#fff" stroke="#000" stroke-width="5"/><path d="M143 470Q130 400 84 392 92 446 143 470ZM143 470Q140 380 156 346 184 400 143 470ZM143 470Q160 410 208 404 194 456 143 470Z" fill="#000" stroke="#fff" stroke-width="4"/>
+ <rect x="236" y="494" width="150" height="22" fill="#fff" stroke="#000" stroke-width="5"/><rect x="250" y="472" width="126" height="22" fill="#777" stroke="#000" stroke-width="5"/><rect x="242" y="450" width="118" height="22" fill="#ddd" stroke="#000" stroke-width="5"/>
+ <rect x="1012" y="0" width="392" height="600" fill="#000"/>${sp}<rect x="1012" y="0" width="16" height="600" fill="#ddd"/>
+ ${tod==='morning'?'':`<path d="M896 236H992L1100 600H790Z" fill="${lit}"/>`}<path d="M944 240V590" stroke="#000" stroke-width="10"/><path d="M904 604Q944 572 984 604Z" fill="#000"/><path d="M886 240L918 136H970L1002 240Z" fill="#fff" stroke="#000" stroke-width="6"/>
+ <rect y="600" width="1404" height="52" fill="#000"/><path d="M0 604H1404" stroke="#fff" stroke-width="4"/><ellipse cx="700" cy="626" rx="330" ry="16" fill="#aaa"/><ellipse cx="700" cy="626" rx="290" ry="9" fill="#000"/>
+ <g stroke="#000" stroke-width="7" stroke-linejoin="round"><path d="M560 590V622H582V590M836 590V622H858V590" fill="#000"/><path d="M574 580V372Q574 290 660 290H760Q846 290 846 372V580Z" fill="#fff"/><path d="M640 330V470M710 324V470M780 330V470" stroke="#999" stroke-width="5"/><rect x="590" y="486" width="240" height="60" rx="18" fill="#ddd"/><path d="M590 546H830V600H590Z" fill="#fff"/><path d="M536 600V452Q536 418 570 418T604 452V600ZM816 600V452Q816 418 850 418T884 452V600Z" fill="#fff"/></g>
+ <g fill="#000"><path d="M640 486Q636 420 716 414 800 412 806 486Z"/><circle cx="660" cy="456" r="32"/><path d="M632 444L630 408 656 426ZM664 424L690 406 690 442Z"/></g><path d="M800 478Q812 502 760 498 700 500 676 490" fill="none" stroke="#000" stroke-width="15" stroke-linecap="round"/><path d="M640 458q8 8 16 0M664 458q8 8 16 0M656 470l4 5 4 -5" fill="none" stroke="#fff" stroke-width="4"/><path d="M730 430q16 14 12 34M756 430q16 14 12 34" fill="none" stroke="#777" stroke-width="5"/></svg>`}
+
+/* ---------- sample books, all public domain ---------- */
+const BK={
+alice:{t:'Alice’s Adventures in Wonderland',a:'Lewis Carroll',where:'Chapter Seven, page 8',p:.74,left:4,q:'Why is a raven like a writing-desk?',text:'There was a table set out under a tree in front of the house, and the March Hare and the Hatter were having tea at it: a Dormouse was sitting between them, fast asleep, and the other two were using it as a cushion, resting their elbows on it, and talking over its head. “Very uncomfortable for the Dormouse,” thought Alice; “only, as it’s asleep, I suppose it doesn’t mind.” The table was a large one, but the three were all crowded together at one corner of it: “No room! No room!” they cried out when they saw Alice coming.'},
+hindi:{t:'बड़े घर की बेटी',a:'प्रेमचंद',hi:1,where:'भाग 2, page 6',p:.35,left:11,q:'बड़े घर की बेटियाँ ऐसी ही होती हैं।',text:'बेनीमाधव सिंह गौरीपुर गाँव के ज़मींदार और नम्बरदार थे। उनके पितामह किसी समय बड़े धन-धान्य संपन्न थे। गाँव का पक्का तालाब और मंदिर जिनकी अब मरम्मत भी मुश्किल थी, उन्हीं के कीर्ति-स्तंभ थे।'},
+marathi:{t:'श्यामची आई',a:'साने गुरुजी',hi:1,where:'रात्र 4, page 31',p:.2,left:140,q:'हे वाक्य फक्त मराठी अक्षरे कशी दिसतात ते दाखवते.',text:'या पुस्तकाचा मजकूर प्रोटोटाइपमध्ये नाही. हे वाक्य फक्त मराठी अक्षरे कशी दिसतात ते दाखवण्यासाठी आहे. ओळी कशा तुटतात आणि मात्रा कशा बसतात ते येथे पाहता येते.'},
+heidi:{t:'Heidi',a:'Johanna Spyri',p:.1,left:210},godan:{t:'गोदान',a:'प्रेमचंद',hi:1,p:.4,left:190},moby:{t:'Moby-Dick',a:'Herman Melville',p:.38,left:402},
+garden:{t:'The Secret Garden',a:'Frances Hodgson Burnett',p:0,left:288},pride:{t:'Pride and Prejudice',a:'Jane Austen',p:.6,left:131},idgah:{t:'ईदगाह',a:'प्रेमचंद',hi:1,p:0,left:18},time:{t:'The Time Machine',a:'H. G. Wells',p:.9,left:12}};
+const same=t=>t.toLowerCase().replace(/[^a-z0-9\u0900-\u097f]/g,'').replace(/^the/,'');
+for(const c of window.COVERS||[])for(const k in BK)if(same(BK[k].t)===same(c.t))BK[k].cv=c;
+const S={tab:'home',book:'alice',one:0,show:'',mix:'B.A.none.H',bare:0};
+const F=()=>BK[S.book],rest=n=>S.one?[]:['heidi','godan','moby','garden','idgah','pride','time'].filter(k=>k!==S.book).slice(0,n);
+/* ---------- drawing kit: rectangles, curves, circles, text ---------- */
+const R=(x,y,w,h,f='#000',s='',sw=4,r=0)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${f}"${s?` stroke="${s}" stroke-width="${sw}"`:''}${r?` rx="${r}"`:''}/>`;
+const C=(x,y,r,f='#000',s='',sw=4)=>`<circle cx="${x}" cy="${y}" r="${r}" fill="${f}"${s?` stroke="${s}" stroke-width="${sw}"`:''}/>`;
+const D=(d,f='#000',s='',sw=4)=>`<path d="${d}" fill="${f}"${s?` stroke="${s}" stroke-width="${sw}" stroke-linejoin="round" stroke-linecap="round"`:''}/>`;
+const dev=t=>/[ऀ-ॿ]/.test(t);
+/* o: b bold, i italic, u sans, f fill, a anchor (m or e) */
+const X=(x,y,s,t,o={})=>`<text x="${x}" y="${y}" font-size="${s}" font-family="${o.u?'Ui,UiHi':'Book,BookHi'}"${o.b?' font-weight="700"':''}${o.i&&!dev(t)?' font-style="italic"':''} fill="${o.f||'#000'}"${o.a?` text-anchor="${o.a==='m'?'middle':'end'}"`:''}${o.ls?` letter-spacing="${o.ls}"`:''}>${t}</text>`;
+const meas=(t,s,o={})=>{pen2.font=`${o.i&&!dev(t)?'italic ':''}${o.b?700:400} ${s}px ${o.u?'Ui,UiHi':'Book,BookHi'}`;return pen2.measureText(t).width};
+const fold=(t,s,w,o)=>{const r=[];let l='';for(const x of t.split(' ')){const n=l?l+' '+x:x;if(l&&meas(n,s,o)>w){r.push(l);l=x}else l=n}r.push(l);return r};
+/* Text in a box: the largest size that fits; returns the drawing and the height used. */
+function box(x,y,w,h,t,max,min,o={}){let s=max,l,k=dev(t)?1.36:1.12;for(;s>min;s-=2){l=fold(t,s,w,o);if(l.length*s*k<=h&&Math.max(...l.map(q=>meas(q,s,o)))<=w&&l.length<=(o.n||9))break}
+ l=fold(t,s,w,o);const m=Math.max(1,Math.floor(h/(s*k)));if(l.length>m){l=l.slice(0,m);l[m-1]=l[m-1].replace(/.{2}$/,'…')}
+ const lh=s*k,ax=o.a==='m'?x+w/2:o.a==='e'?x+w:x,H=l.length*lh,y0=o.mid?y+(h-H)/2:y;return{s:l.map((q,i)=>X(ax,Math.round(y0+i*lh+s*(dev(t)?1.02:.88)),s,q,o)).join(''),h:H,size:s}}
+const para=(x,y,w,h,t,s,lh,o={})=>{const l=fold(t,s,w,o),n=Math.max(0,Math.floor(h/lh));return l.slice(0,n).map((q,i)=>X(x,y+lh*.75+i*lh,s,i===n-1&&l.length>n?q+' …':q,o)).join('')};
+const one=(t,s,w,o)=>{if(meas(t,s,o)<=w)return t;while(t&&meas(t+'…',s,o)>w)t=t.slice(0,-1);return t+'…'};
+/* Cover: fill the box, or fit in it standing on its base. */
+function cbox(k,w,h){const c=BK[k].cv,[p,q]=c?c.l:[300,420],z=Math.min(w/p,h/q);return[Math.round(p*z),Math.round(q*z)]}
+function cov(k,x,y,w,h,fill=1,line=4){const b=BK[k],c=b.cv;if(!fill){const[W,H]=cbox(k,w,h);x+=(w-W)/2;y+=h-H;w=W;h=H}
+ return R(x,y,w,h,'#fff')+(c?`<image href="file:///tmp/rm-covers/${c.n}${w>330?(fill?'x':'l'):fill?'t':w>232?'l':'s'}.png" x="${x}" y="${y}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid slice"/>`:`<svg x="${x}" y="${y}" width="${w}" height="${h}" viewBox="0 0 300 420" preserveAspectRatio="xMidYMid slice" font-family="Book,BookHi,serif">${ART[k]||drawn(b.t,b.a)}</svg>`)+(line?R(x,y,w,h,'none','#000',line):'')}
+const bar=(x,y,w,p,on='#000',off='#bbb')=>R(x,y,w,18,off)+R(x,y,Math.max(18,w*p),18,on);
+const star=(x,y,r,f='#000')=>D(`M${x} ${y-r}L${x+r*.24} ${y-r*.24}L${x+r} ${y}L${x+r*.24} ${y+r*.24}L${x} ${y+r}L${x-r*.24} ${y+r*.24}L${x-r} ${y}L${x-r*.24} ${y-r*.24}Z`,f);
+const petals=(x,y,r,n,w,f,s='',sw=3,r0=0)=>run(n,i=>{const a=i*2*Math.PI/n,c=Math.cos(a),q=Math.sin(a),m=(r+r0)/2;return D(`M${(x+c*r0).toFixed(1)} ${(y+q*r0).toFixed(1)}Q${(x+c*m-q*w).toFixed(1)} ${(y+q*m+c*w).toFixed(1)} ${(x+c*r).toFixed(1)} ${(y+q*r).toFixed(1)}Q${(x+c*m+q*w).toFixed(1)} ${(y+q*m-c*w).toFixed(1)} ${(x+c*r0).toFixed(1)} ${(y+q*r0).toFixed(1)}Z`,f,s,sw)});
+const rays=(x,y,r0,r1,n,f)=>run(n,i=>{const a=i*2*Math.PI/n,d=Math.PI/n/1.0*.5;return D(`M${(x+Math.cos(a-d)*r0).toFixed(1)} ${(y+Math.sin(a-d)*r0).toFixed(1)}L${(x+Math.cos(a-d)*r1).toFixed(1)} ${(y+Math.sin(a-d)*r1).toFixed(1)}L${(x+Math.cos(a+d)*r1).toFixed(1)} ${(y+Math.sin(a+d)*r1).toFixed(1)}L${(x+Math.cos(a+d)*r0).toFixed(1)} ${(y+Math.sin(a+d)*r0).toFixed(1)}Z`,f)});
+let cid=0;const clip=(x,y,w,h,s)=>`<svg x="${x}" y="${y}" width="${w}" height="${h}" viewBox="${x} ${y} ${w} ${h}">${s}</svg>`;
+/* ---------- buttons ---------- */
+const SOLID={home:'M12 2L1 11.500h3V22h6v-7h4v7h6V11.500h3z',exit:'M2 2h10v5H9v10h3v5H2zM11 9.500h5V5l7 7-7 7v-4.500h-5z',list:'M2 3h4v4H2zM8 3h14v4H8zM2 10h4v4H2zM8 10h14v4H8zM2 17h4v4H2zM8 17h14v4H8z',pen:'M2 22l1.500-6.500L14 5l5 5L8.500 20.500zM15.500 3.500L18 1l5 5-2.500 2.500z',open:'M11 5.500C8 3.500 5 3.500 1 4.500v15c4-1 7-1 10 1zM13 5.500c3-2 6-2 10-1v15c-4-1-7-1-10 1z',page:'M2 2h7v3H5v4H2zM15 2h7v7h-3V5h-4zM2 15h3v4h4v3H2zM19 15h3v7h-7v-3h4zM8 8h8v8H8z',map:'M3 1h18v22H3zM6 4v16h12V4zM10 11h7v8h-7z',plus:'M10 2h4v8h8v4h-8v8h-4v-8H2v-4h8z',minus:'M2 10h20v4H2z',left:'M17 2v20L4 12z',right:'M7 2v20l13-10z',back:'M11 3v5h11v8H11v5L1 12z',shelf:'M2 5h5v17H2zM8.500 2h5v20h-5zM15 6.500l4.500-1.200L23 20.800 18.500 22z'};
+const LINE={...IC,back:IC.left,minus:IC.plus.replace('M12 5v14',''),page:IC.map.replace('M12 12h5v6h-5z','M8 8h8v8H8z')};
+const NOW={k:'pill',h:84,fs:27,lw:3,solid:0},REC={k:'block',h:96,fs:32,lw:4,solid:1};
+const isz=o=>Math.round(o.h*.42);
+const bw=(t,ic,o)=>o.w||Math.max(o.h,Math.round((ic?isz(o)+(o.k==='disc'?o.h*.62-isz(o)*.3:0):0)+(ic&&t?12:0)+(t?meas(t,o.fs,{b:1,u:1}):0)+(o.k==='disc'?40:2*Math.round(o.h*.27))));
+/* st: normal, main, chosen, pressed, off */
+function bt(x,y,t,ic,o,st='normal',after=0){const w=bw(t,ic,o),h=o.h,r=o.k==='pill'||o.k==='heavy'||o.k==='disc'||o.k==='fill'?h/2:o.k==='block'?14:0,l=o.lw,z=isz(o),off=st==='off';let bg='#fff',fg='#000',s='',dx=0,dy=0;
+ const dark=st==='main'||st==='pressed'||(st==='chosen'&&o.k!=='block'&&o.k!=='under'&&o.k!=='edge')||(o.k==='fill'&&!off);if(dark){bg='#000';fg='#fff'}if(off)fg='#555';if(o.k==='fill'&&(st==='chosen'||st==='pressed')){bg='#fff';fg='#000'}
+ const out=(f,L=l)=>`<rect x="${x+L/2}" y="${y+L/2}" width="${w-L}" height="${h-L}" rx="${Math.max(0,r-L/2)}" fill="${f}" stroke="${off?'#555':'#000'}" stroke-width="${L}"${off?' stroke-dasharray="10 8"':''}/>`;
+ if(o.k==='under'){s=dark?R(x,y,w,h):'';if(!off)s+=R(x,y+h-(st==='chosen'?14:l),w,st==='chosen'?14:l)}
+ else if(o.k==='edge'){const e=10;if(st==='pressed'){dx=dy=e-2}else if(!off)s=R(x+e,y+e,w-e,h-e);s+=`<rect x="${x+dx+l/2}" y="${y+dy+l/2}" width="${w-e-l}" height="${h-e-l}" fill="${bg}" stroke="${off?'#555':'#000'}" stroke-width="${l}"${off?' stroke-dasharray="10 8"':''}/>`;if(st==='chosen')s+=R(x+14,y+h-e-18,w-e-28,8);dx-=e/2;dy-=e/2}
+ else s=out(bg)+(st==='chosen'&&o.k==='block'?R(x+16,y+h-l-14,w-32,9):'')+(st==='chosen'&&o.k==='fill'?`<rect x="${x+12}" y="${y+12}" width="${w-24}" height="${h-24}" rx="${h/2-12}" fill="none" stroke="#000" stroke-width="3"/>`:'');
+ const icon=(ix,iy,c)=>`<svg x="${ix}" y="${iy}" width="${z}" height="${z}" viewBox="0 0 24 24" color="${c}">${o.solid?`<path fill-rule="evenodd" fill="${c}" d="${SOLID[ic]}"/>`:LINE[ic].replace(/^<svg[^>]*>/,`<g fill="none" stroke="${c}" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round">`).replace('</svg>','</g>')}</svg>`;
+ const tw=t?meas(t,o.fs,{b:1,u:1}):0,up=st==='chosen'&&(o.k==='block'||o.k==='edge')?-5:0;
+ if(o.k==='disc'&&ic){const d=h/2-l-5;return s+C(x+h/2,y+h/2,d,off?'#fff':dark?'#fff':'#000',off?'#555':'',3)+icon(x+h/2-z/2,y+h/2-z/2,off?'#555':dark?'#000':'#fff')+X(x+h+4,y+h/2+o.fs*.36,o.fs,t,{b:1,u:1,f:fg})}
+ const all=(ic?z:0)+(ic&&t?12:0)+tw,x0=x+dx+(w-all)/2;
+ return s+(ic?icon(after?x0+tw+12:x0,y+dy+h/2-z/2+up,fg):'')+(t?X(after||!ic?x0:x0+z+12,y+dy+h/2+o.fs*.36+up,o.fs,t,{b:1,u:1,f:fg}):'')}
+const STR={home:[['Close','exit'],null,[['All books','shelf'],['Add books','plus']],[],['Thursday 24 December','']],
+ reading:[['Home','home'],null,[['Contents','list'],['Notes','pen'],['Two pages','open']],[['A−'],'34',['A+']],['A Mad Tea-Party','Page 8 of 14']],
+ pdf:[['Home','home'],null,[['Full page','page'],['Minimap','map','chosen']],[['','minus'],'150%',['','plus']],['Reading a Tide Table','Page 1 of 3']],
+ contents:[['Home','home'],['Page','back'],[['Notes','pen']],[['Previous','left','off'],'1 of 14',['Next','right','',1]],['Contents','']]};
+function strip(k,o,y=1724){const[a,b,mid,right,say]=STR[k],L=40,W=1364,g=14,by=y+(o.h>100?36:o.h>90?42:42);let s=R(0,y,1404,148,'#fff')+R(0,y,1404,3),x=L;
+ const cnt=k==='home'?(S.one?'1 book':'159 books'):say[1];s+=X(52,y+29,24,say[0],{u:1,f:'#444'})+X(1352,y+29,24,cnt,{u:1,f:'#444',a:'e'});
+ s+=bt(x,by,a[0],a[1],o);x+=bw(a[0],a[1],o)+g;if(b){s+=bt(x,by,b[0],b[1],o);x+=bw(b[0],b[1],o)+g}
+ const vw=v=>Math.round(meas(v,o.fs,{b:1,u:1}))+28;let rx=W;for(const r of[...right].reverse()){if(typeof r==='string'){rx-=vw(r);s+=X(rx+vw(r)/2,by+o.h/2+o.fs*.36,o.fs,r,{b:1,u:1,a:'m'})}else{const w=bw(r[0],r[1],o);rx-=w;s+=bt(rx,by,r[0],r[1],o,r[2]||'normal',r[3])}}
+ const mw=mid.reduce((n,m)=>n+bw(m[0],m[1],o)+g,-g),end=right.length?rx-g:W;let mx=Math.max(x,Math.min(end-mw,k==='home'?(1404-mw)/2:x+(end-x-mw)/2));if(x+mw>end)s+=`<!--tight-->`;for(const m of mid){s+=bt(mx,by,m[0],m[1],o,m[2]||'normal');mx+=bw(m[0],m[1],o)+g}return s}
+const go=(x,y,inv)=>inv?bt(x,y,'Continue','open',REC):bt(x,y,'Continue','open',REC,'main'),goW=()=>bw('Continue','open',REC);
+/* ---------- parts ---------- */
+const add=(x,y,w,h)=>`<rect x="${x+2}" y="${y+2}" width="${w-4}" height="${h-4}" fill="#fff" stroke="#000" stroke-width="4" stroke-dasharray="14 10"/>`+X(x+w/2,y+h/2+4,80,'+',{a:'m',u:1})+X(x+w/2,y+h/2+50,Math.min(27,w/6.5),'Add books',{a:'m',u:1,b:1});
+const cells=(n,f,g)=>{const r=rest(n);return run(n,i=>r[i]?f(r[i],i):i===r.length?g(i):'')};
+const tree=(x,y,z,f='#fff')=>R(x-5*z,y-34*z,10*z,34*z)+C(x,y-66*z,36*z,f,'#000',5)+D(`M${x-16*z} ${y-60*z}q8 ${10*z} ${16*z} 0M${x} ${y-80*z}q8 ${10*z} ${16*z} 0`,'none','#000',4);
+const pine=(x,y,z,f='#000')=>R(x-4*z,y-16*z,8*z,16*z)+D(`M${x} ${y-120*z}L${x+34*z} ${y-66*z}H${x+16*z}L${x+42*z} ${y-14*z}H${x-42*z}L${x-16*z} ${y-66*z}H${x-34*z}Z`,f,'#000',4);
+/* A book as a building: the cover is the front wall. */
+function house(k,x,base,w,h,v){const y=base-h,m=x+w/2,q=w/170;let s='';
+ if(v===0)s=R(x+w*.72,y-w*.42,w*.13,w*.4,'#fff','#000',5)+D(`M${x-18*q} ${y+4}L${m} ${y-w*.46}L${x+w+18*q} ${y+4}Z`,'#000')+C(m,y-w*.16,w*.075,'#fff');
+ if(v===1)s=D(`M${m} ${y-w*.62}V${y-w*.98}`,'none','#000',5)+D(`M${m} ${y-w*.98}l${w*.3} ${w*.09}l${-w*.3} ${w*.09}z`)+D(`M${x-14*q} ${y+4}L${m} ${y-w*.66}L${x+w+14*q} ${y+4}Z`,'#fff','#000',5)+run(3,i=>D(`M${m-(i+1)*w*.13} ${y-w*.66+(i+1)*w*.17}H${m+(i+1)*w*.13}`,'none','#000',4));
+ if(v===2)s=D(`M${m} ${y-w*.5}V${y-w*.72}`,'none','#000',5)+C(m,y-w*.74,w*.045)+D(`M${x-8} ${y+2}C${x-8} ${y-w*.3} ${m-w*.12} ${y-w*.34} ${m} ${y-w*.54}C${m+w*.12} ${y-w*.34} ${x+w+8} ${y-w*.3} ${x+w+8} ${y+2}Z`,'#999','#000',5);
+ if(v===3){const t=w*.17;s=[x-t*.7,x+w-t*.3].map(a=>R(a,y-w*.1,t,h+w*.1,'#fff','#000',5)+D(`M${a-t*.25} ${y-w*.1}L${a+t/2} ${y-w*.44}L${a+t*1.25} ${y-w*.1}Z`)+R(a+t*.36,y+h*.12,t*.28,t*.55)+R(a+t*.36,y+h*.42,t*.28,t*.55)).join('')+D(`M${x+t*.3} ${y+2}V${y-w*.13}h${w*.1}v${w*.05}h${w*.09}v${-w*.05}h${w*.1}v${w*.05}h${w*.09}v${-w*.05}h${w*.1}v${w*.05}h${w*.09}v${-w*.05}H${x+w-t*.3}V${y+2}Z`,'#fff','#000',5)+D(`M${m} ${y-w*.1}V${y-w*.38}l${w*.2} ${w*.07}l${-w*.2} ${w*.07}`,'#000','#000',5)}
+ return s+cov(k,x,y,w,h,1,6)}
+const cloud=(x,y,z)=>D(`M${x} ${y}q${6*z} ${-34*z} ${42*z} ${-30*z}q${20*z} ${-34*z} ${58*z} ${-14*z}q${40*z} ${-4*z} ${40*z} ${44*z}z`,'#fff','#000',5);
+const perf=(x,y,w,h,f='#fff')=>{const n=Math.round(w/22),m=Math.round(h/22),a=w/n,b=h/m,r=6;let d=`M${x} ${y}`;const e=(k,u,v)=>{for(let i=0;i<k;i++){const L=Math.abs(u+v),q=(L/2-r)/L,c=2*r/L;d+=`l${u*q} ${v*q}a${r} ${r} 0 0 0 ${u*c} ${v*c}l${u*q} ${v*q}`}};e(n,a,0);e(m,0,b);e(n,-a,0);e(m,0,-b);return D(d+'z',f,'#000',3)};
+const stampOf=(k,x,y,w,h,val)=>perf(x,y,w,h)+cov(k,x+20,y+20,w-40,h-40,1,3)+(val?R(x+w-20-meas(val,28,{b:1,u:1})-24,y+20,meas(val,28,{b:1,u:1})+24,44,'#fff','#000',3)+X(x+w-32,y+52,28,val,{b:1,u:1,a:'e'}):'');
+const airmail=(x,y,w,h)=>clip(x,y,w,h,R(x,y,w,h,'#fff')+run(Math.ceil(w/84)+2,i=>D(`M${x+i*84-30} ${y}h42l${-h} ${h}h-42z`,i%2?'#999':'#000')));
+const postmark=(x,y,r)=>C(x,y,r,'none','#000',5)+C(x,y,r-14,'none','#000',3)+X(x,y-r*.22,r*.3,'FOLIO',{b:1,u:1,a:'m'})+D(`M${x-r*.7} ${y-r*.08}H${x+r*.7}M${x-r*.7} ${y+r*.34}H${x+r*.7}`,'none','#000',3)+X(x,y+r*.24,r*.27,'24 DEC',{b:1,u:1,a:'m'})+X(x,y+r*.66,r*.24,'2026',{b:1,u:1,a:'m'})+run(4,i=>D(`M${x+r+10} ${y-r*.5+i*r*.33}q22 -16 44 0t44 0 44 0 44 0`,'none','#000',5));
+const lotus=(x,y,z,f='#fff')=>[[-70,-14],[70,-14],[-44,-44],[44,-44]].map(([a,b])=>D(`M${x} ${y}Q${x+a*z*.2} ${y+b*z*1.1-14*z} ${x+a*z} ${y+b*z-10*z}Q${x+a*z*.9} ${y-4*z} ${x} ${y}Z`,f,'#000',4)).join('')+D(`M${x} ${y}Q${x-34*z} ${y-40*z} ${x} ${y-84*z}Q${x+34*z} ${y-40*z} ${x} ${y}Z`,f,'#000',4);
+const eleph=(x,y,z,flip)=>`<g transform="translate(${x} ${y}) scale(${flip?-z:z} ${z})">`+D('M30 206V120Q26 44 112 40Q158 34 186 50Q206 14 250 26Q294 40 292 100Q290 150 298 178Q304 198 322 188Q326 220 296 218Q268 214 264 168L260 142Q250 152 236 148V206H194V160Q146 172 92 160V206Z','#000')+D('M34 80Q14 100 18 146','none','#000',6)+D('M206 48Q174 60 180 104Q190 138 220 126Q238 84 206 48Z','#fff','#000',4)+D('M206 66Q192 78 196 100Q202 116 214 110','none','#000',4)+C(252,66,7,'#fff')+D('M262 118Q290 132 306 116Q292 148 262 136Z','#fff','#000',3)+D('M70 42Q120 30 160 42V122Q116 134 70 122Z','#fff','#000',4)+D('M70 104Q116 116 160 104M70 58Q116 48 160 58','none','#000',4)+petals(115,82,20,8,6,'#000')+D('M70 122l8 14 8-12 8 14 8-12 8 14 8-12 8 14 8-12 8 12 8-14 8 12 2-14','none','#000',4)+D('M34 194H88M198 194H234','none','#fff',5)+'</g>';
+const zig=(x,y,w,h,n)=>{const a=w/n;return D(`M${x} ${y+h}`+run(n,i=>`L${x+(i+.5)*a} ${y}L${x+(i+1)*a} ${y+h}`)+'Z')};
+/* ---------- tops ---------- */
+const TOP={
+A:[200,'Black bar',()=>R(0,0,1404,176)+X(56,136,128,'Folio',{b:1,f:'#fff',ls:-3})+X(1348,112,34,'Thursday 24 December',{i:1,f:'#fff',a:'e'})],
+B:[668,'Reading room',()=>scene('night')],
+C:[290,'Giant name',()=>X(700,248,330,'Folio',{b:1,a:'m',ls:-12})+R(0,274,1404,12)],
+D:[430,'Hills',()=>land(430)+X(64,214,200,'Folio',{b:1,ls:-6})],
+E:[330,'Curtain',()=>curtain()+X(702,308,132,'Folio',{b:1,a:'m',ls:14})],
+F:[250,'Engraved headpiece',()=>{let s=R(56,40,1292,190,'none','#000',4)+R(66,50,1272,170,'none','#000',2);s+=clip(70,54,1264,162,run(20,i=>D(`M70 ${58+i*8}H1334`,'none','#777',2)));s+=[190,1214].map(x=>C(x,135,78,'#fff','#000',3)+petals(x,135,72,16,9,'#fff','#000',2,20)+petals(x,135,40,8,8,'#000')).join('');return s+D('M400 64H1004Q960 135 1004 206H400Q444 135 400 64Z','#fff','#000',4)+X(702,172,116,'Folio',{b:1,a:'m'})}],
+G:[210,'Station sign',()=>C(702,104,92,'#fff','#000',22)+R(420,54,564,100)+X(702,130,84,'Folio',{b:1,u:1,f:'#fff',a:'m',ls:4})+D('M0 196H1404','none','#000',8)+R(120,54,18,142)+R(1266,54,18,142)],
+H:[230,'Air mail',()=>airmail(0,0,1404,34)+X(56,186,148,'Folio',{b:1,ls:-3})+postmark(1010,136,86)],
+I:[330,'Elephants',()=>R(0,0,1404,330,'#fff')+clip(0,0,1404,312,rays(702,300,120,900,36,'#bbb'))+zig(0,284,1404,32,39)+R(0,312,1404,18)+R(0,0,1404,16)+eleph(66,68,1.02)+eleph(1338,68,1.02,1)+D('M432 284V150Q432 60 560 60Q650 60 702 26Q754 60 844 60Q972 60 972 150V284Z','#000')+D('M450 284V156Q450 78 564 78Q650 78 702 48Q754 78 840 78Q954 78 954 156V284','none','#fff',4)+X(702,226,146,'Folio',{b:1,a:'m',f:'#fff'})]};
+function land(h){return D(`M0 ${h}V${h-150}Q240 ${h-280} 520 ${h-150}T1040 ${h-170} 1404 ${h-210}V${h}Z`,'#ddd','#000',5)+C(1130,120,74,'#fff','#000',6)+rays(1130,120,94,126,14,'#000')+cloud(760,120,1.1)+cloud(620,230,.8)+D(`M-6 ${h}V${h-70}Q300 ${h-170} 700 ${h-60}T1410 ${h-90}V${h}Z`,'#fff','#000',5)+pine(120,h-90,.9)+pine(190,h-104,.7)+tree(300,h-104,.9)+pine(980,h-46,.9)+pine(1050,h-44,1.2)+tree(1250,h-70,1.1)+D(`M560 ${h}Q700 ${h-60} 640 ${h-84}Q590 ${h-110} 700 ${h-146}`,'none','#000',22)+D(`M560 ${h}Q700 ${h-60} 640 ${h-84}Q590 ${h-110} 700 ${h-146}`,'none','#fff',12)}
+function curtain(){return run(7,i=>{const x=i*200.6;return D(`M${x} 0H${x+200.6}V84Q${x+100} 250 ${x} 84Z`,'#000')+D(`M${x+30} 0Q${x+44} 90 ${x+96} 150M${x+70} 0Q${x+76} 90 ${x+100} 140M${x+130} 0Q${x+124} 90 ${x+104} 140M${x+170} 0Q${x+156} 90 ${x+108} 150`,'none','#fff',4)+D(`M${x} 84Q${x+100} 250 ${x+200.6} 84`,'none','#000',5)+D(`M${x+6} 106Q${x+100} 268 ${x+194} 106`,'none','#000',7)})+run(8,i=>C(i*200.6,96,20,'#fff','#000',6)+D(`M${i*200.6-14} 114l-8 60h44l-8 -60z`,'#000'))+R(0,0,1404,20)}
+/* ---------- leads: (x, y, w, h) ---------- */
+function side(x,y,w,h,passage=1){const f=F(),t=box(x,y,w,Math.min(h-270,360),f.t,f.hi?96:88,40,{b:1}),y2=y+t.h+12,free=h-t.h-290;return t.s+X(x,y2+36,34,f.a,{i:1})+(passage&&free>90?para(x,y2+70,w,free,f.text,30,44):'')+X(x,y+h-142,28,f.where,{u:1})+bar(x,y+h-124,w,f.p)+go(x,y+h-96)}
+const LEAD={
+A:[560,'Cover and page',(y,h)=>{const[W]=cbox(S.book,640,h),x=56+W+56;return cov(S.book,56,y,W,h,0)+side(x,y,1348-x,h)}],
+B:[680,'Open book',(y,h)=>{const f=F();y+=(h-680)/2|0;const z=f.hi?25:23,lh=f.hi?38:33,l=fold(f.text+' '+f.text,z,300),n=Math.floor(470/lh),col=(a,x)=>l.slice(a,a+n).map((q,i)=>X(x,y+82+i*lh,z,q)).join('');
+ return `<g transform="translate(40 ${y})">`+D('M3 44H813V600H440Q408 616 376 600H3Z','#222','#000',4)+D('M12 38H804V588H440L408 602L376 588H12Z','#fff','#000',2)+run(4,k=>D(`M${20+k*10} 40V${566-k*3}M${796-k*10} 40V${566-k*3}`,'none','#555',2))+D('M58 24C170 2 330 0 408 34C486 0 646 2 758 24V552C640 534 486 538 408 574C330 538 176 534 58 552Z','#fff','#000',4)+D('M408 34V574','none','#000',3)+D('M436 562V664L455 644L474 664V550Z','#555','#000',3)+'</g>'+col(0,122)+col(n,476)+side(896,y+10,460,630,0)}],
+C:[620,'Full-bleed cover',(y,h)=>{const f=F(),w=Math.min(860,Math.round(h*.74));return R(0,y,1404,h)+cov(S.book,0,y,w,h,1,0)+box(w+44,y+44,1404-w-88,h-330,f.t,110,40,{b:1,f:'#fff'}).s+X(w+44,y+h-226,34,f.a,{i:1,f:'#fff'})+X(w+44,y+h-176,28,f.where,{u:1,f:'#fff'})+bar(w+44,y+h-158,1404-w-88,f.p,'#fff','#555')+go(w+44,y+h-122,1)}],
+D:[640,'Castle',(y,h)=>{const w=Math.min(460,Math.round((h-150)*.7)),H=Math.round(w*1.36);return D(`M-6 ${y+h}V${y+h-60}Q400 ${y+h-110} 1410 ${y+h-20}V${y+h}Z`,'#ddd','#000',5)+house(S.book,130,y+h-20,w,H,3)+R(0,y+h-20,1404,20,'#fff')+D(`M0 ${y+h-20}H1404`,'none','#000',5)+side(130+w+110,y+10,1348-w-240,h-50)}],
+E:[560,'Huge lettering',(y,h)=>poster(56,y,1292,h)],
+F:[660,'Title page',(y,h)=>titlepage(110,y,1184,h)],
+G:[300,'Board',(y,h)=>board(40,y,1324,h,Math.max(1,Math.floor((h-190)/104)))],
+H:[640,'Postcard',(y,h)=>card(56,y,1292,h)],
+I:[660,'Matchbox label',(y,h)=>label(56,y,1292,h)]};
+/* Lettering: short words share a line, every line fills the width. */
+function poster(x,y,w,h){const f=F(),W=f.t.split(' '),L=[];for(const q of W){const p=L[L.length-1];if(p&&(p+' '+q).length<=(f.hi?9:7))L[L.length-1]=p+' '+q;else L.push(q)}
+ const foot=196,av=h-foot,k=f.hi?1.3:.98,cap=t=>f.hi?t:t.toUpperCase(),small=t=>!f.hi&&t.length<4;let o=L.map(t=>small(t)?{t,s:64}:{t:cap(t),s:Math.min(f.hi?430:420,w/meas(cap(t),100,{b:1})*100)});
+ const H=()=>o.reduce((n,l)=>n+l.s*(small(l.t)?1.05:k)*(1),0);const fx=o.filter(l=>small(l.t)).length*67;if(H()>av){const z=(av-fx)/(H()-fx);o.forEach(l=>{if(!small(l.t))l.s*=z})}
+ let yy=y+(av-H())/2,s='';o.forEach((l,i)=>{const hh=l.s*(small(l.t)?1.05:k),big=meas(l.t,l.s,{b:1});if(small(l.t)){s+=X(x+w/2,yy+50,60,l.t,{i:1,a:'m'})+D(`M${x} ${yy+34}H${x+w/2-90}M${x+w/2+90} ${yy+34}H${x+w}`,'none','#000',8)+star(x+w/2-120,yy+34,24)+star(x+w/2+120,yy+34,24)}
+  else{const inv=i===o.length-1&&o.length>1;if(inv)s+=R(0,yy-4,1404,hh+4);s+=`<text x="${x+w/2}" y="${yy+l.s*(f.hi?.98:.845)}" text-anchor="middle" font-size="${l.s}" font-weight="700" font-family="Book,BookHi" fill="${inv?'#fff':'#000'}"${w-big>0&&w-big<w*.45&&!f.hi?` textLength="${w}" lengthAdjust="spacing"`:''}>${l.t}</text>`}yy+=hh});
+ const fy=y+h-foot+22;return s+X(x,fy+46,42,'by '.repeat(f.hi?0:1)+f.a,{i:1})+X(x,fy+96,28,f.where,{u:1})+bar(x,fy+118,w-goW()-50,f.p)+go(x+w-goW(),fy+40)}
+function titlepage(x,y,w,h){const f=F(),m=x+w/2,t=box(x+40,y+6,w-80,h*.32,f.t,f.hi?120:104,48,{b:1,a:'m'});let yy=y+t.h+20;let s=t.s+X(m,yy+34,36,f.a,{i:1,a:'m'});yy+=60;const cy=y+h-190,ch=cy-yy-10,cw=Math.min(ch/1.42,420),q=yy+ch/2;
+ s+=clip(x,yy-6,w,ch+12,run(90,i=>{const a=i*Math.PI/45;return D(`M${m} ${q}L${(m+Math.cos(a)*700).toFixed(1)} ${(q+Math.sin(a)*700).toFixed(1)}`,'none',i%3?'#777':'#000',i%3?2:5)}))+R(m-cw/2-26,yy-6,cw+52,ch+12,'#fff','#000',4)+R(m-cw/2-14,yy+4,cw+28,ch-8,'#fff','#000',2)+cov(S.book,m-cw/2,yy+14,cw,ch-28,1,3);
+ return s+D(`M${x} ${yy-6}H${x+w}M${x} ${yy+ch+6}H${x+w}`,'none','#000',4)+X(m,cy+42,30,f.where,{a:'m'})+bar(m-300,cy+62,600,f.p)+go(m-goW()/2,cy+94)}
+/* Flaps: one for each word (Devanagari cannot be cut into letters), one for each digit in the last column. */
+function flap(x,y,w,h,t,s,inv){return R(x,y,w,h,inv?'#fff':'#333',inv?'':'#000',2,6)+X(x+w/2,y+h/2+s*.34,s,t,{b:1,u:1,a:'m',f:inv?'#000':'#fff'})+R(x,y+h/2-1.5,w,3,inv?'#000':'#000')}
+function board(x,y,w,h,n){const f=F(),rows=[S.book,...rest(n-1)];let s=R(x,y,w,h,'#000','',0,18),rowH=92,big=h-(rows.length-1)*104-80;big=Math.min(big,350);
+ const hd=(t,a,e)=>X(a,y+52,28,t,{u:1,b:1,f:'#fff',a:e});s+=hd('Now reading',x+34)+hd('Pages left',x+w-34,'e');let yy=y+76;
+ rows.forEach((k,i)=>{const b=BK[k],H=i?rowH:big-10,fs=i?44:0,num=String(b.left).padStart(3,' ');if(!i){const cw=Math.min(210,(H-10)*.7);s+=cov(k,x+30,yy,cw,H-6,1,0);const tx=x+30+cw+24,tw=w-cw-330,S2=[96,88,80,72,64,56,48,42].find(z=>{const l=fold(b.t,z+0,tw-60,{b:1,u:1});return l.length*(z*1.42+8)<=H-(H>230?110:0)&&Math.max(...l.map(q=>meas(q,z,{b:1,u:1})+q.split(' ').length*30))<=tw})||42,l=fold(b.t,S2,tw-60,{b:1,u:1});
+   l.forEach((q,j)=>{let a=tx;for(const v of q.split(' ')){const W=meas(v,S2,{b:1,u:1})+24;s+=flap(a,yy+j*(S2*1.42+8),W,S2*1.42,v,S2,1);a+=W+8}});if(H>230)s+=go(tx,yy+H-102,1)+X(tx+goW()+26,yy+H-42,28,f.where,{u:1,f:'#fff'});
+   [...num].forEach((c,j)=>s+=flap(x+w-34-(3-j)*66,yy,60,96,c,64,1));yy+=big}
+  else{let a=x+30;const words=b.t.split(' ');words.forEach(v=>{const W=meas(v,42,{b:1,u:1})+26;s+=flap(a,yy,W,80,v,42);a+=W+8});s+=X(a+20,yy+52,30,one(b.a,30,x+w-280-a,{i:1}),{i:1,f:'#fff'});[...num].forEach((c,j)=>s+=flap(x+w-34-(3-j)*56,yy,50,80,c,42));yy+=104}});
+ if(rows.length<n)s+=X(x+34,yy+50,34,'Nothing else is waiting. Add books to fill the board.',{f:'#fff',i:1});return s}
+function card(x,y,w,h){const f=F(),sw=Math.min(400,Math.round((h-250)*.74)),sh=Math.round(sw*1.38),mx=x+w*.47,sx=x+w-sw-50;let s=R(x,y,w,h,'#fff','#000',5)+airmail(x+4,y+4,w-8,26)+airmail(x+4,y+h-30,w-8,26);
+ s+=D(`M${mx} ${y+70}V${y+h-70}`,'none','#000',4)+box(x+44,y+58,w*.47-90,h*.36,f.t,f.hi?96:84,42,{b:1}).s;const t=box(x+44,y+58,w*.47-90,h*.36,f.t,f.hi?96:84,42,{b:1}).h,ty=y+58+t+8;
+ s+=X(x+44,ty+34,34,f.a,{i:1});const bot=y+h-196;s+=para(x+44,ty+64,w*.47-92,bot-ty-90,f.text,30,46,{i:1});
+ s+=X(x+44,bot+16,28,f.where,{u:1})+bar(x+44,bot+34,w*.47-88,f.p)+go(x+44,bot+66);
+ s+=stampOf(S.book,sx,y+54,sw,sh,Math.round(f.p*100)+'%')+postmark(sx-62>mx+90?sx-50:mx+94,y+sh*.62,76);
+ const ly=y+54+sh+68;if(y+h-60-ly>0)s+=run(Math.min(3,Math.floor((y+h-50-ly)/64)+1),i=>D(`M${mx+40} ${ly+i*64}H${x+w-44}`,'none','#555',3)+(i<2?X(mx+48,ly-12+i*64,34,['To the reader','On the sofa'][i],{i:1}):''));return s}
+function label(x,y,w,h){const f=F(),m=x+w/2;let s=R(x,y,w,h)+R(x+14,y+14,w-28,h-28,'#fff');s+=zig(x+18,y+18,w-36,24,42)+`<g transform="translate(0 ${2*(y+h)-0}) scale(1 -1)">${zig(x+18,y+h+18,w-36,24,42)}</g>`+R(x+14,y+42,w-28,6)+R(x+14,y+h-48,w-28,6);
+ const iy=y+48,ih=h-96,th=Math.min(230,ih*.3),cy=iy+(ih-th)/2+0;s+=clip(x+14,iy,w-28,ih,rays(m,cy,60,1100,40,'#bbb')+C(m,cy,(ih-th)/2-8,'#000')+C(m,cy,(ih-th)/2-20,'#fff')+petals(m,cy,(ih-th)/2-24,28,15,'#fff','#000',4,(ih-th)/2-110));
+ const ch=ih-th-40,cw=Math.min(ch/1.38,430);s+=R(m-cw/2-16,cy-ch/2-6,cw+32,ch+12,'#fff','#000',8)+cov(S.book,m-cw/2,cy-ch/2+10,cw,ch-20,1,3);
+ const rad=(ih-th)/2,ew=(w/2-rad-30)/330;s+=eleph(x+28,cy-60*ew+20,Math.max(.7,Math.min(1.05,ew)))+eleph(x+w-28,cy-60*ew+20,Math.max(.7,Math.min(1.05,ew)),1)+lotus(x+120,iy+130,.95)+lotus(x+w-120,iy+130,.95);
+ const by=iy+ih-th;s+=D(`M${x+14} ${by}H${x+w-14}V${by+th}H${x+14}Z`,'#fff')+D(`M${x+14} ${by}H${x+w-14}`,'none','#000',8);const bwid=goW();s+=box(x+50,by+14,w-bwid-150,th-88,f.t,f.hi?104:84,38,{b:1}).s+X(x+52,by+th-24,28,one(f.a+', '+f.where,28,w-bwid-150,{u:1}),{u:1})+go(x+w-bwid-50,by+30)+bar(x+w-bwid-50,by+th-46,bwid,f.p);return s}
+/* ---------- middles ---------- */
+const MID={none:[0,'Nothing',()=>''],
+ quote:[230,'Quote band',y=>R(0,y+10,1404,210)+X(48,y+226,220,'“',{b:1,f:'#aaa'})+box(216,y+30,1120,170,F().q,58,38,{i:1,f:'#fff',mid:1}).s],
+ progress:[120,'Progress',y=>{const p=F().p;return run(12,i=>{const x=56+i*108.4,on=(i+1)/12<=p,now=!on&&i/12<p;return R(x,y+34,100,40,on?'#000':'#fff','#000',4)+(now?R(x,y+34,(p*12-i)*100,40):'')})+X(56,y+108,26,'12 chapters',{u:1})+X(1348,y+108,26,F().left+' pages left',{u:1,a:'e'})}]};
+/* ---------- shelves: y is the top ---------- */
+const board2=y=>R(40,y,1324,16);
+const SHELF={
+A:[380,'Five on a board',y=>cells(5,(k,i)=>cov(k,64+i*262,y+6,226,340,0),i=>add(64+i*262,y+30,226,316))+board2(y+346)],
+B:[320,'Six, small',y=>cells(6,(k,i)=>cov(k,64+i*217,y+6,190,280,0),i=>add(64+i*217,y+20,190,266))+board2(y+286)],
+C:[340,'Edge-to-edge tiles',y=>R(0,y,1404,340)+cells(6,(k,i)=>cov(k,8+i*232,y+8,228,324,1,0),i=>add(8+i*232,y+8,228,324))],
+D:[400,'Street of houses',y=>D(`M-6 ${y+400}V${y+300}Q360 ${y+250} 760 ${y+300}T1410 ${y+280}V${y+400}Z`,'#ddd','#000',5)+cells(5,(k,i)=>house(k,90+i*262,y+370,172,218,i%4),i=>add(90+i*262,y+152,172,218))+R(0,y+370,1404,30,'#fff')+D(`M0 ${y+370}H1404`,'none','#000',6)+run(4,i=>pine(306+i*262,y+370,.7))],
+E:[320,'Also playing',y=>R(0,y,1404,60)+X(702,y+43,36,'Also playing',{b:1,a:'m',f:'#fff'})+cells(3,(k,i)=>cov(k,56+i*440,y+84,160,224,1)+box(232+i*440,y+84,240,150,BK[k].t,40,28,{b:1,n:3}).s+X(232+i*440,y+266,26,one(BK[k].a,26,240,{i:1}),{i:1})+X(232+i*440,y+302,26,BK[k].p?BK[k].left+' pages left':'New',{u:1}),i=>add(56+i*440,y+84,160,224))],
+F:[330,'Printed list',y=>D(`M110 ${y+8}H1294M110 ${y+16}H1294`,'none','#000',3)+cells(3,(k,i)=>{const b=BK[k],yy=y+84+i*100,t=X(120,yy,42,b.t,{b:1})+X(140+meas(b.t,42,{b:1}),yy,30,b.a,{i:1}),x0=170+meas(b.t,42,{b:1})+meas(b.a,30,{i:1}),n=b.p?Math.round(b.p*100)+'%':'New',x1=1270-meas(n,36);return t+run(Math.max(0,Math.floor((x1-x0)/18)),j=>C(x0+j*18,yy-4,2.5))+X(1284,yy,36,n,{a:'e'})},i=>X(120,y+84+i*100,38,'Room for more: Add books',{i:1}))],
+G:[340,'Train',y=>train(y)],
+H:[340,'Strip of stamps',y=>cells(5,(k,i)=>stampOf(k,57+i*258,y+6,258,326,BK[k].p?Math.round(BK[k].p*100)+'%':'New'),i=>perf(57+i*258,y+6,258,326)+add(85+i*258,y+34,202,270))],
+I:[340,'Matchboxes',y=>cells(5,(k,i)=>{const x=60+i*262,b=BK[k];return R(x,y+10,236,310)+R(x+10,y+20,216,290,'#fff')+zig(x+12,y+22,212,14,14)+cov(k,x+18,y+42,200,206,1,3)+box(x+18,y+254,200,50,b.t,34,20,{b:1,a:'m',n:2,mid:1}).s},i=>add(60+i*262,y+10,236,310))]};
+function train(y){const b=y+286,wheel=(x,r)=>C(x,b-r+4,r,'#fff','#000',7)+C(x,b-r+4,r*.3)+D(`M${x-r+4} ${b-r+4}H${x+r-4}M${x} ${b-2*r+8}V${b}`,'none','#000',3);
+ let s=D(`M0 ${b+8}H1404`,'none','#000',10)+run(30,i=>R(i*48+6,b+14,26,12));
+ s+=cells(4,(k,i)=>{const x=400+i*250;return cov(k,x+14,y+14,212,b-y-68,1,5)+R(x,b-56,240,22)+R(x-12,b-48,14,8)+wheel(x+52,22)+wheel(x+188,22)},i=>{const x=400+i*250;return add(x+14,y+34,212,b-y-88)+R(x,b-56,240,22)+R(x-12,b-48,14,8)+wheel(x+52,22)+wheel(x+188,22)});
+ s+=C(98,y+50,18,'#fff','#000',5)+C(142,y+30,26,'#fff','#000',5)+C(206,y+26,20,'#ddd','#000',5);
+ return s+D(`M62 ${b-128}Q62 ${b-160} 92 ${b-160}H262V${b-56}H62Z`)+D(`M250 ${b-208}H384V${b-190}H374V${b-46}H254V${b-190}H250Z`)+R(280,b-172,68,54,'#fff')+D(`M96 ${b-158}V${b-206}H86V${b-220}H134V${b-206}H124V${b-158}Z`)+D(`M168 ${b-158}Q168 ${b-190} 190 ${b-190}T212 ${b-158}Z`)+D(`M150 ${b-160}V${b-58}M220 ${b-160}V${b-58}`,'none','#fff',4)+D(`M62 ${b-70}L22 ${b-2}H92V${b-70}Z`)+C(62,b-116,14,'#fff','#000',5)+R(50,b-62,330,14)+wheel(112,28)+wheel(196,40)+wheel(312,40)+D(`M196 ${b-34}H312`,'none','#000',8)}
+/* ---------- the six new pages ---------- */
+const PAGE={
+D:['Storybook land','Every book is a place: the one you are reading is the castle, the next ones are houses down the road.','Covers are cropped to house fronts, and a long title needs the sign, because the wall is not enough.',()=>{const f=F();let s=D('M-6 900V520Q220 330 480 470T960 440 1410 380V1000H-6Z','#ddd','#000',5)+C(1240,150,82,'#fff','#000',6)+rays(1240,150,104,140,14,'#000')+cloud(780,170,1.2)+cloud(980,330,.9)+D('M560 130q22 -20 38 0 16 -20 38 0M640 210q16 -14 28 0 12 -14 28 0','none','#000',5);
+  s+=X(56,226,220,'Folio',{b:1,ls:-7})+D('M-6 1724V980Q300 860 700 1000T1410 900V1724Z','#fff','#000',6);
+  const rd='M392 1130C392 1230 1330 1130 1290 1290S150 1290 120 1450 700 1560 760 1730';s+=D(rd,'none','#000',74)+D(rd,'none','#fff',60)+`<path d="${rd}" fill="none" stroke="#000" stroke-width="5" stroke-dasharray="26 24"/>`;
+  s+=pine(70,960,1.2)+pine(700,940,.8)+pine(1360,1110,1)+tree(720,1100,.9);
+  s+=house(S.book,150,1110,460,640,3)+D('M60 1112Q380 1090 690 1116','none','#000',6);
+  s+=R(770,1010,20,130)+R(1290,1010,20,130)+R(730,440,618,590,'#fff','#000',8)+[[750,460],[1328,460],[750,1010],[1328,1010]].map(p=>C(...p,6)).join('');
+  const t=box(780,476,520,280,f.t,f.hi?104:84,44,{b:1});s+=t.s+X(780,476+t.h+44,34,f.a,{i:1})+X(780,868,28,f.where,{u:1})+bar(780,886,520,f.p)+go(780,918);
+  const at=[[90,1440,0],[400,1500,2],[1110,1505,1],[900,1690,0],[330,1700,2]];const r=rest(5);at.forEach(([x,b,v],i)=>{if(r[i])s+=house(r[i],x,b,[170,180,170,190,180][i],[200,190,190,190,172][i],v);else if(i===r.length)s+=add(x,b-200,180,200)});
+  return s+tree(330,1440,.7)+pine(700,1480,.8)+pine(1350,1510,.9)+tree(1200,1690,1)+pine(1290,1700,1)+pine(80,1690,1.1)+pine(150,1705,.8)+tree(640,1690,.7)}],
+E:['Playbill','The title is the picture: wood-type lettering as wide as the page, under a theatre curtain.','The book’s own cover is not here, so picture books for a child who cannot read yet lose out.',()=>TOP.E[2]()+X(56,300,34,'Now showing',{i:1})+X(1348,300,34,'24 December',{i:1,a:'e'})+poster(56,356,1292,1010)+SHELF.E[2](1396)],
+F:['Engraved title page','The page before chapter one of an old book: a ruled frame, corner rosettes, rays cut in line.','Quiet and symmetrical; many thin lines, so it needs a full, slow refresh to look crisp.',()=>{let s=R(28,28,1348,1672,'none','#000',8)+R(42,42,1320,1644,'none','#000',2)+R(104,104,1196,1520,'none','#000',2)+R(112,112,1180,1504,'none','#000',4);
+  const leaf=(x,y,v)=>v?D(`M${x} ${y-26}Q${x+34} ${y} ${x} ${y+26}Q${x-34} ${y} ${x} ${y-26}Z`,'#fff','#000',3)+D(`M${x} ${y-26}V${y+26}`,'none','#000',2)+C(x,y+33,5):D(`M${x-26} ${y}Q${x} ${y-34} ${x+26} ${y}Q${x} ${y+34} ${x-26} ${y}Z`,'#fff','#000',3)+D(`M${x-26} ${y}H${x+26}`,'none','#000',2)+C(x+33,y,5);
+  s+=run(17,i=>leaf(170+i*66.5,73,0)+leaf(170+i*66.5,1655,0))+run(22,i=>leaf(73,168+i*66,1)+leaf(1331,168+i*66,1));
+  for(const[x,y]of[[73,73],[1331,73],[73,1655],[1331,1655]])s+=R(x-42,y-42,84,84,'#fff','#000',4)+petals(x,y,36,12,8,'#000','',0,6)+C(x,y,9,'#fff','#000',3);
+  s+=X(702,212,84,'Folio',{b:1,a:'m',ls:6})+D('M330 186H550M854 186H1074','none','#000',4)+star(310,186,16)+star(1094,186,16);
+  return s+titlepage(150,250,1104,990)+D('M1294 0','none')+`<g transform="translate(70 0) scale(.9 1)">${SHELF.F[2](1268)}</g>`}],
+G:['Railway station','What to read next as a departures board; the books wait in the train, and the first row leaves now.','The largest solid black of the six: it will ghost, and it needs a full refresh on every visit.',()=>TOP.G[2]()+board(40,226,1324,1076,7)+train(1352)],
+H:['Post from a book','Each book is a stamp and the current page is a card posted to you; the same world as “Send books here”.','The current cover is smaller than in A or C, and the card needs a passage to look right.',()=>airmail(0,0,1404,34)+X(56,206,176,'Folio',{b:1,ls:-4})+X(1348,196,36,'Thursday 24 December',{i:1,a:'e'})+card(56,250,1292,870)+X(56,1200,44,'More post for you',{b:1})+D('M440 1186H1348','none','#000',4)+`<g transform="translate(0 ${1232-1232*1.37}) scale(1 1.37)"></g>`+cells(5,(k,i)=>stampOf(k,57+i*258,1236,258,360,BK[k].p?Math.round(BK[k].p*100)+'%':'New'),i=>perf(57+i*258,1236,258,360)+add(85+i*258,1264,202,304))+airmail(0,1650,1404,34)],
+I:['Matchbox label','An Indian matchbox and painted truck: rays, a pair of elephants, lotus, and the title on the plate.','Loud and busy; it suits stories and festivals better than a quiet evening with a long novel.',()=>TOP.I[2]()+label(40,346,1324,1006)+SHELF.I[2](1376)]};
+const svgPage=(s,strp=1,w=1404,h=1872)=>`<svg class="pg" xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 1404 1872">${s}${strp?strip('home',REC):''}</svg>`;
+/* ---------- mix ---------- */
+function mix(code){const[a,b,m,s]=code.split('.'),T=TOP[a],Ld=LEAD[b],M=MID[m],Sh=SHELF[s],gap=20,free=1724-T[0]-M[0]-Sh[0]-gap*2;
+ if(free<Ld[0]){const over=Ld[0]-free,tips=[];const small=(o,cur,n)=>{const q=Object.keys(o).filter(k=>cur-o[k][0]>=over);if(q.length)tips.push(`${n} ${q.join(', ')}`)};small(TOP,T[0],'top');small(SHELF,Sh[0],'shelf');small(MID,M[0],'middle');return{no:`These do not fit. “${T[1]}”, “${Ld[1]}”, “${M[1]}” and “${Sh[1]}” together are ${over} px taller than the page. ${tips.length?'Change one of these: '+tips.join('; or ')+'.':'Change both the top and the middle.'}`}}
+ const h=Math.min(free,b==='G'?free:1000),y=T[0]+gap+((free-h)/2|0);return{s:T[2]()+Ld[2](y,h)+M[2](y+h+gap/2+((free-h)/2|0))+Sh[2](1724-Sh[0])}}
+/* ---------- buttons tab ---------- */
+const mm=p=>(p*25.4/226).toFixed(p<10?2:1)+' mm';
+const STY=[['pill','1 Outline pill (now)',{}],['heavy','2 Heavier outline',{lw:6}],['fill','3 Filled',{solid:1}],['disc','4 Solid icon circle',{solid:1}],['under','5 Underlined',{lw:4}],['edge','6 Hard offset edge',{lw:4,solid:1}],['block','7 Block (recommended)',{lw:4,solid:1}]];
+function eink(){const cv=(thr,z)=>{const c=document.createElement('canvas');c.width=48;c.height=48;const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,48,48);g.lineWidth=4;g.beginPath();g.arc(48,48,42,Math.PI,1.5*Math.PI);g.stroke();if(thr){const d=g.getImageData(0,0,48,48);for(let i=0;i<d.data.length;i+=4)d.data[i]=d.data[i+1]=d.data[i+2]=d.data[i]>127?255:0;g.putImageData(d,0,0)}return c.toDataURL()};
+ const im=(u,x,y,s)=>`<image href="${u}" x="${x}" y="${y}" width="${s}" height="${s}" style="image-rendering:pixelated"/>`,g=cv(0),b=cv(1);return[g,b,im]}
+function sheet(){let y=70,s=X(40,y,48,'Buttons for e-ink, at 1:1',{b:1});y+=44;s+=X(40,y,26,'226 pixels to the inch: 1 px is 0.11 mm. A fingertip needs about 9 mm.',{u:1});y+=60;
+ const cols=['Normal','Main','Chosen','Pressed','Disabled'],sts=['normal','main','chosen','pressed','off'];cols.forEach((c,i)=>s+=X(40+i*268,y,26,c,{u:1,b:1}));y+=24;
+ STY.forEach(([k,n,e])=>{const o={...REC,lw:3,solid:0,...e,k};s+=X(40,y+28,26,`${n}, line ${o.lw} px`,{u:1});y+=44;sts.forEach((q,i)=>s+=bt(40+i*268,y,'Contents','list',o,q));y+=124});
+ const row=(t,a)=>{y+=24;s+=X(40,y+20,30,t,{b:1});y+=48;let x=40,m=0;a.forEach(([o,l,ic='list',nm='Contents'])=>{s+=bt(x,y,nm,ic,o);s+=X(x,y+o.h+34,24,l,{u:1});x+=440;m=Math.max(m,o.h)});y+=m+60};
+ row('Height',[84,96,108].map(h=>[{...REC,h},`${h} px, ${mm(h)}`]));row('Label',[28,32,36].map(fs=>[{...REC,fs},`${fs} px, ${mm(fs)}`]));row('Line',[3,4,6].map(lw=>[{...REC,lw},`${lw} px, ${mm(lw)}`]));
+ y+=24;s+=X(40,y+20,30,'Icons: outline above, solid below',{b:1});y+=50;for(const so of[0,1]){Object.keys(SOLID).forEach((k,i)=>s+=bt(40+i*102,y,'',k,{...REC,h:90,solid:so}));y+=108}s+=X(40,y+22,26,'Solid icons keep their shape in the fast black and white refresh; thin outlines break up.',{u:1});y+=70;return{s,h:y}}
+function sheet2(){let y=60,s=X(40,y,40,'What the screen does',{b:1});y+=40;const[g,b,im]=eink();
+ s+=im(g,40,y,384)+im(b,464,y,384)+im(g,900,y,48)+im(b,964,y,48)+R(900,y+90,300,4)+R(40,y,384,384,'none','#000',2)+R(464,y,384,384,'none','#000',2);
+ s+=X(900,y+80,24,'The same corners at 1:1',{u:1})+para(900,y+110,460,300,'A straight line on whole pixels is pure black: always sharp. A curve needs gray pixels to look smooth, and the fast refresh has no gray, so the curve turns into steps. Fewer curve pixels means a sharper button.',26,38,{u:1});y+=420;
+ s+=X(40,y,24,'Gray-edged curve, 8 times: smooth, needs the slow refresh',{u:1});s+=X(40,y+34,24,'Pure black and white curve, 8 times (second): fast, but stepped',{u:1});y+=90;
+ [['#aaa','Gray 170: 2.3 to 1. Too faint on e-ink paper; do not use for words'],['#555','Gray 85: 7 to 1. Good for second-rank words'],['#000','Black: use for every label you can press']].forEach(([f,t])=>{s+=X(40,y,32,t,{u:1,b:1,f});y+=54});
+ y+=20;s+=X(40,y,30,'Disabled',{b:1});y+=24;s+=X(40+30,y+58,32,'Next',{u:1,b:1,f:'#aaa'})+X(240,y+40,26,'Light gray text alone: looks like a stain or an old ghost image,',{u:1})+X(240,y+74,26,'and in the fast refresh gray 170 turns white, so it is not there.',{u:1});y+=120;s+=bt(40,y,'Next','right',REC,'off',1)+X(240,y+40,26,'Broken outline and gray 85 text: still in its place, plainly',{u:1})+X(240,y+74,26,'different from a full button, and it survives in black and white.',{u:1});y+=150;
+ s+=X(40,y,40,'In place',{b:1});y+=30;for(const[k,n]of[['home','Home'],['reading','Reading'],['pdf','PDF, Minimap on'],['contents','Contents, first page']]){s+=X(40,y+30,26,n,{u:1,b:1});y+=46;s+=strip(k,REC,y);y+=170}
+ s+=X(40,y+20,26,'Today’s buttons, to compare: 84 px, 27 px label, 3 px line',{u:1,b:1});y+=40;s+=strip('reading',NOW,y);y+=190;return{s,h:y}}
+/* ---------- the page around it ---------- */
+const url=o=>{const q={...S,...o};return'#'+Object.entries(q).filter(([k,v])=>v&&!(k==='book'&&v==='alice')&&!(k==='tab'&&v==='home')).map(([k,v])=>k+'='+v).join('&')};
+const link=(o,t,on)=>`<a class="b${on?' on':''}" href="${url(o)}">${t}</a>`;
+function body(){const m=mix(S.mix);
+ if(S.bare){if(S.tab==='buttons'){const q=S.show==='2'?sheet2():S.show in STR?{s:strip(S.show,REC),h:1872}:sheet();return raw(q)}if(PAGE[S.show])return svgPage(PAGE[S.show][3]());return m.no?`<p style="padding:60px;font-size:34px">${m.no}</p>`:svgPage(m.s)}
+ if(S.tab==='buttons'){return`<h2>Recommendation</h2><p><b>Style 7, Block.</b> 96 px high (${mm(96)}), touch area to 112 px (${mm(112)}); label 32 px bold (${mm(32)}); line 4 px (${mm(4)}); corner 14 px; solid icon 40 px (${mm(40)}). Its edges are straight lines on whole pixels, so it stays sharp in the fast refresh, and only the four small corners are curves. Main is black. Chosen has a thick bar inside, so “on” never looks like “main”. Pressed turns black at once. Disabled has a broken outline.</p><p>Second choice: style 2 with a 4 px line, if you want to keep the round pills.</p><p>On the tablet, open these without a frame: <a href="${url({bare:1,show:''})}">sheet 1</a>, <a href="${url({bare:1,show:2})}">sheet 2</a>, ${Object.keys(STR).map(k=>`<a href="${url({bare:1,show:k})}">${k} strip</a>`).join(', ')}.</p><div class="scroll">${raw(sheet())}<br>${raw(sheet2())}</div>`}
+ if(PAGE[S.show])return`<h2>${S.show}. ${PAGE[S.show][0]}</h2><p>${link({show:''},'Back to all')} ${Object.keys(PAGE).map(k=>link({show:k},k,k===S.show)).join(' ')} ${link({bare:1},'1:1, no frame')}</p><div class="one">${svgPage(PAGE[S.show][3]())}</div>`;
+ const c=S.mix.split('.'),row=(n,o,i)=>`<div class="pick"><span>${n}</span>${Object.keys(o).map(k=>{const d=[...c];d[i]=k;return link({mix:d.join('.')},(i===2?'':k+' ')+o[k][1],c[i]===k)}).join('')}</div>`;
+ return`<h2>Six new front pages</h2><div class="sheet">${Object.entries(PAGE).map(([k,p])=>`<div class="card"><a href="${url({show:k})}">${svgPage(p[3]())}</a><h3>${k}. ${p[0]}</h3><p>${p[1]}</p><p><i style="font-family:Book">Weakness:</i> ${p[2]}</p></div>`).join('')}</div>
+ <h2 id="mix">Mix your own</h2>${row('Top',TOP,0)}${row('Lead',LEAD,1)}${row('Middle',MID,2)}${row('Shelf',SHELF,3)}<p>${link({show:'mix',bare:1},'See this mix at 1:1')} Try: ${[['B.A.none.H','room, cover, stamps'],['H.A.quote.A','post, cover, quote'],['I.A.none.I','matchbox with a full cover'],['D.D.none.G','storybook train'],['C.E.progress.C','all lettering']].map(([m,t])=>link({mix:m},t,m===S.mix)).join(' ')}</p>
+ <div class="mix">${m.no?`<div class="no">${m.no}</div>`:svgPage(m.s,1,702,936)}</div>
+ <h2>What a good home page does here</h2><ol><li><b>One main action.</b> Continue is the only black button on the page.</li><li><b>One tap to go on reading.</b> The cover, the title and Continue all open the same page.</li><li><b>You know the book from 60 cm.</b> Its cover is at least 300 px wide (34 mm), or its title at least 84 px high.</li><li><b>Three groups at most:</b> this book, the next books, the strip.</li><li><b>Every target is at least 100 px</b> (11 mm) with its margin. A shelf shows six covers at most.</li><li><b>It works with 1 book and with 100.</b> One book leaves a dashed “Add books” place; use “1 book” above to see it.</li><li><b>Big black areas are few.</b> They ghost and slow the refresh. G breaks this rule, and C did too.</li></ol>`}
+const raw=q=>`<svg class="spec pg" xmlns="http://www.w3.org/2000/svg" width="1404" height="${q.h}" viewBox="0 0 1404 ${q.h}">${q.s}</svg>`;
+function draw(){const h=Object.fromEntries(new URLSearchParams(location.hash.slice(1)));Object.assign(S,{tab:'home',book:'alice',one:0,show:'',mix:'B.A.none.H',bare:0},h);S.one=+S.one;S.bare=+S.bare;if(!BK[S.book]||!BK[S.book].text)S.book='alice';const c=S.mix.split('.');if(!(TOP[c[0]]&&LEAD[c[1]]&&MID[c[2]]&&SHELF[c[3]]))S.mix='B.A.none.H';
+ document.body.className=S.bare?'bare':'';$('nav').innerHTML=`<b>Folio ideas</b><span>${link({tab:'home',show:''},'Home',S.tab==='home')} ${link({tab:'buttons',show:''},'Buttons',S.tab==='buttons')}</span>${S.tab==='home'?`<span>${[['alice','English'],['hindi','हिन्दी'],['marathi','मराठी']].map(([k,t])=>link({book:k},t,S.book===k)).join(' ')}</span><span>${link({one:0},'Many books',!S.one)} ${link({one:1},'1 book',S.one)}</span>`:''}`;
+ const y=scrollY;$('main').innerHTML=body();if(!S.show)scrollTo(0,y);else scrollTo(0,0)}
+addEventListener('hashchange',draw);
+Promise.all(['400 20px Book','700 20px Book','italic 20px Book','400 20px Ui','700 20px Ui'].map(f=>document.fonts.load(f))).then(()=>Promise.all(['400 20px BookHi','700 20px BookHi','400 20px UiHi','700 20px UiHi'].map(f=>document.fonts.load(f,'अ')))).then(draw,draw);
+</script></body></html>
