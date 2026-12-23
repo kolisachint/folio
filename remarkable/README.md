@@ -33,15 +33,19 @@ must already be in `~/.ssh/known_hosts` (connect once by hand to accept it).
 |---|---|
 | `fetch-build.sh [--run ID]` | Takes the newest successful `remarkable-probe.yml` run on `folio-remarkable` (or the given successful run) with `gh`, and stages `target/remarkable-kit/`: `bin/folio-remarkable`, `bin/folio-shell`, `run-on-tablet.sh` and `BUILD.txt` (run, commit, sha256). Refuses unless both binaries are 32-bit ARM. `target/` is git-ignored; `dist/` is not, so it is not used. |
 | `install.sh [--host 10.11.99.1]` | Copies the kit to `/home/root/folio` (`scp -O`, temporary names, sha256 compared on both sides, then renamed). Refuses unless the model is `reMarkable 2`, `/home` has 50 MB free and the `folio` unit is not active. Never touches `books/` or `state/`, and starts and stops nothing. |
-| `add-books.sh [--replace] [--host H] FILE...` | Copies `.epub`, `.md` and `.txt` into `books/` the same way. PDF is not supported yet. A different file with the same name is kept unless `--replace` is given. |
-| `test-scripts.sh` | Tests all three with fake `ssh`, `scp`, `gh`, `systemctl`, `df` and `sha256sum` (`test-fakes.sh`). No tablet, no network. CI runs it in the `core` job. |
+| `add-books.sh [--replace] [--host H] FILE...` | Copies `.epub`, `.md`, `.txt` and `.pdf` (PDF up to 128 MB) into `books/` the same way. A different file with the same name is kept unless `--replace` is given. |
+| `run.sh [--host H] [-- OPTIONS...]` | Runs `run-on-tablet.sh` over ssh (OPTIONS go to it, one argument each). When it ends, prints whether `xochitl` is active and the last 20 lines of `state/folio.log`. Exit status is the script's. |
+| `stop.sh [--host H]` | `systemctl stop folio`, then waits up to 25 s for `xochitl` to be active. If it is not, runs `systemctl reset-failed xochitl` and `systemctl start xochitl`, and reports again. Exit 0 only if `xochitl` is active at the end. |
+| `lib-ssh.sh` | Shared by the scripts above, not run. One ssh connection per run (ControlMaster, ControlPersist=30) in a private `/tmp` socket directory, removed on exit. Connection failures (ssh exit 255, any scp failure) are retried up to 3 times with 1 s and 3 s pauses; refusals are not. |
+| `test-scripts.sh` | Tests all of them with fake `ssh`, `scp`, `gh`, `systemctl`, `df` and `sha256sum` (`test-fakes.sh`). No tablet, no network. CI runs it in the `core` job. |
 
 ### Install, add books, run, restore
 
     remarkable/scripts/fetch-build.sh
     remarkable/scripts/install.sh
     remarkable/scripts/add-books.sh ~/Books/*.epub
-    ssh -i ~/.ssh/remarkable root@10.11.99.1 'cd /home/root/folio && sh run-on-tablet.sh'
+    remarkable/scripts/run.sh
+    remarkable/scripts/stop.sh
 
 `run-on-tablet.sh` stops `xochitl` inside a transient unit and starts the shell;
 when the unit ends, `xochitl` starts again. Log: `/home/root/folio/state/folio.log`.

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests for the reMarkable 2 Mac scripts: fetch-build.sh, install.sh, add-books.sh.
+# Tests for the reMarkable 2 Mac scripts: fetch-build.sh, install.sh, add-books.sh,
+# run.sh and stop.sh (lib-ssh.sh is their shared ssh helper).
 #
 #   bash remarkable/scripts/test-scripts.sh
 #
@@ -67,7 +68,8 @@ make_artifacts() {
 REPO="$WORK/repo"
 mkdir -p "$REPO/remarkable/scripts"
 (cd "$REPO" && git init -q && printf '/target\n' > .gitignore)
-cp "$HERE"/fetch-build.sh "$HERE"/install.sh "$HERE"/add-books.sh "$REPO/remarkable/scripts/"
+cp "$HERE"/fetch-build.sh "$HERE"/install.sh "$HERE"/add-books.sh "$HERE"/lib-ssh.sh \
+   "$HERE"/run.sh "$HERE"/stop.sh "$REPO/remarkable/scripts/"
 KIT="$REPO/target/remarkable-kit"
 GOOD_KIT="$WORK/kit-good"
 
@@ -84,13 +86,20 @@ new_tablet() {
 run_fetch() { OUT=$(bash "$REPO/remarkable/scripts/fetch-build.sh" "$@" 2>&1); RC=$?; }
 run_install() { OUT=$(bash "$REPO/remarkable/scripts/install.sh" "$@" 2>&1); RC=$?; }
 run_add() { OUT=$(bash "$REPO/remarkable/scripts/add-books.sh" "$@" 2>&1); RC=$?; }
+run_run() { OUT=$(bash "$REPO/remarkable/scripts/run.sh" "$@" 2>&1); RC=$?; }
+run_stop() { OUT=$(bash "$REPO/remarkable/scripts/stop.sh" "$@" 2>&1); RC=$?; }
+# Number of ssh and scp calls the fakes logged since new_tablet.
+ssh_calls() { grep -c '^ssh ' "$FAKE_LOG" || true; }
+scp_calls() { grep -c '^scp ' "$FAKE_LOG" || true; }
+ssh_dirs() { ls -d /tmp/folio-ssh.* 2>/dev/null | wc -l | tr -d ' '; }
 
 echo "== syntax"
 for s in "$HERE"/*.sh "$SRC_ROOT/remarkable/shell/run-on-tablet.sh"; do
     if bash -n "$s" 2>/dev/null || sh -n "$s" 2>/dev/null; then ok "parses: $(basename "$s")"; else bad "parses: $(basename "$s")"; fi
 done
 if command -v shellcheck >/dev/null 2>&1; then
-    if shellcheck -S warning -e SC2120 "$HERE"/fetch-build.sh "$HERE"/install.sh "$HERE"/add-books.sh "$HERE"/test-scripts.sh; then
+    if shellcheck -S warning -e SC2120 "$HERE"/fetch-build.sh "$HERE"/install.sh "$HERE"/add-books.sh \
+        "$HERE"/lib-ssh.sh "$HERE"/run.sh "$HERE"/stop.sh "$HERE"/test-scripts.sh "$HERE"/test-fakes.sh; then
         ok "shellcheck"
     else
         bad "shellcheck"
@@ -251,11 +260,19 @@ if grep systemctl "$FAKE_LOG" >/dev/null; then bad "add-books never calls system
 
 new_tablet add-pdf
 run_add "$SRC/paper.pdf"
-expect_rc "PDF is refused" 1
-expect_out "PDF refusal says not supported yet" "PDF is not supported yet"
+expect_rc "a PDF is accepted" 0
+expect_same "PDF copied intact" "$SRC/paper.pdf" "$FAKE_ROOT/folio/books/paper.pdf"
+dd if=/dev/zero of="$SRC/big.pdf" bs=1048576 count=129 2>/dev/null
+run_add "$SRC/big.pdf"
+expect_rc "a PDF over 128 MB is refused" 1
+expect_out "oversize refusal says why" "larger than 128 MB"
+expect_absent "oversize PDF not copied" "$FAKE_ROOT/folio/books/big.pdf"
+dd if=/dev/zero of="$SRC/edge.pdf" bs=1048576 count=128 2>/dev/null
+run_add "$SRC/edge.pdf"
+expect_rc "a PDF of exactly 128 MB is accepted" 0
 run_add "$SRC/notes.docx"
 expect_rc "other types are refused" 1
-expect_out "other type refusal names the types" "only .epub, .md and .txt"
+expect_out "other type refusal names the types" "only .epub, .md, .txt and .pdf"
 run_add "$SRC/Plain Book.txt" "$SRC/Plain Book.txt"
 expect_rc "two files with one name are refused" 1
 run_add
@@ -293,6 +310,89 @@ expect_absent "nothing copied to a refused model" "$FAKE_ROOT/folio/books/Plain 
 new_tablet add-space
 FAKE_FREE_KB=100 run_add "$SRC/Plain Book.txt"
 expect_rc "add-books refuses when short of space" 1
+
+echo "== connection"
+new_tablet conn-drop
+FAKE_SSH_FAILS=1 run_add "$SRC/Plain Book.txt"
+expect_rc "a dropped connection then success is retried" 0
+expect_out "the retry is reported" "retry 2 of 3"
+expect_same "book copied after the dropped connection" "$SRC/Plain Book.txt" "$FAKE_ROOT/folio/books/Plain Book.txt"
+
+new_tablet conn-three
+FAKE_SSH_DOWN=1 run_add "$SRC/Plain Book.txt"
+expect_rc "three connection failures are refused" 1
+expect_out "refusal after three tries says so" "cannot reach"
+[ "$(ssh_calls)" = 3 ] && ok "ssh is tried exactly three times" || bad "ssh is tried exactly three times" "$(ssh_calls) calls"
+
+new_tablet conn-refuse
+FAKE_SSH_EXIT=1 run_add "$SRC/Plain Book.txt"
+expect_rc "a refusal (exit 1) is refused" 1
+[ "$(ssh_calls)" = 1 ] && ok "a refusal is not retried" || bad "a refusal is not retried" "$(ssh_calls) calls"
+
+new_tablet conn-scp
+FAKE_SCP_FAILS=1 run_add "$SRC/Plain Book.txt"
+expect_rc "a failed scp is retried" 0
+[ "$(scp_calls)" = 2 ] && ok "scp ran twice" || bad "scp ran twice" "$(scp_calls) calls"
+expect_same "book copied after the failed scp" "$SRC/Plain Book.txt" "$FAKE_ROOT/folio/books/Plain Book.txt"
+
+new_tablet conn-socket
+before=$(ssh_dirs)
+run_add "$SRC/Plain Book.txt"
+after=$(ssh_dirs)
+[ "$before" = "$after" ] && ok "the shared socket directory is removed" || bad "the shared socket directory is removed" "$before before, $after after"
+
+echo "== stop and run"
+rm -f "$WORK/xo-up"
+new_tablet stop-up
+FAKE_XO_FILE="$WORK/xo-up" FAKE_XOCHITL_STATE=active run_stop
+expect_rc "stop with xochitl up exits 0" 0
+expect_out "stop reports xochitl active" "xochitl: active"
+grep -q 'systemctl stop folio' "$FAKE_LOG" && ok "stop runs systemctl stop folio" || bad "stop runs systemctl stop folio"
+grep -q 'start xochitl' "$FAKE_LOG" && bad "stop does not start xochitl when it is up" || ok "stop does not start xochitl when it is up"
+
+rm -f "$WORK/xo-up"
+new_tablet stop-down
+FAKE_XO_FILE="$WORK/xo-up" FAKE_XOCHITL_STATE=inactive FOLIO_STOP_WAIT_SECS=2 run_stop
+expect_rc "stop with xochitl down recovers it" 0
+expect_out "stop reports the wait" "not active after 2 s"
+grep -q 'systemctl reset-failed xochitl' "$FAKE_LOG" && ok "reset-failed xochitl runs" || bad "reset-failed xochitl runs"
+grep -q 'systemctl start xochitl' "$FAKE_LOG" && ok "start xochitl runs" || bad "start xochitl runs"
+expect_out "stop reports xochitl active after start" "xochitl: active"
+
+new_tablet stop-dead
+FAKE_XO_FILE= FAKE_XOCHITL_STATE=inactive FOLIO_STOP_WAIT_SECS=2 run_stop
+expect_rc "xochitl that will not start exits 1" 1
+expect_out "dead xochitl is reported" "still not active"
+
+new_tablet stop-down-tablet
+FAKE_SSH_DOWN=1 run_stop
+expect_rc "stop with the tablet unreachable exits 1" 1
+
+new_tablet run-ok
+cat > "$FAKE_ROOT/folio/run-on-tablet.sh" <<'EOS'
+echo "tablet run $*"
+i=1
+while [ "$i" -le 30 ]; do printf 'L%02d\n' "$i" >> state/folio.log; i=$((i + 1)); done
+exit "${RUN_RC:-0}"
+EOS
+rm -f "$WORK/xo-up"
+FAKE_XOCHITL_STATE=active run_run -- --foo "a b"
+expect_rc "run exits with run-on-tablet's status" 0
+expect_out "options reach run-on-tablet.sh" "tablet run --foo a b"
+expect_out "run reports xochitl" "xochitl: active"
+expect_out "run prints the last log lines" "L30"
+if printf '%s\n' "$OUT" | grep -q -F -- "L10"; then bad "only the last 20 log lines are printed" "L10 shown"; else ok "only the last 20 log lines are printed"; fi
+expect_out "run prints the exit status" "run-on-tablet.sh exit 0"
+RUN_RC=3 FAKE_XOCHITL_STATE=inactive run_run
+expect_rc "run returns the tablet's exit status" 3
+expect_out "failed run still reports xochitl" "xochitl: inactive"
+run_run --help
+expect_rc "run help exits 0" 0
+expect_out "run help shows the usage" "remarkable/scripts/run.sh [--host"
+run_run --bogus
+expect_rc "run unknown option exits 2" 2
+run_stop --help
+expect_rc "stop help exits 0" 0
 
 echo
 echo "passed $PASS, failed $FAIL"
