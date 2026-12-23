@@ -111,7 +111,7 @@ pub fn draw(fonts: &mut Fonts, data: &NotesData) -> (Canvas, Vec<Hit>) {
     // Home far left, then Back, then tools, then the pager at the right.
     let mut items = vec![
         StripItem::tool(Icon::Home, "Home", Some(Action::Home)),
-        StripItem::tool(Icon::ChevronLeft, back, Some(Action::BackToPage)).with_short("Back"),
+        StripItem::tool(Icon::Back, back, Some(Action::BackToPage)).with_short("Back"),
         StripItem::tool(Icon::List, "Contents", Some(Action::Contents)),
     ];
     if pages > 1 {
@@ -124,11 +124,14 @@ pub fn draw(fonts: &mut Fonts, data: &NotesData) -> (Canvas, Vec<Hit>) {
             .with_short("Prev"),
         );
         items.push(StripItem::Label(format!("{} of {}", data.page + 1, pages)));
-        items.push(StripItem::tool(
-            Icon::ChevronRight,
-            "Next",
-            (data.page + 1 < pages).then_some(Action::NextPage),
-        ));
+        items.push(
+            StripItem::tool(
+                Icon::ChevronRight,
+                "Next",
+                (data.page + 1 < pages).then_some(Action::NextPage),
+            )
+            .with_icon_after(),
+        );
     }
     hits.extend(bottom_strip(fonts, &mut c, &items));
     (c, hits)

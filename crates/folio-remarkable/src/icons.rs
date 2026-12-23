@@ -17,21 +17,28 @@ fn seg(canvas: &mut Canvas, x0: i32, y0: i32, x1: i32, y1: i32, t: i32, v: u8) {
 }
 
 fn thick(size: i32) -> i32 {
-    ((size as f32) / 40.0 * 3.0).round().max(1.0) as i32
+    (((size as f32) * 0.16).round() as i32).max(2)
 }
 
-/// Two page outlines with a centre spine (Two pages; reserved —
-/// the button is hidden until the spread lands).
+/// Two solid pages with a white spine gap (Two pages).
 pub fn two_pages(canvas: &mut Canvas, x: i32, y: i32, size: i32, v: u8) {
-    let t = thick(size);
-    let mid = x + size / 2;
-    seg(canvas, x, y, x, y + size, t, v);
-    seg(canvas, x + size, y, x + size, y + size, t, v);
-    seg(canvas, x, y, mid, y, t, v);
-    seg(canvas, mid, y, x + size, y, t, v);
-    seg(canvas, x, y + size, mid, y + size, t, v);
-    seg(canvas, mid, y + size, x + size, y + size, t, v);
-    seg(canvas, mid, y, mid, y + size, t, v);
+    let gap = size * 14 / 100;
+    let half = (size - gap) / 2;
+    let bg = 255 - v;
+    for px0 in [x, x + half + gap] {
+        canvas.fill_rect(px0, y, half.max(1) as u32, size as u32, v);
+        let lt = (size as f32 * 0.09).round().max(1.0) as i32;
+        for k in 0..3 {
+            let ly = y + size * (28 + k * 22) / 100;
+            canvas.fill_rect(
+                px0 + half / 6,
+                ly,
+                (half * 2 / 3).max(1) as u32,
+                lt as u32,
+                bg,
+            );
+        }
+    }
 }
 
 /// Page with margin lines (PDF trim toggle).
@@ -91,9 +98,9 @@ pub fn turn(canvas: &mut Canvas, x: i32, y: i32, size: i32, v: u8) {
                 q(8.0 * a.cos(), 8.0 * a.sin())
             })
             .collect();
-        crate::draw::polyline(canvas, &arc, 2.0 * u, v);
+        crate::draw::polyline(canvas, &arc, 3.0 * u, v);
         let tip = [q(8.0, -9.0), q(7.2, -3.6), q(1.8, -4.4)];
-        crate::draw::polyline(canvas, &tip, 2.0 * u, v);
+        crate::draw::polyline(canvas, &tip, 3.0 * u, v);
     }
 }
 
@@ -102,7 +109,7 @@ pub fn undo(canvas: &mut Canvas, x: i32, y: i32, size: i32, v: u8) {
     let u = size as f32 / 24.0;
     let p = |px: f32, py: f32| (x as f32 + px * u, y as f32 + py * u);
     let head = [p(8.0, 3.0), p(3.0, 8.0), p(8.0, 13.0)];
-    crate::draw::polyline(canvas, &head, 2.0 * u, v);
+    crate::draw::polyline(canvas, &head, 3.0 * u, v);
     // A line, half a circle of radius 6 round (14, 14), and its tail.
     let mut path = vec![p(3.0, 8.0)];
     for i in 0..=16 {
@@ -110,5 +117,5 @@ pub fn undo(canvas: &mut Canvas, x: i32, y: i32, size: i32, v: u8) {
         path.push(p(14.0 + 6.0 * a.cos(), 14.0 + 6.0 * a.sin()));
     }
     path.push(p(12.0, 20.0));
-    crate::draw::polyline(canvas, &path, 2.0 * u, v);
+    crate::draw::polyline(canvas, &path, 3.0 * u, v);
 }

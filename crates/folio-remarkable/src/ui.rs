@@ -254,6 +254,8 @@ pub struct ButtonSpec<'a> {
     pub label: &'a str,
     pub short: &'a str,
     pub style: ButtonStyle,
+    /// Draw the icon after the label (Next's triangle).
+    pub icon_after: bool,
 }
 
 impl<'a> ButtonSpec<'a> {
@@ -263,6 +265,7 @@ impl<'a> ButtonSpec<'a> {
             label,
             short: "",
             style,
+            icon_after: false,
         }
     }
 
@@ -353,28 +356,15 @@ fn draw_button_icon(canvas: &mut Canvas, kind: ButtonIcon, x: i32, y: i32, size:
             canvas.fill_rect(wx, wy, ww.max(1) as u32, wh.max(1) as u32, ink);
         }
         ButtonIcon::OnePage => {
-            let ix = x + size * 9 / 40;
-            let iy = y + size * 4 / 40;
-            let iw = size * 23 / 40;
-            let ih = size * 33 / 40;
-            crate::draw::rect_outline(
-                canvas,
-                ix as f32,
-                iy as f32,
-                iw as f32,
-                ih as f32,
-                (size as f32 * 0.08).max(1.0),
-                ink,
-            );
-            let t = (size as f32 * 0.08).max(1.0);
-            for k in 0..2 {
-                crate::draw::line(
-                    canvas,
-                    ((ix + iw / 4) as f32, (iy + ih * (1 + k) / 4) as f32),
-                    ((ix + iw * 3 / 4) as f32, (iy + ih * (1 + k) / 4) as f32),
-                    t,
-                    ink,
-                );
+            // A solid page with the ground showing as text lines.
+            let bg = 255 - ink;
+            let (px0, py0) = (x + size * 22 / 100, y + size * 8 / 100);
+            let (pw, ph) = (size * 56 / 100, size * 84 / 100);
+            canvas.fill_rect(px0, py0, pw as u32, ph as u32, ink);
+            let lt = (size as f32 * 0.09).round().max(1.0) as i32;
+            for k in 0..3 {
+                let ly = py0 + ph * (30 + k * 22) / 100;
+                canvas.fill_rect(px0 + pw / 5, ly, (pw * 3 / 5).max(1) as u32, lt as u32, bg);
             }
         }
     }
@@ -438,12 +428,16 @@ pub fn button(fonts: &mut Fonts, canvas: &mut Canvas, rect: Rect, spec: &ButtonS
     };
     let total = icon_part + label_w;
     let mut pen = rect.x as f32 + (rect.w as f32 - total) / 2.0;
-    if let Some(kind) = spec.icon {
-        let isz = icon_px.round() as i32;
-        draw_button_icon(canvas, kind, pen.round() as i32, cy - isz / 2, isz, fg);
-        pen += icon_part;
-    }
-    if !label.is_empty() {
+    let draw_icon = |canvas: &mut Canvas, pen: f32| {
+        if let Some(kind) = spec.icon {
+            let isz = icon_px.round() as i32;
+            draw_button_icon(canvas, kind, pen.round() as i32, cy - isz / 2, isz, fg);
+        }
+    };
+    let draw_label = |fonts: &mut Fonts, canvas: &mut Canvas, pen: f32| {
+        if label.is_empty() {
+            return;
+        }
         let adv = crate::screens::text_mid(
             fonts,
             canvas,
@@ -458,6 +452,15 @@ pub fn button(fonts: &mut Fonts, canvas: &mut Canvas, rect: Rect, spec: &ButtonS
             let bar_y = cy as f32 + 23.0 * s;
             crate::draw::rect_fill(canvas, pen, bar_y, adv.max(12.0 * s), (6.0 * s).max(1.0), 0);
         }
+    };
+    if spec.icon_after && spec.icon.is_some() && !label.is_empty() {
+        draw_label(fonts, canvas, pen);
+        pen += label_w + BUTTON_ICON_GAP * s;
+        draw_icon(canvas, pen);
+    } else {
+        draw_icon(canvas, pen);
+        pen += icon_part;
+        draw_label(fonts, canvas, pen);
     }
     rect
 }

@@ -339,10 +339,15 @@ pub enum Icon {
     Home,
     Pencil,
     List,
+    /// A filled triangle pointing left (Previous).
     ChevronLeft,
+    /// A filled triangle pointing right (Next).
     ChevronRight,
+    /// A back arrow: triangle head and a thick shaft.
+    Back,
     Plus,
     Check,
+    /// Book spines on a board (All books).
     Shelf,
 }
 
@@ -352,68 +357,83 @@ pub fn icon(c: &mut Canvas, kind: Icon, x: f32, y: f32, size: f32) {
 
 /// [`icon`] in any ink (white on a solid black button).
 pub fn icon_ink(c: &mut Canvas, kind: Icon, x: f32, y: f32, size: f32, v: u8) {
+    // Heavy, solid glyphs on a 24-unit grid, like the Close and +
+    // button icons. Cut-outs use the inverse of `v`, which is the
+    // button ground for the black/white styles.
+    let bg = 255 - v;
     let u = size / 24.0;
     let at = |pts: &[(f32, f32)]| -> Vec<P> {
         pts.iter()
             .map(|&(px, py)| (x + px * u, y + py * u))
             .collect()
     };
-    let stroke = 2.0 * u;
+    let rect = |c: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, ink: u8| {
+        draw::rect_fill(c, x + x0 * u, y + y0 * u, (x1 - x0) * u, (y1 - y0) * u, ink);
+    };
     match kind {
         Icon::Home => {
-            let body = at(&[
-                (3.0, 10.0),
-                (12.0, 3.0),
-                (21.0, 10.0),
-                (21.0, 21.0),
-                (15.0, 21.0),
-                (15.0, 14.0),
-                (9.0, 14.0),
-                (9.0, 21.0),
-                (3.0, 21.0),
-                (3.0, 10.0),
-            ]);
-            draw::polyline(c, &body, stroke, v);
+            draw::polygon_fill(
+                c,
+                &at(&[
+                    (12.0, 3.0),
+                    (21.5, 11.0),
+                    (18.5, 11.0),
+                    (18.5, 21.0),
+                    (5.5, 21.0),
+                    (5.5, 11.0),
+                    (2.5, 11.0),
+                ]),
+                v,
+            );
+            rect(c, 10.0, 14.5, 14.0, 21.0, bg);
         }
         Icon::Pencil => {
-            let body = at(&[
-                (16.0, 4.0),
-                (20.0, 8.0),
-                (8.0, 20.0),
-                (4.0, 21.0),
-                (5.0, 17.0),
-                (16.0, 4.0),
-            ]);
-            draw::polyline(c, &body, stroke, v);
-            draw::line(c, at(&[(13.0, 7.0)])[0], at(&[(17.0, 11.0)])[0], stroke, v);
+            draw::polygon_fill(
+                c,
+                &at(&[
+                    (16.0, 3.0),
+                    (21.0, 8.0),
+                    (9.0, 20.0),
+                    (3.5, 20.5),
+                    (4.5, 15.0),
+                ]),
+                v,
+            );
+            draw::polygon_fill(c, &at(&[(3.5, 20.5), (9.0, 20.0), (5.0, 16.0)]), bg);
         }
         Icon::List => {
             for py in [6.0, 12.0, 18.0] {
-                let d = at(&[(4.0, py)])[0];
-                draw::circle_fill(c, d.0, d.1, 1.5 * u, v);
-                draw::line(c, at(&[(9.0, py)])[0], at(&[(21.0, py)])[0], stroke, v);
+                rect(c, 3.0, py - 1.6, 6.2, py + 1.6, v);
+                rect(c, 9.0, py - 1.1, 21.0, py + 1.1, v);
             }
         }
         Icon::Plus => {
-            draw::line(c, at(&[(12.0, 5.0)])[0], at(&[(12.0, 19.0)])[0], stroke, v);
-            draw::line(c, at(&[(5.0, 12.0)])[0], at(&[(19.0, 12.0)])[0], stroke, v);
+            rect(c, 9.8, 4.0, 14.2, 20.0, v);
+            rect(c, 4.0, 9.8, 20.0, 14.2, v);
         }
-        Icon::Check => draw::polyline(c, &at(&[(4.0, 12.5), (9.5, 18.0), (20.0, 6.5)]), stroke, v),
+        Icon::Check => {
+            draw::polyline(c, &at(&[(4.0, 12.5), (9.5, 18.5), (20.0, 6.0)]), 3.4 * u, v);
+        }
         Icon::Shelf => {
-            for pts in [
-                &[(3.0, 20.0), (21.0, 20.0)][..],
-                &[(6.0, 20.0), (6.0, 6.0), (10.0, 6.0), (10.0, 20.0)],
-                &[(10.0, 9.0), (14.0, 9.0), (14.0, 20.0)],
-                &[(14.0, 20.0), (14.0, 4.0), (18.0, 4.0), (18.0, 20.0)],
+            rect(c, 2.0, 19.0, 22.0, 21.2, v);
+            for (sx, sy, sw) in [
+                (4.0, 8.0, 3.4),
+                (8.6, 5.5, 3.4),
+                (13.2, 9.0, 3.4),
+                (17.8, 6.5, 3.4),
             ] {
-                draw::polyline(c, &at(pts), stroke, v);
+                rect(c, sx, sy, sx + sw, 19.0, v);
             }
         }
         Icon::ChevronLeft => {
-            draw::polyline(c, &at(&[(15.0, 4.0), (7.0, 12.0), (15.0, 20.0)]), stroke, v)
+            draw::polygon_fill(c, &at(&[(17.0, 4.0), (7.0, 12.0), (17.0, 20.0)]), v);
         }
         Icon::ChevronRight => {
-            draw::polyline(c, &at(&[(9.0, 4.0), (17.0, 12.0), (9.0, 20.0)]), stroke, v)
+            draw::polygon_fill(c, &at(&[(7.0, 4.0), (17.0, 12.0), (7.0, 20.0)]), v);
+        }
+        Icon::Back => {
+            draw::polygon_fill(c, &at(&[(3.0, 12.0), (11.0, 4.5), (11.0, 19.5)]), v);
+            rect(c, 9.0, 10.4, 21.0, 13.6, v);
         }
     }
 }
@@ -428,6 +448,8 @@ pub enum StripItem {
         icon: Icon,
         label: String,
         short: String,
+        /// Draw the icon after the label (Next).
+        after: bool,
         action: Option<Action>,
     },
     /// Plain text in the strip, such as "1 of 3". Not a touch area.
@@ -440,8 +462,17 @@ impl StripItem {
             icon,
             label: label.to_string(),
             short: String::new(),
+            after: false,
             action,
         }
+    }
+
+    /// Draws the icon after the label (Next's triangle).
+    pub fn with_icon_after(mut self) -> Self {
+        if let StripItem::Tool { after, .. } = &mut self {
+            *after = true;
+        }
+        self
     }
 
     pub fn with_short(mut self, short: &str) -> Self {
@@ -468,11 +499,13 @@ pub fn bottom_strip(fonts: &mut Fonts, c: &mut Canvas, items: &[StripItem]) -> V
                 icon: kind,
                 label,
                 short,
+                after,
                 action,
             } => crate::ui::RowPiece::Button(crate::ui::ButtonSpec {
                 icon: Some(crate::ui::ButtonIcon::Screen(*kind)),
                 label,
                 short,
+                icon_after: *after,
                 style: if action.is_some() {
                     crate::ui::ButtonStyle::Normal
                 } else {

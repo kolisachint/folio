@@ -187,7 +187,7 @@ pub fn draw(fonts: &mut Fonts, data: &AddData) -> (Canvas, Vec<Hit>) {
             data.page + 1,
             data.pages
         )));
-        items.push(StripItem::tool(Icon::ChevronRight, "Next", next));
+        items.push(StripItem::tool(Icon::ChevronRight, "Next", next).with_icon_after());
     }
     hits.extend(bottom_strip(fonts, &mut c, &items));
     (c, hits)
