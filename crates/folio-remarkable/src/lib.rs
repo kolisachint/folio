@@ -16,5 +16,6 @@ pub mod library;
 pub mod link;
 pub mod pdf_reader;
 pub mod proto;
+pub mod screens;
 pub mod state;
 pub mod ui;
