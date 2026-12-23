@@ -24,12 +24,14 @@ first run on the tablet is the test.
 
 ## Options
 
-`folio-shell [--core PATH] [--root DIR] [--pen-down N] [--pen-up N]`
+`folio-shell [--core PATH] [--root DIR] [--pen-down N] [--pen-up N] [--idle-minutes N]`
 
 - `--core`: default `folio-remarkable` next to the shell binary.
 - `--root`: data folder, default `/home/root/folio`.
 - `--pen-down` (200) and `--pen-up` (100): raw ABS_PRESSURE thresholds, 0..4095,
   with `pen-up < pen-down`.
+- `--idle-minutes` (30): quit normally after N minutes with no touch or pen
+  contact, 0 to 1440, 0 = never. Hover does not count. Other values are refused.
 
 ## Behaviour
 

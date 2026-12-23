@@ -59,6 +59,20 @@ BTN_TOUCH alone is not trusted, so pressure and height above the page must also
 pass thresholds (a worn tip sticks pressed and reports full pressure in the air). Five
 fingers held for 2 s quit the shell, whatever the core does.
 
+## Ways out
+
+Only `xochitl` puts the tablet to sleep (its own timer), and it is stopped
+while Folio runs. So Folio must always end and give it back:
+
+- Idle exit: after 30 minutes with no touch or pen contact
+  (`folio-shell --idle-minutes N`, 0 = never) the shell quits normally: STOP,
+  the core saves, exit 0. A hovering pen does not count as contact.
+- Five fingers held for 2 s. This needs only the shell's GUI thread.
+- Watchdog: the GUI thread pings systemd every 15 s (`WatchdogSec=60`). If it
+  hangs, systemd kills the shell.
+
+In each case the unit's `ExecStopPost` starts `xochitl` again.
+
 ## Milestones
 
 1. Read: book list, open EPUB, Markdown and text, turn pages, text size,
