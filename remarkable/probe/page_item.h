@@ -17,6 +17,13 @@
 
 #include "pen_reader.h"
 
+// Set by main.cpp from --mode/--ab before the QML engine loads. g_probeMode is
+// an EPScreenModeItem::Mode value (0 pen, 1 mono, 2 animation, 3 ui, 4
+// content), or -1 for the plugin default. g_probeAB: left half default,
+// right half g_probeMode.
+extern int g_probeMode;
+extern bool g_probeAB;
+
 class PageItem : public QQuickPaintedItem {
     Q_OBJECT
     QML_ELEMENT
@@ -29,10 +36,14 @@ public:
     Q_INVOKABLE void partialTap(qreal x, qreal y);
     // Called from QML. Tap on the right half: the other full page.
     Q_INVOKABLE void swapPage();
+    // Called from QML. Full ghost-free refresh (see page_item.cpp cleanPage).
+    Q_INVOKABLE void cleanPage();
 
     void paint(QPainter *painter) override;
 
 private:
+    void setupModeItems();  // dlsym EPScreenModeItem(s); logs and falls back if absent
+    bool clearGhostingViaFramebuffer();
     void onPen(const PenSample &s);
     void addLine(const PenSample &from, const PenSample &to);
     bool penIsNear() const;  // a recent pen contact: ignore taps it may cause
@@ -42,6 +53,13 @@ private:
 
     QImage pages_[2];
     int page_ = 0;
+    int mode_ = -1;  // chosen mode, or -1 = plugin default
+    bool ab_ = false;
+    // EPScreenModeItem objects made by setupModeItems (opaque void*: the class
+    // only exists inside libqsgepaper.so). modeItems_[i] carries modeItemsModes_[i].
+    std::vector<void *> modeItems_;
+    std::vector<int> modeItemsModes_;
+    void (*epSetMode_)(void *, int) = nullptr;  // EPScreenModeItem::setMode, if resolved
     int tapCount_ = 0;
 
     // Pen state (GUI thread only).

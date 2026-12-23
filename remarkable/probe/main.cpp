@@ -5,6 +5,7 @@
 //  2. How fast does pen ink appear (pen event -> QQuickWindow::frameSwapped)?
 // It excludes the panel's own refresh time, which needs a slow-motion video.
 
+#include "page_item.h"  // g_probeMode/g_probeAB (--mode/--ab below)
 #include "pen_reader.h"
 
 #include <QCoreApplication>
@@ -86,6 +87,15 @@ int main(int argc, char *argv[])
     }
 
     int seconds = 120;
+    const auto parseMode = [](const std::string &v) {
+        // EPScreenModeItem::Mode values; anything else leaves the default.
+        if (v == "pen") g_probeMode = 0;
+        else if (v == "mono") g_probeMode = 1;
+        else if (v == "animation") g_probeMode = 2;
+        else if (v == "ui") g_probeMode = 3;
+        else if (v == "content") g_probeMode = 4;
+        else qWarning() << "probe: unknown --mode value, keeping plugin default:" << v.c_str();
+    };
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--swap-xy")
@@ -106,13 +116,24 @@ int main(int argc, char *argv[])
             seconds = atoi(argv[++i]);
         else if (a.rfind("--seconds=", 0) == 0)
             seconds = atoi(a.c_str() + 10);
+        else if (a == "--mode" && i + 1 < argc)
+            parseMode(argv[++i]);
+        else if (a.rfind("--mode=", 0) == 0)
+            parseMode(a.substr(7));
+        else if (a == "--ab")
+            g_probeAB = true;
     }
     seconds = std::clamp(seconds, 5, 600);
+    if (g_probeAB && g_probeMode < 0) {
+        g_probeMode = 0;  // --ab alone: right half demonstrates the pen mode
+        qWarning() << "probe: --ab without --mode, right half shows PEN";
+    }
 
     QGuiApplication app(argc, argv);
     qInfo() << "probe: run for" << seconds << "s (default 120, clamp 5..600)";
     qInfo() << "probe: pen options swap-xy" << g_pen_options.swapXY
             << "invert-x" << g_pen_options.invertX << "invert-y" << g_pen_options.invertY;
+    qInfo() << "probe: refresh mode" << g_probeMode << "(0 pen 1 mono 2 animation 3 ui 4 content, -1 default), --ab" << g_probeAB;
     qInfo() << "probe: contact needs pressure" << g_pen_options.penDown
             << "and ends below" << g_pen_options.penUp << "; distance at most"
             << g_pen_options.distDown << "and ends above" << g_pen_options.distUp;

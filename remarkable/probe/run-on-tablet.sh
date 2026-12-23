@@ -7,6 +7,7 @@
 # or the SSH session going away). Nothing is enabled at boot.
 #
 # Usage: sh run-on-tablet.sh [--seconds N] [--swap-xy] [--invert-x] [--invert-y]
+#        [--mode pen|mono|animation|ui|content] [--ab]   (all "$@" pass through)
 set -u
 
 DIR=/home/root/folio-probe
