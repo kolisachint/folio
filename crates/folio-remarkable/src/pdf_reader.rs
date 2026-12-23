@@ -869,9 +869,7 @@ impl PdfReader {
                 })
             }
             PhaseKind::End => {
-                let Some(start) = self.pinch_start.take() else {
-                    return None;
-                };
+                let start = self.pinch_start.take()?;
                 self.minimap.dragging = false;
                 // Restore the start, then settle at the final zoom
                 // keeping the start-centre page point under the
@@ -1181,18 +1179,20 @@ impl PdfReader {
         (canvas, hits)
     }
 
-    /// In the strip, in the gap between the level text and the +
-    /// icon (the strip's columns run to 88% where + lives; this
-    /// uses 85–93% of the tools row, clear of both icons).
+    /// In the strip, centred on the boundary between the − and
+    /// level columns (74% of the tools row): clear of the − icon
+    /// on its left and the level text on its right, and well away
+    /// from the + column (88–100%).
     fn map_button_layout(&self, w: u32, h: u32) -> Rect {
         let s = (w as f32 / 1404.0).clamp(0.25, 1.25);
         let top = crate::reader_view::strip_top(w, h);
         let x0 = 40.0 * s;
         let span = 1324.0 * s;
+        let bw = (span * 0.06).round() as i32;
         Rect::new(
-            (x0 + span * 0.85).round() as i32,
+            (x0 + span * 0.74).round() as i32 - bw / 2,
             top + (26.0 * s).round() as i32,
-            (span * 0.08).round() as i32,
+            bw,
             (100.0 * s).round() as i32,
         )
     }
@@ -1625,6 +1625,14 @@ mod tests {
             r.map_button_rect().unwrap().centre().0,
             r.map_button_rect().unwrap().centre().1
         ));
+        // The Map button must not cover the + or − icons.
+        let (px, py) = hits.plus.centre();
+        let (mx, my) = hits.minus.centre();
+        assert!(!r.map_button_contains(px, py), "+ centre inside Map button");
+        assert!(
+            !r.map_button_contains(mx, my),
+            "- centre inside Map button"
+        );
         r.zoom_step(1, 700, 900);
         r.zoom_step(1, 700, 900);
         let (canvas, _) = r.render(&mut fonts, 700, 900);
@@ -1809,7 +1817,7 @@ mod tests {
                 last_t = t;
             }
         }
-        assert!(bubbles >= 2 && bubbles <= 3, "throttled bubbles: {bubbles}");
+        assert!((2..=3).contains(&bubbles), "throttled bubbles: {bubbles}");
         // Release: one clean render, zoom applied (start dist 200,
         // final dist 450 -> 2.25x, snapped/clamped as fitted).
         let e = touch(&mut r, &mut fonts, U, 2, 700, 400, 800, Some(&base));
