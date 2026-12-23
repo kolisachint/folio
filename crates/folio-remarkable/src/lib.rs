@@ -1,0 +1,16 @@
+//! Folio for the reMarkable 2 (milestone 1: read): library, EPUB/
+//! Markdown/text reading, page turns, text size and remembered place,
+//! talking to the separate Qt shell over the contract in
+//! `remarkable/docs/ARCHITECTURE.md`.
+//!
+//! This crate never opens a device file: the screen arrives as a
+//! shared frame file named by the shell and input arrives over a
+//! unix socket.
+
+pub mod app;
+pub mod book;
+pub mod library;
+pub mod link;
+pub mod proto;
+pub mod state;
+pub mod ui;
