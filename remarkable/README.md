@@ -1,10 +1,13 @@
 # Folio on the reMarkable 2
 
-Status: planning. Nothing here runs on the tablet yet.
+Status: a display and pen test (`probe/`) runs on the tablet. The app itself
+is being written.
 
 - `docs/FACTS.md`: facts read from the actual tablet.
-- Planned: a small Qt display program, launch scripts, and a separate
-  `folio-remarkable` binary. The shared Rust code stays in `../crates/`.
+- `docs/ARCHITECTURE.md`: the two programs and the messages between them.
+- `probe/`: the display and pen test.
+- `shell/`: the Qt display program (in progress). The Rust half is
+  `../crates/folio-remarkable`.
 
 ## Rules
 

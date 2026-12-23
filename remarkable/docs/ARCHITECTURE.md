@@ -1,0 +1,62 @@
+# Architecture
+
+Two programs run on the tablet:
+
+- `folio-shell` (C++, Qt Quick, `remarkable/shell/`): owns the screen, touch
+  and pen. Draws live ink. Starts the core and quits when the core ends.
+- `folio-remarkable` (Rust, static musl, `crates/folio-remarkable/`): library,
+  parsing, layout, notes. Never opens a device file.
+
+`folio-remarkable` depends on `folio-doc`, `folio-parse` and `folio-layout`
+only. It must not depend on `folio-app` or `folio-hal`: that keeps the Kindle
+suspend code out of it by construction. CI checks both facts.
+
+## Start-up
+
+The shell creates a private directory (mode 0700) under `$XDG_RUNTIME_DIR` or
+`/run`, with a frame file and a listening unix stream socket in it, then
+starts the core with:
+
+- `FOLIO_SOCKET`: socket path
+- `FOLIO_FRAME`: frame file path
+- `FOLIO_ROOT`: data folder, default `/home/root/folio` (books in `books/`,
+  state in `state/`)
+
+The frame file is exactly `width * height` bytes: 8-bit gray, 0 black, 255
+white, no padding, top-left first, portrait 1404x1872. Both sides map it
+shared.
+
+## Messages
+
+Every message is 32 bytes, little-endian: eight 4-byte fields. Field 0 is
+the type (u32); fields 1 to 7 are i32 and are 0 when unused. An unknown type
+is ignored. A short read or a wrong version ends the session.
+
+| Type | From | Name | Fields 1.. |
+|---|---|---|---|
+| 1 | core | HELLO | version (1) |
+| 2 | shell | READY | version (1), width, height, ppi (226) |
+| 3 | core | PRESENT | seq, x, y, w, h, mode (0 content, 1 full clean, 2 fast UI) |
+| 4 | shell | PRESENTED | seq |
+| 5 | shell | TOUCH | phase (0 down, 1 move, 2 up, 3 cancel), id, x, y, time ms |
+| 6 | shell | PEN | phase (as TOUCH), x, y, pressure, time ms |
+| 7 | core | INK | enabled (0/1), x, y, w, h: where the shell may draw live ink |
+| 8 | core | QUIT | 0 |
+| 9 | shell | STOP | 0: save and exit within 2 s |
+
+## Frame rule
+
+The core writes the frame, sends PRESENT, and does not touch the frame again
+until the PRESENTED with the same seq. The shell copies the rectangle out of
+the frame before it sends PRESENTED, so PRESENTED means "copied", not "visible
+on the panel". A PRESENT over live ink replaces it. The shell clips every
+rectangle to the page and ignores an empty one.
+
+## Milestones
+
+1. Read: book list, open EPUB, Markdown and text, turn pages, text size,
+   remember the place. Pen ignored.
+2. Highlight: pen stroke over text marks the words; stored as text position
+   plus quote.
+3. Open-book mode (landscape, two pages) and PDF. PDF needs `book.rs` moved
+   out of `folio-app` into a shared crate first.
