@@ -270,12 +270,14 @@ fn card(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, card: &Card) {
 }
 
 /// A black button 100 high, 40 px of padding on each side. Returns its
-/// width.
+/// width. The text is 30 px so the first-run "Add books" button ends
+/// before "Look again" begins at x 330; button styling is revisited
+/// with the rest of the home screen.
 pub fn black_button(fonts: &mut Fonts, c: &mut Canvas, x: f32, y: f32, label: &str) -> f32 {
     let face = Face::SansBold;
-    let w = (measure(fonts, face, 36.0, label) + 80.0).ceil();
+    let w = (measure(fonts, face, 30.0, label) + 80.0).ceil();
     draw::rect_fill(c, x, y, w, 100.0, INK);
-    text_centre(fonts, c, face, 36.0, x + w / 2.0, y, 100.0, label, PAPER);
+    text_centre(fonts, c, face, 30.0, x + w / 2.0, y, 100.0, label, PAPER);
     w
 }
 

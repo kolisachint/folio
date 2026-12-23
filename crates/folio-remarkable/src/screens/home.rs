@@ -362,14 +362,15 @@ fn first_run(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>) {
     home_book::draw(fonts, c, 294.0, 720.0, &[]);
     let w = super::add::black_button(fonts, c, 64.0, 1480.0, "Add books");
     hits.push(hit(64, 1480, w as i32, 100, Action::AddBooks));
-    let w = (measure(fonts, Face::SansBold, 36.0, "Look again") + 80.0).ceil();
+    // 30 px like the black button beside it (see `black_button`).
+    let w = (measure(fonts, Face::SansBold, 30.0, "Look again") + 80.0).ceil();
     let x = 330.0;
     draw::rect_outline(c, x + 1.5, 1481.5, w - 3.0, 97.0, 3.0, INK);
     text_centre(
         fonts,
         c,
         Face::SansBold,
-        36.0,
+        30.0,
         x + w / 2.0,
         1480.0,
         100.0,
