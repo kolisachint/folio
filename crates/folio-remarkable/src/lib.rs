@@ -13,6 +13,7 @@ pub mod highlights;
 pub mod libmeta;
 pub mod library;
 pub mod link;
+pub mod pdf_reader;
 pub mod proto;
 pub mod state;
 pub mod ui;

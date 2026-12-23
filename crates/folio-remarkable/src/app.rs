@@ -509,6 +509,7 @@ fn place_of(reader: &Reader) -> (String, Place) {
             block: a.block,
             ch: a.char,
             label: reader.place_label(),
+            ..Default::default()
         },
     )
 }
@@ -518,7 +519,17 @@ fn place_of(reader: &Reader) -> (String, Place) {
 enum Screen {
     Library,
     Reading(Box<Reader>),
+    PdfReading(Box<crate::pdf_reader::PdfReader>),
     Error,
+}
+
+/// Saveable place of whatever is open, text or PDF.
+fn screen_place(screen: &Screen) -> Option<(String, Place)> {
+    match screen {
+        Screen::Reading(r) => Some(place_of(r)),
+        Screen::PdfReading(r) => Some((r.rel.clone(), r.place())),
+        _ => None,
+    }
 }
 
 pub struct App<L: Link> {
@@ -621,10 +632,7 @@ impl<L: Link> App<L> {
     /// slow work — a chapter load, a relayout, a library scan — so a
     /// kill during that work loses nothing.
     fn save_before_slow(&mut self) {
-        let snap = match &self.screen {
-            Screen::Reading(r) => Some(place_of(r)),
-            _ => None,
-        };
+        let snap = screen_place(&self.screen);
         if let Some((rel, place)) = snap {
             self.apply_place(&rel, place);
         }
@@ -647,6 +655,8 @@ impl<L: Link> App<L> {
     /// INK on (highlighter style over the text area) only while
     /// reading with no bar open; off on every other screen.
     fn sync_ink(&mut self) {
+        // Text reading only: PDFs get INK off (this version has no
+        // PDF pen notes), as do the library, bar and error screens.
         let enabled =
             matches!(&self.screen, Screen::Reading(r) if !r.bar_open && r.remove_bar.is_none());
         let msg = if enabled {
@@ -780,6 +790,57 @@ impl<L: Link> App<L> {
         r
     }
 
+    /// Shows the current PDF view (INK stays off: sync_ink only
+    /// enables it for text reading).
+    fn show_pdf(&mut self, mode: i32) -> io::Result<()> {
+        let shown = match &mut self.screen {
+            Screen::PdfReading(reader) => Some(reader.render(&mut self.fonts, self.w, self.h)),
+            _ => None,
+        };
+        let Some((canvas, hits)) = shown else {
+            return Ok(());
+        };
+        self.bar_hits = hits;
+        self.cur_lines.clear();
+        self.hl_rects.clear();
+        self.remove_hits = None;
+        let r = self.present_canvas(canvas, mode);
+        self.sync_ink();
+        r
+    }
+
+    /// One PDF step (pan or page turn) from a tap.
+    fn turn_pdf(&mut self, forward: bool) -> io::Result<()> {
+        let (moved, mode) = match &mut self.screen {
+            Screen::PdfReading(r) => {
+                let moved = if forward {
+                    r.next(self.w, self.h)
+                } else {
+                    r.prev(self.w, self.h)
+                };
+                (moved, r.turn_mode())
+            }
+            _ => return Ok(()),
+        };
+        if !moved {
+            return Ok(());
+        }
+        if let Some((rel, place)) = screen_place(&self.screen) {
+            self.apply_place(&rel, place);
+        }
+        self.save_maybe_throttled();
+        self.show_pdf(mode)
+    }
+
+    /// Idle work between messages: warm the next PDF view. Called
+    /// from the run loop's timeout slice (never from a tap handler),
+    /// and only when the socket has nothing waiting.
+    fn pdf_idle_prefetch(&mut self) {
+        if let Screen::PdfReading(r) = &mut self.screen {
+            r.prefetch_next(self.w, self.h);
+        }
+    }
+
     fn show_reader(&mut self, mode: i32) -> io::Result<()> {
         let Some((canvas, hits, lines, remove_hits)) = self.render_current() else {
             return Ok(());
@@ -821,6 +882,20 @@ impl<L: Link> App<L> {
             Err(e) => return self.show_error(e),
         };
         let place = self.state.place(&rel);
+        if book.format == crate::book::Format::Pdf {
+            return match crate::pdf_reader::PdfReader::open(book, &place, self.w, self.h) {
+                Ok(reader) => {
+                    self.state.record_opened(&rel);
+                    let (rel2, place2) = (reader.rel.clone(), reader.place());
+                    self.apply_place(&rel2, place2);
+                    self.dirty = true;
+                    self.screen = Screen::PdfReading(Box::new(reader));
+                    self.save_now();
+                    self.show_pdf(MODE_FULL)
+                }
+                Err(e) => self.show_error(e),
+            };
+        }
         let settings = self.settings();
         match Reader::open(book, &mut self.fonts, &settings, &place) {
             Ok(mut reader) => {
@@ -839,10 +914,7 @@ impl<L: Link> App<L> {
     }
 
     fn close_book_to_library(&mut self) -> io::Result<()> {
-        let snap = match &self.screen {
-            Screen::Reading(r) => Some(place_of(r)),
-            _ => None,
-        };
+        let snap = screen_place(&self.screen);
         if let Some((rel, place)) = snap {
             self.apply_place(&rel, place);
         }
@@ -900,6 +972,9 @@ impl<L: Link> App<L> {
     }
 
     fn bump_font(&mut self, delta: i32) -> io::Result<()> {
+        if matches!(self.screen, Screen::PdfReading(_)) {
+            return Ok(()); // the PDF bar's -/+ are zoom, handled in on_tap_pdf
+        }
         if !self.state.bump_font(delta) {
             return Ok(());
         }
@@ -1156,6 +1231,56 @@ impl<L: Link> App<L> {
         }
     }
 
+    /// Taps while reading a PDF: the bar's Library / - / + act,
+    /// anywhere else closes the bar, the top strip opens it, and
+    /// left/right taps step (pan, then page) through the book.
+    fn on_tap_pdf(&mut self, x: i32, y: i32) -> io::Result<()> {
+        let bar_open = matches!(&self.screen, Screen::PdfReading(r) if r.bar_open);
+        if bar_open {
+            let Some(hits) = self.bar_hits else {
+                return Ok(());
+            };
+            if hits.library.contains(x, y) {
+                return self.close_book_to_library();
+            }
+            let zoom_delta = if hits.minus.contains(x, y) {
+                Some(-1)
+            } else if hits.plus.contains(x, y) {
+                Some(1)
+            } else {
+                None
+            };
+            if let Some(delta) = zoom_delta {
+                let changed = match &mut self.screen {
+                    Screen::PdfReading(r) => r.zoom_step(delta, self.w, self.h),
+                    _ => false,
+                };
+                if changed {
+                    if let Some((rel, place)) = screen_place(&self.screen) {
+                        self.apply_place(&rel, place);
+                    }
+                    self.save_maybe_throttled();
+                }
+                return self.show_pdf(MODE_UI);
+            }
+            if let Screen::PdfReading(r) = &mut self.screen {
+                r.bar_open = false;
+            }
+            return self.show_pdf(MODE_CONTENT);
+        }
+        if y < ui::top_strip_h(self.w) as i32 {
+            if let Screen::PdfReading(r) = &mut self.screen {
+                r.bar_open = true;
+            }
+            return self.show_pdf(MODE_UI);
+        }
+        if x < self.w as i32 / 3 {
+            self.turn_pdf(false)
+        } else {
+            self.turn_pdf(true)
+        }
+    }
+
     /// Act on a recognised tap at `(x, y)`.
     pub fn on_tap(&mut self, x: i32, y: i32) -> io::Result<()> {
         match &self.screen {
@@ -1189,6 +1314,7 @@ impl<L: Link> App<L> {
                 }
                 Ok(())
             }
+            Screen::PdfReading(_) => self.on_tap_pdf(x, y),
             Screen::Reading(_) => {
                 // The remove bar takes every tap while it is up:
                 // Remove deletes, anywhere else merely closes it.
@@ -1416,6 +1542,13 @@ pub fn run_with_link<L: Link>(mut link: L, root: &Path) -> i32 {
                         }
                     }
                 }
+                // Between messages, with nothing waiting on the
+                // socket: warm the next PDF view. A tap that arrives
+                // during the render is handled right after; the tap
+                // handler itself never waits on a prefetch.
+                if !has_data {
+                    app.pdf_idle_prefetch();
+                }
                 // Between messages: fill in library titles, then
                 // re-present at most once a second (and once at the
                 // end) with the same order.
@@ -1535,7 +1668,7 @@ pub fn run_with_link<L: Link>(mut link: L, root: &Path) -> i32 {
 fn screen_kind<L: Link>(app: &App<L>) -> u8 {
     match &app.screen {
         Screen::Library => 0,
-        Screen::Reading(_) => 1,
+        Screen::Reading(_) | Screen::PdfReading(_) => 1,
         Screen::Error => 2,
     }
 }
@@ -1672,6 +1805,35 @@ pub fn run_screens(root: &Path, out: &Path) -> i32 {
         }
     };
     let place = state.place(&rel);
+    if book.format == crate::book::Format::Pdf {
+        let mut reader = match crate::pdf_reader::PdfReader::open(book, &place, w, h) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("folio-remarkable: {e}");
+                return 1;
+            }
+        };
+        println!("book: {} ({}) [pdf]", reader.title, rel);
+        let (canvas, _) = reader.render(&mut fonts, w, h);
+        let _ = write_canvas(&canvas, out, "02-pdf-p1");
+        if reader.next(w, h) {
+            let (canvas, _) = reader.render(&mut fonts, w, h);
+            let _ = write_canvas(&canvas, out, "03-pdf-p2");
+        }
+        reader.bar_open = true;
+        let (canvas, _) = reader.render(&mut fonts, w, h);
+        let _ = write_canvas(&canvas, out, "04-pdf-bar");
+        reader.bar_open = false;
+        // A zoomed view: 2x, stepped part-way across the page.
+        while reader.zoom_idx() < 2 {
+            reader.zoom_step(1, w, h);
+        }
+        reader.next(w, h);
+        let (canvas, _) = reader.render(&mut fonts, w, h);
+        let _ = write_canvas(&canvas, out, "05-pdf-zoom2");
+        println!("wrote screens to {}", out.display());
+        return 0;
+    }
     let settings = ui::reader_settings(w, h, state.font_pt);
     let mut reader = match Reader::open(book, &mut fonts, &settings, &place) {
         Ok(r) => r,
@@ -2034,6 +2196,7 @@ mod tests {
             block: r.anchor().block,
             ch: r.anchor().char,
             label: r.place_label(),
+            ..Default::default()
         };
         let (mut r2, mut fonts2, settings2) = open_reader(d.path(), "long.txt", &place);
         r2.count_all(&mut fonts2, &settings2);
@@ -2562,6 +2725,7 @@ mod tests {
             block: pos.0,
             ch: pos.1,
             label: String::new(),
+            ..Default::default()
         };
         let (mut r, mut fonts, _) = open_reader(d.path(), "big.txt", &place);
         assert_eq!(r.current_pos(), pos, "saved page shown at once");
@@ -2780,5 +2944,262 @@ mod tests {
         let code = run_with_link(link, d.path());
         assert_eq!(code, 0);
         assert_eq!(lib::natural_cmp("a10", "a2"), std::cmp::Ordering::Greater);
+    }
+
+    // ------------------------------------------------------------ PDFs
+
+    fn pdf_app(d: &Path) -> App<MemoryLink> {
+        let books = d.join("books");
+        fs::create_dir_all(&books).unwrap();
+        fs::copy(fixture("three-page.pdf"), books.join("doc.pdf")).unwrap();
+        let mut app = App::new(MemoryLink::new(700, 900), d, 700, 900, State::default());
+        app.show_library(MODE_FULL).unwrap();
+        let layout = app.lib_layout.clone().unwrap();
+        assert!(
+            layout
+                .rows
+                .iter()
+                .any(|&(_, r)| r.contains(r.centre().0, r.centre().1)),
+            "the PDF lists in the library"
+        );
+        let (x, y) = layout.rows[0].1.centre();
+        app.on_tap(x, y).unwrap();
+        app
+    }
+
+    #[test]
+    fn pdf_opens_fit_ink_off_and_pen_is_ignored() {
+        let d = tempdir().unwrap();
+        let mut app = pdf_app(d.path());
+        let Screen::PdfReading(r) = &app.screen else {
+            panic!("a PDF opens the PDF reader");
+        };
+        assert_eq!(r.page(), 0);
+        assert_eq!(r.place_label(), "Page 1 of 3");
+        assert_eq!(r.title, "Folio PDF fixture");
+        // The last INK message sent is off, and opening presented full.
+        let inks: Vec<&Msg> = app
+            .presenter
+            .link
+            .sent
+            .iter()
+            .filter(|m| m.ty == INK)
+            .collect();
+        assert!(!inks.is_empty());
+        assert_eq!(inks.last().unwrap().f[0], 0, "INK off for PDFs");
+        let presents: Vec<&Msg> = app
+            .presenter
+            .link
+            .sent
+            .iter()
+            .filter(|m| m.ty == crate::proto::PRESENT)
+            .collect();
+        assert_eq!(
+            presents.last().unwrap().f[5],
+            MODE_FULL,
+            "open is full clean"
+        );
+        // A full pen stroke changes nothing.
+        let before = (r.page(), r.pos());
+        app.on_pen(PHASE_DOWN, 100, 400, 1000).unwrap();
+        app.on_pen(PHASE_MOVE, 300, 400, 1100).unwrap();
+        app.on_pen(PHASE_UP, 500, 400, 1200).unwrap();
+        let Screen::PdfReading(r) = &app.screen else {
+            panic!("still reading the PDF");
+        };
+        assert_eq!((r.page(), r.pos()), before);
+        app.save_now();
+        assert!(
+            !d.path().join("state/highlights").exists()
+                || crate::highlights::HighlightStore::load(d.path(), "doc.pdf")
+                    .highlights
+                    .is_empty(),
+            "no highlights are written for a PDF"
+        );
+    }
+
+    #[test]
+    fn pdf_taps_turn_zoom_and_save_place() {
+        let d = tempdir().unwrap();
+        let mut app = pdf_app(d.path());
+        // Right tap: next page.
+        app.on_tap(600, 500).unwrap();
+        assert!(matches!(&app.screen, Screen::PdfReading(r) if r.page() == 1));
+        // Top strip opens the bar; + zooms to 1.5x, again to 2x.
+        app.on_tap(350, 20).unwrap();
+        assert!(matches!(&app.screen, Screen::PdfReading(r) if r.bar_open));
+        let hits = app.bar_hits.unwrap();
+        let (x, y) = hits.plus.centre();
+        app.on_tap(x, y).unwrap();
+        app.on_tap(x, y).unwrap();
+        assert!(matches!(&app.screen, Screen::PdfReading(r) if r.zoom() == 2.0));
+        // Close the bar with a tap on the page, then step zoomed.
+        app.on_tap(350, 500).unwrap();
+        assert!(matches!(&app.screen, Screen::PdfReading(r) if !r.bar_open));
+        let pos_before = match &app.screen {
+            Screen::PdfReading(r) => r.pos(),
+            _ => unreachable!(),
+        };
+        app.on_tap(600, 500).unwrap();
+        let (page, pos) = match &app.screen {
+            Screen::PdfReading(r) => (r.page(), r.pos()),
+            _ => unreachable!(),
+        };
+        assert!(
+            page == 1 && pos != pos_before || page == 2,
+            "stepped: {page} {pos:?}"
+        );
+        // Place persisted (label + zoom + page) and survives a reload.
+        app.save_now();
+        let state = State::load(d.path());
+        let placed = state.place("doc.pdf");
+        assert!(placed.label.starts_with("Page "), "{}", placed.label);
+        assert_eq!(placed.pdf_zoom, 200);
+        assert_eq!(placed.spine, page as u32);
+        // Library back, re-open: restored at the saved zoom/position.
+        app.on_tap(350, 20).unwrap();
+        let (x, y) = app.bar_hits.unwrap().library.centre();
+        app.on_tap(x, y).unwrap();
+        assert!(matches!(app.screen, Screen::Library));
+        let layout = app.lib_layout.clone().unwrap();
+        // The just-read PDF is now the featured (last-opened) book.
+        let rect = match layout.featured {
+            Some(r) => r,
+            None => layout.rows[0].1,
+        };
+        let (x, y) = rect.centre();
+        app.on_tap(x, y).unwrap();
+        assert!(
+            matches!(&app.screen, Screen::PdfReading(r) if r.zoom() == 2.0 && r.page() == page),
+            "place restored"
+        );
+    }
+
+    #[test]
+    fn pdf_prefetch_between_messages_does_not_block_taps() {
+        let d = tempdir().unwrap();
+        let mut app = pdf_app(d.path());
+        let cached_before = match &app.screen {
+            Screen::PdfReading(r) => r.cache_len(),
+            _ => unreachable!(),
+        };
+        assert!(cached_before >= 1, "the open page is cached");
+        let started = Instant::now();
+        app.pdf_idle_prefetch();
+        let cached_after = match &app.screen {
+            Screen::PdfReading(r) => r.cache_len(),
+            _ => unreachable!(),
+        };
+        assert!(cached_after > cached_before, "next page warmed");
+        app.on_tap(600, 500).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(matches!(&app.screen, Screen::PdfReading(r) if r.page() == 1));
+    }
+
+    #[test]
+    fn pdf_bad_files_show_a_message_then_the_library() {
+        let d = tempdir().unwrap();
+        let books = d.path().join("books");
+        fs::create_dir_all(&books).unwrap();
+        fs::write(books.join("junk.pdf"), b"%PDF-1.4 junk").unwrap();
+        fs::write(books.join("empty.pdf"), b"").unwrap();
+        let huge = books.join("huge.pdf");
+        fs::File::create(&huge)
+            .unwrap()
+            .set_len(folio_pdf::MAX_PDF_BYTES + 1)
+            .unwrap();
+        let mut app = App::new(
+            MemoryLink::new(700, 900),
+            d.path(),
+            700,
+            900,
+            State::default(),
+        );
+        app.show_library(MODE_FULL).unwrap();
+        for (want, file) in [
+            ("damaged", "junk.pdf"),
+            ("empty", "empty.pdf"),
+            ("too large", "huge.pdf"),
+        ] {
+            let app2_entries: Vec<String> = app.entries.iter().map(|e| e.rel.clone()).collect();
+            let idx = app2_entries
+                .iter()
+                .position(|r| r.as_str() == file)
+                .unwrap_or_else(|| panic!("{file} listed: {app2_entries:?}"));
+            let layout = app.lib_layout.clone().unwrap();
+            let row = layout
+                .rows
+                .iter()
+                .find(|&&(i, _)| i == idx)
+                .map(|&(_, r)| r);
+            let Some(row) = row else {
+                // Featured (last-opened) slot or a later library page:
+                // fall back to opening by entry through open_book.
+                app.open_book(idx).unwrap();
+                assert!(matches!(app.screen, Screen::Error), "{want} shows an error");
+                app.on_tap(350, 450).unwrap();
+                assert!(
+                    matches!(app.screen, Screen::Library),
+                    "{want} back to library"
+                );
+                continue;
+            };
+            let (x, y) = row.centre();
+            app.on_tap(x, y).unwrap();
+            assert!(matches!(app.screen, Screen::Error), "{want} shows an error");
+            app.on_tap(350, 450).unwrap();
+            assert!(
+                matches!(app.screen, Screen::Library),
+                "{want} back to library"
+            );
+        }
+    }
+
+    #[test]
+    fn pdf_end_to_end_through_the_fake_shell() {
+        let d = tempdir().unwrap();
+        let books = d.path().join("books");
+        fs::create_dir_all(&books).unwrap();
+        fs::copy(fixture("three-page.pdf"), books.join("doc.pdf")).unwrap();
+        let mut link = MemoryLink::new(700, 900);
+        link.push(Msg {
+            ty: READY,
+            f: [1, 700, 900, 226, 0, 0, 0],
+        });
+        link.push(Msg {
+            ty: PRESENTED,
+            f: [1, 0, 0, 0, 0, 0, 0],
+        });
+        let layout = ui::library_layout(700, 900, 1, None, 0);
+        let (cx, cy) = layout.rows[0].1.centre();
+        for (phase, t) in [(PHASE_DOWN, 100), (PHASE_UP, 200)] {
+            link.push(Msg {
+                ty: TOUCH,
+                f: [phase, 1, cx, cy, t, 0, 0],
+            });
+        }
+        link.push(Msg {
+            ty: PRESENTED,
+            f: [2, 0, 0, 0, 0, 0, 0],
+        });
+        // Right-of-centre tap: next page.
+        for (phase, t) in [(PHASE_DOWN, 1000), (PHASE_UP, 1100)] {
+            link.push(Msg {
+                ty: TOUCH,
+                f: [phase, 1, 600, 500, t, 0, 0],
+            });
+        }
+        link.push(Msg {
+            ty: PRESENTED,
+            f: [3, 0, 0, 0, 0, 0, 0],
+        });
+        link.push(Msg::new(STOP));
+        let code = run_with_link(link, d.path());
+        assert_eq!(code, 0);
+        let state = State::load(d.path());
+        assert_eq!(state.last_opened().as_deref(), Some("doc.pdf"));
+        let placed = state.place("doc.pdf");
+        assert_eq!(placed.label, "Page 2 of 3");
+        assert_eq!(placed.spine, 1);
     }
 }
