@@ -43,12 +43,12 @@ case "$HOST" in
     ''|*[!A-Za-z0-9._-]*) die "host must be a plain address or name: $HOST" ;;
 esac
 
-SSH_OPTS=(-i "$HOME/.ssh/remarkable" -o IdentitiesOnly=yes -o BatchMode=yes
-          -o ConnectTimeout=6 -o StrictHostKeyChecking=yes)
+# shellcheck source=lib-ssh.sh
+. "$(dirname "$0")/lib-ssh.sh"
+ssh_open "$HOST"
+trap ssh_close EXIT
 REMOTE=/home/root/folio
 MIN_FREE_KB=51200  # 50 MB
-
-rsh() { ssh "${SSH_OPTS[@]}" "root@$HOST" "$@"; }
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd -P)
 KIT="$ROOT/target/remarkable-kit"
@@ -96,22 +96,25 @@ echo "folio unit: ${state:-unknown}"
 
 PID=$$
 RENAMED=0
+STAGED=0
 cleanup() {
-    if [ "$RENAMED" -eq 0 ]; then
+    if [ "$STAGED" -eq 1 ] && [ "$RENAMED" -eq 0 ]; then
         for rel in $FILES; do
             rsh "rm -f -- $REMOTE/$rel.new-$PID" >/dev/null 2>&1 || true
         done
         echo "nothing renamed; temporary files removed" >&2
     fi
+    ssh_close
 }
 trap cleanup EXIT
 
 rsh "mkdir -p $REMOTE/bin" || die "cannot create $REMOTE/bin"
+STAGED=1
 
 for rel in $FILES; do
     tmp="$REMOTE/$rel.new-$PID"
     echo "copy $rel"
-    scp -O "${SSH_OPTS[@]}" "$KIT/$rel" "root@$HOST:$tmp" >/dev/null \
+    retry_conn scp scp -O "${SSH_OPTS[@]}" "$KIT/$rel" "root@$HOST:$tmp" >/dev/null \
         || die "scp of $rel failed"
     case "$rel" in
         bin/*) rsh "chmod 755 $tmp" || die "chmod $tmp failed" ;;

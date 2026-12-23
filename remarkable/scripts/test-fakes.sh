@@ -8,8 +8,12 @@ make_fakes() {
 
 cat > "$BIN/ssh" <<'EOF'
 #!/bin/sh
+case " $* " in *" -O "*) exit 0 ;; esac
 echo "ssh $*" >> "$FAKE_LOG"
+n=$(grep -c '^ssh ' "$FAKE_LOG")
+[ "$n" -le "${FAKE_SSH_FAILS:-0}" ] && exit 255
 [ -n "${FAKE_SSH_DOWN:-}" ] && exit 255
+[ -n "${FAKE_SSH_EXIT:-}" ] && exit "$FAKE_SSH_EXIT"
 for cmd; do :; done
 cmd2=$(printf '%s\n' "$cmd" | sed -e "s#/home/root/folio#$FAKE_ROOT/folio#g" \
     -e "s#/proc/device-tree/model#$FAKE_ROOT/model#g")
@@ -19,6 +23,8 @@ EOF
 cat > "$BIN/scp" <<'EOF'
 #!/bin/sh
 echo "scp $*" >> "$FAKE_LOG"
+n=$(grep -c '^scp ' "$FAKE_LOG")
+[ "$n" -le "${FAKE_SCP_FAILS:-0}" ] && exit 1
 n=$#
 eval "dst=\${$n}"
 eval "src=\${$((n - 1))}"
@@ -47,6 +53,18 @@ if [ "$*" = "is-active folio" ]; then
     echo "${FAKE_FOLIO_STATE:-inactive}"
     [ "${FAKE_FOLIO_STATE:-inactive}" = active ] && exit 0
     exit 3
+fi
+if [ "$*" = "is-active xochitl" ]; then
+    if [ -n "${FAKE_XO_FILE:-}" ] && [ -e "$FAKE_XO_FILE" ]; then
+        echo active
+        exit 0
+    fi
+    echo "${FAKE_XOCHITL_STATE:-active}"
+    [ "${FAKE_XOCHITL_STATE:-active}" = active ] && exit 0
+    exit 3
+fi
+if [ "$*" = "start xochitl" ] && [ -n "${FAKE_XO_FILE:-}" ]; then
+    touch "$FAKE_XO_FILE"
 fi
 exit 0
 EOF
