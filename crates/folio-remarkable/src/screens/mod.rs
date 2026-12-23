@@ -15,6 +15,7 @@ use crate::draw::{self, P};
 use crate::ui::Rect;
 
 pub mod books;
+pub mod contents;
 pub mod home;
 mod home_book;
 
