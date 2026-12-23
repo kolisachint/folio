@@ -344,6 +344,11 @@ pub enum Icon {
 }
 
 pub fn icon(c: &mut Canvas, kind: Icon, x: f32, y: f32, size: f32) {
+    icon_ink(c, kind, x, y, size, INK);
+}
+
+/// [`icon`] in any ink (white on a solid black button).
+pub fn icon_ink(c: &mut Canvas, kind: Icon, x: f32, y: f32, size: f32, v: u8) {
     let u = size / 24.0;
     let at = |pts: &[(f32, f32)]| -> Vec<P> {
         pts.iter()
@@ -365,7 +370,7 @@ pub fn icon(c: &mut Canvas, kind: Icon, x: f32, y: f32, size: f32) {
                 (3.0, 21.0),
                 (3.0, 10.0),
             ]);
-            draw::polyline(c, &body, stroke, INK);
+            draw::polyline(c, &body, stroke, v);
         }
         Icon::Pencil => {
             let body = at(&[
@@ -376,44 +381,21 @@ pub fn icon(c: &mut Canvas, kind: Icon, x: f32, y: f32, size: f32) {
                 (5.0, 17.0),
                 (16.0, 4.0),
             ]);
-            draw::polyline(c, &body, stroke, INK);
-            draw::line(
-                c,
-                at(&[(13.0, 7.0)])[0],
-                at(&[(17.0, 11.0)])[0],
-                stroke,
-                INK,
-            );
+            draw::polyline(c, &body, stroke, v);
+            draw::line(c, at(&[(13.0, 7.0)])[0], at(&[(17.0, 11.0)])[0], stroke, v);
         }
         Icon::List => {
             for py in [6.0, 12.0, 18.0] {
                 let d = at(&[(4.0, py)])[0];
-                draw::circle_fill(c, d.0, d.1, 1.5 * u, INK);
-                draw::line(c, at(&[(9.0, py)])[0], at(&[(21.0, py)])[0], stroke, INK);
+                draw::circle_fill(c, d.0, d.1, 1.5 * u, v);
+                draw::line(c, at(&[(9.0, py)])[0], at(&[(21.0, py)])[0], stroke, v);
             }
         }
         Icon::Plus => {
-            draw::line(
-                c,
-                at(&[(12.0, 5.0)])[0],
-                at(&[(12.0, 19.0)])[0],
-                stroke,
-                INK,
-            );
-            draw::line(
-                c,
-                at(&[(5.0, 12.0)])[0],
-                at(&[(19.0, 12.0)])[0],
-                stroke,
-                INK,
-            );
+            draw::line(c, at(&[(12.0, 5.0)])[0], at(&[(12.0, 19.0)])[0], stroke, v);
+            draw::line(c, at(&[(5.0, 12.0)])[0], at(&[(19.0, 12.0)])[0], stroke, v);
         }
-        Icon::Check => draw::polyline(
-            c,
-            &at(&[(4.0, 12.5), (9.5, 18.0), (20.0, 6.5)]),
-            stroke,
-            INK,
-        ),
+        Icon::Check => draw::polyline(c, &at(&[(4.0, 12.5), (9.5, 18.0), (20.0, 6.5)]), stroke, v),
         Icon::Shelf => {
             for pts in [
                 &[(3.0, 20.0), (21.0, 20.0)][..],
@@ -421,21 +403,15 @@ pub fn icon(c: &mut Canvas, kind: Icon, x: f32, y: f32, size: f32) {
                 &[(10.0, 9.0), (14.0, 9.0), (14.0, 20.0)],
                 &[(14.0, 20.0), (14.0, 4.0), (18.0, 4.0), (18.0, 20.0)],
             ] {
-                draw::polyline(c, &at(pts), stroke, INK);
+                draw::polyline(c, &at(pts), stroke, v);
             }
         }
-        Icon::ChevronLeft => draw::polyline(
-            c,
-            &at(&[(15.0, 4.0), (7.0, 12.0), (15.0, 20.0)]),
-            stroke,
-            INK,
-        ),
-        Icon::ChevronRight => draw::polyline(
-            c,
-            &at(&[(9.0, 4.0), (17.0, 12.0), (9.0, 20.0)]),
-            stroke,
-            INK,
-        ),
+        Icon::ChevronLeft => {
+            draw::polyline(c, &at(&[(15.0, 4.0), (7.0, 12.0), (15.0, 20.0)]), stroke, v)
+        }
+        Icon::ChevronRight => {
+            draw::polyline(c, &at(&[(9.0, 4.0), (17.0, 12.0), (9.0, 20.0)]), stroke, v)
+        }
     }
 }
 

@@ -336,6 +336,129 @@ pub fn rect_fill(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, ink: u8) {
     }
 }
 
+/// Signed distance to a rounded rectangle centred at `(cx, cy)` with
+/// half sizes `(hx, hy)` and corner radius `r` (negative inside).
+fn rounded_sdf(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32) -> f32 {
+    let qx = (px - cx).abs() - (hx - r);
+    let qy = (py - cy).abs() - (hy - r);
+    let ox = qx.max(0.0);
+    let oy = qy.max(0.0);
+    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+/// Pixel box to visit for a rounded rectangle, or `None` if empty.
+fn rounded_clip(
+    c: &Canvas,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    pad: f32,
+) -> Option<(i32, i32, i32, i32)> {
+    clip(c, x - pad, y - pad, x + w + pad, y + h + pad)
+}
+
+/// Filled rounded rectangle (anti-aliased edges).
+pub fn rounded_fill(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, r: f32, ink: u8) {
+    if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
+        return;
+    }
+    let r = r.clamp(0.0, w.min(h) / 2.0);
+    let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+    let Some((x0, y0, x1, y1)) = rounded_clip(c, x, y, w, h, 1.0) else {
+        return;
+    };
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let d = rounded_sdf(px as f32 + 0.5, py as f32 + 0.5, cx, cy, hx, hy, r);
+            blend(c, px, py, (0.5 - d).clamp(0.0, 1.0), ink);
+        }
+    }
+}
+
+/// Rounded rectangle outline, `width` px thick, centred on the
+/// rectangle's edge, so the outline reaches `width / 2` inside and out.
+pub fn rounded_outline(
+    c: &mut Canvas,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    width: f32,
+    ink: u8,
+) {
+    if !(w > 0.0 && h > 0.0 && width > 0.0 && w.is_finite() && h.is_finite()) {
+        return;
+    }
+    let r = r.clamp(0.0, w.min(h) / 2.0);
+    let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+    let pad = width / 2.0 + 1.0;
+    let Some((x0, y0, x1, y1)) = rounded_clip(c, x, y, w, h, pad) else {
+        return;
+    };
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let d = rounded_sdf(px as f32 + 0.5, py as f32 + 0.5, cx, cy, hx, hy, r);
+            let a = (width / 2.0 + 0.5 - d.abs()).clamp(0.0, 1.0);
+            blend(c, px, py, a, ink);
+        }
+    }
+}
+
+/// Points around a rounded rectangle's edge, roughly every 6 px.
+fn rounded_perimeter(x: f32, y: f32, w: f32, h: f32, r: f32) -> Vec<P> {
+    let r = r.clamp(0.0, w.min(h) / 2.0);
+    let mut pts = Vec::new();
+    let mut push = |p: P| pts.push(p);
+    // Straight runs and corner arcs, clockwise from the top-left corner.
+    let corners = [
+        (x + w - r, y + r, -90.0f32), // top right, from up to right
+        (x + w - r, y + h - r, 0.0),
+        (x + r, y + h - r, 90.0),
+        (x + r, y + r, 180.0),
+    ];
+    let mut cur = (x + r, y);
+    push(cur);
+    for (cx, cy, start) in corners {
+        let end_pt = (
+            cx + start.to_radians().cos() * r,
+            cy + start.to_radians().sin() * r,
+        );
+        let _ = end_pt;
+        let steps = 8;
+        for i in 1..=steps {
+            let a = (start + 90.0 * i as f32 / steps as f32).to_radians();
+            cur = (cx + a.cos() * r, cy + a.sin() * r);
+            push(cur);
+        }
+        // Straight run to the next corner's arc start is implicit in the
+        // polyline between successive arc points.
+        let _ = cur;
+    }
+    pts.push(pts[0]);
+    pts
+}
+
+/// Dashed rounded rectangle outline, centred on the rectangle's edge.
+pub fn rounded_dashed_outline(
+    c: &mut Canvas,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    width: f32,
+    ink: u8,
+) {
+    if !(w > 0.0 && h > 0.0 && width > 0.0) {
+        return;
+    }
+    let pts = rounded_perimeter(x, y, w, h, r);
+    let dash = (width * 3.0).max(6.0);
+    dashed(c, &pts, width, ink, dash, dash * 0.7);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,6 +554,31 @@ mod tests {
         assert_eq!(px(&c, 8, 8), 85);
         assert_eq!(px(&c, 2, 2), 255);
         assert_eq!(px(&c, 14, 8), 255);
+    }
+
+    #[test]
+    fn rounded_rect_fill_and_outline_stay_in_their_box() {
+        let mut c = Canvas::new(200, 160);
+        rounded_fill(&mut c, 20.0, 20.0, 160.0, 100.0, 28.0, 0);
+        assert_eq!(px(&c, 100, 60), 0, "centre filled");
+        assert_eq!(px(&c, 21, 21), 255, "corner cut off");
+        assert_eq!(px(&c, 20, 70), 0, "edge filled");
+        let mut c = Canvas::new(200, 160);
+        rounded_outline(&mut c, 20.0, 20.0, 160.0, 100.0, 28.0, 5.0, 0);
+        assert_eq!(px(&c, 100, 60), 255, "centre empty");
+        assert_eq!(px(&c, 100, 20), 0, "top edge ink");
+        assert_eq!(px(&c, 100, 30), 255, "inside the band empty");
+        let mut c = Canvas::new(200, 160);
+        rounded_dashed_outline(&mut c, 20.0, 20.0, 160.0, 100.0, 28.0, 5.0, 0);
+        let top: Vec<u8> = (20..180).map(|x| px(&c, x, 20)).collect();
+        assert!(top.iter().any(|&v| v == 0), "some dash on the top edge");
+        assert!(top.iter().any(|&v| v == 255), "some gap on the top edge");
+        // Degenerate sizes draw nothing and do not panic.
+        let mut c = Canvas::new(20, 20);
+        rounded_fill(&mut c, 0.0, 0.0, -5.0, 10.0, 4.0, 0);
+        rounded_outline(&mut c, 0.0, 0.0, 10.0, 0.0, 4.0, 5.0, 0);
+        rounded_dashed_outline(&mut c, 0.0, 0.0, 0.0, 10.0, 4.0, 5.0, 0);
+        rounded_fill(&mut c, f32::NAN, 0.0, 10.0, 10.0, 4.0, 0);
     }
 
     #[test]
