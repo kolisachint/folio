@@ -50,7 +50,13 @@ The core writes the frame, sends PRESENT, and does not touch the frame again
 until the PRESENTED with the same seq. The shell copies the rectangle out of
 the frame before it sends PRESENTED, so PRESENTED means "copied", not "visible
 on the panel". A PRESENT over live ink replaces it. The shell clips every
-rectangle to the page and ignores an empty one.
+rectangle to the page. A PRESENT that clips to nothing copies nothing but still
+gets its PRESENTED.
+
+While the pen is in range, and for 500 ms after, the shell sends no new touch
+downs and cancels any touch in progress. PEN is sent only for real contact:
+BTN_TOUCH alone is not trusted, so pressure must also pass a threshold. Five
+fingers held for 2 s quit the shell, whatever the core does.
 
 ## Milestones
 
