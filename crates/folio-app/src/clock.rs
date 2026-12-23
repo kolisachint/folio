@@ -4,7 +4,7 @@
 //! Local time comes from libc's `localtime_r`, which reads the time zone the
 //! system is set to. On the Kindle the zone file is picked up by the static
 //! musl build from `/etc/localtime` or `TZ` (verify on device, see
-//! docs/device/RUNBOOK.md).
+//! kindle/docs/RUNBOOK.md).
 
 use std::mem::MaybeUninit;
 

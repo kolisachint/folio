@@ -3,9 +3,9 @@
 # EABI5 hard-float (VFP) executable, statically linked, with no PT_INTERP
 # segment.
 #
-#   scripts/verify-arm-binary.sh <path-to-binary>
+#   kindle/scripts/verify-arm-binary.sh <path-to-binary>
 #
-# Used by scripts/stage-device-kit.sh and by the CI arm-build job (and the
+# Used by kindle/scripts/stage-device-kit.sh and by the CI arm-build job (and the
 # release workflow), so the checks live in exactly one place. Exits 1 on the
 # first failed check; prints what it found as it goes.
 #

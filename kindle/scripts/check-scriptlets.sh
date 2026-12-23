@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Check every shell script that ships to, or runs against, the Kindle.
 #
-#   scripts/check-scriptlets.sh [--help]
+#   kindle/scripts/check-scriptlets.sh [--help]
 #
-# 1. Syntax: `sh -n` on every launchers/**/*.sh and scripts/*.sh
+# 1. Syntax: `sh -n` on every kindle/launchers/**/*.sh , kindle/scripts/*.sh and scripts/*.sh
 #    (`bash -n` where the shebang says bash).
 # 2. ShellCheck `-s sh` on the launchers (busybox ash on the device) when
 #    shellcheck is installed; skipped with a notice otherwise.
@@ -74,20 +74,20 @@ while IFS= read -r f; do
         echo "ok: $f"
     fi
 done <<EOF
-$(find launchers scripts -name '*.sh' -type f | LC_ALL=C sort)
+$(find kindle/launchers kindle/scripts scripts -name '*.sh' -type f | LC_ALL=C sort)
 EOF
 rm -f /tmp/check-scriptlets-err.$$
-[ "$found" = 1 ] || say_fail "no .sh files found under launchers/ or scripts/"
+[ "$found" = 1 ] || say_fail "no .sh files found under kindle/launchers/ , kindle/scripts/ or scripts/"
 
 # --- 2. ShellCheck (launchers only, busybox ash) ------------------------------
 echo "== shellcheck (launchers, -s sh)"
 if command -v shellcheck >/dev/null 2>&1; then
     # shellcheck disable=SC2046  # word splitting of the file list is intended
-    if ! shellcheck -s sh $(find launchers -name '*.sh' -type f | LC_ALL=C sort); then
-        say_fail "shellcheck reported problems in launchers/"
+    if ! shellcheck -s sh $(find kindle/launchers -name '*.sh' -type f | LC_ALL=C sort); then
+        say_fail "shellcheck reported problems in kindle/launchers/"
     fi
 else
-    echo "notice: shellcheck not installed; skipping (-s sh on launchers/)"
+    echo "notice: shellcheck not installed; skipping (-s sh on kindle/launchers/)"
     echo "        install it (e.g. brew install shellcheck) to run this locally;"
     echo "        CI installs it and runs the same check."
 fi
@@ -107,7 +107,7 @@ while IFS= read -r f; do
         say_fail "$f: brun helper differs from $brun_ref_file"
     fi
 done <<EOF
-$(find launchers -name '*.sh' -type f | LC_ALL=C sort)
+$(find kindle/launchers -name '*.sh' -type f | LC_ALL=C sort)
 EOF
 if [ -z "$brun_ref" ]; then
     say_fail "brun helper not found in any launcher"
@@ -126,7 +126,7 @@ guard_grep() { # guard_grep <label> <extended-regex>
             code_only "$f" | grep -nE "$pattern" | sed 's/^/    /' >&2
         fi
     done <<EOF
-$(find launchers -name '*.sh' -type f | LC_ALL=C sort)
+$(find kindle/launchers -name '*.sh' -type f | LC_ALL=C sort)
 EOF
 }
 
@@ -169,7 +169,7 @@ while IFS= read -r f; do
         printf '%s\n' "$violations" | sed 's/^/    /' >&2
     fi
 done <<EOF
-$(find launchers -name '*.sh' -type f | LC_ALL=C sort)
+$(find kindle/launchers -name '*.sh' -type f | LC_ALL=C sort)
 EOF
 
 # --- 3b. Wake-check read-only guard (folio-wake-check.sh) -------------------
@@ -284,7 +284,7 @@ wake_check_violations() { # <file>: print every forbidden write / call
 }
 
 echo "== wake-check read-only guard"
-wake_file=launchers/scriptlets/folio-wake-check.sh
+wake_file=kindle/launchers/scriptlets/folio-wake-check.sh
 if [ -f "$wake_file" ]; then
     violations=$(wake_check_violations "$wake_file")
     if [ -n "$violations" ]; then
@@ -553,7 +553,7 @@ other_power_writes_violations() { # <file>
 }
 
 echo "== sleep-test guard"
-sleep_file=launchers/scriptlets/folio-sleep-test.sh
+sleep_file=kindle/launchers/scriptlets/folio-sleep-test.sh
 if [ -f "$sleep_file" ]; then
     violations=$(sleep_test_violations "$sleep_file")
     if [ -n "$violations" ]; then
@@ -569,7 +569,7 @@ if [ -f "$sleep_file" ]; then
             printf '%s\n' "$violations" | sed 's/^/    /' >&2
         fi
     done <<EOF
-$(find launchers -name '*.sh' -type f | LC_ALL=C sort)
+$(find kindle/launchers -name '*.sh' -type f | LC_ALL=C sort)
 EOF
     # Self-test the sleep-test guard.
     sleep_sample_dir=$(mktemp -d "${TMPDIR:-/tmp}/check-scriptlets-sleep.XXXXXX") || {
@@ -771,7 +771,7 @@ while IFS= read -r f; do
         printf '%s\n' "$violations" | sed 's/^/    /' >&2
     fi
 done <<EOF
-$(find launchers -name '*.sh' -type f | LC_ALL=C sort)
+$(find kindle/launchers -name '*.sh' -type f | LC_ALL=C sort)
 EOF
 
 # Every UI start site -- `brun N start lab126_gui` (or a bare
@@ -921,7 +921,7 @@ while IFS= read -r f; do
         printf '%s\n' "$violations" | sed 's/^/    /' >&2
     fi
 done <<EOF
-$(find launchers -name '*.sh' -type f | LC_ALL=C sort)
+$(find kindle/launchers -name '*.sh' -type f | LC_ALL=C sort)
 EOF
 
 # Self-test: every known start call form must be caught, and a quoted log

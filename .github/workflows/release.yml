@@ -7,13 +7,13 @@ name: Release
 #      release job need, so a bad tag fails in seconds, not after the build),
 #   2. re-runs the full CI gate via ci.yml (workflow_call),
 #   3. builds the ARM binary, verifies it, and stages the device kit with
-#      scripts/stage-device-kit.sh --no-build,
+#      kindle/scripts/stage-device-kit.sh --no-build,
 #   4. creates a DRAFT GitHub release with the CHANGELOG section as notes
 #      and uploads the kit, the bare binary and SHA256SUMS.
 #
 # The draft stays a draft until the owner publishes it by hand after a
 # device session passes the RUNBOOK acceptance checklist
-# (docs/device/RELEASE.md). "Device-verified" means that manual step, not
+# (kindle/docs/RELEASE.md). "Device-verified" means that manual step, not
 # this workflow going green.
 
 on:
@@ -123,7 +123,7 @@ jobs:
         run: cargo build --release --locked --target armv7-unknown-linux-musleabihf -p folio-app
 
       - name: Verify static ARM hard-float binary
-        run: scripts/verify-arm-binary.sh target/armv7-unknown-linux-musleabihf/release/folio
+        run: kindle/scripts/verify-arm-binary.sh target/armv7-unknown-linux-musleabihf/release/folio
 
       # Reuses the Mac staging script unchanged: documents/, folio/folio.new
       # (+ .sha256), folio/books/ fixtures, licenses/ (LICENSE, OFL.txt,
@@ -131,7 +131,7 @@ jobs:
       # ~/kindle-stage/<date>-<short sha>/, with ~/kindle-stage/latest
       # pointing at it.
       - name: Stage the device kit
-        run: scripts/stage-device-kit.sh --no-build
+        run: kindle/scripts/stage-device-kit.sh --no-build
 
       - name: Package kit, binary and SHA256SUMS
         id: pkg
@@ -154,7 +154,7 @@ jobs:
             echo "- commit: \`$GITHUB_SHA\`"
             echo "- kit: \`folio-kit-$VERSION.tar.gz\` (documents/, folio/folio.new + .sha256, folio/books/, licenses/, MANIFEST.txt)"
             echo "- binary: \`folio-armv7-$VERSION\` — see SHA256SUMS"
-            echo "- draft only: publish after the on-device acceptance checklist passes (docs/device/RELEASE.md)"
+            echo "- draft only: publish after the on-device acceptance checklist passes (kindle/docs/RELEASE.md)"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "files=dist/folio-kit-$VERSION.tar.gz dist/folio-armv7-$VERSION dist/SHA256SUMS" >> "$GITHUB_OUTPUT"
 

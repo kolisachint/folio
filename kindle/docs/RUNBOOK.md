@@ -1,6 +1,6 @@
 # Folio Runbook
 
-How to build and run Folio. Decisions: [../design/DESIGN.md](../design/DESIGN.md) ("DESIGN §5" = its section 5).
+How to build and run Folio. Decisions: [../design/DESIGN.md](../../docs/design/DESIGN.md) ("DESIGN §5" = its section 5).
 **(verify)** = not confirmed yet. Check it before you rely on it.
 KINDLE_IP = USBNetwork address (set up in Step 2.5).
 KINDLE_USER = SSH user (verify, probably root).
@@ -12,9 +12,9 @@ Mac = your MacBook. Kindle = the device.
 
 ## Status
 
-Session notes live in [../sessions/](../sessions/). The latest is
-[../sessions/2026-12.md](../sessions/2026-12.md). The power incident and the
-v1 device state are in [../sessions/2026-10.md](../sessions/2026-10.md).
+Session notes live in [../sessions/](../../docs/sessions/). The latest is
+[../sessions/2026-12.md](../../docs/sessions/2026-12.md). The power incident and the
+v1 device state are in [../sessions/2026-10.md](../../docs/sessions/2026-10.md).
 
 ## Next session / next steps (owner: plug in and tap, no SSH)
 
@@ -42,10 +42,10 @@ How this session works:
 2. **Stage the device kit** with the Mac script. Run inside the repo, on a clean committed tree ([scripts/README.md](../../scripts/README.md)):
 
    ```sh
-   scripts/stage-device-kit.sh
+   kindle/scripts/stage-device-kit.sh
    ```
 
-   It builds `folio-app` for `armv7-unknown-linux-musleabihf` through `cargo-locked.sh` (locked), checks the binary is static ARM EABI5 hard-float, and stages `~/kindle-stage/latest` (a symlink to `~/kindle-stage/<UTC date>-<short sha>/`) with `folio/folio.new`, `folio/folio.new.sha256`, `documents/` (the scriptlets from `launchers/scriptlets/`), `folio/books/` (the reading fixtures) and `MANIFEST.txt` (sha256 of every staged file).
+   It builds `folio-app` for `armv7-unknown-linux-musleabihf` through `cargo-locked.sh` (locked), checks the binary is static ARM EABI5 hard-float, and stages `~/kindle-stage/latest` (a symlink to `~/kindle-stage/<UTC date>-<short sha>/`) with `folio/folio.new`, `folio/folio.new.sha256`, `documents/` (the scriptlets from `kindle/launchers/scriptlets/`), `folio/books/` (the reading fixtures) and `MANIFEST.txt` (sha256 of every staged file).
 
    Pass: the script ends by printing `staged: ...`, `latest: ...`, `11 scriptlets` and `15 fixtures`. If-fail: read the first error. The script refuses a dirty tree (commit, or pass `--allow-dirty`) and refuses a binary that is not static hard-float ARM. Do not switch back to `musleabi`; the launchers refuse to run this build unless `/proc/cpuinfo` lists `vfpv3` and `neon` or `vfpd32`. STOP: no staged kit, no device step.
 
@@ -80,7 +80,7 @@ How this session works:
 1. **Check what would be copied (dry run):**
 
    ```sh
-   scripts/copy-to-kindle.sh --dry-run
+   kindle/scripts/copy-to-kindle.sh --dry-run
    ```
 
    It reads `~/kindle-stage/latest` (`documents/*.sh`, `folio.new`, `folio.new.sha256`, `folio/books/*`) and lists each file it would copy to `/Volumes/KINDLE`.
@@ -90,7 +90,7 @@ How this session works:
 2. **Copy the kit and verify:**
 
    ```sh
-   scripts/copy-to-kindle.sh
+   kindle/scripts/copy-to-kindle.sh
    ```
 
    It copies `documents/*.sh` (11 scriptlets) to `KINDLE/documents/`, `folio.new` and `folio.new.sha256` to `KINDLE/folio/`, and the fixtures (15 books) to `KINDLE/folio/books/` (existing books are kept). It checks every copied file against `MANIFEST.txt`. It never writes `KINDLE/folio/folio`: the "Folio install" scriptlet owns that file.
@@ -117,7 +117,7 @@ How this session works:
 
    Install messages (shown on the screen; the install also writes `install.log`). Install does not touch the stock UI.
    - `INSTALLED <first8>…<last8>`: done. `kept as prev: <version>` means the old binary is saved as `folio.prev`.
-   - `No …/folio.new` or `No …/folio.new.sha256`: a file is missing. Plug in, run `scripts/copy-to-kindle.sh` again (Phase C), eject, retry once.
+   - `No …/folio.new` or `No …/folio.new.sha256`: a file is missing. Plug in, run `kindle/scripts/copy-to-kindle.sh` again (Phase C), eject, retry once.
    - `INSTALL FAILED: checksum mismatch`, or `checksum file is empty or malformed`: the copy is wrong. Run Phase C again, eject, retry once. STOP if it fails again.
    - `INSTALL FAILED: cannot compute the sha256 of folio.new`, or `cannot read ELF header (od missing?)`: the device cannot check the file. STOP: send the logs back.
    - `INSTALL FAILED: not an ARM binary`: the file is not the ARM build. Do not retry. Rebuild on the Mac (Phase A). STOP this session.
@@ -126,7 +126,7 @@ How this session works:
    - `INSTALL FAILED: folio is running - exit Folio first`, or `Folio is running or starting; exit it first`: Folio is open, or a launch is still starting. Exit to Kindle (Menu, then Exit to Kindle) if Folio is on screen, wait up to a minute, then tap **Folio install** again.
    - `INSTALL FAILED: could not save …` or `folio.prev does not match the current binary`: the old binary was kept and nothing was replaced. Do not tap **Folio**. STOP: send the logs back.
    - `INSTALL FAILED: <step>; old binary restored`: a step failed after the old binary was saved, and it was put back. Do not tap **Folio**. STOP: send the logs back.
-   - `INSTALL FAILED: COULD NOT RESTORE old binary — do not tap Folio`: the old binary is not back. Do not tap **Folio**. Plug in, run `scripts/copy-to-kindle.sh --pull-logs`, eject, and send the logs back. `folio.prev` on the device is the saved old copy.
+   - `INSTALL FAILED: COULD NOT RESTORE old binary — do not tap Folio`: the old binary is not back. Do not tap **Folio**. Plug in, run `kindle/scripts/copy-to-kindle.sh --pull-logs`, eject, and send the logs back. `folio.prev` on the device is the saved old copy.
 
    **Messages to know before the first launch.** If **Folio** shows `Folio NOT started: binary missing or cannot run` (exit 4), the launcher ran the binary with `--version` before stopping the UI and refused to start. If it shows `Folio NOT started: cannot read CPU features …` or `CPU or kernel lacks …` (exit 7), `/proc/cpuinfo` did not list `vfpv3` and `neon` or `vfpd32`, so the hard-float binary would crash; the stock UI was not stopped and no update is sent. In both cases STOP all Folio tests this session. Do not tap **Folio** again. Photograph the screen, plug in, pull the logs (Phase H step 2), eject, and send the logs back. If an exit shows `UI RESTORE FAILED - see RUNBOOK 7.5`, wait up to 4 minutes for the stock home screen, then follow §7.5. Photograph the screen and note the time.
 
@@ -173,7 +173,7 @@ Note: a screensaver appearing at all means keep-awake failed. STOP; no Folio thi
 5. **Pull the probes to the Mac** (plug the Kindle back into the Mac):
 
    ```sh
-   scripts/copy-to-kindle.sh --pull-logs
+   kindle/scripts/copy-to-kindle.sh --pull-logs
    diskutil eject /Volumes/KINDLE
    ```
 
@@ -256,7 +256,7 @@ Before the first Folio launch, check that the stock UI home screen is showing an
 2. **Pull the logs to the Mac** (plug the Kindle into the Mac first):
 
    ```sh
-   scripts/copy-to-kindle.sh --pull-logs
+   kindle/scripts/copy-to-kindle.sh --pull-logs
    diskutil eject /Volumes/KINDLE
    ```
 
@@ -283,7 +283,7 @@ Before the first Folio launch, check that the stock UI home screen is showing an
 
 Files on the Mac:
 
-- `~/kindle-stage/`: staged kits from `scripts/stage-device-kit.sh` (`<UTC date>-<short sha>/`, with `latest` pointing at the newest).
+- `~/kindle-stage/`: staged kits from `kindle/scripts/stage-device-kit.sh` (`<UTC date>-<short sha>/`, with `latest` pointing at the newest).
 - `~/kindle-backup/usb-2026-10-11/`: Step 1.4 copy.
 - `~/kindle-backup/usb-2026-10-11.sha256`: its checksums.
 - `~/kindle-backup/jailbreak/`:
@@ -419,14 +419,14 @@ WinterBreak note (2026-10-11): it uses the newer "hdnext" stack.
 
 This affects Folio.
 
-- DESIGN S3 and `launchers/kual/` assume KUAL.
+- DESIGN S3 and `kindle/launchers/kual/` assume KUAL.
 - 2026-10-11: no `extensions/` or `mrpackages/` on the drive. KUAL is not installed.
 - Scriptlets work: `folio-facts.sh` and `folio-ssh-probe.sh` both ran from the library.
-- **Decision for v1: launch Folio from a scriptlet.** Files live in `launchers/scriptlets/` and are copied to `documents/` on the Kindle.
+- **Decision for v1: launch Folio from a scriptlet.** Files live in `kindle/launchers/scriptlets/` and are copied to `documents/` on the Kindle.
   - `folio-install.sh` copies the binary from `/mnt/us/folio/folio`.
   - `folio-launcher.sh` runs `folio run` and restores the UI on exit.
   - `folio-m1.sh` runs the M1 display test.
-- Then update DESIGN S1/S3 and `launchers/kual/` to match.
+- Then update DESIGN S1/S3 and `kindle/launchers/kual/` to match.
 
 Check: tapping the scriptlet in the library runs it. If it fails: stop. Note the error.
 
@@ -919,7 +919,7 @@ Read AGENTS.md first. Hard rule: the power button is broken, so the device must 
 
 Run it when the device is awake and in any state. It only reads.
 
-1. Copy `launchers/scriptlets/folio-power-probe.sh` to the Kindle's `documents/` folder over USB (`/Volumes/KINDLE/documents/`).
+1. Copy `kindle/launchers/scriptlets/folio-power-probe.sh` to the Kindle's `documents/` folder over USB (`/Volumes/KINDLE/documents/`).
 2. Eject. Tap **Folio power probe** in the library. This is a stock-UI scriptlet: it needs the stock UI on screen, so it cannot run while Folio holds the screen. If Folio is running, exit to Kindle first and wait for the stock UI. The scriptlet runs itself and its output shows on the screen (verify). No SSH or KUAL is needed. Relaunch Folio afterwards only if more tests remain.
 3. Plug in USB and copy `/mnt/us/folio/power-probe.txt` to the Mac.
 
@@ -938,7 +938,7 @@ the stock UI. It takes about 3 minutes, bounded by elapsed time, and returns
 1 to keep-awake on every exit path. (verify the on-screen prompts and that the
 log appears.)
 
-1. Copy `launchers/scriptlets/folio-wake-check.sh` to `documents/` with the
+1. Copy `kindle/launchers/scriptlets/folio-wake-check.sh` to `documents/` with the
    other scriptlets (the kit script stages it). Eject.
 2. Tap **Folio wake check** in the library. If Folio is running it refuses.
    Confirm the screen says keep-awake was confirmed; if it says

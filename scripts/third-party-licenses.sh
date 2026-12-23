@@ -7,7 +7,7 @@
 # Reads `cargo metadata --format-version 1 --locked --offline` (it does not
 # compile anything) and prints one line per third-party crate to stdout.
 # Offline means the local cargo registry cache must have the crates; run
-# `cargo fetch` once if a crate is missing. `scripts/stage-device-kit.sh`
+# `cargo fetch` once if a crate is missing. `kindle/scripts/stage-device-kit.sh`
 # runs this to put the file in the kit's licenses/ folder.
 #
 # Env:

@@ -2,7 +2,7 @@
 # Name: Folio USB probe
 # Author: Folio
 # Read-only probe to fill the USB_STATE_PATH device fact
-# (crates/folio-hal/src/device_facts.rs, docs/device/FACTS.md).
+# (crates/folio-hal/src/device_facts.rs, kindle/docs/FACTS.md).
 # Tap it twice: once unplugged, once plugged into the Mac with the drive
 # mounted. Each run appends a labelled snapshot; compare the two snapshots
 # to see which candidate state node flips DISCONNECTED -> CONFIGURED.

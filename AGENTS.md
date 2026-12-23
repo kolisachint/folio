@@ -2,7 +2,7 @@
 
 Folio is a Rust e-reader for a jailbroken Kindle 8th gen (KT3, kernel 3.10,
 firmware 5.x). Read `README.md` for the project, `docs/design/DESIGN.md` for the
-design and `docs/device/RUNBOOK.md` for the device procedures and the on-device
+design and `kindle/docs/RUNBOOK.md` for the device procedures and the on-device
 acceptance checklist.
 
 ## Hardware constraint (read first)
@@ -19,7 +19,7 @@ Therefore:
 - Folio, and anything Folio launches, must never let the device suspend,
   **except the two owner-approved paths: the guarded real sleep after
   30 min idle in Folio, and the one-off `Folio sleep test` scriptlet
-  (`launchers/scriptlets/folio-sleep-test.sh`)** (see below). There is no
+  (`kindle/launchers/scriptlets/folio-sleep-test.sh`)** (see below). There is no
   other suspend.
 - `preventScreenSaver` stays at `1` always, including after Folio exits.
   The launchers set it to `1` again before `start lab126_gui`, so the
@@ -70,10 +70,10 @@ Therefore:
   - Never sleep while external power is present.
 - Only two paths may write `/sys/power/state`: `folio_hal::suspend` from
   the guarded real-sleep path above, and the one-off `Folio sleep test`
-  scriptlet (`launchers/scriptlets/folio-sleep-test.sh`), which refuses
+  scriptlet (`kindle/launchers/scriptlets/folio-sleep-test.sh`), which refuses
   unless both RTC alarms are armed and read back, writes `mem` exactly
   once, and clears both alarms on every path (the guard in
-  `scripts/check-scriptlets.sh` allows only that scriptlet in `launchers/`).
+  `kindle/scripts/check-scriptlets.sh` allows only that scriptlet in `kindle/launchers/`).
   Never call powerd suspend (`KindlePower::suspend`): the HAL function stays
   unused (see `crates/folio-hal/src/lipc.rs`).
 - Never rely on the power button for any feature. A `Power` gesture or a
@@ -84,10 +84,10 @@ Therefore:
   design: the way in is the charger, which is why every guard above
   exists.)
 
-Any change that touches power, the launcher scripts (`launchers/scriptlets/`,
-`launchers/kual/folio/run.sh`), `lab126_gui` start or stop, or Wi-Fi must keep this
+Any change that touches power, the launcher scripts (`kindle/launchers/scriptlets/`,
+`kindle/launchers/kual/folio/run.sh`), `lab126_gui` start or stop, or Wi-Fi must keep this
 guarantee. It must also be covered by the on-device acceptance checklist in
-`docs/device/RUNBOOK.md`. Any change to the guarded real-sleep path must keep
+`kindle/docs/RUNBOOK.md`. Any change to the guarded real-sleep path must keep
 every guard and be covered by the real-sleep tests in RUNBOOK §7.4.
 
 ## Layout
@@ -103,15 +103,19 @@ every guard and be covered by the real-sleep tests in RUNBOOK §7.4.
   thread. `app/` is the state machine.
 - `crates/folio-doc`, `folio-parse`, `folio-layout`: document model, parsers
   and layout.
-- `launchers/scriptlets/` and `launchers/kual/folio/`: device launchers and
-  read-only probes.
-- `scripts/`: Mac-side kit staging, copy-to-kindle, release and check
-  scripts (see `scripts/README.md`).
+- `kindle/`: everything only the Kindle uses.
+  - `launchers/scriptlets/` and `launchers/kual/folio/`: device launchers and
+    read-only probes.
+  - `scripts/`: Mac-side kit staging, copy-to-kindle and check scripts.
+  - `docs/`: RUNBOOK.md, FACTS.md and RELEASE.md (the release flow).
+- `remarkable/`: the reMarkable 2 port (planning; see its README). The power
+  rules above are for the Kindle and stay as they are.
+- `scripts/`: shared release and licence scripts; `scripts/README.md` covers
+  the Kindle scripts too.
 - `.github/workflows/`: CI (`ci.yml`) and the tag-driven draft release
   (`release.yml`).
 - `docs/design/`: DESIGN.md, the UI prototypes (`prototype/`, v6 is current;
-  v1 and v2 are history) and the archive. `docs/device/`: RUNBOOK.md,
-  FACTS.md and RELEASE.md (the release flow). `docs/sessions/`: dated session
+  v1 and v2 are history) and the archive. `docs/sessions/`: dated session
   notes.
 - `CHANGELOG.md`: release notes; `scripts/release.sh` moves `[Unreleased]`
   into the new `[<version>]` section.
@@ -122,8 +126,8 @@ every guard and be covered by the real-sleep tests in RUNBOOK §7.4.
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-bash scripts/check-scriptlets.sh
-sh scripts/test-launchers.sh
+bash kindle/scripts/check-scriptlets.sh
+sh kindle/scripts/test-launchers.sh
 cargo build --release --target armv7-unknown-linux-musleabihf -p folio-app
 ```
 
@@ -131,7 +135,7 @@ All host checks must stay green at every commit. Do not skip or ignore tests.
 
 ## Conventions
 
-- Scripts in `launchers/` are POSIX `sh` (the device runs busybox ash).
+- Scripts in `kindle/launchers/` are POSIX `sh` (the device runs busybox ash).
 - Device-only behaviour that has not been seen on the Kindle is marked
   `(verify)` in comments and in `device_facts.rs`.
 - Do not push or open a PR unless the owner asks.

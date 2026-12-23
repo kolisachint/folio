@@ -1,8 +1,8 @@
 #!/bin/sh
-# Host test harness for the Folio launcher scriptlets (launchers/scriptlets).
+# Host test harness for the Folio launcher scriptlets (kindle/launchers/scriptlets).
 #
-# Usage: sh scripts/test-launchers.sh
-#        TEST_SH=dash dash scripts/test-launchers.sh   (scriptlets under dash)
+# Usage: sh kindle/scripts/test-launchers.sh
+#        TEST_SH=dash dash kindle/scripts/test-launchers.sh   (scriptlets under dash)
 #
 # No device, no Kindle, no lipc: runs the scriptlets on the host against
 # fake lipc-get-prop, lipc-set-prop, stop, start, pidof, sleep and sha256sum
@@ -34,8 +34,8 @@ set -u
 TEST_SH=${TEST_SH:-sh}
 
 here=$(cd "$(dirname "$0")" && pwd)
-REPO=$(cd "$here/.." && pwd)
-SCRIPTLETS=$REPO/launchers/scriptlets
+REPO=$(cd "$here/../.." && pwd)
+SCRIPTLETS=$REPO/kindle/launchers/scriptlets
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/folio-launcher-test.XXXXXX") || exit 1
 FAKE_BIN=$WORK/bin

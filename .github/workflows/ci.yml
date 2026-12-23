@@ -71,12 +71,12 @@ jobs:
       # Syntax for every shell script, shellcheck -s sh for the launchers
       # (busybox ash on the device), and the AGENTS.md power-safety guards.
       - name: Check launchers and scripts
-        run: scripts/check-scriptlets.sh
+        run: kindle/scripts/check-scriptlets.sh
 
       # Runs every launcher against fake lipc/stop/start/pidof under dash:
       # the keep-awake gate, restore order, guardian and the install checks.
       - name: Launcher behaviour tests
-        run: sh scripts/test-launchers.sh
+        run: sh kindle/scripts/test-launchers.sh
 
   arm-build:
     name: build armv7 (Kindle)
@@ -95,10 +95,10 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked --target armv7-unknown-linux-musleabihf -p folio-app
 
-      # Same check scripts/stage-device-kit.sh runs locally: static ARM
+      # Same check kindle/scripts/stage-device-kit.sh runs locally: static ARM
       # EABI5 hard-float, no INTERP. One script, no drift between CI and Mac.
       - name: Verify static ARM hard-float binary
-        run: scripts/verify-arm-binary.sh target/armv7-unknown-linux-musleabihf/release/folio
+        run: kindle/scripts/verify-arm-binary.sh target/armv7-unknown-linux-musleabihf/release/folio
 
       # The cross binary cannot run on this host, so `folio --version`
       # cannot be smoke-tested here; record what it would print instead.

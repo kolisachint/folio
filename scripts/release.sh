@@ -2,7 +2,7 @@
 # Cut a Folio release locally: bump the version, move the changelog,
 # commit, and tag. This script never pushes and never creates a GitHub
 # release — it prints the push command for you to run (see
-# docs/device/RELEASE.md for the whole flow).
+# kindle/docs/RELEASE.md for the whole flow).
 #
 #   scripts/release.sh <patch|minor|major|X.Y.Z> [--dry-run]
 #
@@ -13,7 +13,7 @@
 #      inherits it (`version.workspace = true`), so all crates move together;
 #      the script refuses to run if a crate pins its own version.
 #   3. Move CHANGELOG.md [Unreleased] into `## [<new>] - <UTC date>`.
-#   4. Refresh Cargo.lock, run scripts/check-scriptlets.sh, the launcher
+#   4. Refresh Cargo.lock, run kindle/scripts/check-scriptlets.sh, the launcher
 #      tests, `cargo fmt --all -- --check`, `cargo clippy --workspace
 #      --all-targets --locked -- -D warnings` and the host tests (all cargo
 #      through ~/.agents/skills/this-machine/scripts/cargo-locked.sh with
@@ -196,10 +196,10 @@ export CARGO_TARGET_DIR
 echo "release: refreshing Cargo.lock (offline)"
 "$CARGO_LOCKED" update --workspace --offline -q
 
-echo "release: running scripts/check-scriptlets.sh"
-"$REPO/scripts/check-scriptlets.sh"
-echo "release: running scripts/test-launchers.sh"
-sh "$REPO/scripts/test-launchers.sh"
+echo "release: running kindle/scripts/check-scriptlets.sh"
+"$REPO/kindle/scripts/check-scriptlets.sh"
+echo "release: running kindle/scripts/test-launchers.sh"
+sh "$REPO/kindle/scripts/test-launchers.sh"
 
 echo "release: running cargo fmt --all -- --check"
 "$CARGO_LOCKED" fmt --all -- --check
@@ -234,4 +234,4 @@ echo "  git push origin $branch"
 echo "  git push origin $tag"
 echo "release: that starts .github/workflows/release.yml, which drafts the GitHub"
 echo "release. Publish the draft only after the on-device acceptance checklist"
-echo "passes (docs/device/RELEASE.md)."
+echo "passes (kindle/docs/RELEASE.md)."

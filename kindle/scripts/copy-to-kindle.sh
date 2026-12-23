@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Copy a staged Folio kit to the mounted Kindle USB volume.
 #
-#   scripts/copy-to-kindle.sh [--dry-run] [--force] [--eject] [--help]
-#   scripts/copy-to-kindle.sh --pull-logs [--dry-run]
+#   kindle/scripts/copy-to-kindle.sh [--dry-run] [--force] [--eject] [--help]
+#   kindle/scripts/copy-to-kindle.sh --pull-logs [--dry-run]
 #
 # Copies from ~/kindle-stage/latest (override with KINDLE_STAGE):
 #   documents/*.sh          -> <vol>/documents/
@@ -148,7 +148,7 @@ fi
 # --- Copy the staged kit -----------------------------------------------------
 
 STAGE="${KINDLE_STAGE:-$HOME/kindle-stage/latest}"
-[ -d "$STAGE" ] || die "no staged kit at $STAGE; run scripts/stage-device-kit.sh first"
+[ -d "$STAGE" ] || die "no staged kit at $STAGE; run kindle/scripts/stage-device-kit.sh first"
 [ -f "$STAGE/MANIFEST.txt" ] || die "no MANIFEST.txt in $STAGE"
 STAGE=$(cd "$STAGE" && pwd -P)
 

@@ -61,8 +61,8 @@ Pushing the tag starts `.github/workflows/release.yml`, which:
 2. re-runs the full CI gate (`ci.yml` via `workflow_call`: host
    fmt/clippy/tests, scriptlet guards, ARM build, cargo deny, `ci-ok`);
 3. builds `folio` for `armv7-unknown-linux-musleabihf` and verifies it with
-   `scripts/verify-arm-binary.sh` (static ARM EABI5 hard-float, no INTERP);
-4. stages the device kit with `scripts/stage-device-kit.sh --no-build`;
+   `kindle/scripts/verify-arm-binary.sh` (static ARM EABI5 hard-float, no INTERP);
+4. stages the device kit with `kindle/scripts/stage-device-kit.sh --no-build`;
 5. creates a **draft** release titled `Folio X.Y.Z` with the changelog
    section as notes, and uploads:
    - `folio-kit-<ver>.tar.gz` — `documents/` (scriptlets),
@@ -98,19 +98,19 @@ Kindle; logs come back over USB too. Full session procedure: RUNBOOK
 ("Next session, in order", §5.2, §7.4).
 
     # charge to at least 50% first; plug the Kindle in and wait for the drive
-    KINDLE_STAGE=~/folio-vX.Y.Z/kit scripts/copy-to-kindle.sh --dry-run
-    KINDLE_STAGE=~/folio-vX.Y.Z/kit scripts/copy-to-kindle.sh
+    KINDLE_STAGE=~/folio-vX.Y.Z/kit kindle/scripts/copy-to-kindle.sh --dry-run
+    KINDLE_STAGE=~/folio-vX.Y.Z/kit kindle/scripts/copy-to-kindle.sh
     diskutil eject /Volumes/Kindle        # copy-to-kindle.sh prints this
 
 On the Kindle: tap **Folio install**, then tap **Folio**. Run the probes
 that the session needs (power probe before/after anything power-related),
 then run the RUNBOOK §7.4 acceptance checklist on this binary and record
-the date, firmware and per-test results in `docs/device/FACTS.md`. Note
+the date, firmware and per-test results in `kindle/docs/FACTS.md`. Note
 the checklist's SSH steps predate the no-SSH session: pull `log.txt` and
-probe output over USB (`scripts/copy-to-kindle.sh --pull-logs`) instead.
+probe output over USB (`kindle/scripts/copy-to-kindle.sh --pull-logs`) instead.
 
     # after eject/remount, before or after the session checks:
-    scripts/copy-to-kindle.sh --pull-logs
+    kindle/scripts/copy-to-kindle.sh --pull-logs
 
 ## 7. Publish — only after the checklist passes
 
@@ -119,7 +119,7 @@ If every §7.4 test passes:
 1. Publish the draft (GitHub web UI, or: `gh release edit vX.Y.Z --draft=false`).
 2. Mark it device-verified: append a line to the release notes, e.g.
    `Device-verified on KT3, firmware <x>, <date>: RUNBOOK §7.4 passed
-   (docs/device/FACTS.md).` — and make sure FACTS.md has the matching entry.
+   (kindle/docs/FACTS.md).` — and make sure FACTS.md has the matching entry.
 
 If anything fails: **do not publish.** Leave the draft as a draft, fix on
 the branch, and cut a new version (the failed tag stays untagged-by-
@@ -128,8 +128,8 @@ everything event: follow the recovery procedure in RUNBOOK §7.5 exactly.
 
 ## Local iterations are not releases
 
-For a quick device try without a tag, `scripts/stage-device-kit.sh` +
-`scripts/copy-to-kindle.sh` stage the same kit layout from the working
+For a quick device try without a tag, `kindle/scripts/stage-device-kit.sh` +
+`kindle/scripts/copy-to-kindle.sh` stage the same kit layout from the working
 tree (`--allow-dirty` for uncommitted builds). That binary's MANIFEST has
 `dirty: yes` and `built: yes`; a release kit has `dirty: no` and
 `built: no-build` (the workflow stages the binary it just built, with

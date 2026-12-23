@@ -6,14 +6,14 @@
 //!
 //! Do not fill these in from memory or from another project's source.
 //! Read them from the device's own headers and logs, then record the source
-//! in docs/device/FACTS.md.
+//! in kindle/docs/FACTS.md.
 
 // ---------------------------------------------------------------------------
 // Framebuffer (/dev/fb0)
 // ---------------------------------------------------------------------------
 
 /// Verified 2026-10-11: `/sys/class/graphics/fb0/bits_per_pixel` = 8 and
-/// `fbset` geometry `600 800 608 10752 8` (docs/device/FACTS.md).
+/// `fbset` geometry `600 800 608 10752 8` (kindle/docs/FACTS.md).
 /// Bits per pixel of the framebuffer the EPDC driver exposes: 4 or 8 are
 /// supported by `fb::pack_gray`.
 pub const FB_BITS_PER_PIXEL: Option<u32> = Some(8);
@@ -224,7 +224,7 @@ pub const AC_ONLINE_PATH: Option<&str> = Some("/sys/class/power_supply/bd7181x_a
 /// kernels. Folio treats `CONFIGURED` as "the Mac has the drive".
 ///
 /// Kept `None` until the node is read on the Kindle (`folio-ssh-probe.sh`
-/// prints it; docs/device/FACTS.md). While `None`, every read fails with
+/// prints it; kindle/docs/FACTS.md). While `None`, every read fails with
 /// `Unverified`, and Folio keeps its last USB state. It never starts USB
 /// mode on its own from an unverified fact.
 pub const USB_STATE_PATH: Option<&str> = None;

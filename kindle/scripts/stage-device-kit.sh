@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Stage everything needed for the next Kindle session into one folder.
 #
-#   scripts/stage-device-kit.sh [--no-build] [--allow-dirty] [--help]
+#   kindle/scripts/stage-device-kit.sh [--no-build] [--allow-dirty] [--help]
 #
 # Builds the ARM binary (unless --no-build), checks it is a static ARM EABI5
 # hard-float (VFP) executable, and writes ~/kindle-stage/<UTC date>-<short sha>/ with:
@@ -10,7 +10,7 @@
 #                              copies folio/folio; this script never touches a
 #                              Kindle, and copy-to-kindle.sh never writes folio)
 #   folio/folio.new.sha256     shasum -a 256 of folio.new
-#   documents/*.sh             the scriptlets from launchers/scriptlets/
+#   documents/*.sh             the scriptlets from kindle/launchers/scriptlets/
 #   folio/books/*              the reading fixtures (epub, pdf, txt, md)
 #   licenses/LICENSE           Folio's MIT licence
 #   licenses/OFL.txt           the embedded Noto fonts' OFL 1.1
@@ -95,10 +95,10 @@ if [ ! -f "$BIN" ]; then
 fi
 
 # --- Verify the binary -------------------------------------------------------
-# The checks live in scripts/verify-arm-binary.sh, shared with CI and the
+# The checks live in kindle/scripts/verify-arm-binary.sh, shared with CI and the
 # release workflow, so staging and CI cannot drift apart.
 
-"$REPO/scripts/verify-arm-binary.sh" "$BIN"
+"$REPO/kindle/scripts/verify-arm-binary.sh" "$BIN"
 
 # --- Stage -------------------------------------------------------------------
 
@@ -111,13 +111,13 @@ cp "$BIN" "$DEST/folio/folio.new"
 chmod 755 "$DEST/folio/folio.new"
 (cd "$DEST/folio" && shasum -a 256 folio.new > folio.new.sha256)
 
-for f in "$REPO"/launchers/scriptlets/*.sh; do
+for f in "$REPO"/kindle/launchers/scriptlets/*.sh; do
     cp "$f" "$DEST/documents/"
     chmod 755 "$DEST/documents/$(basename "$f")"
 done
 # The wake check probe is staged with the rest; fail loudly if it is missing.
 if [ ! -f "$DEST/documents/folio-wake-check.sh" ]; then
-    echo "error: folio-wake-check.sh was not staged from launchers/scriptlets/" >&2
+    echo "error: folio-wake-check.sh was not staged from kindle/launchers/scriptlets/" >&2
     exit 1
 fi
 

@@ -3,15 +3,15 @@
 Files:
 
 - `folio/config.xml` and `folio/menu.json`: the KUAL extension and its one menu item, "Folio".
-- `folio/run.sh`: a thin wrapper that runs `/mnt/us/documents/folio-launcher.sh` (the "Folio" scriptlet from `launchers/scriptlets/`). All launch logic, keep-awake included, lives in that one script.
+- `folio/run.sh`: a thin wrapper that runs `/mnt/us/documents/folio-launcher.sh` (the "Folio" scriptlet from `kindle/launchers/scriptlets/`). All launch logic, keep-awake included, lives in that one script.
 
 Where they go on the Kindle:
 
-- Copy the `launchers/kual/folio` folder to `/mnt/us/extensions/folio`.
+- Copy the `kindle/launchers/kual/folio` folder to `/mnt/us/extensions/folio`.
 - Do not copy the `folio` binary by hand. Stage it with
-  `scripts/stage-device-kit.sh`, copy the kit with
-  `scripts/copy-to-kindle.sh`, and on the Kindle tap the **Folio install**
-  scriptlet (`launchers/scriptlets/folio-install.sh`): it checks
+  `kindle/scripts/stage-device-kit.sh`, copy the kit with
+  `kindle/scripts/copy-to-kindle.sh`, and on the Kindle tap the **Folio install**
+  scriptlet (`kindle/launchers/scriptlets/folio-install.sh`): it checks
   `folio.new.sha256`, keeps the old binary as `folio.prev`, and prints
   `INSTALLED <first8>…<last8>`.
 
@@ -23,8 +23,8 @@ Note (2026-10-11): KUAL is not installed. WinterBreak calls it obsolete and runs
 
 **SSH is not available on this Kindle**, so the `ssh` commands in this
 section cannot be used on the device; they are kept for reference only.
-The device path is the no-SSH USB session in `docs/device/RUNBOOK.md`, and
-logs come back with `scripts/copy-to-kindle.sh --pull-logs`.
+The device path is the no-SSH USB session in `kindle/docs/RUNBOOK.md`, and
+logs come back with `kindle/scripts/copy-to-kindle.sh --pull-logs`.
 
 The steps below were written for a device with the charger connected and
 SSH open.
@@ -58,7 +58,7 @@ Do not use `killall -9 folio`. A kill with signal 9 skips the trap, so the UI st
 
 ## Device checklist (V1 to V8)
 
-Run these on the Kindle when you test the launcher. Items marked RISKY need the charger on. The `ssh` commands below are unavailable on this Kindle (no SSH); the USB session in `docs/device/RUNBOOK.md` covers the same checks.
+Run these on the Kindle when you test the launcher. Items marked RISKY need the charger on. The `ssh` commands below are unavailable on this Kindle (no SSH); the USB session in `kindle/docs/RUNBOOK.md` covers the same checks.
 
 - [ ] **V1** Folio shows in KUAL.
   `ls -l /mnt/us/extensions/folio/`
@@ -71,7 +71,7 @@ Run these on the Kindle when you test the launcher. Items marked RISKY need the 
   You should see `EXIT-RAN`.
 - [ ] **V5** `/mnt/us` and `/tmp` allow exec (no `noexec`).
   `mount | grep -E 'mnt/us|/tmp'`
-  On the Mac, `git ls-files -s launchers/kual/folio/run.sh` should show `100755`.
+  On the Mac, `git ls-files -s kindle/launchers/kual/folio/run.sh` should show `100755`.
 - [ ] **V6** The Folio folder exists.
   `ls -ld /mnt/us/folio`
 - [ ] **V7** The config matches a working extension.

@@ -5,7 +5,7 @@ files go on the USB drive (`/Volumes/Kindle` or `/Volumes/KINDLE`).
 
 ## 1. Stage a kit
 
-    scripts/stage-device-kit.sh
+    kindle/scripts/stage-device-kit.sh
 
 Builds `folio-app` for `armv7-unknown-linux-musleabihf` (through
 `~/.agents/skills/this-machine/scripts/cargo-locked.sh`), checks the binary is
@@ -14,7 +14,7 @@ static ARM EABI5 hard-float, and writes:
     ~/kindle-stage/<UTC date>-<short sha>/
       folio/folio.new            the binary
       folio/folio.new.sha256     sha256 of folio.new
-      documents/*.sh             the scriptlets from launchers/scriptlets/
+      documents/*.sh             the scriptlets from kindle/launchers/scriptlets/
       folio/books/*              reading fixtures (epub, pdf, txt, md)
       licenses/LICENSE           Folio's MIT licence
       licenses/OFL.txt           the embedded Noto fonts' OFL 1.1
@@ -29,8 +29,8 @@ uncommitted changes), `--help`.
 
 Plug the Kindle in, wait for the drive, then:
 
-    scripts/copy-to-kindle.sh --dry-run    # show what would be copied
-    scripts/copy-to-kindle.sh              # copy, verify, sync
+    kindle/scripts/copy-to-kindle.sh --dry-run    # show what would be copied
+    kindle/scripts/copy-to-kindle.sh              # copy, verify, sync
 
 It copies `documents/*.sh` to `<vol>/documents/`, `folio/folio.new` and its
 `.sha256` to `<vol>/folio/`, and the books to `<vol>/folio/books/` (existing
@@ -47,7 +47,7 @@ a volume, `KINDLE_STAGE` to pick a kit (default `~/kindle-stage/latest`).
 
 After a session, before ejecting (or after mounting again):
 
-    scripts/copy-to-kindle.sh --pull-logs
+    kindle/scripts/copy-to-kindle.sh --pull-logs
 
 Copies `<vol>/folio/{log.txt,keep-awake.log,install.log,usb-probe.txt,power-probe.txt}`,
 the volume-root probes `<vol>/{folio-facts.txt,folio-ssh-probe.txt,folio-wifi-probe.txt}`
@@ -56,10 +56,10 @@ to list what would be pulled.
 
 ## 4. Check the launchers and scripts
 
-    scripts/check-scriptlets.sh
+    kindle/scripts/check-scriptlets.sh
 
 Syntax-checks (`sh -n`, `bash -n` where the shebang says so) every script
-under `launchers/` and `scripts/`, runs shellcheck `-s sh` on the launchers
+under `kindle/launchers/`, `kindle/scripts/` and `scripts/`, runs shellcheck `-s sh` on the launchers
 when it is installed (busybox ash on the device; skipped with a notice
 otherwise — CI installs it), and enforces the AGENTS.md power-safety
 guards: no launcher may set `preventScreenSaver 0`, write
@@ -70,7 +70,7 @@ button is broken, so these fail the build rather than warn.
 
 ## 5. Verify an ARM binary
 
-    scripts/verify-arm-binary.sh <path-to-binary>
+    kindle/scripts/verify-arm-binary.sh <path-to-binary>
 
 Checks a built `folio` is a static ARM EABI5 hard-float binary with no
 INTERP segment. `stage-device-kit.sh` and CI share this one script so the
@@ -87,14 +87,14 @@ the lockfile, runs `check-scriptlets.sh`, `test-launchers.sh`,
 `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
 --locked -- -D warnings` and the host tests, commits and tags locally. It
 never pushes; it prints the push commands. Pushing the tag runs the
-draft-release workflow. Full flow: `docs/device/RELEASE.md`.
+draft-release workflow. Full flow: `kindle/docs/RELEASE.md`.
 
 ## Typical session
 
-    scripts/stage-device-kit.sh
+    kindle/scripts/stage-device-kit.sh
     # plug in the Kindle
-    scripts/copy-to-kindle.sh
+    kindle/scripts/copy-to-kindle.sh
     diskutil eject /Volumes/Kindle
     # on the Kindle: tap the "Folio install" scriptlet, then "Folio"
     # plug in again and pull the logs
-    scripts/copy-to-kindle.sh --pull-logs
+    kindle/scripts/copy-to-kindle.sh --pull-logs

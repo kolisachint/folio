@@ -13,10 +13,10 @@
 | v4 | Owner answered §11 questions; MIT licensing constraints added; Dropbox moved to v1.1. |
 | v5 | Languages set (English, Hindi, Marathi); Devanagari text pipeline; .txt support added. |
 | v6 | Complexity cut: English-only v1; v1 ends with Amazon disabled (not deleted); 5 crates; full refresh per page; corner-tap sleep. Devanagari, Dropbox, own Wi-Fi/power and strip move to v1.1. |
-| v7 | Screens and interaction (§7.7), storage and data (§7.8), runtime rules (§7.9). Owner decisions: centre-tap bar, Wi-Fi only while Upload is open, long-press delete, " (2)" on name clash, sleep frame, Exit to Kindle, sleep corner moved to top-left, positions keyed by path (known limit). Fixed: airplane mode vs Upload, fonts embedded (not mmap), lipc via CLI tools, M3/M4 open a debug path. Runbook split out (docs/device/RUNBOOK.md); pre-jailbreak USB copy, wipe risk accepted. |
+| v7 | Screens and interaction (§7.7), storage and data (§7.8), runtime rules (§7.9). Owner decisions: centre-tap bar, Wi-Fi only while Upload is open, long-press delete, " (2)" on name clash, sleep frame, Exit to Kindle, sleep corner moved to top-left, positions keyed by path (known limit). Fixed: airplane mode vs Upload, fonts embedded (not mmap), lipc via CLI tools, M3/M4 open a debug path. Runbook split out (kindle/docs/RUNBOOK.md); pre-jailbreak USB copy, wipe risk accepted. |
 | v8 | v1 UI update: folders and Move, reader menu with font steps and PDF zoom, Upload with a folder picker, restyled sleep and end screens (§7.7). Landscape is deferred. |
 | v9 | v1 candidate update (2026-10-20): format fixtures and end-to-end tests for EPUB, PDF, TXT and Markdown; EPUB whole-book page counts; the reader menu blanks the band under its title strip, so no half-cut line shows (§7.7); `folio render --formats`; soft sleep and keep-awake, as the power button is broken (§7.9); CI workflow under `.github/workflows/`. Touch confirmed as zforce2 on the device. Cable wake is no longer relied on. |
-| v10 | v2 UI (2026-12-21): the v2 prototype `docs/design/prototype/folio-v2.html` is adopted, with the owner decisions in §7.7 (GC16 everywhere, toasts until the next tap, FAT-safe keyboard). Repo reorganised: docs under `docs/design`, `docs/device` and `docs/sessions`; launchers under `launchers/`. Keep-awake now has a read-back, a launcher guardian loop and a launcher gate (§7.9). SSH is unavailable on the device, so the procedures use scriptlets and USB copy (RUNBOOK). |
+| v10 | v2 UI (2026-12-21): the v2 prototype `docs/design/prototype/folio-v2.html` is adopted, with the owner decisions in §7.7 (GC16 everywhere, toasts until the next tap, FAT-safe keyboard). Repo reorganised: docs under `docs/design`, `kindle/docs` and `docs/sessions`; launchers under `kindle/launchers/`. Keep-awake now has a read-back, a launcher guardian loop and a launcher gate (§7.9). SSH is unavailable on the device, so the procedures use scriptlets and USB copy (RUNBOOK). |
 | v11 | v6 UI (2026-12-22): the v6 prototype `docs/design/prototype/folio-v6.html` is adopted (§7.7). Library with a cover grid and a keep-reading card; Menu sheet; Kids lock; Get books; reader touch zones and reading menu; zoom, pan and pinch; landscape side bar and rail; first-run tip; soft sleep from the Sleep button or idle time (the corner tap and the power button do nothing). Partial GC16 refresh with a full refresh every `[display] full_every` turns (§7.4). Hindi and Marathi with Devanagari fonts and rustybuzz (§7.6). Justified body text. `finished` flag and cover cache (§7.8). |
 
 "Folio" is a working name.
@@ -114,7 +114,7 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 | Storage | 4 GB eMMC | Owner's device |
 | Display | 6", 600x800, 167 ppi, e-ink | Owner's device |
 | Framebuffer | `/dev/fb0` via the mxcfb driver | Bit depth (verify) |
-| Touch | Infrared. zforce2 (`/dev/input/event0`, Type B multitouch, 16-byte events). | Read on the device 2026-10-11 (docs/device/FACTS.md). Calibration is still to check (RUNBOOK, "Still open after this session"). |
+| Touch | Infrared. zforce2 (`/dev/input/event0`, Type B multitouch, 16-byte events). | Read on the device 2026-10-11 (kindle/docs/FACTS.md). Calibration is still to check (RUNBOOK, "Still open after this session"). |
 | Input device | `/dev/input/eventN` | Check `/proc/bus/input/devices` on device |
 | Wi-Fi | 802.11n. Chip unknown. Interface `wlan0`. | Chip (verify) |
 | Bluetooth | 4.2, audio only. Not used. | Owner's device |
@@ -128,7 +128,7 @@ The end state is "pure vanilla": no Amazon account, no Amazon books, no Amazon s
 
 These are unknowns. Each one has a check and a stage or milestone where it is needed.
 
-Status 2026-10-11: the first five rows and the upstart version are answered (docs/device/FACTS.md).
+Status 2026-10-11: the first five rows and the upstart version are answered (kindle/docs/FACTS.md).
 They were read on the device by scriptlet, and checked against Amazon's GPL kernel for 5.16.2.1.1.
 The update struct is the Lab126 pre-Zelda layout (72 bytes). Upstart is 0.6.6.
 The powerd and wifid rows have candidate properties, still to test.
@@ -146,7 +146,7 @@ The powerd and wifid rows have candidate properties, still to test.
 | Power button and powerd events | Broken button (known). Optional `lipc-wait-event` log and read-only probe (`folio-power-probe.sh`) | Diagnostics only |
 | Long-press on IR touch | Log down/up times and movement. The code uses 600 ms and 16 px (`gesture.rs`); tune on the device | M2 |
 | wifid reconnects to saved network without the framework UI | Stop the framework UI; check whether wifid reconnects on its own (verify) | S3 |
-| wifid on/off by lipc | Resolved 2026-10-12: `com.lab126.wifid enable` (rw Int, 1 on, 0 off). See docs/device/FACTS.md | M5 (done) |
+| wifid on/off by lipc | Resolved 2026-10-12: `com.lab126.wifid enable` (rw Int, 1 on, 0 off). See kindle/docs/FACTS.md | M5 (done) |
 | lipc property for setting the Wi-Fi network from `[wifi]` (verify) | Find the wifid property that sets the saved network (verify) | S3 |
 | USB drive mode | What volumd does to `/mnt/us` while the Mac has it mounted (verify). Folio reads the gadget state from `USB_STATE_PATH`, which stays `None` until the sysfs node is read on the device | M5 |
 | upstart `normal exit` and `post-stop` | Check the device's upstart version supports them (verify) | M6 |
@@ -591,7 +591,7 @@ Waking: any touch gesture (a tap, a long press, a long hold, a swipe or a pinch)
 
 Idle: with `[power] sleep_after_minutes` (default 10, 0 = never), Folio soft-sleeps after that many minutes with no touch and no upload activity.
 
-**Keep awake (`preventScreenSaver`):** Folio sets powerd `preventScreenSaver` to 1 at start (`[power] keep_awake`, default true) and never sets it to 0. Every 60 s, and while soft-asleep, it re-asserts the value, reads it back and logs the result. If it cannot confirm the value (at start, or at any later check: the 60 s re-assert, a powerd event or a config reload), it shows the toast "Keep-awake not confirmed. Menu, then Exit to Kindle.". Under the Kids lock that Menu is hidden, so the lock goes off first, with a line in log.txt. A failure at start or at a 60 s check counts. If the check after it (60 s later) is not confirmed either, Folio exits to the stock UI: about a minute after the first failure. A failure at a powerd event or a config reload only shows the toast. Every lipc call times out after 5 s. On the Library it appears at once; on another screen, while soft-asleep or while the Mac has the drive it waits and appears the next time the Library is shown, with no redraw while asleep. When the read-back confirms again the pending toast is dropped and a Library message that is still that toast is cleared. The launchers (`launchers/scriptlets/folio-launcher.sh`, `launchers/kual/folio/run.sh`) set it to 1 and read it back before they stop the stock UI: if the read-back is not 1, they do not stop it. While Folio runs, a guardian loop in the launcher re-sets it to 1 every 30 s. Before `start lab126_gui` they set it again, ignoring failure, so the stock UI does not auto-sleep either. If `lab126_gui` is already running when Folio exits, the restore counts as success. If `stop lab126_gui` fails, Folio is not started. After the stock UI returns, the launcher sets it to 1 again at +10, +30, +60 and +120 s. The value 1 is a convention from common Kindle tooling and is unverified on this device (RUNBOOK acceptance test).
+**Keep awake (`preventScreenSaver`):** Folio sets powerd `preventScreenSaver` to 1 at start (`[power] keep_awake`, default true) and never sets it to 0. Every 60 s, and while soft-asleep, it re-asserts the value, reads it back and logs the result. If it cannot confirm the value (at start, or at any later check: the 60 s re-assert, a powerd event or a config reload), it shows the toast "Keep-awake not confirmed. Menu, then Exit to Kindle.". Under the Kids lock that Menu is hidden, so the lock goes off first, with a line in log.txt. A failure at start or at a 60 s check counts. If the check after it (60 s later) is not confirmed either, Folio exits to the stock UI: about a minute after the first failure. A failure at a powerd event or a config reload only shows the toast. Every lipc call times out after 5 s. On the Library it appears at once; on another screen, while soft-asleep or while the Mac has the drive it waits and appears the next time the Library is shown, with no redraw while asleep. When the read-back confirms again the pending toast is dropped and a Library message that is still that toast is cleared. The launchers (`kindle/launchers/scriptlets/folio-launcher.sh`, `kindle/launchers/kual/folio/run.sh`) set it to 1 and read it back before they stop the stock UI: if the read-back is not 1, they do not stop it. While Folio runs, a guardian loop in the launcher re-sets it to 1 every 30 s. Before `start lab126_gui` they set it again, ignoring failure, so the stock UI does not auto-sleep either. If `lab126_gui` is already running when Folio exits, the restore counts as success. If `stop lab126_gui` fails, Folio is not started. After the stock UI returns, the launcher sets it to 1 again at +10, +30, +60 and +120 s. The value 1 is a convention from common Kindle tooling and is unverified on this device (RUNBOOK acceptance test).
 
 **Low battery:** the launcher refuses to start Folio below 20% battery, with `Folio NOT started: battery N% (charge to 50% first)`, and does not touch the stock UI. In Folio, a toast `Battery low: N%. Charge soon.` shows once per 5% step at 15% or below. After two readings in a row at 8% or below, Folio exits to the stock UI by itself.
 
@@ -605,7 +605,7 @@ Idle: with `[power] sleep_after_minutes` (default 10, 0 = never), Folio soft-sle
 
 **Stop signals and exit:** SIGHUP, SIGINT and SIGTERM set a stop flag. The loop checks it and returns, and so does every other exit: Exit to Kindle (Menu sheet), an input or display error, and a caught panic. All of them run `App::shutdown`: save position and library, Wi-Fi off, upload stopped. A `kill -9` cannot be caught. The launcher then restores the stock UI, and `preventScreenSaver` stays 1, so the stock UI still does not suspend.
 
-**USB drive mode (implemented 2026-10-21, host-tested; device behaviour (verify)):** `folio-hal::usb` reads the gadget state from the sysfs node in `device_facts::USB_STATE_PATH` (candidate `/sys/devices/virtual/android_usb/android0/state`). `CONFIGURED` means the Mac has the drive. `CONNECTED` and `DISCONNECTED` mean it does not. Any other text, or an unreadable node, is unknown: Folio keeps the state it had and logs the first unknown read once. `USB_STATE_PATH` stays `None` until the node is read on the Kindle (`folio-usb-probe.sh` reads it; docs/device/FACTS.md). Until then every read fails with `Unverified`, so the feature is inert and USB is never seen as connected. The app polls the state on every tick. While awake that is every 500 ms. While asleep the input wait is bounded to 2 s, so a plug-in is seen within about 2 s, and a tap still ends the wait at once. The state never triggers a redraw by itself.
+**USB drive mode (implemented 2026-10-21, host-tested; device behaviour (verify)):** `folio-hal::usb` reads the gadget state from the sysfs node in `device_facts::USB_STATE_PATH` (candidate `/sys/devices/virtual/android_usb/android0/state`). `CONFIGURED` means the Mac has the drive. `CONNECTED` and `DISCONNECTED` mean it does not. Any other text, or an unreadable node, is unknown: Folio keeps the state it had and logs the first unknown read once. `USB_STATE_PATH` stays `None` until the node is read on the Kindle (`folio-usb-probe.sh` reads it; kindle/docs/FACTS.md). Until then every read fails with `Unverified`, so the feature is inert and USB is never seen as connected. The app polls the state on every tick. While awake that is every 500 ms. While asleep the input wait is bounded to 2 s, so a plug-in is seen within about 2 s, and a tap still ends the wait at once. The state never triggers a redraw by itself.
 
 - **Connect (`CONFIGURED`):** a soft sleep wakes. Folio flushes the position, drops the open book, stops the upload server and turns Wi-Fi off. It shows "USB connected" and "Eject on the Mac to continue.", then waits for that frame to settle. A tap on the USB screen redraws it: the way back if its first draw failed. Plugging in drops any sheet, menu, pick mode, name bubble and tip. A power press does not sleep the device, and idle time does not start a soft sleep while the Mac has the drive.
 - **Uploads stop on connect.** A request in flight checks the stop flag before each write, create and rename. That covers the body stream, the temp file and zip extraction into `tmp/`, which checks per entry, per directory and per write. A stopped request writes and deletes nothing more, and nothing reaches `books/`. Any temp files it left are cleared on eject.
@@ -617,7 +617,7 @@ Idle: with `[power] sleep_after_minutes` (default 10, 0 = never), Folio soft-sle
 **Exit and crashes:**
 
 - "Exit to Kindle" (Menu sheet): saves, turns Wi-Fi off, draws "Returning to Kindle…", waits for that frame to settle (`wait_idle`; the saves come first because it can block up to 10 s), and exits with code 0. The low-battery and keep-awake exits (above) do the same.
-- S3: the scriptlet launcher (`launchers/scriptlets/folio-launcher.sh`) runs `start lab126_gui` when Folio exits for any reason.
+- S3: the scriptlet launcher (`kindle/launchers/scriptlets/folio-launcher.sh`) runs `start lab126_gui` when Folio exits for any reason.
 - S4: `folio.conf` uses `normal exit 0` so a clean exit is not respawned. Its `post-stop` runs `start lab126_gui` on a clean exit or once the respawn limit is hit (verify upstart stanzas).
 - A panic hook writes the message to `log.txt` and exits non-zero.
 
@@ -639,7 +639,7 @@ Idle: with `[power] sleep_after_minutes` (default 10, 0 = never), Folio soft-sle
 
 ## 8. Development workflow
 
-Step-by-step commands for S0, S1, S2, Mac setup and M1: see `docs/device/RUNBOOK.md`.
+Step-by-step commands for S0, S1, S2, Mac setup and M1: see `kindle/docs/RUNBOOK.md`.
 
 | Step | Where | How |
 |------|-------|-----|
@@ -709,7 +709,7 @@ v1.1 work is listed in Section 14. The milestones are the v1 plan. The corner ta
 | Boot loop | Device will not start Folio | Safe-mode file, `respawn limit`, SSH access. |
 | Brick | Device unusable | S2 images on the Mac. Tested USB recovery path. |
 | Wipe during jailbreak | Amazon data lost. LanguageBreak wipes the device; scope of wipe (verify). | Owner accepts losing Amazon data, which is not kept. USB drive copied to the Mac before S1 (§5 S0, §11 row 20). Full eMMC image only after the jailbreak (S2). |
-| Float ABI / VFP mismatch | Binary will not run | Static musl hard-float build for Cortex-A9; check with `readelf` and `scripts/verify-arm-binary.sh`. Launchers refuse unless `/proc/cpuinfo` lists `vfpv3` and `neon` or `vfpd32`. |
+| Float ABI / VFP mismatch | Binary will not run | Static musl hard-float build for Cortex-A9; check with `readelf` and `kindle/scripts/verify-arm-binary.sh`. Launchers refuse unless `/proc/cpuinfo` lists `vfpv3` and `neon` or `vfpd32`. |
 | Closed third-party binaries in the recovery bundle | Security or trust risk. Flagged by Windows Defender. | Prefer open `uuu` and `fastboot` on the Mac (verify). |
 | Open upload page (no PIN) | Anyone on the same Wi-Fi can upload files | Server runs only while Get books is open; accepts .epub, .pdf, .md, .txt and .zip, with a size cap by kind (§7.8); no delete or download endpoints; Wi-Fi off otherwise. |
 | Licence contamination | A GPL/AGPL dependency would force Folio off MIT | cargo-deny in CI; no FBInk, crengine, MuPDF; KOReader and Plato used as reading references only, never copied. |
