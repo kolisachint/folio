@@ -3923,6 +3923,23 @@ mod tests {
             })
             .unwrap_or(0);
         assert_eq!(n, 2, "one cache file per book");
+        // The next start (a new thread has empty memory) has them at the
+        // first drawing, with nothing left for the idle path.
+        let root = d.path().to_path_buf();
+        std::thread::spawn(move || {
+            let mut app = App::new(
+                MemoryLink::new(1404, 1872),
+                &root,
+                1404,
+                1872,
+                State::default(),
+            );
+            app.show_home(MODE_FULL).unwrap();
+            assert!(desk::loaded_cover("cover-fill-doc.pdf").is_some());
+            assert!(!app.cover_idle_slice(), "no second refresh");
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

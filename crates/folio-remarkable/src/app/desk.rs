@@ -316,6 +316,16 @@ impl<L: Link> App<L> {
         }
         COVER_STATE.with(|s| {
             let mut s = s.borrow_mut();
+            // Covers already on disk are read now, so Home is complete at
+            // its first drawing and needs no second refresh.
+            for rel in &rels {
+                if !s.loaded.contains_key(rel) {
+                    let stamp = stamp_of(&self.books_dir().join(rel));
+                    if let Some(c) = read_cover_cache(&self.root.join("state"), rel, stamp) {
+                        s.loaded.insert(rel.clone(), c);
+                    }
+                }
+            }
             s.wanted = rels
                 .into_iter()
                 .filter(|r| !s.loaded.contains_key(r))
