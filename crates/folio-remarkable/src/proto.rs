@@ -25,6 +25,10 @@ pub const MODE_CONTENT: i32 = 0;
 pub const MODE_FULL: i32 = 1;
 pub const MODE_UI: i32 = 2;
 
+/// INK styles (field 6 of the INK message).
+pub const INK_STYLE_PEN: i32 = 0;
+pub const INK_STYLE_HIGHLIGHTER: i32 = 1;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Msg {
     pub ty: u32,
@@ -45,10 +49,18 @@ impl Msg {
         m.f = [seq, x, y, w, h, mode, 0];
         m
     }
-    pub fn ink(enabled: bool, x: i32, y: i32, w: i32, h: i32) -> Self {
+    pub fn ink(enabled: bool, x: i32, y: i32, w: i32, h: i32, style: i32) -> Self {
         let mut m = Msg::new(INK);
-        m.f = [enabled as i32, x, y, w, h, 0, 0];
+        m.f = [enabled as i32, x, y, w, h, style, 0];
         m
+    }
+    /// The highlighter live ink over `rect` (x, y, w, h).
+    pub fn ink_highlighter(rect: (i32, i32, i32, i32)) -> Self {
+        Self::ink(true, rect.0, rect.1, rect.2, rect.3, INK_STYLE_HIGHLIGHTER)
+    }
+    /// Live ink off (style 0, empty rectangle).
+    pub fn ink_off() -> Self {
+        Self::ink(false, 0, 0, 0, 0, INK_STYLE_PEN)
     }
     pub fn quit() -> Self {
         Msg::new(QUIT)
@@ -101,7 +113,9 @@ mod tests {
                 ty: PEN,
                 f: [PHASE_UP, 500, 600, 1023, 999, 0, 0],
             },
-            Msg::ink(true, 10, 20, 300, 400),
+            Msg::ink(true, 10, 20, 300, 400, INK_STYLE_HIGHLIGHTER),
+            Msg::ink_highlighter((1, 2, 3, 4)),
+            Msg::ink_off(),
             Msg::quit(),
             Msg::new(STOP),
             Msg {

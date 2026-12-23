@@ -12,6 +12,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
 use crate::book::Book;
+use crate::libmeta::{fingerprint, LibMetaCache};
 use crate::state::State;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +24,8 @@ pub struct LibEntry {
     pub opened: u64,
     /// Saved place label ("" when never opened).
     pub place_label: String,
+    /// Pen highlights stored for this book (0 when none).
+    pub highlights: usize,
 }
 
 /// Scans `books_dir`, annotates with state, and sorts most-recently
@@ -31,12 +34,14 @@ pub struct LibEntry {
 pub fn scan(books_dir: &Path, state: &State) -> Vec<LibEntry> {
     let mut rels = Vec::new();
     collect(books_dir, "", 0, &mut rels);
+    let root = books_dir.parent().unwrap_or(books_dir);
     let mut out: Vec<LibEntry> = rels
         .into_iter()
         .map(|rel| {
             let (title, author) = title_author(books_dir, &rel);
             LibEntry {
                 place_label: state.place(&rel).label,
+                highlights: crate::highlights::HighlightStore::count_for(root, &rel),
                 opened: state.opened_seq(&rel),
                 title,
                 author,
@@ -51,6 +56,68 @@ pub fn scan(books_dir: &Path, state: &State) -> Vec<LibEntry> {
             .then_with(|| a.rel.cmp(&b.rel))
     });
     out
+}
+
+/// Like [`scan`], but titles/authors come from `cache` by file
+/// fingerprint; uncached books list under their file-name title.
+/// Returns the entries (sorted exactly as [`scan`]) plus the indices
+/// into them whose titles still need filling. Filling updates an
+/// entry in place ([`fill_title`]) and must not re-sort: the order
+/// only changes on the next scan, so the list never jumps under a
+/// finger while it is on screen.
+pub fn scan_cached(
+    books_dir: &Path,
+    state: &State,
+    cache: &LibMetaCache,
+) -> (Vec<LibEntry>, Vec<usize>) {
+    let mut rels = Vec::new();
+    collect(books_dir, "", 0, &mut rels);
+    let mut pending_rels = std::collections::HashSet::new();
+    let mut out: Vec<LibEntry> = rels
+        .into_iter()
+        .map(|rel| {
+            let (size, mtime_ns) = fingerprint(books_dir, &rel);
+            let (title, author) = match cache.get(&rel, size, mtime_ns) {
+                Some((t, a)) => (t, a),
+                None => {
+                    pending_rels.insert(rel.clone());
+                    (fallback_title(&rel), None)
+                }
+            };
+            LibEntry {
+                place_label: state.place(&rel).label,
+                highlights: crate::highlights::HighlightStore::count_for(
+                    books_dir.parent().unwrap_or(books_dir),
+                    &rel,
+                ),
+                opened: state.opened_seq(&rel),
+                title,
+                author,
+                rel,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.opened
+            .cmp(&a.opened)
+            .then_with(|| natural_cmp(&a.title, &b.title))
+            .then_with(|| a.rel.cmp(&b.rel))
+    });
+    let pending = out
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| pending_rels.contains(&e.rel))
+        .map(|(i, _)| i)
+        .collect();
+    (out, pending)
+}
+
+/// Fills one entry's real title/author (the slow open). The caller
+/// keeps the entry at its index, so the displayed order is stable.
+pub fn fill_title(books_dir: &Path, entry: &mut LibEntry) {
+    let (title, author) = title_author(books_dir, &entry.rel);
+    entry.title = title;
+    entry.author = author;
 }
 
 pub fn books_dir(root: &Path) -> std::path::PathBuf {
@@ -276,6 +343,121 @@ mod tests {
         assert_eq!(notes.place_label, "page 1/2");
         let broken = entries.iter().find(|e| e.rel == "broken.epub").unwrap();
         assert_eq!(broken.title, "broken");
+    }
+
+    #[test]
+    fn scan_cached_fills_titles_and_caches_by_fingerprint() {
+        let d = tempdir().unwrap();
+        let books = d.path().join("books");
+        // 300 books: file stems sort nothing like their titles.
+        for i in 0..300 {
+            write(
+                &books,
+                &format!("f{i:03}.md"),
+                format!("# Book Title {i:03}\n\nbody {i}\n").as_bytes(),
+            );
+        }
+        let state = State::default();
+        let mut cache = LibMetaCache::default();
+        let t = std::time::Instant::now();
+        let (mut entries, pending) = scan_cached(&books, &state, &cache);
+        let first_scan = t.elapsed();
+        assert_eq!(entries.len(), 300);
+        assert_eq!(pending.len(), 300, "nothing cached yet");
+        assert_eq!(entries[0].title, "f000", "fallback is the file stem");
+        let order_before: Vec<String> = entries.iter().map(|e| e.rel.clone()).collect();
+        // Fill every pending title in place; order must not move.
+        for &i in &pending {
+            fill_title(&books, &mut entries[i]);
+        }
+        let order_after: Vec<String> = entries.iter().map(|e| e.rel.clone()).collect();
+        assert_eq!(order_before, order_after, "fill must keep order stable");
+        assert!(entries.iter().any(|e| e.title == "Book Title 042"));
+        // Cache them and persist.
+        for e in &entries {
+            let (size, mtime_ns) = fingerprint(&books, &e.rel);
+            cache.put(&e.rel, size, mtime_ns, e.title.clone(), e.author.clone());
+        }
+        cache.save(d.path()).unwrap();
+        assert!(d.path().join("state/library.json").exists());
+        // Second scan: all cached, no pending, real titles at once.
+        let cache2 = LibMetaCache::load(d.path());
+        let t = std::time::Instant::now();
+        let (entries2, pending2) = scan_cached(&books, &state, &cache2);
+        eprintln!(
+            "library 300: first scan_cached {first_scan:?}, cached scan {:?}",
+            t.elapsed()
+        );
+        assert!(pending2.is_empty(), "all titles from cache");
+        assert!(entries2.iter().any(|e| e.title == "Book Title 299"));
+        // A changed file (new size) invalidates only its own entry.
+        write(
+            &books,
+            "f007.md",
+            b"# Renamed Seven With Longer Body\n\nmore text here\n",
+        );
+        let (_, pending3) = scan_cached(&books, &state, &cache2);
+        assert_eq!(pending3.len(), 1, "only the changed book: {pending3:?}");
+        // Entries for missing files are dropped.
+        let mut cache3 = cache2.clone();
+        let rels: std::collections::HashSet<String> =
+            entries2.iter().map(|e| e.rel.clone()).collect();
+        assert!(!cache3.retain_rels(&rels), "nothing missing yet");
+        fs::remove_file(books.join("f007.md")).unwrap();
+        let (entries3, _) = scan_cached(&books, &state, &cache3);
+        let rels3: std::collections::HashSet<String> =
+            entries3.iter().map(|e| e.rel.clone()).collect();
+        assert!(cache3.retain_rels(&rels3), "missing book dropped");
+        assert_eq!(cache3.len(), 299);
+    }
+
+    #[test]
+    fn corrupt_library_cache_is_set_aside() {
+        let d = tempdir().unwrap();
+        let dir = d.path().join("state");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("library.json"), b"{ not json").unwrap();
+        fs::write(dir.join("library.json.tmp77"), b"partial").unwrap();
+        let cache = LibMetaCache::load(d.path());
+        assert_eq!(cache.len(), 0);
+        assert!(!dir.join("library.json").exists(), "corrupt set aside");
+        assert_eq!(
+            fs::read(dir.join("library.json.corrupt")).unwrap(),
+            b"{ not json"
+        );
+        assert!(
+            !dir.join("library.json.tmp77").exists(),
+            "stale tmp cleaned"
+        );
+    }
+
+    #[test]
+    fn scan_cached_includes_highlight_counts() {
+        let d = tempdir().unwrap();
+        let books = d.path().join("books");
+        write(&books, "a.txt", b"one");
+        write(&books, "b.txt", b"two");
+        let mut store = crate::highlights::HighlightStore::default();
+        store.highlights.push(crate::highlights::Highlight::new(
+            0,
+            ((0, 0), (0, 3)),
+            "one".into(),
+            1000,
+        ));
+        store.highlights.push(crate::highlights::Highlight::new(
+            0,
+            ((0, 0), (0, 3)),
+            "one".into(),
+            2000,
+        ));
+        store.save(d.path(), "a.txt").unwrap();
+        let cache = LibMetaCache::default();
+        let (entries, pending) = scan_cached(&books, &State::default(), &cache);
+        assert_eq!(pending.len(), 2);
+        let a = entries.iter().find(|e| e.rel == "a.txt").unwrap();
+        let b = entries.iter().find(|e| e.rel == "b.txt").unwrap();
+        assert_eq!(a.highlights, 2, "cached scan keeps counts");
+        assert_eq!(b.highlights, 0);
     }
 
     #[test]

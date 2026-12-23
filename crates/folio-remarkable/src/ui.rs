@@ -381,9 +381,10 @@ pub fn draw_library(
             );
             y += asize * 1.3;
         }
-        if !e.place_label.is_empty() {
+        let meta = grey_meta(&e.place_label, e.highlights);
+        if !meta.is_empty() {
             let psize = (36.0 * s).max(15.0);
-            let line = fit(fonts, Face::Sans, psize, &e.place_label, tw);
+            let line = fit(fonts, Face::Sans, psize, &meta, tw);
             fonts.draw_text_ink(
                 &mut canvas,
                 Face::Sans,
@@ -413,11 +414,12 @@ pub fn draw_library(
         if let Some(author) = &e.author {
             meta.push_str(author);
         }
-        if !e.place_label.is_empty() {
+        let place_meta = grey_meta(&e.place_label, e.highlights);
+        if !place_meta.is_empty() {
             if !meta.is_empty() {
                 meta.push_str(" · ");
             }
-            meta.push_str(&e.place_label);
+            meta.push_str(&place_meta);
         }
         if rect.h as f32 > rsize * 1.9 && !meta.is_empty() {
             let line = fit(fonts, Face::Sans, msize, &meta, tw);
@@ -433,6 +435,21 @@ pub fn draw_library(
         button(fonts, &mut canvas, rect, "Next ›", bsize);
     }
     (canvas, layout)
+}
+
+/// Grey-line text for a book: its place plus, when it has any, the
+/// highlight count ("3 highlights" / "1 highlight").
+pub fn grey_meta(place_label: &str, highlights: usize) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !place_label.is_empty() {
+        parts.push(place_label.to_string());
+    }
+    if highlights == 1 {
+        parts.push("1 highlight".to_string());
+    } else if highlights > 1 {
+        parts.push(format!("{highlights} highlights"));
+    }
+    parts.join(" · ")
 }
 
 fn button(fonts: &mut Fonts, canvas: &mut Canvas, rect: Rect, label: &str, size: f32) {
@@ -561,6 +578,110 @@ pub fn draw_bar(fonts: &mut Fonts, canvas: &mut Canvas, w: u32, h: u32, title: &
         255,
     );
     let _ = h;
+    hits
+}
+
+// ---------------------------------------------------------- remove bar
+
+/// Hit areas of the highlight remove bar drawn at the foot of the
+/// page (above our footer band): the bar and its Remove button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemoveBarHits {
+    pub bar: Rect,
+    pub remove: Rect,
+}
+
+pub fn remove_bar_layout(w: u32, h: u32) -> RemoveBarHits {
+    let s = scale(w);
+    let bh = (150.0 * s).max(64.0) as i32;
+    let by = h as i32 - footer_h(w) as i32 - bh;
+    let mx = margin(w) as i32;
+    let inset = (18.0 * s).max(8.0) as i32;
+    let bw = (260.0 * s).max(110.0) as i32;
+    RemoveBarHits {
+        bar: Rect::new(0, by, w as i32, bh),
+        remove: Rect::new(w as i32 - mx - bw, by + inset, bw, bh - 2 * inset),
+    }
+}
+
+/// Undo button shown at the bottom right (above the footer band)
+/// for a few seconds after a new highlight. Only taps inside this
+/// box are taken; the rest of the page still turns pages.
+pub fn undo_button_layout(w: u32, h: u32) -> Rect {
+    let s = scale(w);
+    let bh = (110.0 * s).max(64.0) as i32;
+    let bw = (260.0 * s).max(120.0) as i32;
+    let mx = margin(w) as i32;
+    let by = h as i32 - footer_h(w) as i32 - bh - (16.0 * s).max(6.0) as i32;
+    Rect::new(w as i32 - mx - bw, by, bw, bh)
+}
+
+/// Draws the Undo button and returns its hit box.
+pub fn draw_undo_button(fonts: &mut Fonts, canvas: &mut Canvas, w: u32, h: u32) -> Rect {
+    let r = undo_button_layout(w, h);
+    canvas.fill_rect(r.x, r.y, r.w as u32, r.h as u32, 255);
+    canvas.fill_rect(r.x, r.y, r.w as u32, 3, 0);
+    canvas.fill_rect(r.x, r.y + r.h - 3, r.w as u32, 3, 0);
+    canvas.fill_rect(r.x, r.y, 3, r.h as u32, 0);
+    canvas.fill_rect(r.x + r.w - 3, r.y, 3, r.h as u32, 0);
+    let s = scale(w);
+    let size = (44.0 * s).max(16.0);
+    let tw = fonts.measure_text(Face::SansBold, size, "Undo");
+    let (cx, cy) = r.centre();
+    fonts.draw_text(
+        canvas,
+        Face::SansBold,
+        size,
+        cx as f32 - tw / 2.0,
+        cy as f32 + size * 0.35,
+        "Undo",
+    );
+    r
+}
+
+/// The remove bar: black, with the highlight's quote on one line in
+/// white and a white-outlined Remove button. Returns its hit areas.
+pub fn draw_remove_bar(
+    fonts: &mut Fonts,
+    canvas: &mut Canvas,
+    w: u32,
+    h: u32,
+    quote: &str,
+) -> RemoveBarHits {
+    let hits = remove_bar_layout(w, h);
+    canvas.fill_rect(0, hits.bar.y, w, hits.bar.h as u32, 0);
+    let s = scale(w);
+    let size = (40.0 * s).max(16.0);
+    let mx = margin(w);
+    let room = (hits.remove.x as f32 - mx - 24.0 * s).max(0.0);
+    let q = fit(fonts, Face::Sans, size, quote, room);
+    let (bar_cx, bar_cy) = hits.bar.centre();
+    let _ = bar_cx;
+    fonts.draw_text_ink(
+        canvas,
+        Face::Sans,
+        size,
+        mx,
+        bar_cy as f32 + size * 0.35,
+        &q,
+        255,
+    );
+    let r = hits.remove;
+    canvas.fill_rect(r.x, r.y, r.w as u32, 2, 255);
+    canvas.fill_rect(r.x, r.y + r.h - 2, r.w as u32, 2, 255);
+    canvas.fill_rect(r.x, r.y, 2, r.h as u32, 255);
+    canvas.fill_rect(r.x + r.w - 2, r.y, 2, r.h as u32, 255);
+    let tw = fonts.measure_text(Face::SansBold, size, "Remove");
+    let (cx, cy) = r.centre();
+    fonts.draw_text_ink(
+        canvas,
+        Face::SansBold,
+        size,
+        cx as f32 - tw / 2.0,
+        cy as f32 + size * 0.35,
+        "Remove",
+        255,
+    );
     hits
 }
 
@@ -742,6 +863,31 @@ mod tests {
         assert!(small.plus.x + small.plus.w <= 700);
     }
 
+    #[test]
+    fn grey_meta_shows_highlight_count_only_when_nonzero() {
+        assert_eq!(grey_meta("page 3/18", 0), "page 3/18");
+        assert_eq!(grey_meta("page 3/18", 1), "page 3/18 · 1 highlight");
+        assert_eq!(grey_meta("", 4), "4 highlights");
+        assert_eq!(grey_meta("", 0), "");
+    }
+
+    #[test]
+    fn remove_bar_sits_above_the_footer_with_a_big_button() {
+        let b = remove_bar_layout(1404, 1872);
+        assert!(b.remove.h >= 80 && b.remove.w >= 80, "{b:?}");
+        assert_eq!(b.bar.y + b.bar.h, 1872 - footer_h(1404) as i32);
+        assert!(b.bar.contains(b.remove.x, b.remove.y));
+        let mut fonts = Fonts::new();
+        let mut c = Canvas::new(700, 900);
+        let hits = draw_remove_bar(&mut fonts, &mut c, 700, 900, "a quoted passage here");
+        let row = (hits.bar.y as u32 * 700) as usize;
+        assert!(
+            c.pixels[row..row + 700].iter().all(|&v| v == 0),
+            "black bar"
+        );
+        assert!(c.pixels.contains(&255), "white quote/button ink");
+    }
+
     fn entry(title: &str) -> LibEntry {
         LibEntry {
             rel: format!("{title}.txt"),
@@ -749,6 +895,7 @@ mod tests {
             author: Some("Some Author".into()),
             opened: 0,
             place_label: "Chapter 1".into(),
+            highlights: 0,
         }
     }
 

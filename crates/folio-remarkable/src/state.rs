@@ -75,6 +75,7 @@ impl State {
     /// does not parse (or has the wrong version) is renamed aside to
     /// `state.json.corrupt` and defaults are returned; this never fails.
     pub fn load(root: &Path) -> Self {
+        cleanup_stale_tmp(&root.join("state"));
         let path = Self::file_path(root);
         let bytes = match fs::read(&path) {
             Ok(b) => b,
@@ -163,6 +164,19 @@ impl State {
             .filter(|(_, b)| b.opened > 0)
             .max_by_key(|(_, b)| b.opened)
             .map(|(rel, _)| rel.clone())
+    }
+}
+
+/// Removes leftover `state.json.tmp*` files from a save that was
+/// killed mid-write. Their contents were never renamed into place,
+/// so dropping them loses nothing.
+pub fn cleanup_stale_tmp(dir: &Path) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for entry in rd.filter_map(|e| e.ok()) {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with("state.json.tmp") {
+            let _ = fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -260,6 +274,26 @@ mod tests {
         assert!(!s.bump_font(-3));
         assert!(s.bump_font(2));
         assert_eq!(s.font_pt, 10);
+    }
+
+    #[test]
+    fn load_cleans_up_stale_tmp_files() {
+        let d = tempdir().unwrap();
+        let mut s = State::default();
+        s.set_font_pt(13);
+        s.save(d.path()).unwrap();
+        let dir = d.path().join("state");
+        fs::write(dir.join("state.json.tmp1234"), b"partial").unwrap();
+        fs::write(dir.join("state.json.tmp9999"), b"partial").unwrap();
+        fs::write(dir.join("other.txt"), b"keep me").unwrap();
+        let back = State::load(d.path());
+        assert_eq!(back.font_pt, 13, "real state survives cleanup");
+        let names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+            .collect();
+        assert!(!names.iter().any(|n| n.contains(".tmp")), "{names:?}");
+        assert!(names.iter().any(|n| n == "other.txt"), "{names:?}");
     }
 
     #[test]
