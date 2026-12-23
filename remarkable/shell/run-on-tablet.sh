@@ -21,6 +21,8 @@ SHELL_BIN="$DIR/bin/folio-shell"
 CORE_BIN="$DIR/bin/folio-remarkable"
 LOG="$DIR/state/folio.log"
 UNIT=folio
+# The installed unit (launch/folio-app.service). Never run alongside $UNIT.
+APP_UNIT=folio-app
 
 model=$(tr -d '\0' < "$MODEL_FILE" 2>/dev/null) || model=""
 case "$model" in
@@ -43,6 +45,13 @@ SYSTEMD_RUN=$(command -v systemd-run) || { echo "refusing: systemd-run not found
 # state_of prints the unit state ("inactive", "activating", "active", ...).
 # systemctl is-active prints it even when the exit status is non-zero.
 state_of() { "$SYSTEMCTL" is-active "$UNIT" 2>/dev/null; }
+# app_live: folio-app is starting, running, stopping or reloading.
+app_live() {
+  case "$("$SYSTEMCTL" is-active "$APP_UNIT" 2>/dev/null)" in
+    active|activating|deactivating|reloading) return 0 ;;
+  esac
+  return 1
+}
 # unit_loaded: the unit name exists (running, starting, stopping or failed).
 unit_loaded() { [ "$("$SYSTEMCTL" show -p LoadState --value "$UNIT" 2>/dev/null)" = loaded ]; }
 
@@ -52,6 +61,10 @@ case "$st" in
     echo "refusing: $UNIT is already running ($st)" >&2
     exit 2 ;;
 esac
+if app_live; then
+  echo "refusing: $APP_UNIT is live; stop it first (nothing touched)" >&2
+  exit 2
+fi
 if unit_loaded; then
   echo "refusing: unit $UNIT already exists (state $st); nothing touched" >&2
   exit 2
@@ -71,6 +84,10 @@ restore_stock() {
       echo "$UNIT is still $st: not starting xochitl" >&2
       return 1 ;;
   esac
+  if app_live; then
+    echo "$APP_UNIT is live: not starting xochitl" >&2
+    return 1
+  fi
   if ! "$SYSTEMCTL" is-active --quiet xochitl; then
     "$SYSTEMCTL" reset-failed xochitl
     "$SYSTEMCTL" start xochitl

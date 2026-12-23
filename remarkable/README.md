@@ -56,6 +56,20 @@ If the stock UI is ever left down, on the tablet:
 
 Nothing here touches power management.
 
+## Start without a computer
+
+With the watcher enabled, a five-finger hold on the screen starts Folio:
+hold for 1.5 s to start, and hold for 2 s to quit. Enable it once over USB:
+
+    bash remarkable/launch/enable.sh
+
+Disable it again with:
+
+    bash remarkable/launch/disable.sh
+
+An OS update removes the watcher (its units live on the root partition).
+Run enable.sh again after an update. Books and notes in /home stay.
+
 ## Tests
 
     bash remarkable/scripts/test-scripts.sh

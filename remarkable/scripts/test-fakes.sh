@@ -54,6 +54,11 @@ if [ "$*" = "is-active folio" ]; then
     [ "${FAKE_FOLIO_STATE:-inactive}" = active ] && exit 0
     exit 3
 fi
+if [ "$*" = "is-active folio-app" ]; then
+    echo "${FAKE_APP_STATE:-inactive}"
+    [ "${FAKE_APP_STATE:-inactive}" = active ] && exit 0
+    exit 3
+fi
 if [ "$*" = "is-active xochitl" ]; then
     if [ -n "${FAKE_XO_FILE:-}" ] && [ -e "$FAKE_XO_FILE" ]; then
         echo active

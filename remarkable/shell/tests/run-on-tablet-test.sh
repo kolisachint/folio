@@ -9,10 +9,11 @@ script="$here/run-on-tablet.sh"
 fails=0
 total=0
 
-# run_case NAME STATES RUN_RC RUN_CREATES
+# run_case NAME STATES RUN_RC RUN_CREATES [APP_STATE]
 #   STATES: the "is-active folio" answers, one per line; the last one repeats.
+#   APP_STATE: the "is-active folio-app" answer (default inactive).
 run_case() {
-  name=$1 states=$2 run_rc=$3 run_creates=$4
+  name=$1 states=$2 run_rc=$3 run_creates=$4 app_state=${5:-inactive}
   total=$((total + 1))
   t=$(mktemp -d "${TMPDIR:-/tmp}/folio-test.XXXXXX") || exit 1
   mkdir -p "$t/bin" "$t/fake" "$t/folio/bin"
@@ -33,6 +34,8 @@ case "$*" in
       tail -n +2 "$F/states" > "$F/states.tmp" && mv "$F/states.tmp" "$F/states"
     fi
     echo "$first"; exit 0 ;;
+  "is-active folio-app")
+    echo "$FAKE_APP_STATE"; exit 0 ;;
   "is-active xochitl"|"is-active --quiet xochitl")
     echo inactive; exit 3 ;;
   "show -p LoadState --value folio")
@@ -51,7 +54,7 @@ EOF
 
   out=$(FAKE_DIR="$t/fake" FAKE_RUN_RC="$run_rc" FAKE_RUN_CREATES="$run_creates" \
         FOLIO_DIR="$t/folio" FOLIO_MODEL_FILE="$t/model" \
-        PATH="$t/bin:$PATH" sh "$script" 2>&1)
+        FAKE_APP_STATE="$app_state" PATH="$t/bin:$PATH" sh "$script" 2>&1)
   rc=$?
   calls=$(cat "$t/fake/calls" 2>/dev/null)
   ok=1
@@ -80,6 +83,12 @@ EOF
       echo "$calls" | grep -qx 'systemctl start xochitl' || ok=0 ;;
     active-after-run)
       echo "$calls" | grep -q '^systemctl start xochitl' && ok=0 ;;
+    app-live-refuse-*)
+      # folio-app is live: refuse before any stop, run or xochitl start
+      [ "$rc" -eq 2 ] || ok=0
+      echo "$calls" | grep -q '^systemd-run ' && ok=0
+      echo "$calls" | grep -q '^systemctl stop' && ok=0
+      echo "$calls" | grep -q '^systemctl start xochitl' && ok=0 ;;
   esac
   if [ "$ok" -eq 1 ]; then
     echo "  pass"
@@ -106,6 +115,11 @@ run_case run-failed-unit-exists "inactive" 1 1
 run_case run-failed-no-unit "inactive" 1 0
 # unit still active after the run: do not start xochitl
 run_case active-after-run "inactive active" 0 0
+# folio-app live in any of its live states: refuse, touch nothing
+run_case app-live-refuse-active "inactive" 0 0 active
+run_case app-live-refuse-activating "inactive" 0 0 activating
+run_case app-live-refuse-deactivating "inactive" 0 0 deactivating
+run_case app-live-refuse-reloading "inactive" 0 0 reloading
 
 echo "$((total - fails))/$total passed"
 [ "$fails" -eq 0 ]
