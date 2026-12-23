@@ -60,7 +60,12 @@ FILES="bin/folio-remarkable bin/folio-shell run-on-tablet.sh BUILD.txt"
 for rel in $FILES; do
     [ -f "$KIT/$rel" ] || die "kit has no $rel"
 done
-for rel in bin/folio-remarkable bin/folio-shell run-on-tablet.sh; do
+# bin/folio-launch is optional: it is in the kit only when the artifact had it.
+HAS_LAUNCH=0
+[ -f "$KIT/bin/folio-launch" ] && HAS_LAUNCH=1
+SUMS="bin/folio-remarkable bin/folio-shell run-on-tablet.sh"
+[ "$HAS_LAUNCH" -eq 1 ] && SUMS="$SUMS bin/folio-launch"
+for rel in $SUMS; do
     # BUILD.txt lines are "<64 hex>  <path>": the path starts at column 67.
     want=$(awk -v p="$rel" 'length($1) == 64 && substr($0, 67) == p { print $1 }' "$KIT/BUILD.txt")
     [ -n "$want" ] || die "BUILD.txt has no sha256 for $rel"
@@ -93,6 +98,18 @@ for unit in folio folio-app; do
     esac
     echo "$unit unit: ${state:-unknown}"
 done
+
+# folio-launch is replaced only where the owner already enabled it (enable.sh).
+COPY_LAUNCH=0
+if [ "$HAS_LAUNCH" -eq 1 ]; then
+    if [ "$(rsh "[ -e $REMOTE/bin/folio-launch ] && echo yes || echo no" || true)" = yes ]; then
+        COPY_LAUNCH=1
+        FILES="$FILES bin/folio-launch"
+        echo "folio-launch is installed on the tablet: it will be replaced"
+    else
+        echo "folio-launch is not installed on the tablet: not copied"
+    fi
+fi
 
 # --- Copy to temporary names, compare, then rename ---------------------------
 
@@ -134,6 +151,9 @@ RENAMED=1
 
 echo "installed to $REMOTE: $FILES"
 echo "books/ and state/ were not touched; nothing was started."
+if [ "$COPY_LAUNCH" -eq 1 ]; then
+    echo "folio-launch was replaced: run 'systemctl restart folio-launch' on the tablet."
+fi
 echo
 echo "Run (on the tablet, as root, over ssh):"
 echo "  ssh -i ~/.ssh/remarkable root@$HOST 'cd $REMOTE && sh run-on-tablet.sh'"
