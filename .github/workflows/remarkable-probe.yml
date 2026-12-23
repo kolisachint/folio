@@ -1,0 +1,116 @@
+name: remarkable-probe
+
+# Builds the reMarkable 2 probe (remarkable/probe/) with the official SDK.
+# Only folio-probe and run-on-tablet.sh are uploaded. No reMarkable library
+# is ever uploaded or committed: those are proprietary.
+# Not verified on a device yet.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [folio-remarkable]
+    paths:
+      - "remarkable/probe/**"
+      - ".github/workflows/remarkable-probe.yml"
+
+permissions:
+  contents: read
+
+env:
+  # SDK for reMarkable OS 3.29.1.0, rm2, x86_64 host (developer.remarkable.com/links).
+  SDK_URL: https://storage.googleapis.com/remarkable-codex-toolchain/3.29.1.0/remarkable-production-image-6.0.112-rm2-public-x86_64-toolchain.sh
+  SDK_BYTES: "342531897"
+  # The server publishes no SHA-256. This is the MD5 from the object's ETag.
+  # Only the MD5 can be checked; the SHA-256 is printed for the record.
+  SDK_MD5: 58351b70c604a727677c1ffd6612b544
+  SDK_DIR: /home/runner/rm-sdk
+
+jobs:
+  build:
+    name: build folio-probe (armv7 hard-float)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # The installed SDK is cached. The key holds the MD5, so a new SDK
+      # gets a new cache.
+      - name: Restore SDK cache
+        id: sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SDK_DIR }}
+          key: rm2-sdk-3.29.1.0-${{ env.SDK_MD5 }}
+
+      - name: Download and check SDK installer
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fL --retry 3 -o "$RUNNER_TEMP/sdk.sh" "$SDK_URL"
+          size=$(stat -c %s "$RUNNER_TEMP/sdk.sh")
+          if [ "$size" != "$SDK_BYTES" ]; then
+            echo "size $size, expected $SDK_BYTES"; exit 1
+          fi
+          md5=$(md5sum "$RUNNER_TEMP/sdk.sh" | awk '{print $1}')
+          if [ "$md5" != "$SDK_MD5" ]; then
+            echo "md5 $md5, expected $SDK_MD5"; exit 1
+          fi
+          echo "md5 ok: $md5"
+          # No SHA-256 is published by reMarkable. Print the computed one.
+          echo "computed sha256 (not published by reMarkable): $(sha256sum "$RUNNER_TEMP/sdk.sh" | awk '{print $1}')"
+
+      # Installer flags are standard for the reMarkable SDK (verify on first run).
+      - name: Install SDK
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        run: |
+          bash "$RUNNER_TEMP/sdk.sh" -d "$SDK_DIR" -y
+
+      - name: Check SDK environment file
+        run: |
+          test -f "$SDK_DIR/environment-setup-cortexa7hf-neon-remarkable-linux-gnueabi" \
+            || { echo "SDK environment file missing"; ls -la "$SDK_DIR"; exit 1; }
+
+      - name: Build probe
+        shell: bash
+        working-directory: remarkable/probe
+        run: |
+          source "$SDK_DIR/environment-setup-cortexa7hf-neon-remarkable-linux-gnueabi"
+          env | grep -iE '^(CC|CXX|OE_|CMAKE|QT)' || true
+          tc=${CMAKE_TOOLCHAIN_FILE:-${OE_CMAKE_TOOLCHAIN_FILE:-}}
+          cmake . -B build ${tc:+-DCMAKE_TOOLCHAIN_FILE="$tc"}
+          cmake --build build
+
+      # The binary must be 32-bit ARM with hard-float (VFP) ABI, or the
+      # tablet cannot run it. Fails otherwise.
+      - name: Verify ARM hard-float binary
+        run: |
+          bin=remarkable/probe/build/folio-probe
+          test -f "$bin" || { echo "no binary"; exit 1; }
+          file "$bin"
+          file "$bin" | grep -q 'ELF 32-bit LSB.*ARM' || { echo "not 32-bit ARM"; exit 1; }
+          readelf -h "$bin" | grep -q 'Machine:.*ARM' || { echo "wrong machine"; exit 1; }
+          readelf -A "$bin" | grep -q 'Tag_ABI_VFP_args: VFP registers' \
+            || { echo "not hard-float (no VFP args tag)"; exit 1; }
+          readelf -d "$bin"
+
+      # Only the probe and the run script leave the job.
+      - name: Stage and check upload files
+        run: |
+          set -e
+          rm -rf dist && mkdir dist
+          cp remarkable/probe/build/folio-probe remarkable/probe/run-on-tablet.sh dist/
+          sh -n dist/run-on-tablet.sh
+          sha256sum dist/folio-probe dist/run-on-tablet.sh | tee dist/SHA256SUMS
+          {
+            echo "## folio-probe (reMarkable 2)"
+            echo
+            echo "- commit: \`$GITHUB_SHA\`"
+            echo "- SDK md5: \`$SDK_MD5\` (ETag; no SHA-256 published)"
+            echo
+            cat dist/SHA256SUMS
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: folio-probe-rm2
+          path: dist/
+          if-no-files-found: error
