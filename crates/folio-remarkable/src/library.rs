@@ -138,6 +138,11 @@ fn title_author(books_dir: &Path, rel: &str) -> (String, Option<String>) {
     }
 }
 
+/// The title of a book not opened yet: its file name.
+pub fn file_title(rel: &str) -> String {
+    fallback_title(rel)
+}
+
 fn fallback_title(rel: &str) -> String {
     match extension(rel).as_str() {
         "epub" | "md" | "txt" | "pdf" => stem(rel),
