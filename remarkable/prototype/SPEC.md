@@ -189,3 +189,73 @@ Looks: `folio-rm-v3.html`. Hash: `#screen=add&state=receiving&view=tablet&bare=1
 - Drawing: 350x92. A 4 px ink board at y 84. One upright rectangle for each book, 32 at most, 2 px ink outline, standing on the board, ending 6 px from its right end. Widths repeat 9 12 8 10 14 8 11; heights repeat 62 54 70 58 66 50 74 60 68 56 64. Counting from 0: fill 68 when i mod 5 = 3, else 204 when i mod 7 = 5, else white.
 - Open shelf: title "Hindi, Stories", Bold 60/80, width 760, 1 line. Strip: Back (one level up), Home, Add books, pager. Shelves inside come first here too.
 - An empty shelf shows "0 books" and the board alone.
+
+## Buttons and the bottom strip (v4, awaiting owner sign-off)
+
+Looks: `folio-rm-v4.html`. Where this differs from a section above, this one wins.
+
+| Part | Rule |
+|---|---|
+| Pill | 84 px high in a 106 px touch area, corner radius 42, 3 px ink outline, white; padding 26; label Sans Bold 27 |
+| Icon | one set, 24 grid, 2 units thick, drawn 36x36, 12 px before the label (after it in Next) |
+| Chosen or main action | black fill, white icon and label |
+| Disabled | label and icon gray 170, no outline, keeps its place, no touch |
+| On black | outline and label white; chosen: white fill, black label |
+| Segmented control | one pill 84 high, 3 px outline; the chosen part is black, radius 39 |
+| Panel | destructive or cancel at the left end, main action at the right end |
+
+Strip: 0,1724 1404x148 (two pages 0,1256 1872x148). 3 px top line. Info line Sans 24/32 gray 68 from y 1730, x 52 to 1352. Pills y 1766 to 1850, x 40 to 1364, 16 px between groups.
+
+| Place | Holds |
+|---|---|
+| Far left, x 40, 170 wide | Home. On Home: Close (leave Folio) |
+| Next, x 226, 170 wide | Back: "Page" (Contents, Notes), "Shelf" (inside a shelf), "Books" (Add books opened from there). Else empty |
+| Middle, centred in what is left, 14 px between | in this order: Contents, Notes, Two pages, Trimmed / Full page, Minimap, All books, Add books. Only those that apply, without gaps |
+| Right end, ends at x 1364 | Previous, "2 of 5", Next; or −, value, +; or A−, A+ (round ends 100 wide; value 92 wide) |
+
+| Screen | Back | Middle | Right | Info line |
+|---|---|---|---|---|
+| Home | | All books, Add books | first run: Look again | date; number of books |
+| Reading | | Contents, Notes, Two pages | A−, A+ | chapter; page |
+| Two pages | | Contents, Notes, One page | A−, A+ | the same |
+| Contents | Page | Notes | pager | "Contents"; "You are on page 8" |
+| Notes | Page | Contents | pager | "Notes" |
+| PDF | | Trimmed / Full page, Minimap | −, zoom, + | title; page |
+| All books, shelf | Shelf | Add books | pager | path |
+| Add books | Books | All books | pager | "7 arrived" |
+
+The phone page uses the same pill (2 px, rem sizes). New shelf: Cancel left, Add shelf right.
+
+## Front page (v4, awaiting owner sign-off: the owner picks A, B or C)
+
+All three: the cover, title and Continue open the current page; every other cover opens its book; no Close at the top; strip as above. Titles: the largest size in the list that fits, then "…". Progress: 18 px high, ink on gray 187 (white on 85 on black).
+
+**A, magazine.** Cover fits 56,56 640x900, centred. Black box 740,56 664x136, "Folio" Bold 108 white at x 772. Title x 772, y 222, width 576, Bold 88, 80, 72, 64, 56, 48, 3 lines (4 if over 44 characters). Author Italic 34/50. Passage Regular 30/44 from 84 px under the title, whole lines to about y 760, with a 118 px black square initial (Latin only); left out if under 3 lines. Progress y 806; place Sans 27; Continue y 852, right end 1348. Black band 0,1008 1404x276: quote mark Bold 240 gray 170, last quote Italic white 54/74 (44/62 from 70 characters), 3 lines. Shelf: 5 places of 226x340 from x 64 to 1340, covers standing on y 1682, board 16 px.
+
+**B, reading room.** Drawing 0,0 1404x652, taken from `scene()` in the prototype: rectangles, polygons, circles and curves only. It has three tone sets by local time: morning 5 to 16, evening 16 to 19, night. Draw it once for each time of day and keep it as an image. Open book (as in v2) at 40,676. Title x 896, y 676, width 460, Bold 68, 58, 48, 42, 4 lines; author; place y 1094; progress y 1144; Continue y 1196. Shelf: 6 places of 190x280 on y 1690. A PDF shows its first page in place of the open book.
+
+**C, cover wall.** Black 0,0 1404x1724. Current cover fills 0,0 900x1240 (cropped, centred). "Folio" Bold 164 white at 920,22. Eight covers 212x331, cropped, at x 920 and 1152, y 206, 557, 908, 1259. Title 40,1258 width 830, Bold 96 to 50, 2 lines; Continue (white) y 1610; progress 300,1658 1064 wide.
+
+### States
+
+- No marks: a pen icon and "Draw over any line with the pen. The words you mark will be kept here." (A only.)
+- One book: A and B: a dashed place with + "Add books" and "There is room on this shelf. Send more books from your phone." C: pattern tiles fill the wall.
+- First run: "Your first book goes here", "Send it from your phone, or copy it over USB."; Add books is the black button.
+
+### Covers
+
+- Real: make each size once when the book arrives, never scale at drawing time. Steps: gray; fit or crop; stretch levels (cut 2% at each end); light sharpening (radius 1.2, 70%); 16 grays with Floyd-Steinberg error diffusion. Sizes: fit 640x900 and 232x325; crop 900x1240 and 212x331. Frame 3 px ink.
+- No picture: drawn from the title. Grid 300x420, scaled. h = 7; for each character h = (h x 31 + code point) mod 2^32. Tones h mod 5, pattern (h >> 4) mod 8: see `TONE` and `PAT`. Title Bold 52 (Hindi, Marathi 56) and down by 4 until it fits 264x128, at x 18 in a plain top area of 166; 6 px rule; author 19 on a 42 px foot.
+
+## List screens (v4, awaiting owner sign-off)
+
+- Contents, Notes, All books, shelves: black head 0,0 1404x176. Cover fits 104x144 at 112,16 (not on All books). Title Bold 60/84 white at x 244 (112 without cover), y 28; one line 28/40 gray 221 at y 114. Sort control at the right, y 46.
+- Lists start at y 186 (books), 206 (notes); first stop of Contents y 276.
+- Book rows: cover fits 88x122, 28 px gap, title Bold 40/58. Notes: a 12 px ink bar at the left of each quote, 34 px gap; chapter Bold 36/54.
+
+## PDF gestures (v4, awaiting owner sign-off)
+
+- Zoom 1 (Fit) to 3. Buttons go to the next of 1, 1.5, 2, 3. A pinch stops anywhere; under 1.05 it becomes Fit. The point between the fingers stays in place. Start distance at least 20 px.
+- Bubble while the level changes and 0.7 s after: 572,96 260x120, radius 60, black, Sans Bold 54 white, "1.75×".
+- Zoomed: one finger drags the page after 24 px. A tap moves on by one view less 160 px. Fit: a swipe over 120 px, mostly sideways, or a tap turns the page. Double tap within 300 ms: 2× at that point; again: Fit.
+- Minimap: 1215,1487 161x209, 3 px outline, view frame 6 px. It shows when zoomed or moved and goes after 4 s; the Minimap button (black while on) keeps it, also at Fit. A touch or drag inside it centres the view there.
