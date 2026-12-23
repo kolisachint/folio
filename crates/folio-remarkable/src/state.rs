@@ -31,6 +31,9 @@ pub struct Place {
     pub pdf_x: u32,
     #[serde(default)]
     pub pdf_y: u32,
+    /// PDF only: page map enabled (strip toggle); None = default shown.
+    #[serde(default)]
+    pub pdf_map: Option<bool>,
     /// Read with two pages side by side.
     #[serde(default)]
     pub two_pages: bool,

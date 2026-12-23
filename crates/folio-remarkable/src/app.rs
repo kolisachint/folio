@@ -1543,13 +1543,104 @@ impl<L: Link> App<L> {
         self.show_pdf(mode)
     }
 
-    /// Idle work between messages: warm the next PDF view. Called
-    /// from the run loop's timeout slice (never from a tap handler),
+    /// Applies one PDF touch/poll effect: presents, saves the
+    /// place when it changed, and mirrors the strip hits.
+    fn apply_pdf_effect(&mut self, effect: crate::pdf_reader::TouchEffect) -> io::Result<()> {
+        use crate::pdf_reader::TouchEffect;
+        match effect {
+            TouchEffect::None => Ok(()),
+            TouchEffect::GoHome => {
+                if let Screen::PdfReading(r) = &mut self.screen {
+                    r.reset_gesture();
+                }
+                self.show_home(MODE_FULL)
+            }
+            TouchEffect::Present {
+                canvas,
+                mode,
+                rect,
+                place_changed,
+            } => {
+                if place_changed {
+                    if let Some((rel, place)) = screen_place(&self.screen) {
+                        self.apply_place(&rel, place);
+                    }
+                    self.save_maybe_throttled();
+                }
+                let r = match rect {
+                    Some(rc) => {
+                        self.shown = Some(canvas.clone());
+                        self.presenter.present(PendingScreen {
+                            canvas,
+                            mode,
+                            rect: Some(rc),
+                        })
+                    }
+                    None => self.present_canvas(canvas, mode),
+                };
+                if let Screen::PdfReading(r) = &self.screen {
+                    self.pdf_hits = r.last_hits();
+                }
+                self.sync_ink();
+                r
+            }
+        }
+    }
+
+    /// One raw TOUCH message while reading a PDF (the run loop's
+    /// touch dispatch hands PDF messages here instead of the
+    /// text TapTracker). Touches queued during a render merge in
+    /// the recognizer: drag/pinch deltas are cumulative, so the
+    /// latest position wins and old movement is never replayed.
+    fn on_pdf_touch(
+        &mut self,
+        phase: i32,
+        id: i32,
+        x: i32,
+        y: i32,
+        time_ms: i64,
+    ) -> io::Result<()> {
+        let base = self.shown.clone();
+        let effect = match &mut self.screen {
+            Screen::PdfReading(r) => r.on_touch(
+                phase,
+                id,
+                x,
+                y,
+                time_ms,
+                &mut self.fonts,
+                self.w,
+                self.h,
+                base.as_ref(),
+            ),
+            _ => return Ok(()),
+        };
+        self.apply_pdf_effect(effect)
+    }
+
+    /// Idle work between messages: fire a held single tap / an
+    /// aged-out page map, and warm the next PDF view. Called from
+    /// the run loop's timeout slice (never from a tap handler),
     /// and only when the socket has nothing waiting.
-    fn pdf_idle_prefetch(&mut self) {
+    /// Fires a held PDF single tap before exit saves the place.
+    fn flush_pdf_pending(&mut self) {
+        let effect = match &mut self.screen {
+            Screen::PdfReading(r) => r.flush_pending(&mut self.fonts, self.w, self.h),
+            _ => crate::pdf_reader::TouchEffect::None,
+        };
+        let _ = self.apply_pdf_effect(effect);
+    }
+
+    fn pdf_idle_prefetch(&mut self) -> io::Result<()> {
+        let effect = match &mut self.screen {
+            Screen::PdfReading(r) => r.poll(&mut self.fonts, self.w, self.h, Instant::now()),
+            _ => crate::pdf_reader::TouchEffect::None,
+        };
+        self.apply_pdf_effect(effect)?;
         if let Screen::PdfReading(r) = &mut self.screen {
             r.prefetch_next(self.w, self.h);
         }
+        Ok(())
     }
 
     fn show_reader(&mut self, mode: i32) -> io::Result<()> {
@@ -1937,6 +2028,17 @@ impl<L: Link> App<L> {
     /// Taps while reading a PDF: the strip's buttons act; on the page,
     /// left and right step.
     fn on_tap_pdf(&mut self, x: i32, y: i32) -> io::Result<()> {
+        // The strip's Map toggle (remembered in the place).
+        if matches!(&self.screen, Screen::PdfReading(r) if r.map_button_contains(x, y)) {
+            if let Screen::PdfReading(r) = &mut self.screen {
+                r.toggle_minimap();
+            }
+            if let Some((rel, place)) = screen_place(&self.screen) {
+                self.apply_place(&rel, place);
+            }
+            self.save_maybe_throttled();
+            return self.show_pdf(MODE_UI);
+        }
         let Some(hits) = self.pdf_hits else {
             return Ok(());
         };
@@ -1991,7 +2093,7 @@ impl<L: Link> App<L> {
             }
         }
         if quiet {
-            self.pdf_idle_prefetch();
+            self.pdf_idle_prefetch()?;
         }
         if self.fill_library_slice() || self.lib_filled_since_present {
             let done = self.lib_pending.is_empty();
@@ -2230,6 +2332,7 @@ pub fn run_with_link<L: Link>(mut link: L, root: &Path) -> i32 {
                 continue;
             }
             Ok(Recv::Eof) => {
+                app.flush_pdf_pending();
                 app.save_now();
                 app.stop_receiving();
                 return 0;
@@ -2242,20 +2345,20 @@ pub fn run_with_link<L: Link>(mut link: L, root: &Path) -> i32 {
                     }
                 }
                 TOUCH => {
-                    let tap = app.taps.feed(m.f[0], m.f[1], m.f[2], m.f[3], m.f[4]);
-                    if let Some((x, y)) = tap {
+                    if matches!(app.screen, Screen::PdfReading(_)) {
+                        // PDF touches are the full gesture stream
+                        // (drag/pinch/swipe), handled by the PDF
+                        // reader; the text TapTracker stays unused
+                        // here. Queued touches merge in the
+                        // recognizer (cumulative deltas), so a slow
+                        // render never replays old movement.
                         let started = Instant::now();
                         let kind_before = screen_kind(&app);
-                        let result = catch_unwind(AssertUnwindSafe(|| app.on_tap(x, y)));
+                        let result = catch_unwind(AssertUnwindSafe(|| {
+                            app.on_pdf_touch(m.f[0], m.f[1], m.f[2], m.f[3], m.f[4] as i64)
+                        }));
                         match result {
-                            Ok(Ok(())) => {
-                                if app.quit {
-                                    app.save_now();
-                                    app.stop_receiving();
-                                    let _ = app.presenter.link.send_msg(&Msg::quit());
-                                    return 0;
-                                }
-                            }
+                            Ok(Ok(())) => {}
                             Ok(Err(e)) => {
                                 eprintln!("folio-remarkable: present failed: {e}");
                                 app.save_now();
@@ -2263,9 +2366,8 @@ pub fn run_with_link<L: Link>(mut link: L, root: &Path) -> i32 {
                             }
                             Err(_) => {
                                 eprintln!(
-                                    "folio-remarkable: internal error on tap; showing the error screen"
+                                    "folio-remarkable: internal error on PDF touch; showing the error screen"
                                 );
-                                app.taps.reset();
                                 if app
                                     .show_error(
                                         "Something went wrong opening that book.".to_string(),
@@ -2277,21 +2379,68 @@ pub fn run_with_link<L: Link>(mut link: L, root: &Path) -> i32 {
                                 }
                             }
                         }
-                        // A screen change invalidates any half-fed tap:
-                        // its up must not land on the new screen.
                         if screen_kind(&app) != kind_before {
                             app.taps.reset();
                             app.pen.reset();
                             app.pen_since = None;
+                            if started.elapsed() > SLOW_HANDLER {
+                                if let Some(code) = drain_queued_touches(&mut app) {
+                                    return code;
+                                }
+                            }
                         }
-                        // Taps queued while a slow handler ran were
-                        // aimed at the old screen; drop them (PRESENTED,
-                        // STOP and the rest are still processed, in
-                        // order). Quick deliberate taps are unaffected:
-                        // the handler was fast, nothing is drained.
-                        if started.elapsed() > SLOW_HANDLER {
-                            if let Some(code) = drain_queued_touches(&mut app) {
-                                return code;
+                    } else {
+                        let tap = app.taps.feed(m.f[0], m.f[1], m.f[2], m.f[3], m.f[4]);
+                        if let Some((x, y)) = tap {
+                            let started = Instant::now();
+                            let kind_before = screen_kind(&app);
+                            let result = catch_unwind(AssertUnwindSafe(|| app.on_tap(x, y)));
+                            match result {
+                                Ok(Ok(())) => {
+                                    if app.quit {
+                                        app.save_now();
+                                        app.stop_receiving();
+                                        let _ = app.presenter.link.send_msg(&Msg::quit());
+                                        return 0;
+                                    }
+                                }
+                                Ok(Err(e)) => {
+                                    eprintln!("folio-remarkable: present failed: {e}");
+                                    app.save_now();
+                                    return 1;
+                                }
+                                Err(_) => {
+                                    eprintln!(
+                                    "folio-remarkable: internal error on tap; showing the error screen"
+                                );
+                                    app.taps.reset();
+                                    if app
+                                        .show_error(
+                                            "Something went wrong opening that book.".to_string(),
+                                        )
+                                        .is_err()
+                                    {
+                                        app.save_now();
+                                        return 1;
+                                    }
+                                }
+                            }
+                            // A screen change invalidates any half-fed tap:
+                            // its up must not land on the new screen.
+                            if screen_kind(&app) != kind_before {
+                                app.taps.reset();
+                                app.pen.reset();
+                                app.pen_since = None;
+                            }
+                            // Taps queued while a slow handler ran were
+                            // aimed at the old screen; drop them (PRESENTED,
+                            // STOP and the rest are still processed, in
+                            // order). Quick deliberate taps are unaffected:
+                            // the handler was fast, nothing is drained.
+                            if started.elapsed() > SLOW_HANDLER {
+                                if let Some(code) = drain_queued_touches(&mut app) {
+                                    return code;
+                                }
                             }
                         }
                     }
@@ -2321,6 +2470,7 @@ pub fn run_with_link<L: Link>(mut link: L, root: &Path) -> i32 {
                     }
                 }
                 STOP => {
+                    app.flush_pdf_pending();
                     app.save_now();
                     app.stop_receiving();
                     let _ = app.presenter.link.send_msg(&Msg::quit());
@@ -2351,7 +2501,11 @@ fn drain_queued_touches<L: Link>(app: &mut App<L>) -> Option<i32> {
     while app.presenter.link.poll_ready() {
         match app.presenter.link.recv_msg_timeout(Duration::ZERO) {
             Ok(Recv::Msg(m)) => match m.ty {
-                TOUCH => {} // aimed at the previous screen: drop it
+                TOUCH => {
+                    if let Screen::PdfReading(r) = &mut app.screen {
+                        r.reset_gesture();
+                    }
+                } // aimed at the previous screen: drop it
                 PEN => {
                     // Drop the stroke whole: reset now so its later
                     // moves/up (after the drain) find no active
@@ -4935,6 +5089,35 @@ mod tests {
     }
 
     #[test]
+    fn pen_during_pdf_pinch_is_ignored_and_pinch_still_lands() {
+        let d = tempdir().unwrap();
+        let mut app = pdf_app(d.path());
+        // Finger 1 down, then a whole pen stroke lands on top of
+        // the touch gesture: in a PDF the pen is ignored and must
+        // not disturb the recognizer.
+        app.on_pdf_touch(PHASE_DOWN, 1, 250, 400, 0).unwrap();
+        app.on_pen(PHASE_DOWN, 300, 420, 10).unwrap();
+        app.on_pen(PHASE_MOVE, 400, 420, 20).unwrap();
+        app.on_pen(PHASE_UP, 500, 420, 30).unwrap();
+        // The pinch proceeds as if the pen never happened:
+        // 200 px apart at landing, 400 px at release -> 2x.
+        app.on_pdf_touch(PHASE_DOWN, 2, 450, 400, 40).unwrap();
+        app.on_pen(PHASE_DOWN, 350, 300, 50).unwrap();
+        app.on_pen(PHASE_UP, 350, 300, 60).unwrap();
+        app.on_pdf_touch(PHASE_MOVE, 2, 650, 400, 100).unwrap();
+        app.on_pdf_touch(PHASE_UP, 2, 650, 400, 200).unwrap();
+        app.on_pdf_touch(PHASE_UP, 1, 250, 400, 210).unwrap();
+        assert!(
+            matches!(&app.screen, Screen::PdfReading(r) if (r.zoom() - 2.0).abs() < 0.01 && r.page() == 0),
+            "pinch zoomed to 2x despite the pen: {:?}",
+            match &app.screen {
+                Screen::PdfReading(r) => r.zoom(),
+                _ => -1.0,
+            }
+        );
+    }
+
+    #[test]
     fn pdf_prefetch_between_messages_does_not_block_taps() {
         let d = tempdir().unwrap();
         let mut app = pdf_app(d.path());
@@ -4944,7 +5127,7 @@ mod tests {
         };
         assert!(cached_before >= 1, "the open page is cached");
         let started = Instant::now();
-        app.pdf_idle_prefetch();
+        app.pdf_idle_prefetch().unwrap();
         let cached_after = match &app.screen {
             Screen::PdfReading(r) => r.cache_len(),
             _ => unreachable!(),

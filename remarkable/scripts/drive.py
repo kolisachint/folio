@@ -3,6 +3,9 @@
 
   drive.py shot OUT.png            save the current Folio screen
   drive.py tap X Y [OUT.png]       tap; print the time to the next PRESENT
+  drive.py drag X0 Y0 X1 Y1 [OUT]  one-finger drag (PDF pan / swipe)
+  drive.py pinch CX CY FROM TO [OUT]  two-finger pinch about (CX, CY);
+                                     FROM/TO are finger separations in px
   drive.py pen X0 Y0 X1 Y1 [OUT]   draw one pen stroke (highlights text)
   drive.py log [N]                 last N lines of Folio's log (default 40)
 
@@ -122,6 +125,42 @@ def tap(x, y):
     wait_present(before, time.time())
 
 
+def finger(slot, tid, x, y):
+    # One protocol-B report for a finger: slot, tracking id, position
+    # (Y is flipped, as in tap()), touch major.
+    x = max(0, min(W - 1, round(x)))
+    y = max(0, min(H - 1, round(y)))
+    return (event(EV_ABS, 47, slot) + event(EV_ABS, 57, tid)
+            + event(EV_ABS, 53, x) + event(EV_ABS, 54, H - 1 - y)
+            + event(EV_ABS, 58, 60))
+
+
+def drag(x0, y0, x1, y1):
+    n = max(8, int(max(abs(x1 - x0), abs(y1 - y0)) / 16))
+    before = presents()
+    steps = [(finger(0, 77, x0, y0), 0.05)]
+    steps += [(finger(0, 77, x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n), 0.016)
+              for i in range(1, n + 1)]
+    steps += [(event(EV_ABS, 47, 0) + event(EV_ABS, 57, -1), 0)]
+    send("pt_mt", steps)
+    wait_present(before, time.time())
+
+
+def pinch(cx, cy, frm, to):
+    # Two fingers on the horizontal axis through (cx, cy), moving
+    # symmetrically from separation FROM to separation TO.
+    n = 10
+    before = presents()
+    def at(half):
+        return finger(0, 77, cx - half, cy) + finger(1, 78, cx + half, cy)
+    steps = [(at(frm / 2), 0.05)]
+    steps += [(at(frm / 2 + (to - frm) / 2 * i / n), 0.03) for i in range(1, n + 1)]
+    steps += [(event(EV_ABS, 47, 0) + event(EV_ABS, 57, -1), 0.02),
+              (event(EV_ABS, 47, 1) + event(EV_ABS, 57, -1), 0)]
+    send("pt_mt", steps)
+    wait_present(before, time.time())
+
+
 def pen(x0, y0, x1, y1):
     def at(x, y):
         # The pen's long axis runs up the page (FACTS.md).
@@ -151,12 +190,22 @@ def main(a):
         return v
     if len(a) == 2 and a[0] == "shot":
         shot(a[1])
-    elif a and a[0] in ("tap", "pen"):
+    elif a and a[0] in ("tap", "pen", "drag"):
         n = 2 if a[0] == "tap" else 4
-        (tap if n == 2 else pen)(*numbers(n))
+        (tap if n == 2 else pen if a[0] == "pen" else drag)(*numbers(n))
         if len(a) == n + 2:
             time.sleep(0.4)
             shot(a[n + 1])
+    elif a and a[0] == "pinch":
+        if len(a) < 5 or not all(re.fullmatch(r"\d+", v) for v in a[1:5]):
+            sys.exit(__doc__)
+        cx, cy, frm, to = (int(t) for t in a[1:5])
+        if cx >= W or cy >= H or frm > 2600 or to > 2600:
+            sys.exit("drive: pinch centre/finger separation out of range")
+        pinch(cx, cy, frm, to)
+        if len(a) == 6:
+            time.sleep(0.4)
+            shot(a[5])
     elif a and a[0] == "log":
         n = numbers(1)[0] if len(a) > 1 else 40
         sys.stdout.write(remote("tail -n %d %s" % (n, LOG)).decode(errors="replace"))
