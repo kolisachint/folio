@@ -13,11 +13,11 @@ use std::time::{Duration, Instant};
 
 use folio_doc::{Anchor, Chapter};
 use folio_layout::layout::{paginate_cached, PageCache};
-use folio_layout::{page_index_for, page_starts, render, Canvas, Fonts, Pos, Settings};
+use folio_layout::{page_index_for, render, Canvas, Fonts, Pos, Settings};
 
 use crate::book::Book;
-use crate::library::{self, LibEntry};
 use crate::libmeta::LibMetaCache;
+use crate::library::{self, LibEntry};
 use crate::link::{install_sigterm_handler, Link, PendingScreen, Presenter, Recv, SIGTERM};
 use crate::proto::{Msg, MODE_CONTENT, MODE_FULL, MODE_UI, PEN, PRESENTED, READY, STOP, TOUCH};
 use crate::state::{Place, State};
@@ -37,12 +37,24 @@ pub struct Reader {
     pub rel: String,
     spine: usize,
     chapter: Chapter,
+    /// Page starts counted so far, from `(0, 0)`. While counting is
+    /// unfinished this is a prefix of the chapter's pages.
     starts: Vec<Pos>,
+    /// Index of `display_pos` in `starts` when known, else
+    /// `usize::MAX` (the displayed page is ahead of the counted
+    /// prefix, e.g. the saved page of a big chapter).
     page_idx: usize,
+    /// Start of the page on screen.
+    display_pos: Pos,
+    count_done: bool,
     cache: PageCache,
     pub bar_open: bool,
     turns: u64,
 }
+
+/// How long a chapter load counts pages before showing the first
+/// (or saved) page; the rest is counted between messages.
+const COUNT_BUDGET: Duration = Duration::from_millis(25);
 
 impl Reader {
     pub fn open(
@@ -60,16 +72,17 @@ impl Reader {
             spine: 0,
             chapter: Chapter::default(),
             starts: vec![(0, 0)],
-            page_idx: 0,
+            page_idx: usize::MAX,
+            display_pos: (0, 0),
+            count_done: false,
             cache: PageCache::new(),
             bar_open: false,
             turns: 0,
         };
-        r.load_spine(fonts, settings, spine, false)?;
-        // Seat at the saved anchor, clamped into this chapter's pages.
-        let pos: Pos = (place.block, place.ch);
-        r.page_idx = page_index_for(&r.starts, pos);
-        let _ = fonts;
+        // Seat at the saved anchor. The saved page is laid out
+        // directly, so its first showing does not wait for the
+        // whole chapter to be counted.
+        r.load_spine(fonts, settings, spine, false, Some((place.block, place.ch)))?;
         Ok(r)
     }
 
@@ -79,54 +92,185 @@ impl Reader {
         settings: &Settings,
         idx: usize,
         from_end: bool,
+        display: Option<Pos>,
     ) -> Result<(), String> {
         let idx = idx.min(self.book.spine_len().max(1) - 1);
         let ch = self.book.chapter_safe(idx)?;
-        let starts = page_starts(fonts, settings, &ch, &mut self.book.images());
-        self.chapter = ch;
-        self.starts = starts;
-        self.spine = idx;
+        self.starts = vec![(0, 0)];
+        self.count_done = false;
         self.cache.clear();
-        self.page_idx = if from_end {
-            self.starts.len().saturating_sub(1)
-        } else {
-            0
-        };
+        self.chapter = ch;
+        self.spine = idx;
+        // A saved position past the chapter end (corrupt state, or a
+        // font change since) shows the chapter from its start.
+        let mut display = display.unwrap_or((0, 0));
+        if display.0 as usize > self.chapter.blocks.len() {
+            display = (0, 0);
+        }
+        if from_end {
+            // The last page of the previous chapter is only known
+            // once the chapter is counted; this is the one load
+            // that still counts in full.
+            self.count_all(fonts, settings);
+            display = self.starts.last().copied().unwrap_or((0, 0));
+        }
+        self.display_pos = display;
+        self.count_slice(fonts, settings, COUNT_BUDGET);
+        self.sync_page_idx();
         Ok(())
     }
 
-    /// Re-lays out the current chapter at `settings`, keeping the reader
-    /// at the same text (the current page's start anchor).
+    /// Counts more page starts (from the last counted page) for up
+    /// to `budget`. Returns true when counting is finished.
+    pub fn count_slice(
+        &mut self,
+        fonts: &mut Fonts,
+        settings: &Settings,
+        budget: Duration,
+    ) -> bool {
+        if self.count_done {
+            return true;
+        }
+        let started = Instant::now();
+        loop {
+            if self.count_one_page(fonts, settings) {
+                break;
+            }
+            if started.elapsed() >= budget {
+                break;
+            }
+        }
+        self.sync_page_idx();
+        self.count_done
+    }
+
+    /// Counts to the end of the chapter.
+    pub fn count_all(&mut self, fonts: &mut Fonts, settings: &Settings) {
+        while !self.count_one_page(fonts, settings) {}
+        self.sync_page_idx();
+    }
+
+    /// Lays out the last counted page to learn the next start.
+    /// Returns true when that page was the chapter's last.
+    fn count_one_page(&mut self, fonts: &mut Fonts, settings: &Settings) -> bool {
+        if self.count_done {
+            return true;
+        }
+        let last = self.starts.last().copied().unwrap_or((0, 0));
+        let p = paginate_cached(
+            fonts,
+            settings,
+            &self.chapter,
+            last,
+            &mut self.book.images(),
+            &mut self.cache,
+        );
+        if p.at_chapter_end || p.end <= p.start {
+            self.count_done = true;
+            return true;
+        }
+        self.starts.push(p.end);
+        false
+    }
+
+    /// Counts until the displayed page is in the known prefix, the
+    /// next start after it is known, or counting finishes.
+    fn count_until_display(&mut self, fonts: &mut Fonts, settings: &Settings) {
+        while !self.count_done
+            && !self.starts.contains(&self.display_pos)
+            && self
+                .starts
+                .last()
+                .is_some_and(|&last| last < self.display_pos)
+        {
+            self.count_one_page(fonts, settings);
+        }
+        self.sync_page_idx();
+    }
+
+    fn sync_page_idx(&mut self) {
+        self.page_idx = match self.starts.iter().position(|&s| s == self.display_pos) {
+            Some(i) => i,
+            None if self.count_done => page_index_for(&self.starts, self.display_pos),
+            None => usize::MAX,
+        };
+    }
+
+    pub fn counting_done(&self) -> bool {
+        self.count_done
+    }
+
+    /// Page index when it is known: an exact counted start, or the
+    /// containing page once counting has finished.
+    pub fn known_page_idx(&self) -> Option<usize> {
+        if self.page_idx == usize::MAX {
+            None
+        } else {
+            Some(self.page_idx)
+        }
+    }
+
+    /// Re-lays out the current chapter at `settings`, keeping the
+    /// reader at the same text. The page starting at the current
+    /// position is shown at once and counting restarts from the
+    /// chapter start in slices.
     pub fn relayout(&mut self, fonts: &mut Fonts, settings: &Settings) {
-        let anchor = self.current_pos();
-        let starts = page_starts(fonts, settings, &self.chapter, &mut self.book.images());
-        self.starts = starts;
         self.cache.clear();
-        self.page_idx = page_index_for(&self.starts, anchor);
+        self.starts = vec![(0, 0)];
+        self.count_done = false;
+        self.count_slice(fonts, settings, COUNT_BUDGET);
+        self.sync_page_idx();
     }
 
     pub fn next_page(&mut self, fonts: &mut Fonts, settings: &Settings) -> Result<bool, String> {
-        if self.page_idx + 1 < self.starts.len() {
-            self.page_idx += 1;
-            self.turns += 1;
-            return Ok(true);
+        // Laying out the displayed page gives the next start whether
+        // or not counting has reached it yet.
+        let was_last_counted = self.starts.last() == Some(&self.display_pos);
+        let p = paginate_cached(
+            fonts,
+            settings,
+            &self.chapter,
+            self.display_pos,
+            &mut self.book.images(),
+            &mut self.cache,
+        );
+        if p.at_chapter_end || p.end <= p.start {
+            if self.spine + 1 < self.book.spine_len() {
+                self.load_spine(fonts, settings, self.spine + 1, false, Some((0, 0)))?;
+                self.turns += 1;
+                return Ok(true);
+            }
+            return Ok(false);
         }
-        if self.spine + 1 < self.book.spine_len() {
-            self.load_spine(fonts, settings, self.spine + 1, false)?;
-            self.turns += 1;
-            return Ok(true);
+        self.display_pos = p.end;
+        if was_last_counted && !self.count_done {
+            self.starts.push(p.end);
         }
-        Ok(false)
+        self.turns += 1;
+        self.sync_page_idx();
+        Ok(true)
     }
 
     pub fn prev_page(&mut self, fonts: &mut Fonts, settings: &Settings) -> Result<bool, String> {
-        if self.page_idx > 0 {
-            self.page_idx -= 1;
-            self.turns += 1;
+        if !self.count_done && self.page_idx == usize::MAX {
+            // The page before the displayed one is not counted yet;
+            // count up to it (the run loop's slices normally beat
+            // the user's finger to it).
+            self.count_until_display(fonts, settings);
+        }
+        // The displayed page is `starts[idx]` (exact), or the page
+        // containing it when counting passed it / finished.
+        let idx = match self.starts.iter().position(|&s| s == self.display_pos) {
+            Some(i) => i,
+            None => page_index_for(&self.starts, self.display_pos),
+        };
+        if idx > 0 {
+            self.display_pos = self.starts[idx - 1];
+            self.sync_page_idx();
             return Ok(true);
         }
         if self.spine > 0 {
-            self.load_spine(fonts, settings, self.spine - 1, true)?;
+            self.load_spine(fonts, settings, self.spine - 1, true, None)?;
             self.turns += 1;
             return Ok(true);
         }
@@ -134,7 +278,7 @@ impl Reader {
     }
 
     pub fn current_pos(&self) -> Pos {
-        self.starts.get(self.page_idx).copied().unwrap_or((0, 0))
+        self.display_pos
     }
 
     pub fn anchor(&self) -> Anchor {
@@ -147,18 +291,35 @@ impl Reader {
     }
 
     pub fn place_label(&self) -> String {
-        let pages = self.starts.len().max(1);
-        let _ = pages;
-        if self.book.spine_len() > 1 {
-            format!(
-                "Chapter {}/{} · page {}/{}",
-                self.spine + 1,
-                self.book.spine_len(),
-                self.page_idx + 1,
-                self.starts.len().max(1)
-            )
-        } else {
-            format!("page {}/{}", self.page_idx + 1, self.starts.len().max(1))
+        match (self.known_page_idx(), self.count_done) {
+            (Some(idx), true) => {
+                if self.book.spine_len() > 1 {
+                    format!(
+                        "Chapter {}/{} · page {}/{}",
+                        self.spine + 1,
+                        self.book.spine_len(),
+                        idx + 1,
+                        self.starts.len().max(1)
+                    )
+                } else {
+                    format!("page {}/{}", idx + 1, self.starts.len().max(1))
+                }
+            }
+            (Some(idx), false) => {
+                if self.book.spine_len() > 1 {
+                    format!(
+                        "Chapter {}/{} · page {}",
+                        self.spine + 1,
+                        self.book.spine_len(),
+                        idx + 1
+                    )
+                } else {
+                    format!("page {}", idx + 1)
+                }
+            }
+            // Counting has not reached the displayed page yet: the
+            // chapter is all the label can honestly say.
+            (None, _) => self.chapter_label(),
         }
     }
 
@@ -179,10 +340,10 @@ impl Reader {
 
     pub fn progress(&self) -> f32 {
         let chapters = self.book.spine_len().max(1) as f32;
-        let within = if self.starts.is_empty() {
-            0.0
-        } else {
-            (self.page_idx + 1) as f32 / self.starts.len() as f32
+        let within = match (self.known_page_idx(), self.count_done) {
+            (Some(idx), true) => (idx + 1) as f32 / self.starts.len().max(1) as f32,
+            // Total unknown yet: credit whole chapters only.
+            _ => 0.0,
         };
         ((self.spine as f32 + within) / chapters).clamp(0.0, 1.0)
     }
@@ -219,7 +380,14 @@ pub fn render_reader(
     let mut canvas = Canvas::new(settings.width, settings.height);
     render(fonts, &page, &mut canvas);
     let left = reader.chapter_label();
-    let right = format!("{}/{}", reader.page_idx + 1, reader.starts.len().max(1));
+    // While page counting is unfinished the footer shows the
+    // chapter only; the page count lands when counting completes.
+    let right = if reader.counting_done() {
+        let idx = reader.known_page_idx().unwrap_or(0);
+        format!("{}/{}", idx + 1, reader.starts.len().max(1))
+    } else {
+        String::new()
+    };
     let frac = reader.progress();
     ui::draw_reader_footer(
         fonts,
@@ -421,22 +589,17 @@ impl<L: Link> App<L> {
         }
         let started = Instant::now();
         let mut filled = false;
+        let books = self.books_dir();
         while let Some(idx) = self.lib_pending.pop_front() {
             let Some(entry) = self.entries.get_mut(idx) else {
                 continue;
             };
             let rel = entry.rel.clone();
-            let books = self.books_dir();
             let fp = crate::libmeta::fingerprint(&books, &rel);
             library::fill_title(&books, entry);
             let entry = &self.entries[idx];
-            self.lib_cache.put(
-                &rel,
-                fp.0,
-                fp.1,
-                entry.title.clone(),
-                entry.author.clone(),
-            );
+            self.lib_cache
+                .put(&rel, fp.0, fp.1, entry.title.clone(), entry.author.clone());
             filled = true;
             if started.elapsed() >= Duration::from_millis(20) {
                 break;
@@ -517,8 +680,10 @@ impl<L: Link> App<L> {
         // A turn that crosses into another chapter loads it whole;
         // save the place before that load.
         let boundary = matches!(&self.screen, Screen::Reading(r)
-            if (forward && r.page_idx + 1 >= r.starts.len())
-                || (!forward && r.page_idx == 0));
+            if (forward
+                && (!r.counting_done()
+                    || r.current_pos() == *r.starts.last().unwrap_or(&(0, 0))))
+                || (!forward && r.current_pos() == (0, 0)));
         if boundary {
             self.save_before_slow();
         }
@@ -730,6 +895,28 @@ pub fn run_with_link<L: Link>(mut link: L, root: &Path) -> i32 {
                     app.save_now();
                     return 1;
                 }
+                // Between messages: count more reader pages; when
+                // counting finishes, re-present once so the footer
+                // gains its page count.
+                {
+                    let settings = app.settings();
+                    let mut finished_counting = false;
+                    if let Screen::Reading(reader) = &mut app.screen {
+                        if !reader.counting_done() {
+                            let was_done = reader.counting_done();
+                            let done_now = reader.count_slice(
+                                &mut app.fonts,
+                                &settings,
+                                Duration::from_millis(30),
+                            );
+                            finished_counting = done_now && !was_done;
+                        }
+                    }
+                    if finished_counting && app.show_reader(MODE_CONTENT).is_err() {
+                        app.save_now();
+                        return 1;
+                    }
+                }
                 // Between messages: fill in library titles, then
                 // re-present at most once a second (and once at the
                 // end) with the same order.
@@ -738,11 +925,10 @@ pub fn run_with_link<L: Link>(mut link: L, root: &Path) -> i32 {
                     let done = app.lib_pending.is_empty();
                     if app.lib_filled_since_present
                         && (done || app.lib_last_present.elapsed() >= Duration::from_secs(1))
+                        && app.present_library(MODE_CONTENT).is_err()
                     {
-                        if app.present_library(MODE_CONTENT).is_err() {
-                            app.save_now();
-                            return 1;
-                        }
+                        app.save_now();
+                        return 1;
                     }
                 }
                 continue;
@@ -1020,6 +1206,7 @@ mod tests {
         let d = tempdir().unwrap();
         fs::write(d.path().join("long.txt"), long_text(30)).unwrap();
         let (mut r, mut fonts, settings) = open_reader(d.path(), "long.txt", &Place::default());
+        r.count_all(&mut fonts, &settings);
         assert!(r.starts.len() > 2, "pages: {}", r.starts.len());
         assert_eq!(r.page_idx, 0);
         assert!(r.next_page(&mut fonts, &settings).unwrap());
@@ -1076,6 +1263,7 @@ mod tests {
             let anchor = r.current_pos();
             let s = ui::reader_settings(700, 900, pt);
             r.relayout(&mut fonts, &s);
+            r.count_all(&mut fonts, &s);
             assert_eq!(r.anchor().spine, spine_before);
             // The anchor text is still on the current page: page start
             // is at or before it, and the next page starts after it.
@@ -1218,7 +1406,8 @@ mod tests {
             ch: r.anchor().char,
             label: r.place_label(),
         };
-        let (r2, _, _) = open_reader(d.path(), "long.txt", &place);
+        let (mut r2, mut fonts2, settings2) = open_reader(d.path(), "long.txt", &place);
+        r2.count_all(&mut fonts2, &settings2);
         assert_eq!(r2.page_idx, 2);
         assert_eq!(r2.anchor(), r.anchor());
     }
@@ -1335,66 +1524,100 @@ mod tests {
             ty: PRESENTED,
             f: [1, 0, 0, 0, 0, 0, 0],
         });
-        app.presenter.link.push(Msg::new(STOP));
-        let code = drain_queued_touches(&mut app);
-        assert_eq!(code, Some(0), "STOP processed in order");
+        assert_eq!(drain_queued_touches(&mut app), None, "nothing fatal queued");
         assert!(!app.presenter.has_outstanding(), "PRESENTED honoured");
         assert!(matches!(app.screen, Screen::Library), "tap dropped");
         // Tracker was reset: the half-fed tap's up completes nothing.
         assert_eq!(app.taps.feed(PHASE_UP, 1, 10, 10, 200), None);
+        // STOP queued behind a tap still exits cleanly, in order.
+        app.presenter.link.push(Msg {
+            ty: TOUCH,
+            f: [PHASE_DOWN, 3, 600, 450, 300, 0, 0],
+        });
+        app.presenter.link.push(Msg::new(STOP));
+        assert_eq!(drain_queued_touches(&mut app), Some(0));
+    }
+
+    /// A link whose shell is slow to accept the PRESENT that opens
+    /// a book, making that tap handler take over 300 ms regardless
+    /// of host speed (presenting a full frame is part of the
+    /// handler on the device too).
+    struct SlowPresentLink {
+        inner: MemoryLink,
+        presents: usize,
+    }
+
+    impl Link for SlowPresentLink {
+        fn send_msg(&mut self, m: &Msg) -> io::Result<()> {
+            if m.ty == crate::proto::PRESENT {
+                self.presents += 1;
+                if self.presents == 2 {
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+            }
+            self.inner.send_msg(m)
+        }
+        fn recv_msg_timeout(&mut self, t: Duration) -> io::Result<Recv> {
+            self.inner.recv_msg_timeout(t)
+        }
+        fn poll_ready(&mut self) -> bool {
+            self.inner.poll_ready()
+        }
+        fn init_frame(&mut self, w: usize, h: usize) -> io::Result<()> {
+            self.inner.init_frame(w, h)
+        }
+        fn frame_mut(&mut self) -> &mut [u8] {
+            self.inner.frame_mut()
+        }
+        fn frame_len(&self) -> usize {
+            self.inner.frame_len()
+        }
     }
 
     #[test]
     fn taps_queued_during_a_slow_open_do_not_turn_the_page() {
-        // Opening a multi-MB text book is the slow handler (>300 ms
-        // on the host in debug; the parse alone takes longer). Taps
-        // queued behind it were aimed at the library screen and
-        // must not act on the reader.
         let d = tempdir().unwrap();
         let books = d.path().join("books");
         fs::create_dir_all(&books).unwrap();
-        let mut big = long_text(6000); // ~2.5 MB
-        while big.len() < 2_500_000 {
-            big.push_str(&long_text(1000));
-        }
-        fs::write(books.join("big.txt"), &big).unwrap();
-        let mut link = MemoryLink::new(700, 900);
-        link.push(Msg {
+        fs::write(books.join("book.txt"), long_text(30)).unwrap();
+        let mut inner = MemoryLink::new(700, 900);
+        inner.push(Msg {
             ty: READY,
             f: [1, 700, 900, 226, 0, 0, 0],
         });
-        link.push(Msg {
+        inner.push(Msg {
             ty: PRESENTED,
             f: [1, 0, 0, 0, 0, 0, 0],
         });
         let layout = ui::library_layout(700, 900, 1, None, 0);
         let (cx, cy) = layout.rows[0].1.centre();
-        link.push(Msg {
+        inner.push(Msg {
             ty: TOUCH,
             f: [PHASE_DOWN, 1, cx, cy, 1000, 0, 0],
         });
-        link.push(Msg {
+        inner.push(Msg {
             ty: TOUCH,
             f: [PHASE_UP, 1, cx, cy, 1100, 0, 0],
         });
         // A flood of page-turn taps queued while the open ran.
         let mut t = 2000;
         for id in 2..5 {
-            link.push(Msg {
+            inner.push(Msg {
                 ty: TOUCH,
                 f: [PHASE_DOWN, id, 600, 450, t, 0, 0],
             });
-            link.push(Msg {
+            inner.push(Msg {
                 ty: TOUCH,
                 f: [PHASE_UP, id, 600, 450, t + 100, 0, 0],
             });
             t += 200;
         }
-        link.push(Msg::new(STOP));
+        inner.push(Msg::new(STOP));
+        let link = SlowPresentLink { inner, presents: 0 };
         let code = run_with_link(link, d.path());
         assert_eq!(code, 0);
         let state = State::load(d.path());
-        let placed = state.place("big.txt");
+        let placed = state.place("book.txt");
         assert_eq!(
             (placed.spine, placed.block, placed.ch),
             (0, 0, 0),
@@ -1502,8 +1725,7 @@ mod tests {
             md.push_str(&format!("Paragraph {i} with enough words to paginate. "));
         }
         fs::write(d.path().join("book.md"), md).unwrap();
-        let (mut r, mut fonts, settings) =
-            open_reader(d.path(), "book.md", &Place::default());
+        let (mut r, mut fonts, settings) = open_reader(d.path(), "book.md", &Place::default());
         let _ = render_reader(&mut fonts, &mut r, &settings);
         let decoded = r.book.decode_count();
         assert!(decoded >= 1, "image decoded on first layout");
@@ -1517,6 +1739,103 @@ mod tests {
                 "font change to {pt}pt must not re-decode"
             );
         }
+    }
+
+    #[test]
+    fn big_chapter_shows_first_page_before_counting_finishes() {
+        let d = tempdir().unwrap();
+        let mut big = long_text(2800); // ~1 MB
+        while big.len() < 1024 * 1024 {
+            big.push_str(&long_text(200));
+        }
+        fs::write(d.path().join("big.txt"), &big).unwrap();
+        let book = Book::open_safe(d.path(), "big.txt").unwrap();
+        let mut fonts = Fonts::new();
+        let settings = ui::reader_settings(1404, 1872, 11);
+        let t = Instant::now();
+        let mut r = Reader::open(book, &mut fonts, &settings, &Place::default()).unwrap();
+        let first_page_elapsed = t.elapsed();
+        eprintln!("1MB chapter: first page ready in {first_page_elapsed:?}");
+        assert!(!r.counting_done(), "1 MB cannot count in one budget");
+        assert_eq!(r.current_pos(), (0, 0));
+        // The first page renders (has ink) before counting finishes.
+        let (canvas, _) = render_reader(&mut fonts, &mut r, &settings);
+        assert!(canvas.pixels.iter().any(|&v| v < 128), "first page ink");
+        // Forward and back are correct while counting is unfinished.
+        let p0 = r.current_pos();
+        assert!(r.next_page(&mut fonts, &settings).unwrap());
+        let p1 = r.current_pos();
+        assert!(p1 > p0);
+        assert!(r.next_page(&mut fonts, &settings).unwrap());
+        let p2 = r.current_pos();
+        assert!(p2 > p1);
+        assert!(r.prev_page(&mut fonts, &settings).unwrap());
+        assert_eq!(r.current_pos(), p1);
+        assert!(r.prev_page(&mut fonts, &settings).unwrap());
+        assert_eq!(r.current_pos(), p0);
+        assert!(!r.counting_done());
+        // Slices make progress and eventually finish; the page
+        // sequence is monotone and matches three pages in.
+        let counted = r.starts.len();
+        r.count_slice(&mut fonts, &settings, Duration::from_millis(30));
+        assert!(r.starts.len() >= counted);
+        let t = Instant::now();
+        r.count_all(&mut fonts, &settings);
+        eprintln!(
+            "1MB chapter: full count in {:?} ({} pages)",
+            t.elapsed(),
+            r.starts.len()
+        );
+        assert!(r.counting_done());
+        assert!(r.starts.len() > 100, "pages: {}", r.starts.len());
+        assert_eq!(r.current_pos(), p0, "counting does not move the page");
+        assert_eq!(r.known_page_idx(), Some(0));
+    }
+
+    #[test]
+    fn saved_deep_page_shows_at_once_and_turns_correctly() {
+        let d = tempdir().unwrap();
+        let mut big = long_text(2800);
+        while big.len() < 1024 * 1024 {
+            big.push_str(&long_text(200));
+        }
+        fs::write(d.path().join("big.txt"), &big).unwrap();
+        let settings = ui::reader_settings(1404, 1872, 11);
+        // Reference: fully counted starts.
+        let (mut reference, mut fonts, _) = open_reader(d.path(), "big.txt", &Place::default());
+        // open_reader uses 700x900; redo at panel size for the place.
+        let _ = &mut reference;
+        reference.count_all(&mut fonts, &ui::reader_settings(700, 900, 11));
+        let settings700 = ui::reader_settings(700, 900, 11);
+        let reference_starts = reference.starts.clone();
+        assert!(
+            reference_starts.len() > 400,
+            "pages: {}",
+            reference_starts.len()
+        );
+        let deep = reference_starts.len() / 2;
+        let pos = reference_starts[deep];
+        let place = Place {
+            spine: 0,
+            block: pos.0,
+            ch: pos.1,
+            label: String::new(),
+        };
+        let (mut r, mut fonts, _) = open_reader(d.path(), "big.txt", &place);
+        assert_eq!(r.current_pos(), pos, "saved page shown at once");
+        assert!(!r.counting_done(), "counting lags behind the saved page");
+        let (canvas, _) = render_reader(&mut fonts, &mut r, &settings700);
+        assert!(canvas.pixels.iter().any(|&v| v < 128));
+        // Next uses the displayed page's own end: correct before
+        // counting finishes.
+        assert!(r.next_page(&mut fonts, &settings700).unwrap());
+        assert_eq!(r.current_pos(), reference_starts[deep + 1]);
+        // Back twice returns through the saved page to its predecessor.
+        assert!(r.prev_page(&mut fonts, &settings700).unwrap());
+        assert_eq!(r.current_pos(), pos);
+        assert!(r.prev_page(&mut fonts, &settings700).unwrap());
+        assert_eq!(r.current_pos(), reference_starts[deep - 1]);
+        let _ = settings;
     }
 
     #[test]
