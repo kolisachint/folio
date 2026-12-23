@@ -26,7 +26,7 @@ enum MsgType : uint32_t {
     kPen = 6,        // shell -> core: phase, x, y, pressure, time ms
     kInk = 7,        // core -> shell: enabled, x, y, w, h
     kQuit = 8,       // core -> shell
-    kStop = 9,       // shell -> core: save and exit within 2 s
+    kStop = 9,       // shell -> core: save and exit; the shell waits up to 5 s
 };
 
 // Phases for TOUCH and PEN.

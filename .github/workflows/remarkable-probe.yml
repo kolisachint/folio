@@ -42,7 +42,9 @@ jobs:
       # The Mac scripts (install, add books, fetch) are tested with fake ssh,
       # scp, gh and systemctl. shellcheck runs inside the test when installed.
       - name: Test the Mac scripts
-        run: bash remarkable/scripts/test-scripts.sh
+        run: |
+          bash remarkable/scripts/test-scripts.sh
+          sh remarkable/shell/tests/run-on-tablet-test.sh
 
       - name: Install pinned toolchain
         run: rustup toolchain install

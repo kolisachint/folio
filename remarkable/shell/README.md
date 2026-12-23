@@ -53,7 +53,8 @@ first run on the tablet is the test.
 - Way out that never depends on the core: five fingers held for 2 s quits.
 - Quit paths: the core exits (its exit code), the socket closes (wait 2 s,
   then kill, exit 1), HELLO does not arrive in 5 s (exit 1), SIGTERM/SIGINT
-  or five fingers (STOP, wait 2 s, terminate, wait 1 s, kill). The private
+  or five fingers (STOP, flushed for at most 200 ms, wait 5 s, terminate,
+  wait 1 s, kill). The private
   directory is removed each time.
 
 ## Build (CI)

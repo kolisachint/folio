@@ -9,8 +9,10 @@
 #include <QString>
 #include <QTimer>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 
 class QProcess;
 class QSocketNotifier;
@@ -34,8 +36,10 @@ public:
     void sendTouch(int phase, int id, int x, int y, int timeMs);
     void sendPen(int phase, int x, int y, int pressure, int timeMs);
 
-    // Stops the session: STOP, 2 s for the core, then terminate, then kill.
-    // Emits done(code) once, after the private directory is removed.
+    // Stops the session: STOP goes out after the queued messages (flushed for at
+    // most 200 ms), 5 s for the core, then terminate (1 s), then kill (1 s).
+    // Blocks the GUI thread. Emits done(code) once, after the private directory
+    // is removed.
     void shutdown(int code);
 
 signals:
@@ -47,10 +51,17 @@ private:
     void onNewConnection();
     void onClientReadable();
     void onProcessFinished(int exitCode, int exitStatus);
+    void onClientWritable();
     void onSocketGone();
     void onHelloTimeout();
     void handle(const uint8_t *m);
+    // Outbound: whole 32-byte messages, written without blocking. A message
+    // part-written is never split or dropped.
     void send(const uint8_t *buf, size_t len);
+    bool makeRoom(const std::array<uint8_t, 32> &b);
+    void dropMoves();
+    void flush();
+    void flushFor(int ms);
     void sendStop();
     void finish(int code);
     void cleanup();
@@ -69,6 +80,10 @@ private:
     int clientFd_ = -1;
     QSocketNotifier *listenNote_ = nullptr;
     QSocketNotifier *clientNote_ = nullptr;
+    QSocketNotifier *writeNote_ = nullptr;  // enabled only while outq_ is not empty
+    std::deque<std::array<uint8_t, 32>> outq_;
+    size_t outOff_ = 0;        // bytes of outq_.front() already written
+    size_t movesDropped_ = 0;  // TOUCH and PEN moves dropped or merged over the bound
 
     QProcess *proc_ = nullptr;
     QByteArray inbuf_;

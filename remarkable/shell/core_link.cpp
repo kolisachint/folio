@@ -3,6 +3,7 @@
 #include "protocol.h"
 
 #include <QDebug>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QMetaObject>
 #include <QProcess>
@@ -25,14 +26,32 @@
 namespace {
 
 constexpr int kHelloTimeoutMs = 5000;
-constexpr int kStopWaitMs = 2000;
+constexpr int kSocketGoneWaitMs = 2000;
+constexpr int kStopWaitMs = 5000;   // the core may be laying out a chapter
+constexpr int kStopFlushMs = 200;   // STOP must reach the socket within this
 constexpr int kKillWaitMs = 1000;
+constexpr size_t kMaxQueued = 4096;
 
-std::array<uint8_t, 32> wire(const folio::Msg &m)
+using Bytes = std::array<uint8_t, 32>;
+
+Bytes wire(const folio::Msg &m)
 {
-    std::array<uint8_t, 32> b{};
+    Bytes b{};
     folio::encode(m, b.data());
     return b;
+}
+
+// 1: TOUCH move, 2: PEN move, 0: anything else. Only these may be dropped.
+int moveKind(const Bytes &b)
+{
+    const folio::Msg m = folio::decode(b.data());
+    if (m.f[0] != int32_t(folio::kMove))
+        return 0;
+    if (m.type == folio::kTouch)
+        return 1;
+    if (m.type == folio::kPen)
+        return 2;
+    return 0;
 }
 
 } // namespace
@@ -153,6 +172,9 @@ void CoreLink::onNewConnection()
     clientFd_ = fd;
     clientNote_ = new QSocketNotifier(clientFd_, QSocketNotifier::Read, this);
     connect(clientNote_, &QSocketNotifier::activated, this, &CoreLink::onClientReadable);
+    writeNote_ = new QSocketNotifier(clientFd_, QSocketNotifier::Write, this);
+    writeNote_->setEnabled(false);
+    connect(writeNote_, &QSocketNotifier::activated, this, &CoreLink::onClientWritable);
     qInfo() << "core: client connected";
 }
 
@@ -238,26 +260,102 @@ void CoreLink::sendStop()
 
 void CoreLink::send(const uint8_t *buf, size_t len)
 {
-    if (clientFd_ < 0)
+    if (clientFd_ < 0 || done_ || len != 32)
         return;
-    size_t off = 0;
-    int waits = 0;
-    while (off < len) {
-        const ssize_t n = ::send(clientFd_, buf + off, len - off, MSG_NOSIGNAL);
+    Bytes b{};
+    memcpy(b.data(), buf, 32);
+    if (outq_.size() >= kMaxQueued && !makeRoom(b))
+        return;  // a move was merged or dropped
+    outq_.push_back(b);
+    flush();
+}
+
+// Called with the queue at kMaxQueued or more. Returns true if b must still be queued.
+bool CoreLink::makeRoom(const Bytes &b)
+{
+    const int kind = moveKind(b);
+    if (kind == 0) {
+        // Never dropped: drop the moves to make room, then queue it anyway.
+        dropMoves();
+        return true;
+    }
+    // A move: merge into the newest queued move of the same kind, unless that
+    // is the partly written front message. Otherwise the move is dropped.
+    const bool newestIsFront = outq_.size() == 1 && outOff_ > 0;
+    if (!outq_.empty() && !newestIsFront && moveKind(outq_.back()) == kind)
+        outq_.back() = b;
+    ++movesDropped_;
+    if (movesDropped_ % 1000 == 1)
+        qWarning() << "core: outbound queue full, moves dropped or merged:" << movesDropped_;
+    return false;
+}
+
+void CoreLink::dropMoves()
+{
+    auto it = outq_.begin();
+    if (outOff_ > 0 && it != outq_.end())
+        ++it;  // the partly written message stays
+    while (it != outq_.end()) {
+        if (moveKind(*it)) {
+            it = outq_.erase(it);
+            ++movesDropped_;
+        } else {
+            ++it;
+        }
+    }
+}
+
+// Writes as much of the queue as the socket takes now, never blocking. Whole
+// messages only, from the front. The writable notifier runs while data is left.
+void CoreLink::flush()
+{
+    while (!outq_.empty() && clientFd_ >= 0) {
+        const Bytes &f = outq_.front();
+        const ssize_t n = ::send(clientFd_, f.data() + outOff_, 32 - outOff_, MSG_NOSIGNAL);
         if (n > 0) {
-            off += size_t(n);
+            outOff_ += size_t(n);
+            if (outOff_ == 32) {
+                outq_.pop_front();
+                outOff_ = 0;
+            }
             continue;
         }
         if (n < 0 && errno == EINTR)
             continue;
-        if (n < 0 && errno == EAGAIN && waits++ < 50) {
-            pollfd p{clientFd_, POLLOUT, 0};
-            poll(&p, 1, 100);
-            continue;
-        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            break;
+        // Hard error: the session ends through the usual path.
         qWarning() << "core: send failed:" << strerror(errno);
+        outq_.clear();
+        outOff_ = 0;
+        if (writeNote_)
+            writeNote_->setEnabled(false);
+        onSocketGone();
         return;
     }
+    if (writeNote_)
+        writeNote_->setEnabled(!outq_.empty());
+}
+
+// Flushes the queue for at most ms milliseconds (shutdown: the GUI thread may block).
+void CoreLink::flushFor(int ms)
+{
+    QElapsedTimer t;
+    t.start();
+    flush();
+    while (!outq_.empty() && clientFd_ >= 0 && !done_) {
+        const qint64 left = ms - t.elapsed();
+        if (left <= 0)
+            break;
+        pollfd p{clientFd_, POLLOUT, 0};
+        poll(&p, 1, int(left));
+        flush();
+    }
+}
+
+void CoreLink::onClientWritable()
+{
+    flush();
 }
 
 void CoreLink::onProcessFinished(int exitCode, int exitStatus)
@@ -277,7 +375,7 @@ void CoreLink::onSocketGone()
     // The core should be exiting. Give it 2 s to report its exit code, then kill it.
     int code = 1;
     if (proc_->state() != QProcess::NotRunning) {
-        if (proc_->waitForFinished(kStopWaitMs)) {
+        if (proc_->waitForFinished(kSocketGoneWaitMs)) {
             code = proc_->exitStatus() == QProcess::NormalExit ? proc_->exitCode() : 1;
         } else {
             qWarning() << "core: still running after socket closed, killing";
@@ -303,9 +401,10 @@ void CoreLink::shutdown(int code)
     stopping_ = true;
     helloTimer_.stop();
     if (proc_ && proc_->state() != QProcess::NotRunning) {
-        sendStop();
+        sendStop();  // after the messages already queued
+        flushFor(kStopFlushMs);
         if (!proc_->waitForFinished(kStopWaitMs)) {
-            qWarning() << "core: no exit 2 s after STOP, terminating";
+            qWarning() << "core: no exit 5 s after STOP, terminating";
             proc_->terminate();
             if (!proc_->waitForFinished(kKillWaitMs)) {
                 qWarning() << "core: still running, killing";
@@ -329,7 +428,7 @@ void CoreLink::finish(int code)
 void CoreLink::cleanup()
 {
     // Notifiers may be on the call stack, so they are deleted later.
-    for (QSocketNotifier *n : {listenNote_, clientNote_}) {
+    for (QSocketNotifier *n : {listenNote_, clientNote_, writeNote_}) {
         if (n) {
             n->setEnabled(false);
             n->deleteLater();
@@ -337,6 +436,9 @@ void CoreLink::cleanup()
     }
     listenNote_ = nullptr;
     clientNote_ = nullptr;
+    writeNote_ = nullptr;
+    outq_.clear();
+    outOff_ = 0;
     if (clientFd_ >= 0) {
         ::close(clientFd_);
         clientFd_ = -1;

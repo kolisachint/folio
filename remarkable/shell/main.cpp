@@ -110,14 +110,19 @@ int main(int argc, char *argv[])
     qInfo() << "shell: core" << QString::fromStdString(corePath) << "root"
             << QString::fromStdString(root) << "pen-down" << penDown << "pen-up" << penUp;
 
+    // Set when the session ends. exit() before exec() has no effect in Qt, so a
+    // code that arrives before the loop starts is returned from main instead.
+    int sessionCode = -1;
+
     // Declared before the engine: the engine (and the page) go first.
     CoreLink link;
     if (!link.open(QString::fromStdString(corePath), QString::fromStdString(root))) {
         qCritical() << "shell: cannot start the core";
         return 1;
     }
-    QObject::connect(&link, &CoreLink::done, &app, [](int code) {
+    QObject::connect(&link, &CoreLink::done, &app, [&sessionCode](int code) {
         qInfo() << "shell: session over, exit" << code;
+        sessionCode = code;
         QCoreApplication::exit(code);
     });
 
@@ -143,9 +148,10 @@ int main(int argc, char *argv[])
     }
 
     QQmlApplicationEngine engine;
+    // Through shutdown, so the core saves before the shell exits.
     QObject::connect(
         &engine, &QQmlApplicationEngine::objectCreationFailed, &app,
-        [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);
+        [&link] { link.shutdown(1); }, Qt::QueuedConnection);
     engine.loadFromModule("folioshell", "Main");
     if (engine.rootObjects().isEmpty()) {
         link.shutdown(1);
@@ -165,5 +171,7 @@ int main(int argc, char *argv[])
         link.shutdown(0);
     });
 
+    if (sessionCode >= 0)
+        return sessionCode;  // the session ended before the loop started
     return app.exec();
 }

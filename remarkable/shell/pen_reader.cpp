@@ -21,6 +21,8 @@
 namespace {
 
 constexpr const char *kPenName = "Wacom I2C Digitizer";
+// Past this many pending samples, the middle of contact runs is dropped.
+constexpr size_t kMaxPending = 2000;
 
 // The pen's state, kept between events; a SYN_REPORT emits it.
 struct PenState {
@@ -30,6 +32,17 @@ struct PenState {
     bool penTool = false;     // BTN_TOOL_PEN
     bool rubberTool = false;  // BTN_TOOL_RUBBER
 };
+
+// A sample inside a contact run whose neighbours are in contact too, in the same
+// range state, and not a resync: dropping it only shortens the stroke's polyline.
+bool interior(const std::vector<PenSnapshot> &v, size_t i)
+{
+    if (i == 0 || i + 1 >= v.size())
+        return false;
+    const PenSnapshot &p = v[i - 1], &s = v[i], &n = v[i + 1];
+    return p.touch && s.touch && n.touch && p.inRange == s.inRange && s.inRange == n.inRange &&
+           !s.resync && !n.resync;
+}
 
 // Finds the pen by its EVIOCGNAME string, never by event number.
 bool findPen(std::string &path)
@@ -110,7 +123,9 @@ bool PenReader::start(QObject *target, Sink sink)
     }
     qInfo() << "pen: found" << kPenName << "at" << QString::fromStdString(path);
     stop_ = false;
-    th_ = std::thread([this, target, sink, path] { run(target, sink, path); });
+    target_ = target;
+    sink_ = std::move(sink);
+    th_ = std::thread([this, path] { run(path); });
     return true;
 }
 
@@ -121,7 +136,43 @@ void PenReader::stop()
         th_.join();
 }
 
-void PenReader::run(QObject *target, Sink sink, std::string path)
+void PenReader::publish(const PenSnapshot &s)
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    pending_.push_back(s);
+    if (pending_.size() > kMaxPending)
+        dropMiddle();
+    if (!queued_) {
+        queued_ = true;
+        QMetaObject::invokeMethod(
+            target_, [this] { drain(); }, Qt::QueuedConnection);
+    }
+}
+
+void PenReader::drain()
+{
+    std::vector<PenSnapshot> batch;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        batch.swap(pending_);
+        queued_ = false;
+    }
+    if (!batch.empty() && sink_)
+        sink_(batch);
+}
+
+// Keeps contact and range changes, resync and the first and last samples.
+void PenReader::dropMiddle()
+{
+    std::vector<PenSnapshot> kept;
+    kept.reserve(pending_.size());
+    for (size_t i = 0; i < pending_.size(); ++i)
+        if (!interior(pending_, i))
+            kept.push_back(pending_[i]);
+    pending_.swap(kept);
+}
+
+void PenReader::run(std::string path)
 {
     int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
@@ -174,9 +225,7 @@ void PenReader::run(QObject *target, Sink sink, std::string path)
                 s.pressure = st.pressure;
                 s.distance = st.distance;
                 s.tMs = qint64(ev.input_event_sec) * 1000 + qint64(ev.input_event_usec) / 1000;
-                // Hand the snapshot to the GUI thread; the functor runs on target's thread.
-                QMetaObject::invokeMethod(
-                    target, [sink, s] { sink(s); }, Qt::QueuedConnection);
+                publish(s);
                 continue;
             }
             if (dropping)
