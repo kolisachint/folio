@@ -14,15 +14,19 @@ change these; read them again after one.
 | Qt | 6.10.3 |
 | Storage | `/home` 6.2 GB free; `/` 20.4 MB free |
 | `/dev/fb0` | `mxs-lcdif`, 32 bpp, virtual size 260x23936, stride 1040 |
+| SDK | an app built with the 3.29.1.0 SDK starts on 3.29.2.1 |
 | Display plugins | `/usr/lib/plugins/platforms/libepaper.so`, `/usr/lib/plugins/scenegraph/libqsgepaper.so` |
 | Touch | `pt_mt` (event2 at the time; find it by name) |
 | Pen | `Wacom I2C Digitizer` (event1 at the time) |
+| Pen axes | x 0..20966 (long side), y 0..15725 |
+| Refresh modes | `EPScreenModeItem::Mode`: Pen 0, Mono 1, Animation 2, UI 3, Content 4, Sleep 5, Overlay 6 |
+| Drawing | the epaper backend refuses `createImageNode` (then crashes); use `QQuickPaintedItem` |
 | Power key | `30370000.snvs:snvs-powerkey` (event0 at the time) |
 | Battery | `/sys/class/power_supply/max77818_battery` (`capacity`, `status`) |
 | Charger | `/sys/class/power_supply/max77818-charger` (`online`) |
 | `/sys/power/state` | `freeze standby mem` |
 | Wi-Fi | NetworkManager and wpa_supplicant |
-| Stock UI | `xochitl.service`, `WatchdogSec=60`, `OnFailure=remarkable-fail.service` |
+| Stock UI | `xochitl.service`, `WatchdogSec=60`, 4 starts in 600 s; past that `remarkable-fail.service` runs, which **reboots** the tablet. Run `systemctl reset-failed xochitl` before each start. |
 | USB network | tablet `10.11.99.1/29` |
 
 `/dev/fb0` is the raw LCD controller, not a picture of the screen. The Kindle's
@@ -30,10 +34,8 @@ mxcfb update calls do not apply.
 
 ## Not known yet (verify)
 
-- Whether an app built with the SDK for 3.29.1.0 (the closest one published)
-  runs on 3.29.2.1.
-- Whether the Qt plugin gives usable partial and full refreshes. The library
-  has an `EPScreenModeItem` type; how to use it is not documented.
+- Whether the Qt plugin gives usable partial and full refreshes. How to use
+  `EPScreenModeItem` is not documented.
 - Touch: axis ranges, direction, slot count, `input_event` size.
 - Wi-Fi interface name (Wi-Fi was off or absent in `ip addr`).
 - What the tablet does about sleep while `xochitl` is stopped.

@@ -5,9 +5,6 @@
 #include <QGuiApplication>
 #include <QPainter>
 #include <QQuickWindow>
-#include <QSGImageNode>
-#include <QSGRectangleNode>
-#include <QSGTexture>
 
 #include <algorithm>
 #include <cmath>
@@ -19,7 +16,6 @@ constexpr int kW = 1404;
 constexpr int kH = 1872;
 constexpr int kTapSide = 200;
 constexpr int kInkSide = 4;
-constexpr int kInkStep = 3;
 
 qint64 monoNs()
 {
@@ -69,9 +65,10 @@ QImage makePage(int variant)
 
 } // namespace
 
-PageItem::PageItem(QQuickItem *parent) : QQuickItem(parent)
+PageItem::PageItem(QQuickItem *parent) : QQuickPaintedItem(parent)
 {
-    setFlag(ItemHasContents, true);
+    setOpaquePainting(true);
+    connect(this, &QQuickItem::windowChanged, this, [this] { hookWindow(); });
     pages_[0] = makePage(0);
     pages_[1] = makePage(1);
 
@@ -91,24 +88,27 @@ void PageItem::partialTap(qreal x, qreal y)
 {
     if (penIsNear())
         return;
+    qInfo() << "tap: partial" << x << y;
     // Change only a 200x200 square, centred on the tap, kept inside the page.
     const qreal left = std::clamp(x - kTapSide / 2, 0.0, qreal(kW - kTapSide));
     const qreal top = std::clamp(y - kTapSide / 2, 0.0, qreal(kH - kTapSide));
-    const QColor c = (tapCount_++ % 2) ? QColor(0, 0, 0) : QColor(255, 255, 255);
-    addSquare(QRectF(left, top, kTapSide, kTapSide), c);
-    update();
+    const QColor c = (tapCount_++ % 2) ? QColor(255, 255, 255) : QColor(0, 0, 0);
+    const QRect box(int(left), int(top), kTapSide, kTapSide);
+    QPainter p(&pages_[page_]);
+    p.fillRect(box, c);
+    p.end();
+    update(box);
 }
 
 void PageItem::swapPage()
 {
     if (penIsNear())
         return;
-    // A whole new page: the texture is replaced and all overlays are cleared.
+    qInfo() << "tap: full page";
+    // A whole new page, redrawn clean: ink and tap squares are gone.
     page_ = 1 - page_;
-    swapPending_ = true;
+    pages_[page_] = makePage(page_);
     drawing_ = false;
-    pendingSquares_.clear();
-    pendingT0_.clear();
     update();
 }
 
@@ -131,91 +131,44 @@ void PageItem::onPen(const PenSample &s)
     if (!drawing_) {
         drawing_ = true;
         last_ = s;
-        addSquare(QRectF(s.x - kInkSide / 2, s.y - kInkSide / 2, kInkSide, kInkSide), Qt::black);
-    } else {
-        addLine(last_, s);
-        last_ = s;
     }
     pendingT0_.push_back(s.tNs);  // latency starts at the pen event time
-    update();
+    addLine(last_, s);
+    last_ = s;
 }
 
 void PageItem::addLine(const PenSample &from, const PenSample &to)
 {
-    // One small square per step along the segment, no more than needed.
-    const double dx = to.x - from.x, dy = to.y - from.y;
-    const int steps = std::max(1, int(std::max(std::abs(dx), std::abs(dy)) / kInkStep));
-    for (int i = 1; i <= steps; ++i) {
-        const double t = double(i) / steps;
-        const double px = from.x + dx * t, py = from.y + dy * t;
-        addSquare(QRectF(px - kInkSide / 2, py - kInkSide / 2, kInkSide, kInkSide), Qt::black);
-    }
+    const QPoint a(from.x, from.y), b(to.x, to.y);
+    QPainter p(&pages_[page_]);
+    p.setPen(QPen(Qt::black, kInkSide, Qt::SolidLine, Qt::RoundCap));
+    p.drawLine(a, b);
+    p.end();
+    // Only this segment's box is dirty.
+    update(QRect(a, b).normalized().adjusted(-kInkSide, -kInkSide, kInkSide, kInkSide));
 }
 
-void PageItem::addSquare(QRectF rect, QColor color)
+void PageItem::paint(QPainter *painter)
 {
-    pendingSquares_.push_back(Square{rect, color});
-}
-
-QSGNode *PageItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
-{
-    QQuickWindow *win = window();
-    if (!win)
-        return old;
-
-    // This runs on the render thread while the GUI thread is blocked,
-    // so reading pendingSquares_ and pendingT0_ here is safe.
-    auto *root = static_cast<QSGNode *>(old);
-    if (!root) {
-        root = new QSGNode;
-        auto *bg = win->createImageNode();
-        bg->setOwnsTexture(false);  // texture_ is freed by hand below
-        bg->setRect(0, 0, width(), height());
-        root->appendChildNode(bg);
-        root->appendChildNode(new QSGNode);  // overlay: ink and tap squares
-    }
-
-    auto *bg = static_cast<QSGImageNode *>(root->firstChild());
-    QSGNode *overlay = bg->nextSibling();
-
-    if (!texture_ || swapPending_) {
-        QSGTexture *old_tex = texture_;
-        texture_ = win->createTextureFromImage(pages_[page_]);
-        bg->setTexture(texture_);
-        bg->setSourceRect(0, 0, kW, kH);
-        delete old_tex;
-        while (QSGNode *c = overlay->firstChild()) {
-            overlay->removeChildNode(c);
-            delete c;
-        }
-        swapPending_ = false;
-    }
-
-    for (const Square &sq : pendingSquares_) {
-        QSGRectangleNode *n = win->createRectangleNode();
-        n->setRect(sq.rect);
-        n->setColor(sq.color);
-        overlay->appendChildNode(n);
-    }
-    pendingSquares_.clear();
-
+    const QRect all(0, 0, kW, kH);
+    const QRect dirty = painter->hasClipping()
+        ? painter->clipBoundingRect().toAlignedRect().intersected(all) : all;
+    painter->drawImage(dirty, pages_[page_], dirty);
+    std::lock_guard<std::mutex> lock(mu_);
     inFlight_.insert(inFlight_.end(), pendingT0_.begin(), pendingT0_.end());
     pendingT0_.clear();
+}
 
-    if (!hooked_) {
-        // frameSwapped is emitted on the render thread after the frame is swapped.
-        connect(win, &QQuickWindow::frameSwapped, this, [this] { onFrameSwapped(); },
+void PageItem::hookWindow()
+{
+    if (window())
+        connect(window(), &QQuickWindow::frameSwapped, this, [this] { onFrameSwapped(); },
                 Qt::DirectConnection);
-        hooked_ = true;
-    }
-    return root;
 }
 
 void PageItem::onFrameSwapped()
 {
-    // Render thread. Every pen sample that went into this frame gets its latency here.
-    if (inFlight_.empty())
-        return;
+    // Every pen sample that went into this frame gets its latency here.
     const qint64 now = monoNs();
     std::lock_guard<std::mutex> lock(mu_);
     for (qint64 t0 : inFlight_)

@@ -1,27 +1,23 @@
 #pragma once
 
-// The probe page. A QQuickItem that uses the scene graph directly:
-// one image node holds the full-resolution gray page, and an
-// overlay child list holds small rectangle nodes for ink and taps. Both come
-// from QQuickWindow, so the epaper backend supplies its own node types.
-// Only the nodes that change are new, so the renderer's damage is small.
-// QQuickPaintedItem is avoided: it repaints and uploads the whole item.
+// The probe page: a QQuickPaintedItem over a QImage in memory. The epaper
+// backend refuses QQuickWindow::createImageNode ("requesting unsupported image
+// node, prefer to use QQuickPaintedItem", seen on the tablet 2026-12-23).
+// Taps and ink draw into the QImage, then update(rect) repaints only that rect.
 
 #include <QColor>
 #include <QImage>
-#include <QQuickItem>
-#include <QRectF>
+#include <QQuickPaintedItem>
+#include <QRect>
 #include <QtQml/qqmlregistration.h>
 
 #include <cstdint>
 #include <mutex>
 #include <vector>
 
-class QSGTexture;
-
 #include "pen_reader.h"
 
-class PageItem : public QQuickItem {
+class PageItem : public QQuickPaintedItem {
     Q_OBJECT
     QML_ELEMENT
 
@@ -34,25 +30,18 @@ public:
     // Called from QML. Tap on the right half: the other full page.
     Q_INVOKABLE void swapPage();
 
-protected:
-    QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *data) override;
+    void paint(QPainter *painter) override;
 
 private:
-    struct Square {
-        QRectF rect;
-        QColor color;
-    };
-
     void onPen(const PenSample &s);
     void addLine(const PenSample &from, const PenSample &to);
-    void addSquare(QRectF rect, QColor color);
     bool penIsNear() const;  // a recent pen contact: ignore taps it may cause
-    void onFrameSwapped();   // render thread
+    void onFrameSwapped();   // may be the render thread
+    void hookWindow();
     void printStats();       // GUI thread, on aboutToQuit
 
     QImage pages_[2];
     int page_ = 0;
-    bool swapPending_ = false;
     int tapCount_ = 0;
 
     // Pen state (GUI thread only).
@@ -61,14 +50,10 @@ private:
     qint64 lastPenNs_ = 0;
     PenReader pen_;
 
-    // GUI thread writes; updatePaintNode reads while the GUI thread is blocked.
-    std::vector<Square> pendingSquares_;
+    // Pen times waiting to be painted, then waiting for the frame to swap.
+    // paint() runs while the GUI thread is blocked or on the GUI thread.
     std::vector<qint64> pendingT0_;
-
-    // Render thread only (updatePaintNode and frameSwapped).
     std::vector<qint64> inFlight_;
-    bool hooked_ = false;
-    QSGTexture *texture_ = nullptr;
 
     // Shared between the render thread and the GUI thread.
     std::mutex mu_;

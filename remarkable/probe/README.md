@@ -70,6 +70,5 @@ If the screen is still blank, run:
   Qt plugin does with full and partial changes.
 - systemd keeps its own transient-unit state under `/run`. Nothing else is
   written outside `/home/root/folio-probe`.
-- Ink is many small squares, so long scribbles slow the drawing itself. Tap the
-  right half to clear before measuring.
+- Tap the right half to clear the ink.
 - Nothing is enabled at boot.
