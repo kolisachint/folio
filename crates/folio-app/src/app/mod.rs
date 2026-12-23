@@ -287,6 +287,10 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// When the phone last did something on the Upload screen (or the
     /// server became ready). `None` outside a Ready session.
     pub(super) upload_activity: Option<Instant>,
+    /// When upload bytes last arrived (`Bytes`/`Received` events):
+    /// while recent, the 10-minute soft sleep stays off even though
+    /// `last_input` is old. Page loads never stamp this.
+    pub(super) upload_bytes_at: Option<Instant>,
     /// Index into `FONT_STEPS` for the reader's text size.
     font_step: usize,
     /// Portrait or landscape (`[display] orientation`). The app draws in the
@@ -630,6 +634,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             wifi_timeout: Duration::from_secs(30),
             wifi_idle_after: Duration::from_secs(3 * 60),
             upload_activity: None,
+            upload_bytes_at: None,
             font_step,
             orientation,
             present_failures: 0,
@@ -1309,7 +1314,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     UploadState::TurningOn => WifiView::TurningOn,
                     UploadState::NoWifi => WifiView::NoWifi,
                     UploadState::Error(msg) => WifiView::Failed(msg),
-                    UploadState::IdleOff => WifiView::IdleOff,
+                    UploadState::IdleOff { .. } => WifiView::IdleOff,
                     UploadState::Ready { url, total, .. } => WifiView::Ready {
                         url,
                         count: *total,
@@ -1455,6 +1460,18 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         // A deferred reading position is written between turns, a few
         // seconds after the last one, never on the turn path itself.
         self.flush_position_if_due();
+        if matches!(self.screen, Screen::Upload)
+            && self.upload.is_none()
+            && matches!(self.upload_state, UploadState::TurningOn)
+        {
+            self.try_ready();
+        }
+        self.drain_uploads();
+        // After the drain: an upload finishing at the idle limit has
+        // just renewed the activity and must not be cut here. Both run
+        // before the soft-sleep check so a finished upload renews its
+        // clock and a stalled one ends here first.
+        self.upload_idle_tick_at(Instant::now());
         self.check_idle_at(Instant::now());
         if self.sleeping {
             return;
@@ -1474,16 +1491,6 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         if !self.touch_down {
             self.count_next_chapter();
         }
-        if matches!(self.screen, Screen::Upload)
-            && self.upload.is_none()
-            && matches!(self.upload_state, UploadState::TurningOn)
-        {
-            self.try_ready();
-        }
-        self.drain_uploads();
-        // After the drain: an upload finishing at the idle limit has
-        // just renewed the activity and must not be cut here.
-        self.upload_idle_tick_at(Instant::now());
         // Covers that arrived since the last poll redraw the tiles once.
         if self.covers.poll() && matches!(self.screen, Screen::Home) && self.sheet.is_none() {
             self.present();
@@ -1595,7 +1602,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.flush_position();
         self.flush_perf();
         self.save_library();
-        self.stop_upload();
+        // A book finishing as the server stops is drained here: scan
+        // it in (the scan saves) unless the Mac has the drive.
+        if self.stop_upload() && self.writes_allowed() {
+            self.scan_books();
+        }
         // Last, and guarded: a render panic here must not skip the saves
         // above or escape shutdown.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1820,7 +1831,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
     /// The number of uploads received in the current Upload session.
     pub(super) fn upload_total(&self) -> usize {
         match &self.upload_state {
-            UploadState::Ready { total, .. } => *total,
+            UploadState::Ready { total, .. } | UploadState::IdleOff { total } => *total,
             _ => 0,
         }
     }

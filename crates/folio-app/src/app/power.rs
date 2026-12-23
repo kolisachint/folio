@@ -441,10 +441,24 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             return;
         }
         let limit = Duration::from_secs(u64::from(minutes) * 60);
-        if now.saturating_duration_since(self.last_input) >= limit {
-            self.log(&format!("idle for {minutes} min: soft sleep"));
-            self.do_sleep();
+        if now.saturating_duration_since(self.last_input) < limit {
+            return;
         }
+        // A slow upload still receiving bytes is not idle, however old
+        // the last touch is: hold soft sleep off while bytes arrived
+        // within the Wi-Fi idle limit. Only bytes count (page loads
+        // cannot keep the Kindle awake), `last_input` is not reset,
+        // and a stalled upload ages past the limit and ends through
+        // the Wi-Fi idle-off first. The Sleep button bypasses this.
+        let bytes_recent = self.upload.is_some()
+            && self
+                .upload_bytes_at
+                .is_some_and(|at| now.saturating_duration_since(at) < self.wifi_idle_after);
+        if bytes_recent {
+            return;
+        }
+        self.log(&format!("idle for {minutes} min: soft sleep"));
+        self.do_sleep();
     }
 
     // ----- Real sleep (the one guarded suspend path, AGENTS.md) -----

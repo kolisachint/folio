@@ -55,11 +55,12 @@ fn index_body(folders: &[String]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UploadEvent {
     Received(String),
-    /// A request arrived or more body bytes landed: phone activity that
-    /// renews the Get books idle limit. Sent on a page load and per
-    /// chunk read, so a slow-but-progressing upload renews it while a
-    /// stalled one goes quiet.
+    /// A page load: phone activity that renews the Get books idle
+    /// limit (but is not upload bytes, so it cannot hold soft sleep off).
     Active,
+    /// Upload bytes landed (a POST start or a body chunk): renews the
+    /// idle limit and counts as receiving for the soft-sleep guard.
+    Bytes,
 }
 
 /// Runs the upload HTTP server on a background thread.
@@ -131,6 +132,14 @@ impl UploadServer {
 
     pub fn stop(mut self) {
         self.shutdown();
+    }
+
+    /// Stops the server, then collects every event still queued before
+    /// the receiver is dropped: an upload finishing as the stop lands
+    /// must not lose its `Received` event with the channel.
+    pub fn stop_and_take_events(mut self) -> Vec<UploadEvent> {
+        self.shutdown();
+        self.events.try_iter().collect()
     }
 
     fn shutdown(&mut self) {
@@ -243,7 +252,7 @@ fn handle(req: Request, ctx: &Ctx, n: u64) {
 }
 
 fn upload(mut req: Request, ctx: &Ctx, n: u64) {
-    let _ = ctx.tx.send(UploadEvent::Active);
+    let _ = ctx.tx.send(UploadEvent::Bytes);
     match receive(&mut req, ctx, n) {
         Ok(saved) => {
             let body = page(
@@ -479,7 +488,7 @@ impl<'a> Multipart<'a> {
         let n = self.reader.read(&mut self.scratch)?;
         if n > 0 {
             if let Some(tx) = &self.activity {
-                let _ = tx.send(UploadEvent::Active);
+                let _ = tx.send(UploadEvent::Bytes);
             }
             self.buf.extend_from_slice(&self.scratch[..n]);
         }
@@ -763,7 +772,7 @@ Content-Type: application/octet-stream\r\n\r\n"
                 .expect("upload event")
             {
                 ev @ UploadEvent::Received(_) => return ev,
-                UploadEvent::Active => continue,
+                UploadEvent::Active | UploadEvent::Bytes => continue,
             }
         }
     }
@@ -773,7 +782,7 @@ Content-Type: application/octet-stream\r\n\r\n"
         loop {
             match server.events().try_recv() {
                 Ok(UploadEvent::Received(_)) => return false,
-                Ok(UploadEvent::Active) => continue,
+                Ok(UploadEvent::Active | UploadEvent::Bytes) => continue,
                 Err(_) => return true,
             }
         }
