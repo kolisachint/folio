@@ -1251,9 +1251,50 @@ fn paginate_with(
                     ch.blocks[b - 1],
                     Block::Heading { .. } | Block::Image { .. } | Block::Rule
                 );
+            // First body paragraph of the chapter: every block
+            // before it is a heading or a title-repeating paragraph
+            // (Alice opens heading, title paragraph, then body).
+            let para_text = |blk: &Block| -> Option<String> {
+                match blk {
+                    Block::Paragraph(runs) => Some(runs.iter().map(|r| r.text.as_str()).collect()),
+                    _ => None,
+                }
+            };
+            let heading_texts: Vec<String> = ch.blocks[..b]
+                .iter()
+                .filter_map(|x| match x {
+                    Block::Heading { text, .. } => {
+                        Some(text.iter().map(|r| r.text.as_str()).collect::<String>())
+                    }
+                    _ => None,
+                })
+                .collect();
+            let is_title_para = para_text(&ch.blocks[b]).is_some_and(|t| {
+                let t = t.trim();
+                heading_texts.iter().any(|h| {
+                    let h = h.trim();
+                    h.eq_ignore_ascii_case(t)
+                        || h.to_ascii_lowercase().ends_with(&t.to_ascii_lowercase())
+                        || t.eq_ignore_ascii_case(h)
+                })
+            });
+            let first_para = matches!(ch.blocks[b], Block::Paragraph(_))
+                && !is_title_para
+                && ch.blocks[..b].iter().all(|x| match x {
+                    Block::Heading { .. } => true,
+                    Block::Paragraph(_) => para_text(x).is_some_and(|t| {
+                        let t = t.trim();
+                        heading_texts.iter().any(|h| {
+                            let h = h.trim();
+                            h.eq_ignore_ascii_case(t)
+                                || h.to_ascii_lowercase().ends_with(&t.to_ascii_lowercase())
+                        })
+                    }),
+                    _ => false,
+                });
             *memo = Some((
                 b,
-                block_lines(&mut ctx, &ch.blocks[b], indent_first, b == 0),
+                block_lines(&mut ctx, &ch.blocks[b], indent_first, first_para),
             ));
         }
         let Some((_, lines)) = memo.as_ref() else {
