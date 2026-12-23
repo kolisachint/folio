@@ -1,0 +1,53 @@
+# folio-launch: the five-finger touch watcher that starts
+# folio-app.service. Installed to /etc/systemd/system and enabled by
+# remarkable/launch/enable.sh; an OS update removes it (re-run enable.sh).
+#
+# Safety, deliberately:
+# - No After=/Before=/Requires=/Wants= on xochitl (or anything else):
+#   this unit is never ordered before xochitl and xochitl does not
+#   require it, so it cannot delay, block or prevent boot, and its
+#   failure cannot stop xochitl. boot continues without it whatever
+#   happens here.
+# - Restart=on-failure with RestartSec=30 and a start limit (5 in
+#   10 min): a crashing watcher retries slowly a few times, then
+#   stays down instead of looping. folio-launch itself never starts
+#   or stops xochitl; the only unit it starts is folio-app.service,
+#   after checking Folio is inactive, xochitl is active, and its
+#   3-launches-in-10-minutes rate limit allows it.
+# - Hardening is limited to what still permits reading evdev devices
+#   and talking to systemd over its socket: no PrivateDevices (it
+#   needs /dev/input/event*), no DynamicUser/PrivateUsers (it runs as
+#   root so device permissions and `systemctl start` work), no
+#   filesystem namespace tricks that could hide /dev/input.
+# - No power directives anywhere: nothing here suspends, reboots or
+#   powers off the tablet. The watcher blocks in poll with no
+#   timeout while idle, so it does not disturb tablet sleep either.
+
+[Unit]
+Description=Folio five-finger launch watcher (reMarkable 2)
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart=/home/root/folio/bin/folio-launch
+Restart=on-failure
+RestartSec=30
+Nice=10
+MemoryMax=16M
+CPUQuota=5%
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+# NOTE: capability bounding is intentionally left alone. The watcher
+# needs no Linux capabilities (it reads evdev as root and starts
+# folio-app via root's systemctl socket), and trimming the bounding
+# set is one less unknown on the device.
+
+[Install]
+WantedBy=multi-user.target
