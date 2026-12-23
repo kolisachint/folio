@@ -509,7 +509,10 @@ fn answer(s: &TcpStream, sh: &Shared) {
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/") => {
             let by_key = matches!(req.param("k"), Ok(Some(k)) if same(&k, &sh.secrets.key));
-            sh.active();
+            // Strangers on the Wi-Fi must not keep the session open.
+            if known || by_key {
+                sh.active();
+            }
             page(s, sh, known || by_key, by_key);
         }
         ("POST", "/api/code") if own => code(s, sh, &req, &mut body),
@@ -578,7 +581,6 @@ fn code(s: &TcpStream, sh: &Shared, req: &http::Request, body: &mut http::Body) 
     if req.length().is_none_or(|n| n == 0 || n > 16) || body.read_to_string(&mut typed).is_err() {
         return http::reply(s, 400, TEXT, "", "");
     }
-    sh.active();
     // Held for the whole comparison: guesses sent at the same moment are
     // counted one by one.
     let mut wrong = lock(&sh.wrong);
@@ -587,6 +589,7 @@ fn code(s: &TcpStream, sh: &Shared, req: &http::Request, body: &mut http::Body) 
     }
     if same(typed.trim(), &sh.secrets.code) {
         drop(wrong);
+        sh.active();
         return http::reply(s, 204, TEXT, &cookie(sh), "");
     }
     *wrong += 1;

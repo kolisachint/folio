@@ -265,6 +265,25 @@ fn without_the_cookie_only_the_code_form() {
 }
 
 #[test]
+fn strangers_do_not_keep_the_session_open() {
+    let mut fx = fx();
+    let cookie = fx.cookie.clone();
+    let code = fx.s.as_ref().unwrap().code();
+    let key = fx.s.as_ref().unwrap().shared.secrets.key.clone();
+    fx.ask("GET /", "", b"");
+    fx.ask("GET /?k=AAAAAAAAAAAAAAAAAAAAAA", "", b"");
+    fx.wrong_code();
+    assert!(!fx.s.as_mut().unwrap().poll().contains(&Event::Active));
+
+    fx.code(&code);
+    assert!(fx.s.as_mut().unwrap().poll().contains(&Event::Active));
+    fx.ask("GET /", &cookie, b"");
+    assert!(fx.s.as_mut().unwrap().poll().contains(&Event::Active));
+    fx.ask(&format!("GET /?k={key}"), "", b"");
+    assert!(fx.s.as_mut().unwrap().poll().contains(&Event::Active));
+}
+
+#[test]
 fn five_wrong_codes_close_the_session() {
     let mut fx = fx();
     // At the same moment from several clients: still counted one by one.
