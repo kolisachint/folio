@@ -43,7 +43,7 @@ signals:
 
 private:
     void onPresent(int seq, int x, int y, int w, int h, int mode);
-    void onInk(bool on, int x, int y, int w, int h);
+    void onInk(bool on, int x, int y, int w, int h, int style);
     void onPen(const PenSnapshot &s);
     void penDownAt(const PenSnapshot &s);
     void penMoveTo(const PenSnapshot &s);
@@ -51,6 +51,7 @@ private:
     void cancelTouches();
     bool penNear(qint64 nowMs) const;  // in range, or left under 500 ms ago
     void drawInk(QPoint from, QPoint to);
+    void stampHighlight(int cx, int cy);  // one 36 px disc, darken-only, clipped to inkRect_
     // The one place where the epaper refresh mode will be set (EPScreenModeItem).
     // Not known yet: only logs for now.
     void refreshFor(int mode, const QRect &r);
@@ -73,7 +74,8 @@ private:
     QHash<int, QPoint> touches_;
     QTimer fiveTimer_;
 
-    // Live ink, off by default. Drawn only inside inkRect_.
+    // Live ink, off by default. Drawn only inside inkRect_. inkStyle_: 0 pen, 1 highlighter.
     bool inkOn_ = false;
+    int inkStyle_ = 0;
     QRect inkRect_;
 };

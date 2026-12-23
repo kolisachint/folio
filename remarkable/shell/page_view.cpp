@@ -10,6 +10,7 @@
 #include <QTouchEvent>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -19,6 +20,28 @@ namespace {
 constexpr qint64 kPenQuietMs = 500;     // no new touch downs this long after the pen
 constexpr int kFingersToQuit = 5;
 constexpr int kHoldToQuitMs = 2000;
+
+// Highlighter (INK style 1): a 36 px disc, gray 200, darken-only (min with old).
+constexpr int kHlRadius = 18;
+constexpr int kHlWidth = 2 * kHlRadius;
+constexpr int kHlStep = kHlWidth / 4;  // stamps at most a quarter of the width apart
+constexpr uchar kHlGray = 200;
+
+// True where a pixel centre lies inside the disc, relative to the stamp centre.
+const std::array<bool, kHlWidth * kHlWidth> &highlightMask()
+{
+    static const std::array<bool, kHlWidth * kHlWidth> mask = [] {
+        std::array<bool, kHlWidth * kHlWidth> m{};
+        for (int y = 0; y < kHlWidth; ++y)
+            for (int x = 0; x < kHlWidth; ++x) {
+                const double dx = x - kHlRadius + 0.5;
+                const double dy = y - kHlRadius + 0.5;
+                m[size_t(y * kHlWidth + x)] = dx * dx + dy * dy <= double(kHlRadius) * kHlRadius;
+            }
+        return m;
+    }();
+    return mask;
+}
 
 // Monotonic milliseconds: the same clock as the kernel's pen event times.
 qint64 nowMs()
@@ -110,11 +133,13 @@ void PageView::refreshFor(int mode, const QRect &r)
     qInfo() << "present: mode" << mode << "rect" << r;
 }
 
-void PageView::onInk(bool on, int x, int y, int w, int h)
+void PageView::onInk(bool on, int x, int y, int w, int h, int style)
 {
     inkOn_ = on;
+    // Unknown styles are drawn as the pen (style 0).
+    inkStyle_ = style == 1 ? 1 : 0;
     inkRect_ = QRect(x, y, w, h).intersected(page_.rect());
-    qInfo() << "ink: enabled" << inkOn_ << "rect" << inkRect_;
+    qInfo() << "ink: enabled" << inkOn_ << "style" << inkStyle_ << "rect" << inkRect_;
 }
 
 void PageView::onPen(const PenSnapshot &s)
@@ -171,20 +196,44 @@ void PageView::penUpAt()
 
 void PageView::drawInk(QPoint from, QPoint to)
 {
-    // A 4x4 square along the segment, clipped to the INK rectangle.
     const int dx = to.x() - from.x();
     const int dy = to.y() - from.y();
     const int steps = std::max(std::abs(dx), std::abs(dy));
-    for (int i = 0; i <= steps; ++i) {
-        const int cx = steps ? from.x() + dx * i / steps : from.x();
-        const int cy = steps ? from.y() + dy * i / steps : from.y();
-        for (int py = cy - 2; py < cy + 2; ++py)
-            for (int px = cx - 2; px < cx + 2; ++px)
-                if (inkRect_.contains(px, py))
-                    page_.scanLine(py)[px] = 0;
+    const int half = inkStyle_ == 1 ? kHlRadius : 2;
+    if (inkStyle_ == 1) {
+        // Discs along the segment, at most kHlStep apart; stamps are clipped to inkRect_.
+        const int count = std::max(1, (steps + kHlStep - 1) / kHlStep);
+        for (int i = 0; i <= count; ++i)
+            stampHighlight(from.x() + dx * i / count, from.y() + dy * i / count);
+    } else {
+        // A 4x4 square along the segment, clipped to the INK rectangle.
+        for (int i = 0; i <= steps; ++i) {
+            const int cx = steps ? from.x() + dx * i / steps : from.x();
+            const int cy = steps ? from.y() + dy * i / steps : from.y();
+            for (int py = cy - 2; py < cy + 2; ++py)
+                for (int px = cx - 2; px < cx + 2; ++px)
+                    if (inkRect_.contains(px, py))
+                        page_.scanLine(py)[px] = 0;
+        }
     }
-    const QRect box = QRect(from, to).normalized().adjusted(-2, -2, 2, 2).intersected(inkRect_);
-    update(box);
+    const QRect box = QRect(from, to).normalized().adjusted(-half, -half, half, half)
+                          .intersected(inkRect_);
+    if (!box.isEmpty())
+        update(box);
+}
+
+void PageView::stampHighlight(int cx, int cy)
+{
+    const QRect area = QRect(cx - kHlRadius, cy - kHlRadius, kHlWidth, kHlWidth)
+                           .intersected(inkRect_);
+    const auto &mask = highlightMask();
+    for (int py = area.top(); py <= area.bottom(); ++py) {
+        uchar *row = page_.scanLine(py);
+        for (int px = area.left(); px <= area.right(); ++px) {
+            if (mask[size_t((py - cy + kHlRadius) * kHlWidth + (px - cx + kHlRadius))])
+                row[px] = std::min(row[px], kHlGray);
+        }
+    }
 }
 
 bool PageView::penNear(qint64 t) const
