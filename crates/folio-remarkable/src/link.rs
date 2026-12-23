@@ -41,6 +41,15 @@ pub enum Recv {
 pub trait Link {
     fn send_msg(&mut self, m: &Msg) -> io::Result<()>;
     fn recv_msg_timeout(&mut self, timeout: Duration) -> io::Result<Recv>;
+    /// True when a message is already waiting to be read (queued in
+    /// the socket or in a partial-read buffer), without waiting.
+    /// The present timeout is only declared when this is false, so a
+    /// slow handler cannot lose against a PRESENTED the shell already
+    /// sent. The default assumes data may be waiting (fail-safe: the
+    /// timeout is simply never declared).
+    fn poll_ready(&mut self) -> bool {
+        true
+    }
     /// Map/size the frame for a `w` x `h` screen.
     fn init_frame(&mut self, w: usize, h: usize) -> io::Result<()>;
     fn frame_mut(&mut self) -> &mut [u8];
@@ -78,6 +87,9 @@ impl Link for MemoryLink {
             Some(m) => Recv::Msg(m),
             None => Recv::Timeout,
         })
+    }
+    fn poll_ready(&mut self) -> bool {
+        !self.incoming.is_empty()
     }
     fn init_frame(&mut self, w: usize, h: usize) -> io::Result<()> {
         self.frame = vec![255; w * h];
@@ -248,6 +260,20 @@ impl Link for UnixLink {
             FrameBuf::Mmap { len, .. } => *len,
         }
     }
+
+    fn poll_ready(&mut self) -> bool {
+        if self.read_buf.len() >= 32 {
+            return true;
+        }
+        let fd = self.stream.as_raw_fd();
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+        rc > 0 && pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0
+    }
 }
 
 impl Drop for UnixLink {
@@ -325,6 +351,13 @@ impl<L: Link> Presenter<L> {
     /// True when a PRESENTED is more than `limit` overdue.
     pub fn timed_out(&self, limit: Duration) -> bool {
         self.outstanding.is_some_and(|(_, at)| at.elapsed() > limit)
+    }
+
+    /// Timed out only when nothing is left to read: a PRESENTED that
+    /// already arrived (queued while the core was busy) must be read
+    /// and honoured first.
+    pub fn timed_out_after(&self, limit: Duration, has_data: bool) -> bool {
+        !has_data && self.timed_out(limit)
     }
 
     /// Show `screen` now, or keep it as the (only) pending screen while a
@@ -588,6 +621,66 @@ mod tests {
         let m = p.link.sent[1];
         assert_eq!(m.f[1..5], [0, 0, 4, 3], "whole frame: {m:?}");
         assert_eq!(p.link.frame_mut(), &[3u8; 12][..]);
+    }
+
+    #[test]
+    fn timed_out_only_when_nothing_left_to_read() {
+        // A PRESENTED queued while the core was busy must win over
+        // the timeout: with data waiting there is no timeout.
+        let mut p = Presenter::new(MemoryLink::new(4, 3));
+        p.present(PendingScreen::full(canvas(9), 1)).unwrap();
+        assert!(p.timed_out_after(Duration::ZERO, false));
+        assert!(
+            !p.timed_out_after(Duration::ZERO, true),
+            "data waiting: read it first"
+        );
+        // MemoryLink reports its queue truthfully.
+        assert!(!p.link.poll_ready());
+        p.link.push(Msg {
+            ty: PRESENTED,
+            f: [1, 0, 0, 0, 0, 0, 0],
+        });
+        assert!(p.link.poll_ready());
+    }
+
+    #[test]
+    fn unix_poll_ready_sees_socket_data() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let mut link = UnixLink::from_stream(a, "/nonexistent/folio-frame");
+        assert!(!link.poll_ready(), "nothing sent yet");
+        use std::io::Write as _;
+        let mut b = b;
+        b.write_all(&crate::proto::encode(&Msg::quit())).unwrap();
+        assert!(link.poll_ready(), "a whole message is waiting");
+        // A partial message in the read buffer is not yet poll-ready
+        // via the >=32 path, but the socket still has the rest coming.
+        let m = link.recv_msg_timeout(Duration::from_secs(1)).unwrap();
+        assert!(matches!(m, Recv::Msg(_)));
+        assert!(!link.poll_ready());
+    }
+
+    #[test]
+    fn partial_union_and_timeout_only_when_empty() {
+        // Meeting point: partial-rectangle union (highlights) and
+        // the empty-socket timeout (core fixes) together. While a
+        // partial is pending behind an outstanding PRESENT, an
+        // overdue deadline with data waiting is not a timeout, and
+        // the union still goes out whole once PRESENTED lands.
+        let mut p = Presenter::new(MemoryLink::new(4, 3));
+        p.present(PendingScreen::full(canvas(1), 0)).unwrap();
+        let seq1 = p.link.sent[0].f[0];
+        p.present_partial(canvas(2), (0, 0, 1, 1)).unwrap();
+        p.present_partial(canvas(3), (2, 0, 1, 2)).unwrap();
+        assert!(p.timed_out_after(Duration::ZERO, false));
+        assert!(
+            !p.timed_out_after(Duration::ZERO, true),
+            "data waiting wins"
+        );
+        p.on_presented(seq1).unwrap();
+        let m = p.link.sent[1];
+        assert_eq!(m.f[1..6], [0, 0, 3, 2, 0], "union rect: {m:?}");
+        assert_eq!(p.link.frame_mut()[0], 3);
+        assert_eq!(p.link.frame_mut()[2], 3);
     }
 
     #[test]

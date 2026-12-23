@@ -23,11 +23,19 @@ use crate::ui::Rect;
 /// black on top of it.
 pub const HIGHLIGHT_GRAY: u8 = 200;
 /// A stroke whose total movement is under this many pixels does
-/// nothing (a resting or slipping worn pen tip).
+/// nothing (a resting or slipping worn pen tip). Below
+/// [`MIN_FULL_STROKE_PX`] a stroke is kept only when it joins an
+/// existing highlight.
 pub const MIN_STROKE_PX: f32 = 12.0;
+/// A stroke at least this long (px of travel) and at least
+/// [`MIN_FULL_STROKE_MS`] long counts on its own; shorter ones are
+/// kept only when they join an existing highlight, because a worn
+/// tip breaks one stroke into pieces below this size.
+pub const MIN_FULL_STROKE_PX: f32 = 60.0;
+pub const MIN_FULL_STROKE_MS: u64 = 120;
 /// Two strokes on one line this close in time may join across a gap
-/// of at most one word.
-pub const MERGE_WINDOW_MS: u64 = 400;
+/// of at most two words.
+pub const MERGE_WINDOW_MS: u64 = 700;
 
 // ------------------------------------------------------------ records
 
@@ -197,8 +205,8 @@ impl HighlightStore {
 
     /// Adds a highlight (spine, range, time in shell ms), merging it
     /// with any it overlaps or touches, and with same-line neighbours
-    /// one word apart struck within [`MERGE_WINDOW_MS`] of the last
-    /// touch. `same_line(idx, h)` says whether the existing highlight
+    /// up to two words apart struck within [`MERGE_WINDOW_MS`] of the
+    /// last touch. `same_line(idx, h)` says whether the existing highlight
     /// at `idx` shares a laid-out line with the new range.
     /// Returns the merged highlight's index.
     pub fn add(
@@ -240,7 +248,7 @@ impl HighlightStore {
                 } else {
                     0
                 };
-                gap_words <= 1
+                gap_words <= 2
             });
             let Some(i) = hit else { break };
             let old = self.highlights.remove(i);
@@ -971,19 +979,29 @@ mod tests {
         store.add(0, (0, 10), (0, 15), 1300, &ct, &same);
         assert_eq!(store.highlights.len(), 1, "merged across the space");
         assert_eq!(store.highlights[0].range(), ((0, 4), (0, 15)));
-        // 500 ms later does not join.
+        // 500 ms later joins too (worn-tip window is 700 ms).
         store.add(0, (0, 16), (0, 20), 1800, &ct, &same);
         assert_eq!(
             store.highlights.len(),
-            2,
-            "too slow to join: {:?}",
+            1,
+            "500 ms joins: {:?}",
             store.highlights
         );
-        // Two words apart does not join even when quick.
+        assert_eq!(store.highlights[0].range(), ((0, 4), (0, 20)));
+        // 800 ms after the last touch does not join.
+        store.add(0, (0, 26), (0, 30), 2600, &ct, &same); // "over"
+        assert_eq!(store.highlights.len(), 2, "800 ms is too slow to join");
+        // Two words apart joins when quick (broken worn-tip strokes).
         let (mut store2, ct2) = store_with(&ch);
         store2.add(0, (0, 4), (0, 9), 1000, &ct2, &never);
         store2.add(0, (0, 20), (0, 25), 1100, &ct2, &same); // "jumps", two words between
-        assert_eq!(store2.highlights.len(), 2, "two words apart stays apart");
+        assert_eq!(store2.highlights.len(), 1, "two words apart joins");
+        assert_eq!(store2.highlights[0].range(), ((0, 4), (0, 25)));
+        // Three words apart stays apart even when quick.
+        let (mut store3, ct3) = store_with(&ch);
+        store3.add(0, (0, 4), (0, 9), 1000, &ct3, &never);
+        store3.add(0, (0, 26), (0, 30), 1100, &ct3, &same); // "over", three between
+        assert_eq!(store3.highlights.len(), 2, "three words apart stays apart");
     }
 
     #[test]

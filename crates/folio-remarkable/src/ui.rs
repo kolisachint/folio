@@ -604,6 +604,41 @@ pub fn remove_bar_layout(w: u32, h: u32) -> RemoveBarHits {
     }
 }
 
+/// Undo button shown at the bottom right (above the footer band)
+/// for a few seconds after a new highlight. Only taps inside this
+/// box are taken; the rest of the page still turns pages.
+pub fn undo_button_layout(w: u32, h: u32) -> Rect {
+    let s = scale(w);
+    let bh = (110.0 * s).max(64.0) as i32;
+    let bw = (260.0 * s).max(120.0) as i32;
+    let mx = margin(w) as i32;
+    let by = h as i32 - footer_h(w) as i32 - bh - (16.0 * s).max(6.0) as i32;
+    Rect::new(w as i32 - mx - bw, by, bw, bh)
+}
+
+/// Draws the Undo button and returns its hit box.
+pub fn draw_undo_button(fonts: &mut Fonts, canvas: &mut Canvas, w: u32, h: u32) -> Rect {
+    let r = undo_button_layout(w, h);
+    canvas.fill_rect(r.x, r.y, r.w as u32, r.h as u32, 255);
+    canvas.fill_rect(r.x, r.y, r.w as u32, 3, 0);
+    canvas.fill_rect(r.x, r.y + r.h - 3, r.w as u32, 3, 0);
+    canvas.fill_rect(r.x, r.y, 3, r.h as u32, 0);
+    canvas.fill_rect(r.x + r.w - 3, r.y, 3, r.h as u32, 0);
+    let s = scale(w);
+    let size = (44.0 * s).max(16.0);
+    let tw = fonts.measure_text(Face::SansBold, size, "Undo");
+    let (cx, cy) = r.centre();
+    fonts.draw_text(
+        canvas,
+        Face::SansBold,
+        size,
+        cx as f32 - tw / 2.0,
+        cy as f32 + size * 0.35,
+        "Undo",
+    );
+    r
+}
+
 /// The remove bar: black, with the highlight's quote on one line in
 /// white and a white-outlined Remove button. Returns its hit areas.
 pub fn draw_remove_bar(
