@@ -116,6 +116,47 @@ pub struct PageStyle {
     pub left_px: i32,
     /// Text measure in px; 0 = `Settings` width minus both margins.
     pub content_w_px: f32,
+    /// Chapter opening: the level 1/2 headings a chapter starts with
+    /// are set flush left at this scale (regular weight, lines 1.5
+    /// high) and followed by one empty body line. When there are two
+    /// or more, the first is the chapter's name: 0.88 em, gray. A
+    /// paragraph that repeats the title is left out. 0 = off.
+    pub opening_title_scale: f32,
+    /// Height kept free above a chapter's first line, for a chapter
+    /// name the caller draws itself. Only with `opening_title_scale`.
+    pub opening_name_px: f32,
+}
+
+/// Size of the chapter name above an opening title, in ems.
+pub const OPENING_NAME_EM: f32 = 0.88;
+/// Gray of the chapter name.
+const OPENING_NAME_INK: u8 = 68;
+/// Line height of an opening title, in its own size.
+const OPENING_TITLE_LH: f32 = 1.5;
+
+/// How many level 1/2 headings `ch` starts with.
+pub fn opening_headings(ch: &Chapter) -> usize {
+    ch.blocks
+        .iter()
+        .take_while(|b| matches!(b, Block::Heading { level, .. } if *level <= 2))
+        .count()
+}
+
+/// Whether block `b` is a paragraph that only repeats a heading above
+/// it (Alice opens with a heading, then the title again as text).
+pub fn repeats_title(ch: &Chapter, b: usize) -> bool {
+    let Some(Block::Paragraph(runs)) = ch.blocks.get(b) else {
+        return false;
+    };
+    let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+    let t = text.trim().to_lowercase();
+    ch.blocks[..b].iter().any(|x| match x {
+        Block::Heading { text, .. } => {
+            let h: String = text.iter().map(|r| r.text.as_str()).collect();
+            h.trim().to_lowercase().ends_with(&t)
+        }
+        _ => false,
+    })
 }
 
 impl Default for PageStyle {
@@ -132,6 +173,8 @@ impl Default for PageStyle {
             hindi_first_word_scale: 0.0,
             left_px: -1,
             content_w_px: 0.0,
+            opening_title_scale: 0.0,
+            opening_name_px: 0.0,
         }
     }
 }
@@ -211,6 +254,8 @@ enum Op {
         /// `None` for uncounted text (list markers, image alt text).
         char: Option<u32>,
         text: String,
+        /// 0 is black, as for all text but a chapter's name.
+        ink: u8,
     },
     /// `dy` relative to the line top.
     Rect {
@@ -355,6 +400,7 @@ impl Page {
                         end_x,
                         char: Some(ch),
                         text,
+                        ..
                     } => Some(TextSpan {
                         x: *x,
                         end_x: *end_x,
@@ -561,8 +607,8 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
                             let rest = seg.text[sp..].to_string();
                             seg.text.truncate(sp);
                             seg.size_scale = flow.first_word_scale;
-                            seg.style.bold = true;
                             let style = seg.style;
+                            seg.style.bold = true;
                             let counted = seg.counted;
                             owned.insert(
                                 pos + 1,
@@ -599,7 +645,11 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
     let size = flow.size;
     let deva = has_devanagari(&text);
     let lh = size * flow.lh_factor
-        + if deva && ctx.style.line_factor > 0.0 && ctx.style.deva_line_factor > 0.0 {
+        + if flow.deva_bonus
+            && deva
+            && ctx.style.line_factor > 0.0
+            && ctx.style.deva_line_factor > 0.0
+        {
             (ctx.style.deva_line_factor - ctx.style.line_factor) * size
         } else if flow.deva_bonus && deva {
             0.2 * size
@@ -704,6 +754,7 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
                             end_x: pen + w,
                             char: Some(char_base + counted_before[lo]),
                             text: t.to_string(),
+                            ink: 0,
                         });
                     }
                     pen += w;
@@ -723,6 +774,7 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
                                     end_x: pen + w,
                                     char: Some(char_base + counted_before[a]),
                                     text: text[a..b].to_string(),
+                                    ink: 0,
                                 });
                             }
                             pen += w;
@@ -934,6 +986,7 @@ fn flatten(
                     end_x: x0 + hang,
                     char: None,
                     text: marker,
+                    ink: 0,
                 });
             }
         }
@@ -1145,6 +1198,44 @@ fn block_lines(ctx: &mut Ctx, block: &Block, indent_first: bool, is_first: bool)
     lines
 }
 
+/// Lines of one heading of a chapter opening (see
+/// [`PageStyle::opening_title_scale`]). `name` is the small gray line
+/// above the title; `last` ends the opening with an empty body line.
+fn opening_lines(ctx: &mut Ctx, runs: &[Run], name: bool, last: bool) -> Vec<Line> {
+    let px = ctx.px;
+    let flow = if name {
+        Flow {
+            size: px * OPENING_NAME_EM,
+            align: Align::Left,
+            ..body_flow(ctx, 0.0)
+        }
+    } else {
+        Flow {
+            size: px * ctx.style.opening_title_scale,
+            lh_factor: OPENING_TITLE_LH,
+            deva_bonus: false,
+            align: Align::Left,
+            ..body_flow(ctx, 0.0)
+        }
+    };
+    let (x0, w) = (ctx.margin, ctx.content_w);
+    let mut lines = inline(ctx, &runs_to_segs(runs), &flow, x0, w, 0);
+    if name {
+        for op in lines.iter_mut().flat_map(|l| l.ops.iter_mut()) {
+            if let Op::Text { ink, .. } = op {
+                *ink = OPENING_NAME_INK;
+            }
+        }
+    }
+    if last {
+        let gap = px * ctx.line_factor();
+        if let Some(l) = lines.last_mut() {
+            l.gap_after = gap;
+        }
+    }
+    lines
+}
+
 /// The lines of one block, kept while the pages of a chapter are laid out.
 /// The block index says which block they are.
 type BlockMemo = Option<(usize, Vec<Line>)>;
@@ -1243,6 +1334,14 @@ fn paginate_with(
     // Bottom margin of the last placed line; collapses with the next top margin.
     let mut prev_after = 0.0f32;
     let origin = (0.0, s.top_px as f32);
+    let opening = if style.opening_title_scale > 0.0 {
+        opening_headings(ch)
+    } else {
+        0
+    };
+    if opening > 0 && start == (0, 0) {
+        y = style.opening_name_px;
+    }
     let mut b = start.0 as usize;
     while b < ch.blocks.len() {
         if !matches!(memo, Some((m, _)) if *m == b) {
@@ -1292,10 +1391,20 @@ fn paginate_with(
                     }),
                     _ => false,
                 });
-            *memo = Some((
-                b,
-                block_lines(&mut ctx, &ch.blocks[b], indent_first, first_para),
-            ));
+            let lines = match &ch.blocks[b] {
+                Block::Heading { text, .. } if b < opening => {
+                    opening_lines(&mut ctx, text, b == 0 && opening > 1, b + 1 == opening)
+                }
+                Block::Paragraph(_) if opening > 0 && repeats_title(ch, b) => Vec::new(),
+                // The text after an opening starts flush left.
+                block => block_lines(
+                    &mut ctx,
+                    block,
+                    indent_first && !(opening > 0 && first_para),
+                    first_para,
+                ),
+            };
+            *memo = Some((b, lines));
         }
         let Some((_, lines)) = memo.as_ref() else {
             break;
@@ -1370,9 +1479,15 @@ pub fn render_clipped(fonts: &mut Fonts, page: &Page, canvas: &mut Canvas, dy: i
                     size,
                     x,
                     text,
+                    ink,
                     ..
                 } => {
-                    fonts.draw_text(canvas, *face, *size, *x, (top + line.ascent).round(), text);
+                    let base = (top + line.ascent).round();
+                    if *ink == 0 {
+                        fonts.draw_text(canvas, *face, *size, *x, base, text);
+                    } else {
+                        fonts.draw_text_ink(canvas, *face, *size, *x, base, text, *ink);
+                    }
                 }
                 Op::Rect { x, dy, w, h, v } => {
                     canvas.fill_rect(
@@ -2201,5 +2316,85 @@ mod tests {
             "line height ~1.62em-ish: {}",
             lines[0].height
         );
+    }
+
+    fn opening_style() -> PageStyle {
+        PageStyle {
+            opening_title_scale: 1.6,
+            line_factor: 1.5,
+            deva_line_factor: 1.6,
+            hindi_first_word_scale: 1.75,
+            drop_indent_px: 80.0,
+            drop_indent_lines: 3,
+            indent_em: 1.4,
+            ..PageStyle::default()
+        }
+    }
+
+    fn head(s: &str) -> Block {
+        Block::Heading {
+            level: 1,
+            text: vec![Run::plain(s)],
+        }
+    }
+
+    #[test]
+    fn opening_reserves_its_height_and_leaves_one_empty_line() {
+        let s = Settings::default();
+        let px = s.size_px;
+        let mut fonts = Fonts::new();
+        for (blocks, titles, reserve) in [
+            (vec![head("Down"), para(&words(80))], 1usize, 0.0f32),
+            (vec![head("Down"), para(&words(80))], 1, 30.0),
+            (vec![head("Chapter One"), head("Down"), para(&words(80))], 2, 0.0),
+            (vec![head(&words(14)), para(&words(80))], 1, 0.0),
+        ] {
+            let ch = chapter(blocks);
+            let style = PageStyle {
+                opening_name_px: reserve,
+                ..opening_style()
+            };
+            let p = paginate_from_styled(&mut fonts, &s, &ch, (0, 0), &mut NoImages, style);
+            let lines = p.text_lines();
+            assert_eq!(lines[0].y_top, s.top_px as f32 + reserve);
+            // No two lines overlap.
+            for w in lines.windows(2) {
+                assert!(w[1].y_top >= w[0].y_top + w[0].height - 0.01);
+            }
+            let at = lines.iter().position(|l| l.block == titles as u32).unwrap();
+            let above = &lines[at - 1];
+            assert!((above.height - 1.6 * 1.5 * px).abs() < 0.01);
+            let gap = lines[at].y_top - (above.y_top + above.height);
+            assert!((gap - 1.5 * px).abs() < 0.01, "one empty line: {gap}");
+        }
+    }
+
+    #[test]
+    fn opening_hides_a_repeated_title_and_does_not_indent_the_text() {
+        let s = Settings::default();
+        let mut fonts = Fonts::new();
+        let ch = chapter(vec![
+            head("I. Down the Hole"),
+            para("Down the Hole"),
+            para(&format!("Alice {}", words(80))),
+        ]);
+        let p = paginate_from_styled(&mut fonts, &s, &ch, (0, 0), &mut NoImages, opening_style());
+        let lines = p.text_lines();
+        assert!(lines.iter().all(|l| l.block != 1), "repeat left out");
+        let body: Vec<_> = lines.iter().filter(|l| l.block == 2).collect();
+        assert_eq!(body[0].spans[0].x, body[1].spans[0].x, "indented once");
+        assert!(repeats_title(&ch, 1) && !repeats_title(&ch, 2));
+    }
+
+    #[test]
+    fn only_the_first_hindi_word_is_bold() {
+        let s = Settings::default();
+        let mut fonts = Fonts::new();
+        let ch = chapter(vec![head("पहला"), para("गली के आखिरी मकान की ऊपरी खिड़की")]);
+        let p = paginate_from_styled(&mut fonts, &s, &ch, (0, 0), &mut NoImages, opening_style());
+        let lines = p.text_lines();
+        let l = lines.iter().find(|l| l.block == 1).unwrap();
+        assert_eq!(l.spans[0].face, Face::SerifBold);
+        assert_eq!(l.spans[1].face, Face::Serif);
     }
 }
