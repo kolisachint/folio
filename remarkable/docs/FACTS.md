@@ -29,6 +29,8 @@ change these; read them again after one.
 | `/sys/power/state` | `freeze standby mem` |
 | Wi-Fi | NetworkManager and wpa_supplicant |
 | Stock UI | `xochitl.service`, `WatchdogSec=60`, 4 starts in 600 s; past that `remarkable-fail.service` runs, which **reboots** the tablet. Run `systemctl reset-failed xochitl` before each start. |
+| Sleep | `xochitl` runs the sleep timer (`sleepDelayTimer`): while it is stopped nothing puts the tablet to sleep |
+| Stopping `xochitl` | clean, under 1 s (`TimeoutStopSec=90`, `KillMode=control-group`) |
 | USB network | tablet `10.11.99.1/29` |
 
 `/dev/fb0` is the raw LCD controller, not a picture of the screen. The Kindle's
@@ -40,4 +42,3 @@ mxcfb update calls do not apply.
   `EPScreenModeItem` is not documented.
 - Touch: axis ranges, direction, slot count, `input_event` size.
 - Wi-Fi interface name (Wi-Fi was off or absent in `ip addr`).
-- What the tablet does about sleep while `xochitl` is stopped.

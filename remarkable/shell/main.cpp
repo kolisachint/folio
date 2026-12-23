@@ -5,18 +5,21 @@
 // Usage (run-on-tablet.sh passes these):
 //   folio-shell [-platform epaper] [--core PATH] [--root DIR]
 //               [--pen-down N] [--pen-up N] [--dist-down N] [--dist-up N]
+//               [--idle-minutes N]
 // Defaults: core = folio-remarkable next to this binary, root = /home/root/folio,
 // pen-down 200, pen-up 100 (raw ABS_PRESSURE), dist-down 12, dist-up 20 (raw
-// ABS_DISTANCE). Not verified on device yet.
+// ABS_DISTANCE), idle-minutes 30 (0 = never quit when idle). Not verified on device yet.
 
 #include "core_link.h"
 #include "page_view.h"
+#include "systemd_notify.h"
 
 #include <QCoreApplication>
 #include <QDebug>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QSocketNotifier>
+#include <QTimer>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -29,6 +32,11 @@
 
 namespace {
 
+// A quarter of WatchdogSec=60 (folio-app.service, run-on-tablet.sh).
+constexpr int kWatchdogPingMs = 15000;
+
+constexpr int kMaxIdleMinutes = 1440;
+
 int g_sigPipe[2] = {-1, -1};
 
 // Async-signal-safe only: write one byte. The Qt loop does the shutdown.
@@ -37,6 +45,22 @@ void onSignal(int)
     const char c = 'q';
     ssize_t r = write(g_sigPipe[1], &c, 1);
     (void)r;
+}
+
+// Digits only, 0..kMaxIdleMinutes. -1 for anything else.
+int parseIdleMinutes(const char *s)
+{
+    int n = 0;
+    if (!*s)
+        return -1;
+    for (; *s; ++s) {
+        if (*s < '0' || *s > '9')
+            return -1;
+        n = n * 10 + (*s - '0');
+        if (n > kMaxIdleMinutes)
+            return -1;
+    }
+    return n;
 }
 
 bool isRm2()
@@ -54,7 +78,7 @@ void usage()
 {
     fprintf(stderr,
             "usage: folio-shell [--core PATH] [--root DIR] [--pen-down N] [--pen-up N]\n"
-            "                   [--dist-down N] [--dist-up N]\n");
+            "                   [--dist-down N] [--dist-up N] [--idle-minutes N]\n");
 }
 
 } // namespace
@@ -74,6 +98,7 @@ int main(int argc, char *argv[])
     int penUp = 100;
     int distDown = 12;
     int distUp = 20;
+    int idleMinutes = 30;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         const bool hasNext = i + 1 < argc;
@@ -89,6 +114,8 @@ int main(int argc, char *argv[])
             distDown = atoi(argv[++i]);
         else if (a == "--dist-up" && hasNext)
             distUp = atoi(argv[++i]);
+        else if (a == "--idle-minutes")
+            idleMinutes = hasNext ? parseIdleMinutes(argv[++i]) : -1;
         else if (a == "-h" || a == "--help") {
             usage();
             return 0;
@@ -104,6 +131,12 @@ int main(int argc, char *argv[])
         return 2;
     }
 
+    if (idleMinutes < 0) {
+        fprintf(stderr, "folio-shell: --idle-minutes needs a whole number, 0 to %d (0 = never)\n",
+                kMaxIdleMinutes);
+        return 2;
+    }
+
     QGuiApplication app(argc, argv);
     if (corePath.empty())
         corePath = QCoreApplication::applicationDirPath().toStdString() + "/folio-remarkable";
@@ -113,6 +146,9 @@ int main(int argc, char *argv[])
     // Set when the session ends. exit() before exec() has no effect in Qt, so a
     // code that arrives before the loop starts is returned from main instead.
     int sessionCode = -1;
+
+    // Before the core starts, so the core does not inherit NOTIFY_SOCKET.
+    const SystemdNotify notify;
 
     // Declared before the engine: the engine (and the page) go first.
     CoreLink link;
@@ -170,6 +206,40 @@ int main(int argc, char *argv[])
         qInfo() << "shell: five fingers held, quitting";
         link.shutdown(0);
     });
+
+    // Idle exit: while Folio runs xochitl is stopped, and only xochitl puts the
+    // tablet to sleep. So after a while without contact Folio quits normally: the
+    // core saves, xochitl returns and can sleep. One timer, set to the time left.
+    QTimer idle;
+    idle.setSingleShot(true);
+    if (idleMinutes > 0) {
+        const qint64 limitMs = qint64(idleMinutes) * 60000;
+        QObject::connect(&idle, &QTimer::timeout, &app, [&idle, &link, page, limitMs, idleMinutes] {
+            const qint64 left = limitMs - page->idleMs();
+            if (left > 0) {
+                idle.start(int(left));
+                return;
+            }
+            qInfo() << "shell: no touch or pen contact for" << idleMinutes << "minutes, quitting";
+            link.shutdown(0);
+        });
+        idle.start(int(limitMs));
+        qInfo() << "shell: idle exit after" << idleMinutes << "minutes";
+    } else {
+        qInfo() << "shell: idle exit off";
+    }
+
+    // The watchdog: pings come from the GUI thread, so a hung GUI thread stops
+    // them and systemd ends the unit (ExecStopPost then brings xochitl back).
+    // shutdown() blocks this thread for about 7 s at most, well inside 60 s.
+    QTimer watchdog;
+    if (notify.active()) {
+        QObject::connect(&watchdog, &QTimer::timeout, &app,
+                         [&notify] { notify.send("WATCHDOG=1"); });
+        watchdog.start(kWatchdogPingMs);
+        const bool sent = notify.send("READY=1") && notify.send("WATCHDOG=1");
+        qInfo() << "shell: watchdog pings every" << kWatchdogPingMs << "ms, first sent" << sent;
+    }
 
     if (sessionCode >= 0)
         return sessionCode;  // the session ended before the loop started

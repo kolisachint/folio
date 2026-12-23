@@ -59,7 +59,8 @@ int32_t timeField(qint64 ms)
 } // namespace
 
 PageView::PageView(QQuickItem *parent)
-    : QQuickPaintedItem(parent), page_(folio::kPageW, folio::kPageH, QImage::Format_Grayscale8)
+    : QQuickPaintedItem(parent), page_(folio::kPageW, folio::kPageH, QImage::Format_Grayscale8),
+      lastContactMs_(nowMs())
 {
     page_.fill(255);
     setOpaquePainting(true);
@@ -96,6 +97,11 @@ void PageView::attachCore(CoreLink *core)
     core_ = core;
     connect(core_, &CoreLink::presentRequested, this, &PageView::onPresent);
     connect(core_, &CoreLink::inkChanged, this, &PageView::onInk);
+}
+
+qint64 PageView::idleMs() const
+{
+    return nowMs() - lastContactMs_;
 }
 
 void PageView::paint(QPainter *painter)
@@ -180,6 +186,7 @@ void PageView::penDownAt(const PenSnapshot &s)
 {
     contact_ = true;
     last_ = s;
+    lastContactMs_ = nowMs();
     qInfo() << "pen: down" << s.x << s.y << "pressure" << s.pressure << "distance" << s.distance;
     if (core_)
         core_->sendPen(folio::kDown, s.x, s.y, s.pressure, timeField(s.tMs));
@@ -189,6 +196,7 @@ void PageView::penDownAt(const PenSnapshot &s)
 
 void PageView::penMoveTo(const PenSnapshot &s)
 {
+    lastContactMs_ = nowMs();
     if (core_)
         core_->sendPen(folio::kMove, s.x, s.y, s.pressure, timeField(s.tMs));
     if (inkOn_)
@@ -199,6 +207,7 @@ void PageView::penMoveTo(const PenSnapshot &s)
 void PageView::penUpAt()
 {
     contact_ = false;
+    lastContactMs_ = nowMs();
     qInfo() << "pen: up" << last_.x << last_.y;
     if (core_)
         core_->sendPen(folio::kUp, last_.x, last_.y, 0, timeField(last_.tMs));
@@ -272,6 +281,7 @@ void PageView::touchEvent(QTouchEvent *event)
     }
     event->accept();
     const qint64 now = nowMs();
+    lastContactMs_ = now;
     if (event->type() == QEvent::TouchCancel) {
         cancelTouches();
         fiveTimer_.stop();

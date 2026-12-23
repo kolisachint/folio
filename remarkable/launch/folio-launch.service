@@ -12,8 +12,11 @@
 #   10 min): a crashing watcher retries slowly a few times, then
 #   stays down instead of looping. folio-launch itself never starts
 #   or stops xochitl; the only unit it starts is folio-app.service,
-#   after checking Folio is inactive, xochitl is active, and its
+#   after checking twice (fifth finger down, and at the trigger) that
+#   Folio is inactive and xochitl active, and that its
 #   3-launches-in-10-minutes rate limit allows it.
+# - No CPUQuota: it would slow those checks, which must be quick (the
+#   same hold quits a running Folio at 2 s). Nice=10 is enough.
 # - Hardening is limited to what still permits reading evdev devices
 #   and talking to systemd over its socket: no PrivateDevices (it
 #   needs /dev/input/event*), no DynamicUser/PrivateUsers (it runs as
@@ -35,7 +38,6 @@ Restart=on-failure
 RestartSec=30
 Nice=10
 MemoryMax=16M
-CPUQuota=5%
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectKernelTunables=true

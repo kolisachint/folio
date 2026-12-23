@@ -6,8 +6,9 @@
 #
 # Removes exactly what enable.sh added, and nothing else:
 #   - disables and stops folio-launch.service (the watcher);
-#   - if folio-app.service is running, stops it (its ExecStopPost
-#     then brings the stock UI, xochitl, back);
+#   - if folio-app.service is then live, stops it (its ExecStopPost
+#     brings the stock UI, xochitl, back) and waits up to 25 s for
+#     xochitl to be active; if it is not, nothing is deleted;
 #   - deletes /etc/systemd/system/folio-launch.service,
 #     /etc/systemd/system/folio-app.service and
 #     /home/root/folio/bin/folio-launch;
@@ -51,6 +52,9 @@ SSH_OPTS=(-i "$HOME/.ssh/remarkable" -o IdentitiesOnly=yes -o BatchMode=yes
 
 rsh() { ssh "${SSH_OPTS[@]}" "root@$HOST" "$@"; }
 
+# Overridden only by the tests.
+WAIT_SECS=${FOLIO_STOP_WAIT_SECS:-25}
+
 FILES="/home/root/folio/bin/folio-launch /etc/systemd/system/folio-app.service /etc/systemd/system/folio-launch.service"
 
 # --- Preflight (nothing is removed yet) --------------------------------------
@@ -71,8 +75,8 @@ echo "folio-launch: ${watcher:-unknown}; folio-app: ${app:-unknown}; xochitl: ${
 cat <<EOF
 This will, on root@$HOST:
   1. systemctl disable --now folio-launch.service (if present)
-  2. stop folio-app.service if it is running (xochitl then returns
-     via its ExecStopPost, unless the manual folio unit is running)
+  2. stop folio-app.service if it is live by then, and wait until
+     xochitl is active (unless the manual folio unit is running)
   3. delete exactly these files:
 EOF
 for f in $FILES; do echo "     $f"; done
@@ -91,14 +95,37 @@ fi
 
 rsh 'systemctl disable --now folio-launch.service 2>/dev/null || true'
 
-# Stop folio-app only when it is actually up; its ExecStopPost starts
-# xochitl again (conditional on the manual folio unit, by design).
-case "$app" in
-    active|activating|deactivating|reloading)
-        echo "stopping folio-app (stock UI returns via ExecStopPost)"
-        rsh 'systemctl stop folio-app.service' || die "stopping folio-app failed; files not removed yet -- check systemctl status folio-app"
-        ;;
-esac
+# Read the states again: the ones above are from before the prompt, and a
+# hold may have started Folio since. With the watcher stopped nothing can
+# start folio-app behind our back now.
+state_of() { rsh "systemctl is-active $1 2>/dev/null || true"; }
+is_live() {
+    case "$1" in active|activating|deactivating|reloading) return 0 ;; esac
+    return 1
+}
+watcher=$(state_of folio-launch) || die "cannot read the state of folio-launch; no files removed"
+if is_live "$watcher"; then die "folio-launch is still $watcher; no files removed"; fi
+app=$(state_of folio-app) || die "cannot read the state of folio-app; no files removed"
+[ -n "$app" ] || die "cannot read the state of folio-app; no files removed"
+
+# Its ExecStopPost starts xochitl again (unless the manual folio unit
+# runs, by design). The unit file must stay until that has happened.
+if is_live "$app"; then
+    echo "folio-app is $app: stopping it (stock UI returns via ExecStopPost)"
+    rsh 'systemctl stop folio-app.service' || die "stopping folio-app failed; files not removed yet -- check systemctl status folio-app"
+    waited=0
+    while :; do
+        app=$(state_of folio-app) || die "lost the tablet while waiting for xochitl; no files removed"
+        stock=$(state_of xochitl) || die "lost the tablet while waiting for xochitl; no files removed"
+        manual=$(state_of folio) || die "lost the tablet while waiting for xochitl; no files removed"
+        if ! is_live "$app"; then
+            if [ "$stock" = active ] || is_live "$manual"; then break; fi
+        fi
+        [ "$waited" -lt "$WAIT_SECS" ] || die "after ${waited} s folio-app is '$app' and xochitl is '$stock'; no files removed. Restore the stock UI on the tablet with: systemctl reset-failed xochitl && systemctl start xochitl"
+        sleep 1
+        waited=$((waited + 1))
+    done
+fi
 
 for f in $FILES; do
     rsh "rm -f -- $f" || die "removing $f failed"

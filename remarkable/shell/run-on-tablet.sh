@@ -99,6 +99,12 @@ mkdir -p "$DIR/books" "$DIR/state" || { echo "refusing: cannot create $DIR/books
 echo "Manual restore, if the stock UI is ever left down:"
 echo "  systemctl reset-failed xochitl && systemctl start xochitl"
 
+# Keep the log small: over 1 MB it becomes folio.log.1 (one old copy). A failure
+# here never blocks the start.
+if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null)" -gt 1048576 ] 2>/dev/null; then
+  mv -f "$LOG" "$LOG.1" || echo "note: could not rename $LOG" >&2
+fi
+
 echo "== $(date) folio-shell start: $*" >> "$LOG"
 
 # xochitl.service allows 4 starts in 600 s, then runs its failure handler.
@@ -106,8 +112,15 @@ echo "== $(date) folio-shell start: $*" >> "$LOG"
 # folio cannot trip it.
 # RuntimeMaxSec=7200: a limit for these first trials; the owner stops the
 # shell well before it.
+# WatchdogSec=60: the shell pings every 15 s from its GUI thread; if it hangs,
+# systemd kills it and still runs ExecStopPost. Type exec, not notify: a late
+# READY=1 must not fail the start (see launch/folio-app.service).
 # sh -c: stop xochitl, then exec the shell with its output in the log.
 "$SYSTEMD_RUN" --unit="$UNIT" --collect --wait \
+  --service-type=exec \
+  --property=NotifyAccess=main \
+  --property=WatchdogSec=60 \
+  --property=LimitCORE=0 \
   --property=RuntimeMaxSec=7200 \
   --property=TimeoutStopSec=20 \
   --property="ExecStopPost=-$SYSTEMCTL reset-failed xochitl" \

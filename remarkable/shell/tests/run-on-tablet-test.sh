@@ -22,6 +22,14 @@ run_case() {
   printf '#!/bin/sh\nexit 0\n' > "$t/folio/bin/folio-remarkable"
   chmod +x "$t/folio/bin/folio-shell" "$t/folio/bin/folio-remarkable"
   printf '%s\n' $states > "$t/fake/states"
+  case "$name" in
+    log-*)
+      mkdir -p "$t/folio/state"
+      size=1048577
+      [ "$name" = log-small ] && size=1048576
+      dd if=/dev/zero of="$t/folio/state/folio.log" bs="$size" count=1 2>/dev/null
+      echo older > "$t/folio/state/folio.log.1" ;;
+  esac
 
   cat > "$t/bin/systemctl" <<'EOF'
 #!/bin/sh
@@ -51,6 +59,10 @@ if [ "${FAKE_RUN_CREATES:-0}" = 1 ]; then : > "$FAKE_DIR/unit_exists"; fi
 exit "${FAKE_RUN_RC:-0}"
 EOF
   chmod +x "$t/bin/systemctl" "$t/bin/systemd-run"
+  if [ "$name" = log-mv-fails ]; then
+    printf '#!/bin/sh\nexit 1\n' > "$t/bin/mv"
+    chmod +x "$t/bin/mv"
+  fi
 
   out=$(FAKE_DIR="$t/fake" FAKE_RUN_RC="$run_rc" FAKE_RUN_CREATES="$run_creates" \
         FOLIO_DIR="$t/folio" FOLIO_MODEL_FILE="$t/model" \
@@ -58,12 +70,27 @@ EOF
   rc=$?
   calls=$(cat "$t/fake/calls" 2>/dev/null)
   ok=1
+  new_size=$(wc -c 2>/dev/null < "$t/folio/state/folio.log")
+  old_size=$(wc -c 2>/dev/null < "$t/folio/state/folio.log.1")
   echo "$name: exit $rc"
   case "$name" in
     plain)
       [ "$rc" -eq "$run_rc" ] || ok=0
       echo "$calls" | grep -q '^systemd-run ' || ok=0
+      for opt in --service-type=exec --property=NotifyAccess=main --property=WatchdogSec=60 \
+                 --property=RuntimeMaxSec=7200 '--property=ExecStopPost=[^ ]*systemctl start xochitl'; do
+        echo "$calls" | grep '^systemd-run ' | grep -q -e "$opt" || ok=0
+      done
       echo "$calls" | grep -qx 'systemctl start xochitl' || ok=0 ;;
+    log-big)
+      # renamed over the older copy, a new log begun, and Folio started
+      [ "$old_size" -eq 1048577 ] && [ "$new_size" -lt 1000 ] || ok=0
+      echo "$calls" | grep -q '^systemd-run ' || ok=0 ;;
+    log-small)
+      [ "$old_size" -eq 6 ] && [ "$new_size" -gt 1048576 ] || ok=0 ;;
+    log-mv-fails)
+      [ "$rc" -eq 0 ] && [ "$old_size" -eq 6 ] || ok=0
+      echo "$calls" | grep -q '^systemd-run ' || ok=0 ;;
     refuse-activating)
       [ "$rc" -eq 2 ] || ok=0
       echo "$calls" | grep -q '^systemd-run ' && ok=0
@@ -103,6 +130,10 @@ EOF
 
 # plain: unit inactive, run ok, xochitl started once after the run
 run_case plain "inactive" 0 0
+# log over 1 MB: renamed; at 1 MB: kept; a failed rename does not block
+run_case log-big "inactive" 0 0
+run_case log-small "inactive" 0 0
+run_case log-mv-fails "inactive" 0 0
 # activating before the run: refuse, touch nothing
 run_case refuse-activating "activating" 0 0
 # deactivating: waited on, then xochitl started (the unit is no longer live)

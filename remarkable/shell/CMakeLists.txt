@@ -14,6 +14,7 @@ qt_standard_project_setup(REQUIRES 6.5)
 qt_add_executable(folio-shell
     main.cpp
     protocol.h
+    systemd_notify.h
     core_link.h
     core_link.cpp
     page_view.h

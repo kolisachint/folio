@@ -24,6 +24,15 @@
 #   is running, xochitl is left alone -- that unit's own ExecStopPost
 #   starts xochitl when it ends. Starting xochitl under a running
 #   manual Folio would put two UIs on the panel at once.
+# - WatchdogSec: the shell pings from its GUI thread every 15 s. If that
+#   thread hangs (so the five-finger quit is dead too), systemd sends
+#   SIGABRT after 60 s, then SIGKILL after TimeoutStopSec, and runs
+#   ExecStopPost as for any other end, so xochitl returns.
+# - Type=exec, not notify: with notify a late or lost READY=1 would fail
+#   the start and kill a working shell. With exec the start succeeds at
+#   exec, READY=1 is only informative, and WatchdogSec still applies.
+#   NotifyAccess=main fits because sh execs the shell (same main PID).
+# - LimitCORE=0: a watchdog SIGABRT must not write a core file.
 # - No power directives anywhere: nothing here suspends, reboots or
 #   powers off the tablet.
 
@@ -35,6 +44,9 @@ StartLimitBurst=5
 
 [Service]
 Type=exec
+NotifyAccess=main
+WatchdogSec=60
+LimitCORE=0
 WorkingDirectory=/home/root/folio
 Environment=HOME=/home/root
 Environment=QT_QUICK_BACKEND=epaper
@@ -42,10 +54,11 @@ Environment=QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS=rotate=180:invertx
 Environment=QT_FORCE_STDERR_LOGGING=1
 ExecStartPre=/usr/bin/mkdir -p /home/root/folio/books /home/root/folio/state
 # Refuse (touching nothing) while the manual transient unit runs;
-# otherwise stop xochitl, then exec the shell into the log. Note the
+# otherwise move a log over 1 MB to folio.log.1 (one old copy; a failure
+# here is ignored; $$ is systemd's escape for $), stop xochitl, then exec the shell into the log. Note the
 # shell is exec'd, so stopping this unit signals the shell itself,
 # which stops the core cleanly (KillMode=mixed below).
-ExecStart=/bin/sh -c '/usr/bin/systemctl is-active --quiet folio && exit 1; /usr/bin/systemctl stop xochitl || exit 1; exec /home/root/folio/bin/folio-shell -platform epaper --core /home/root/folio/bin/folio-remarkable --root /home/root/folio >>/home/root/folio/state/folio.log 2>&1'
+ExecStart=/bin/sh -c '/usr/bin/systemctl is-active --quiet folio && exit 1; [ "$$(wc -c 2>/dev/null </home/root/folio/state/folio.log)" -gt 1048576 ] 2>/dev/null && mv -f /home/root/folio/state/folio.log /home/root/folio/state/folio.log.1; /usr/bin/systemctl stop xochitl || exit 1; exec /home/root/folio/bin/folio-shell -platform epaper --core /home/root/folio/bin/folio-remarkable --root /home/root/folio >>/home/root/folio/state/folio.log 2>&1'
 ExecStopPost=-/bin/sh -c '/usr/bin/systemctl reset-failed xochitl; /usr/bin/systemctl is-active --quiet folio || exec /usr/bin/systemctl start xochitl'
 TimeoutStopSec=20
 KillMode=mixed

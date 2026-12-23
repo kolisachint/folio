@@ -18,17 +18,20 @@ first run on the tablet is the test.
   Touch, pen contact and live ink.
 - `pen_reader.h/.cpp`: evdev reader on its own thread (`Wacom I2C Digitizer`,
   found by name). Sends one snapshot per SYN_REPORT.
+- `systemd_notify.h`: READY=1 and watchdog pings to `$NOTIFY_SOCKET`.
 - `Main.qml`: the window with the page.
 - `run-on-tablet.sh`: the safe runner (transient unit, `xochitl` restored).
 
 ## Options
 
-`folio-shell [--core PATH] [--root DIR] [--pen-down N] [--pen-up N]`
+`folio-shell [--core PATH] [--root DIR] [--pen-down N] [--pen-up N] [--idle-minutes N]`
 
 - `--core`: default `folio-remarkable` next to the shell binary.
 - `--root`: data folder, default `/home/root/folio`.
 - `--pen-down` (200) and `--pen-up` (100): raw ABS_PRESSURE thresholds, 0..4095,
   with `pen-up < pen-down`.
+- `--idle-minutes` (30): quit normally after N minutes with no touch or pen
+  contact, 0 to 1440, 0 = never. Hover does not count. Other values are refused.
 
 ## Behaviour
 
@@ -51,6 +54,9 @@ first run on the tablet is the test.
 - Refresh mode: logged only. `refreshFor()` in `page_view.cpp` is where
   `EPScreenModeItem` goes once its use is known.
 - Way out that never depends on the core: five fingers held for 2 s quits.
+- Watchdog: under systemd (`WatchdogSec=60`) the GUI thread sends WATCHDOG=1
+  every 15 s. If it hangs, systemd kills the shell and `ExecStopPost` starts
+  `xochitl`. Without `$NOTIFY_SOCKET` nothing is sent.
 - Quit paths: the core exits (its exit code), the socket closes (wait 2 s,
   then kill, exit 1), HELLO does not arrive in 5 s (exit 1), SIGTERM/SIGINT
   or five fingers (STOP, flushed for at most 200 ms, wait 5 s, terminate,

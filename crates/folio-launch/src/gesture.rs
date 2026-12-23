@@ -66,6 +66,10 @@ pub enum MtEvent {
 pub enum Action {
     /// Nothing to do.
     None,
+    /// The fifth finger just landed and a hold is now pending. The
+    /// caller reads the unit states here (gate.rs), before this same
+    /// hold can quit a running Folio.
+    Armed,
     /// A complete, valid hold just finished. Fire at most once per
     /// hold: the machine stays blocked until all fingers lift, even
     /// if the caller decides not to launch (e.g. Folio is running and
@@ -256,7 +260,7 @@ impl Gesture {
         match self.held_since {
             None => {
                 self.held_since = Some(t);
-                Action::None
+                Action::Armed
             }
             Some(since) => {
                 if t - since >= self.cfg.hold_ms {
@@ -378,7 +382,7 @@ mod tests {
     #[test]
     fn five_fingers_held_triggers_at_1_5s() {
         let mut m = g();
-        assert_eq!(five_down(&mut m, 1000), Action::None);
+        assert_eq!(five_down(&mut m, 1000), Action::Armed);
         assert_eq!(m.tick(1000 + 320 + 1499), Action::None);
         assert_eq!(m.tick(1000 + 320 + 1500), Action::Launch);
     }
@@ -387,7 +391,7 @@ mod tests {
     fn all_five_in_one_frame_triggers() {
         let mut m = g();
         let evs: Vec<MtEvent> = (0..5).map(|i| down(i, 500, 500)).collect();
-        assert_eq!(m.feed(&evs, 0), Action::None);
+        assert_eq!(m.feed(&evs, 0), Action::Armed);
         assert_eq!(m.tick(1500), Action::Launch);
     }
 

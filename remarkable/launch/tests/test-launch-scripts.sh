@@ -100,6 +100,8 @@ case "$verb" in
         for a in "$@"; do [ "$a" = --now ] && now=1; case "$a" in --*) ;; *) unit=$a ;; esac; done
         rm -f "$FAKE_ROOT/enabled/$(printf '%s' "$unit" | sed 's/\.service$//')"
         [ "$now" -eq 1 ] && set_state "$unit" inactive
+        # A hold that started Folio just before the watcher stopped.
+        if [ -e "$FAKE_ROOT/late-start" ]; then set_state folio-app activating; set_state xochitl inactive; fi
         exit 0
         ;;
     start)
@@ -114,6 +116,7 @@ case "$verb" in
         # Simulate folio-app's ExecStopPost.
         if [ "$(printf '%s' "$unit" | sed 's/\.service$//')" = folio-app ]; then
             manual=$(get_state folio)
+            [ -e "$FAKE_ROOT/no-stock" ] && exit 0
             case "$manual" in active|activating) ;; *) set_state xochitl active ;; esac
         fi
         exit 0
@@ -162,6 +165,8 @@ check_absent() { if grep -qE -- "$2" "$LAUNCH_DIR/$1"; then bad "$3" "'$2' found
 APP=folio-app.service
 LAU=folio-launch.service
 check_line $APP "Type=exec" "folio-app is Type=exec"
+check_line $APP "NotifyAccess=main" "folio-app takes pings from the shell only"
+check_line $APP "WatchdogSec=60" "folio-app has a watchdog"
 check_line $APP "TimeoutStopSec=20" "folio-app TimeoutStopSec=20"
 check_line $APP "systemctl stop xochitl" "folio-app stops xochitl inside ExecStart"
 check_line $APP "folio-shell -platform epaper" "folio-app runs the shell like run-on-tablet.sh"
@@ -179,6 +184,7 @@ check_line $LAU "MemoryMax=16M" "watcher MemoryMax=16M"
 check_line $LAU "NoNewPrivileges=true" "watcher NoNewPrivileges"
 check_line $LAU "StartLimitBurst=5" "watcher start limit"
 check_line $LAU "WantedBy=multi-user.target" "watcher enabled into multi-user.target"
+check_absent $LAU "^CPUQuota=" "watcher has no CPUQuota (its state checks must be quick)"
 check_absent $LAU "^PrivateDevices=" "watcher keeps /dev/input access"
 for unit in $APP $LAU; do
     if grep -qE '^(After|Before|Requires|Wants|Conflicts|BindsTo|PartOf|Upholds|Propagates)' "$LAUNCH_DIR/$unit"; then
@@ -200,6 +206,60 @@ if [ "$order" = ok ]; then
 else
     bad "folio-app resets xochitl's counter before starting it" "ExecStopPost line: $(grep '^ExecStopPost=' "$LAUNCH_DIR/$APP")"
 fi
+
+echo "== five-finger quit with a hung core"
+# The shell blocks on a hung core for STOP + terminate + kill. That must end
+# before systemd's stop timeout, and before the watchdog even when the last
+# ping was a full period ago.
+SHELL_DIR="$LAUNCH_DIR/../shell"
+const() { sed -n "s/^constexpr int $2 = \([0-9]*\);.*/\1/p" "$SHELL_DIR/$1"; }
+unit_secs() { sed -n "s/^$1=\([0-9]*\)\$/\1/p" "$LAUNCH_DIR/$APP"; }
+flush=$(const core_link.cpp kStopFlushMs); stop=$(const core_link.cpp kStopWaitMs)
+kill_ms=$(const core_link.cpp kKillWaitMs); ping=$(const main.cpp kWatchdogPingMs)
+if [ -n "$flush" ] && [ -n "$stop" ] && [ -n "$kill_ms" ] && [ -n "$ping" ]; then
+    worst=$((flush + stop + 2 * kill_ms))
+    if [ "$worst" -lt $(($(unit_secs TimeoutStopSec) * 1000)) ]; then ok "a hung core is killed within TimeoutStopSec ($worst ms)"; else bad "a hung core is killed within TimeoutStopSec" "$worst ms"; fi
+    if [ $((worst + ping)) -lt $(($(unit_secs WatchdogSec) * 1000)) ]; then ok "and before the watchdog fires"; else bad "and before the watchdog fires" "$((worst + ping)) ms"; fi
+else
+    bad "shutdown constants found in the shell sources" "flush=$flush stop=$stop kill=$kill_ms ping=$ping"
+fi
+
+echo "== folio-app ExecStart: log cap"
+# Runs the unit's own sh line with fake paths ($$ is systemd's escape for $).
+run_exec_start() {
+    body=$(sed -n "s/^ExecStart=\/bin\/sh -c '\(.*\)'\$/\1/p" "$LAUNCH_DIR/$APP" \
+        | sed -e 's/\$\$/$/g' -e "s#/usr/bin/systemctl#$BIN/systemctl#g" -e "s#/home/root/folio#$FAKE_ROOT/folio#g")
+    OUT=$(sh -c "$body" 2>&1); RC=$?
+}
+app_tablet() {
+    new_tablet "$1"
+    mkdir -p "$FAKE_ROOT/folio/state"
+    printf '#!/bin/sh\necho shell ran\n' > "$FAKE_ROOT/folio/bin/folio-shell"
+    chmod +x "$FAKE_ROOT/folio/bin/folio-shell"
+    LOGF="$FAKE_ROOT/folio/state/folio.log"
+}
+size_of() { wc -c < "$1" | tr -d ' '; }
+app_tablet cap-none
+run_exec_start
+expect_rc "starts with no log" 0
+if [ "$(cat "$LOGF")" = "shell ran" ]; then ok "the shell logs to folio.log"; else bad "the shell logs to folio.log" "$OUT"; fi
+app_tablet cap-big
+dd if=/dev/zero of="$LOGF" bs=1048577 count=1 2>/dev/null
+echo older > "$LOGF.1"
+run_exec_start
+expect_rc "starts with a big log" 0
+if [ "$(size_of "$LOGF.1")" = 1048577 ] && [ "$(size_of "$LOGF")" = 10 ]; then ok "a log over 1 MB becomes folio.log.1"; else bad "a log over 1 MB becomes folio.log.1" "$OUT"; fi
+app_tablet cap-small
+dd if=/dev/zero of="$LOGF" bs=1048576 count=1 2>/dev/null
+run_exec_start
+expect_absent "a log of 1 MB is kept" "$LOGF.1"
+app_tablet cap-fail
+dd if=/dev/zero of="$LOGF" bs=1048577 count=1 2>/dev/null
+printf '#!/bin/sh\nexit 1\n' > "$BIN/mv"; chmod +x "$BIN/mv"
+run_exec_start
+rm -f "$BIN/mv"
+expect_rc "a failed rename does not block the start" 0
+if [ "$(size_of "$LOGF")" = 1048587 ]; then ok "the shell still ran after a failed rename"; else bad "the shell still ran after a failed rename" "$OUT"; fi
 
 echo "== enable"
 new_tablet enable-ok
@@ -285,6 +345,30 @@ run_disable --yes
 expect_rc "disable with folio-app running succeeds" 0
 if grep -q 'systemctl stop folio-app.service' "$FAKE_LOG"; then ok "folio-app stopped first"; else bad "folio-app stopped first" "$(cat "$FAKE_LOG")"; fi
 if [ "$(cat "$FAKE_ROOT/units/xochitl.state")" = active ]; then ok "xochitl is back after folio-app stop"; else bad "xochitl is back after folio-app stop" "state: $(cat "$FAKE_ROOT/units/xochitl.state")"; fi
+
+echo "== disable when folio-app starts after the first look"
+new_tablet disable-late
+run_enable --yes
+: > "$FAKE_ROOT/late-start"
+OUT=$(printf 'yes\n' | bash "$LAUNCH_DIR/disable.sh" 2>&1); RC=$?
+expect_rc "disable with a late folio-app start succeeds" 0
+expect_out "the first look saw it inactive" "folio-app: inactive"
+if grep -q 'systemctl stop folio-app.service' "$FAKE_LOG"; then ok "the late folio-app is stopped"; else bad "the late folio-app is stopped" "$OUT"; fi
+if [ "$(cat "$FAKE_ROOT/units/xochitl.state")" = active ]; then ok "xochitl is back after the late start"; else bad "xochitl is back after the late start"; fi
+expect_absent "unit removed after the late start" "$FAKE_ROOT/etc/systemd/system/folio-app.service"
+
+echo "== disable when xochitl does not return"
+new_tablet disable-no-stock
+run_enable --yes
+printf 'active' > "$FAKE_ROOT/units/folio-app.state"
+printf 'inactive' > "$FAKE_ROOT/units/xochitl.state"
+: > "$FAKE_ROOT/no-stock"
+export FOLIO_STOP_WAIT_SECS=1
+run_disable --yes
+unset FOLIO_STOP_WAIT_SECS
+expect_rc "disable fails while xochitl is down" 1
+expect_out "it says how to restore the stock UI" "systemctl reset-failed xochitl && systemctl start xochitl"
+expect_exists "folio-app unit kept while xochitl is down" "$FAKE_ROOT/etc/systemd/system/folio-app.service"
 
 echo "== disable prompt"
 new_tablet disable-prompt

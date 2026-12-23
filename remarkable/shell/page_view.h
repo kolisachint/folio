@@ -35,6 +35,10 @@ public:
     // Connects the core's PRESENT and INK messages and sends PRESENTED and TOUCH/PEN.
     void attachCore(CoreLink *core);
 
+    // Milliseconds (monotonic) since the last touch or pen contact. Hover does
+    // not count, and neither does a finger that lies still and sends nothing.
+    qint64 idleMs() const;
+
     void paint(QPainter *painter) override;
     void touchEvent(QTouchEvent *event) override;
 
@@ -71,6 +75,8 @@ private:
     qint64 lastLeftMs_ = -1000000;
     bool contact_ = false;
     PenSnapshot last_;
+
+    qint64 lastContactMs_;  // see idleMs()
 
     // Touch: the ids sent as down, with their last page point.
     QHash<int, QPoint> touches_;

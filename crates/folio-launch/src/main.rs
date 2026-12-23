@@ -9,14 +9,17 @@
 //! hold produces no events to wake on.
 //!
 //! On a completed gesture (gesture.rs) it runs
-//! `systemctl start folio-app.service`, unless Folio is already
-//! active, xochitl is not active, or the in-memory rate limit
-//! (3 launches / 10 min) has been reached. This program contains no
+//! `systemctl start folio-app.service`, but only if Folio was inactive
+//! and xochitl active both when the fifth finger landed and at the
+//! trigger (gate.rs), and the in-memory rate limit (3 launches /
+//! 10 min) allows it. This program contains no
 //! power code: no suspend, reboot or poweroff path exists in it.
 
+mod gate;
 mod gesture;
 mod mt;
 
+use gate::{Gate, States};
 use gesture::{Action, Config, Gesture, RateLimiter};
 use mt::{Batch, Batcher};
 use std::ffi::{CStr, CString};
@@ -27,8 +30,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 const TOUCH_NAME: &str = "pt_mt";
-const FOLIO_UNITS: [&str; 2] = ["folio", "folio-app"];
-const STOCK_UNIT: &str = "xochitl";
+/// In the order `parse_states` expects.
+const STATE_UNITS: [&str; 3] = ["folio", "folio-app", "xochitl"];
 const APP_UNIT: &str = "folio-app.service";
 
 /// Panel geometry behind the "about 5 mm" movement threshold:
@@ -215,46 +218,60 @@ fn systemctl() -> String {
     "systemctl".to_string()
 }
 
-fn unit_state(unit: &str) -> String {
-    match Command::new(systemctl()).args(["is-active", unit]).output() {
-        Ok(out) => String::from_utf8_lossy(&out.stdout).trim().to_string(),
-        Err(_) => String::new(),
-    }
+/// All three states in one systemctl call: one word per line, in
+/// argument order. The exit status says nothing useful here.
+fn read_states() -> Option<States> {
+    let out = Command::new(systemctl())
+        .arg("is-active")
+        .args(STATE_UNITS)
+        .output()
+        .ok()?;
+    parse_states(&String::from_utf8_lossy(&out.stdout))
 }
 
-fn unit_running(unit: &str) -> bool {
-    matches!(
-        unit_state(unit).as_str(),
-        "active" | "activating" | "deactivating" | "reloading"
-    )
+fn parse_states(text: &str) -> Option<States> {
+    let words: Vec<&str> = text.lines().map(str::trim).collect();
+    let [folio, folio_app, xochitl] = words[..] else {
+        return None;
+    };
+    Some(States {
+        folio: folio.to_string(),
+        folio_app: folio_app.to_string(),
+        xochitl: xochitl.to_string(),
+    })
 }
 
-/// The gate, checked only at the instant a gesture completes:
-/// never while Folio (either unit name) is active, never while the
-/// stock UI is not active, never past the rate limit. Logging and
-/// refusal are the only side effects besides the launch itself.
-fn try_launch(limiter: &mut RateLimiter, t_ms: i64) {
-    for unit in FOLIO_UNITS {
-        if unit_running(unit) {
-            log(&format!("gesture seen but {unit} is active; not launching"));
-            return;
+/// Turns gesture actions into the early state check and, at most once
+/// per hold, a launch: only when both checks pass (gate.rs) and the
+/// rate limit allows it.
+struct Launcher {
+    gate: Gate,
+    limiter: RateLimiter,
+}
+
+impl Launcher {
+    fn on_action(&mut self, action: Action, t_ms: i64) {
+        match action {
+            Action::None => {}
+            Action::Armed => self.gate.armed(t_ms, &mut read_states, &now_ms),
+            Action::Launch => self.try_launch(t_ms),
         }
     }
-    let stock = unit_state(STOCK_UNIT);
-    if stock != "active" {
-        log(&format!(
-            "gesture seen but {STOCK_UNIT} is '{stock}', not active; not launching"
-        ));
-        return;
-    }
-    if !limiter.allow(t_ms) {
-        log("gesture seen but launch rate limit (3 in 10 min) reached; not launching");
-        return;
-    }
-    log(&format!("five-finger hold: starting {APP_UNIT}"));
-    match Command::new(systemctl()).args(["start", APP_UNIT]).status() {
-        Ok(status) => log(&format!("systemctl start {APP_UNIT}: {status}")),
-        Err(e) => log(&format!("systemctl start {APP_UNIT} failed: {e}")),
+
+    fn try_launch(&mut self, t_ms: i64) {
+        if let Err(why) = self.gate.trigger(t_ms, &mut read_states, &now_ms) {
+            log(&format!("gesture seen but not launching: {why}"));
+            return;
+        }
+        if !self.limiter.allow(t_ms) {
+            log("gesture seen but launch rate limit (3 in 10 min) reached; not launching");
+            return;
+        }
+        log(&format!("five-finger hold: starting {APP_UNIT}"));
+        match Command::new(systemctl()).args(["start", APP_UNIT]).status() {
+            Ok(status) => log(&format!("systemctl start {APP_UNIT}: {status}")),
+            Err(e) => log(&format!("systemctl start {APP_UNIT} failed: {e}")),
+        }
     }
 }
 
@@ -268,7 +285,7 @@ fn backoff_sleep(step: &mut usize) {
 
 /// One device session: poll/read until the device errors, hangs up,
 /// or drops events. Returns how long it stayed open.
-fn run_session(opened: Opened, gesture: &mut Gesture, limiter: &mut RateLimiter) -> Duration {
+fn run_session(opened: Opened, gesture: &mut Gesture, launcher: &mut Launcher) -> Duration {
     let started = Instant::now();
     log(&format!(
         "found {TOUCH_NAME} at {} (slots {}, x {:?}, y {:?})",
@@ -302,9 +319,7 @@ fn run_session(opened: Opened, gesture: &mut Gesture, limiter: &mut RateLimiter)
         if rc == 0 {
             // Hold deadline reached with no new events.
             let t = now_ms();
-            if gesture.tick(t) == Action::Launch {
-                try_launch(limiter, t);
-            }
+            launcher.on_action(gesture.tick(t), t);
             continue;
         }
         if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
@@ -346,8 +361,8 @@ fn run_session(opened: Opened, gesture: &mut Gesture, limiter: &mut RateLimiter)
                 let t = now_ms();
                 match batcher.feed(ev.ty, ev.code, ev.value, t) {
                     Batch::Frame { events, t_ms } => {
-                        if !events.is_empty() && gesture.feed(&events, t_ms) == Action::Launch {
-                            try_launch(limiter, t_ms);
+                        if !events.is_empty() {
+                            launcher.on_action(gesture.feed(&events, t_ms), t_ms);
                         }
                     }
                     Batch::Dropped => {
@@ -367,7 +382,10 @@ fn run_session(opened: Opened, gesture: &mut Gesture, limiter: &mut RateLimiter)
 
 fn main() {
     log("folio-launch starting (five fingers held 1.5 s starts Folio)");
-    let mut limiter = RateLimiter::new(3, 600_000);
+    let mut launcher = Launcher {
+        gate: Gate::default(),
+        limiter: RateLimiter::new(3, 600_000),
+    };
     let mut step = 0usize;
     loop {
         let opened = match find_touch() {
@@ -380,12 +398,27 @@ fn main() {
         };
         let cfg = gesture_config(opened.range_x, opened.range_y);
         let mut gesture = Gesture::new(cfg);
-        let stayed = run_session(opened, &mut gesture, &mut limiter);
+        let stayed = run_session(opened, &mut gesture, &mut launcher);
         // A device that stayed healthy a while earns a fresh backoff;
         // one that flaps keeps backing off up to 60 s.
         if stayed >= Duration::from_secs(10) {
             step = 0;
         }
         backoff_sleep(&mut step);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn states_parse_in_argument_order() {
+        let s = parse_states("inactive\nfailed\nactive\n").unwrap();
+        assert_eq!(s.folio, "inactive");
+        assert_eq!(s.folio_app, "failed");
+        assert_eq!(s.xochitl, "active");
+        assert_eq!(parse_states(""), None);
+        assert_eq!(parse_states("inactive\nactive\n"), None);
     }
 }

@@ -59,7 +59,9 @@ Nothing here touches power management.
 ## Start without a computer
 
 With the watcher enabled, a five-finger hold on the screen starts Folio:
-hold for 1.5 s to start, and hold for 2 s to quit. Enable it once over USB:
+hold for 1.5 s to start, and hold for 2 s to quit. Folio also quits by itself
+after 30 minutes with no touch or pen contact, so the stock UI returns and the
+tablet can sleep (`folio-shell --idle-minutes N`; 0 = never). Enable it once over USB:
 
     bash remarkable/launch/enable.sh
 
