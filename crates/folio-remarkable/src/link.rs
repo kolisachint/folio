@@ -193,6 +193,9 @@ impl Link for UnixLink {
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(Recv::Timeout),
+            // Linux reports a reset, not EOF, when the shell closes with
+            // messages of ours unread. It is gone either way.
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => Ok(Recv::Eof),
             Err(e) => Err(e),
         }
     }
