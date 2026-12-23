@@ -398,7 +398,7 @@ fn idle_limit_turns_wifi_off_shows_retry_and_retry_restarts() {
     let at = Instant::now() - Duration::from_secs(120);
     app.upload_activity = Some(at);
     app.upload_idle_tick_at(Instant::now());
-    assert!(matches!(app.upload_state, UploadState::IdleOff));
+    assert!(matches!(app.upload_state, UploadState::IdleOff { .. }));
     assert_eq!(*app.screen(), Screen::Upload, "stays on Get books");
     assert!(app.upload.is_none(), "server stopped");
     assert!(!app.wifi.enabled, "Wi-Fi off");
@@ -472,7 +472,7 @@ fn a_phone_page_request_renews_the_idle_limit() {
     );
     app.upload_idle_tick_at(at + Duration::from_secs(60));
     assert!(
-        matches!(app.upload_state, UploadState::IdleOff),
+        matches!(app.upload_state, UploadState::IdleOff { .. }),
         "60 s: off"
     );
 }
@@ -526,7 +526,7 @@ fn a_stalled_upload_is_turned_off_after_the_idle_limit() {
     let mut off = false;
     for _ in 0..60 {
         app.on_tick();
-        if matches!(app.upload_state, UploadState::IdleOff) {
+        if matches!(app.upload_state, UploadState::IdleOff { .. }) {
             off = true;
             break;
         }
@@ -569,7 +569,7 @@ fn done_and_soft_sleep_still_work_after_idle_off() {
     let _port = open_upload(&mut app);
     app.upload_activity = Some(Instant::now() - Duration::from_secs(300));
     app.upload_idle_tick_at(Instant::now());
-    assert!(matches!(app.upload_state, UploadState::IdleOff));
+    assert!(matches!(app.upload_state, UploadState::IdleOff { .. }));
     tap_action(&mut app, &Action::Done);
     assert!(matches!(app.screen(), Screen::Home));
     assert!(!app.wifi.enabled);
@@ -582,10 +582,237 @@ fn done_and_soft_sleep_still_work_after_idle_off() {
     let _port = open_upload(&mut app);
     app.upload_activity = Some(Instant::now() - Duration::from_secs(300));
     app.upload_idle_tick_at(Instant::now());
-    assert!(matches!(app.upload_state, UploadState::IdleOff));
+    assert!(matches!(app.upload_state, UploadState::IdleOff { .. }));
     soft_sleep(&mut app);
     assert!(app.sleeping);
     assert!(!app.wifi.enabled);
     wake(&mut app);
     assert_eq!(*app.screen(), Screen::Home, "wakes on Home, not Get books");
+}
+
+// ----- Events landing between the drain and the stop -----
+
+#[test]
+fn received_queued_after_the_drain_is_kept_by_the_idle_tick() {
+    let _server = server_lock();
+    let (_dir, mut app) = setup();
+    app.wifi_idle_after = Duration::from_secs(60);
+    app.start().unwrap();
+    let port = open_upload(&mut app);
+    post_txt(port, "gap.txt", "finished in the gap");
+    // No tick/drain in between: the idle tick itself must look once
+    // more before stopping, find the Received, and renew instead.
+    app.upload_activity = Some(Instant::now() - Duration::from_secs(300));
+    app.upload_idle_tick_at(Instant::now());
+    assert!(
+        matches!(app.upload_state, UploadState::Ready { .. }),
+        "not stopped: the queued finish renewed the limit"
+    );
+    assert_eq!(upload_received(&app), vec!["gap.txt".to_string()]);
+    assert!(app.wifi.enabled);
+    assert!(app.upload.is_some());
+    assert_eq!(log_text(&app).matches("uploaded: gap.txt").count(), 1);
+}
+
+#[test]
+fn active_queued_after_the_drain_renews_the_idle_tick() {
+    let _server = server_lock();
+    let (_dir, mut app) = setup();
+    app.wifi_idle_after = Duration::from_secs(60);
+    app.start().unwrap();
+    let port = open_upload(&mut app);
+    // A page load whose Active event is still queued (no tick yet).
+    {
+        use std::io::{Read as _, Write as _};
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        s.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out);
+    }
+    app.upload_activity = Some(Instant::now() - Duration::from_secs(300));
+    app.upload_idle_tick_at(Instant::now());
+    assert!(
+        matches!(app.upload_state, UploadState::Ready { .. }),
+        "the queued page load renewed the limit"
+    );
+    assert!(app.wifi.enabled);
+}
+
+#[test]
+fn stop_upload_drains_received_before_dropping_the_receiver() {
+    let _server = server_lock();
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    let port = open_upload(&mut app);
+    post_txt(port, "at-stop.txt", "finishing as we stop");
+    // No tick: the Received is queued in the channel.
+    assert!(app.stop_upload(), "the stop drained a Received");
+    assert!(app.upload.is_none());
+    assert_eq!(app.upload_total(), 1, "counted before the receiver dropped");
+    assert_eq!(app.pending_toast.as_deref(), Some("Uploaded at-stop.txt"));
+    assert_eq!(log_text(&app).matches("uploaded: at-stop.txt").count(), 1);
+    assert!(!app.wifi.enabled);
+}
+
+#[test]
+fn done_after_idle_off_shows_every_received_book_without_double_scan() {
+    let _server = server_lock();
+    let (_dir, mut app) = setup();
+    app.wifi_idle_after = Duration::from_secs(60);
+    app.start().unwrap();
+    let port = open_upload(&mut app);
+    post_txt(port, "one.txt", "first");
+    tick_until_upload_toast(&mut app);
+    assert!(app.lib.books.contains_key("one.txt"));
+    // Second book finishes in the gap; the idle tick renews on it…
+    post_txt(port, "two.txt", "second");
+    app.upload_activity = Some(Instant::now() - Duration::from_secs(300));
+    app.upload_idle_tick_at(Instant::now());
+    assert!(matches!(app.upload_state, UploadState::Ready { .. }));
+    assert_eq!(app.upload_total(), 2);
+    // …then goes idle for real. Both books must show after Done.
+    app.upload_activity = Some(Instant::now() - Duration::from_secs(300));
+    app.upload_idle_tick_at(Instant::now());
+    assert!(matches!(
+        app.upload_state,
+        UploadState::IdleOff { total: 2 }
+    ));
+    let scans = app.scan_count;
+    tap_action(&mut app, &Action::Done);
+    assert!(matches!(app.screen(), Screen::Home));
+    assert!(app.listing.iter().any(|i| i.rel() == "one.txt"));
+    assert!(
+        app.listing.iter().any(|i| i.rel() == "two.txt"),
+        "both shown"
+    );
+    assert_eq!(app.scan_count, scans + 1, "one scan at Done, not two");
+    assert_eq!(log_text(&app).matches("uploaded: two.txt").count(), 1);
+}
+
+// ----- Soft sleep vs a slow upload -----
+
+#[test]
+fn a_slow_upload_past_ten_minutes_holds_soft_sleep_then_follows() {
+    let _server = server_lock();
+    let (_dir, mut app) = setup();
+    app.wifi_idle_after = Duration::from_millis(300);
+    app.start().unwrap();
+    let port = open_upload(&mut app);
+    // Pretend no input for 11 minutes: the 10-minute soft sleep is due
+    // throughout the transfer, but bytes keep arriving.
+    app.last_input = Instant::now() - Duration::from_secs(11 * 60);
+    let slices = multipart_slices("slow10.txt", &"word ".repeat(400));
+    let refs: Vec<&str> = slices.iter().map(String::as_str).collect();
+    slow_post(port, &refs, Duration::from_millis(150), &mut app);
+    assert!(!app.sleeping, "bytes held soft sleep off mid-upload");
+    assert!(matches!(app.upload_state, UploadState::Ready { .. }));
+    for _ in 0..100 {
+        app.on_tick();
+        if !upload_received(&app).is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(upload_received(&app), vec!["slow10.txt".to_string()]);
+    // Finished: bytes stop, and soft sleep follows once the byte
+    // limit passes too (last_input is aged again for the check).
+    let bytes_at = app.upload_bytes_at.expect("bytes were stamped");
+    app.last_input = Instant::now() - Duration::from_secs(11 * 60);
+    app.check_idle_at(bytes_at + Duration::from_secs(1));
+    assert!(app.sleeping, "soft sleep follows once bytes stop");
+    assert!(!app.wifi.enabled);
+}
+
+#[test]
+fn a_stalled_upload_past_ten_minutes_ends_via_idle_then_soft_sleep() {
+    let _server = server_lock();
+    let (_dir, mut app) = setup();
+    app.wifi_idle_after = Duration::from_secs(60);
+    app.start().unwrap();
+    let _port = open_upload(&mut app);
+    let t0 = Instant::now();
+    app.last_input = t0 - Duration::from_secs(11 * 60);
+    app.upload_activity = Some(t0);
+    app.upload_bytes_at = Some(t0);
+    // 61 s after the last byte: the Wi-Fi idle limit ends it first…
+    app.upload_idle_tick_at(t0 + Duration::from_secs(61));
+    assert!(matches!(app.upload_state, UploadState::IdleOff { .. }));
+    assert!(!app.sleeping, "idle-off itself does not sleep");
+    // …and the (long-overdue) soft sleep follows on the next check.
+    app.check_idle_at(t0 + Duration::from_secs(11 * 60));
+    assert!(app.sleeping, "soft sleep follows as normal");
+    assert!(!app.wifi.enabled);
+}
+
+#[test]
+fn page_loads_alone_do_not_delay_soft_sleep() {
+    let _server = server_lock();
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    let port = open_upload(&mut app);
+    app.last_input = Instant::now() - Duration::from_secs(11 * 60);
+    {
+        use std::io::{Read as _, Write as _};
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        s.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out);
+    }
+    app.on_tick();
+    assert!(app.sleeping, "a page load does not hold soft sleep off");
+    assert!(!app.wifi.enabled, "soft sleep turned Wi-Fi off");
+}
+
+#[test]
+fn the_sleep_button_during_an_upload_still_sleeps_at_once() {
+    let _server = server_lock();
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    let _port = open_upload(&mut app);
+    app.upload_bytes_at = Some(Instant::now());
+    app.do_sleep();
+    assert!(app.sleeping, "manual sleep is not held off by bytes");
+    assert!(!app.wifi.enabled);
+    assert!(app.upload.is_none());
+}
+
+#[test]
+fn usb_during_an_upload_writes_nothing_and_rescans_on_eject() {
+    let _server = server_lock();
+    let (_dir, mut app) = setup();
+    app.start().unwrap();
+    let port = open_upload(&mut app);
+    post_txt(port, "usb-book.txt", "arrived just before the cable");
+    let lib_before = fs::read(&app.paths.library).unwrap_or_default();
+    let log_before = fs::read(&app.paths.log).unwrap_or_default();
+    plug_in(&mut app);
+    assert!(app.usb_exported);
+    assert_eq!(*app.screen(), Screen::Usb);
+    assert!(app.upload.is_none(), "server stopped at connect");
+    assert_eq!(
+        fs::read(&app.paths.library).unwrap_or_default(),
+        lib_before,
+        "nothing scanned or written while exported"
+    );
+    assert_eq!(
+        fs::read(&app.paths.log).unwrap_or_default(),
+        log_before,
+        "the drained Received is held, not written, while exported"
+    );
+    assert!(
+        !app.lib.books.contains_key("usb-book.txt"),
+        "not scanned yet"
+    );
+    unplug(&mut app);
+    assert!(matches!(app.screen(), Screen::Home));
+    assert!(
+        app.lib.books.contains_key("usb-book.txt"),
+        "scanned on eject"
+    );
+    assert!(app.listing.iter().any(|i| i.rel() == "usb-book.txt"));
+    assert!(log_text(&app).contains("uploaded: usb-book.txt"));
 }
