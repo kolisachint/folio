@@ -374,12 +374,14 @@ impl Shared {
     }
 
     fn close(&self, reason: &str) {
-        self.halt();
+        // The reason first: once halted, the listener ends, and `poll`
+        // would report that as a failure.
         if !self.closed.swap(true, Ordering::SeqCst) {
             self.send(Event::Closed {
                 reason: reason.into(),
             });
         }
+        self.halt();
     }
 
     fn wake(&self) {
