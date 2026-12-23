@@ -33,6 +33,12 @@ pub struct Lead {
     pub text: Vec<Paragraph>,
     /// For a PDF: its current and next page, drawn in place of text.
     pub images: Vec<GrayImage>,
+    /// Picture of the current page: top of the left side, text after it.
+    pub picture: Option<GrayImage>,
+    /// Paragraph that starts the right side, if that is fixed.
+    pub right_at: Option<usize>,
+    /// Picture of the next page, for the right side.
+    pub next: Option<GrayImage>,
 }
 
 /// A marked passage. `page_label` is shown as given ("page 9").
@@ -164,7 +170,7 @@ fn lead_column(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, lead: &Le
         let s = fit_line(fonts, Face::SerifItalic, 36.0, &byline, 816.0);
         text(fonts, c, Face::SerifItalic, 36.0, 64.0, by, 52.0, &s, INK);
     }
-    home_book::draw(fonts, c, 64.0, 580.0, &lead.text);
+    home_book::draw_pages(fonts, c, 64.0, 580.0, lead);
     home_book::images(c, 64, 580, &lead.images);
     hits.push(hit(64, 296, 816, 976, Action::ContinueBook));
 }
@@ -386,6 +392,9 @@ mod tests {
                 marks: vec![(10, 40)],
             }],
             images: Vec::new(),
+            picture: None,
+            right_at: None,
+            next: None,
         }
     }
 

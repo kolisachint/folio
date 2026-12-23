@@ -20,6 +20,7 @@ fn main() -> ExitCode {
         .unwrap_or_else(|| PathBuf::from("/home/root/folio"));
 
     let mut screens_out: Option<PathBuf> = None;
+    let mut check_out: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
@@ -34,11 +35,14 @@ fn main() -> ExitCode {
             }
         } else if let Some(v) = a.strip_prefix("--screens-out=") {
             screens_out = Some(PathBuf::from(v));
+        } else if let Some(v) = a.strip_prefix("--check-books=") {
+            check_out = Some(PathBuf::from(v));
         } else if a == "--help" || a == "-h" {
             println!(
                 "folio-remarkable: normally started by folio-shell with \
                  FOLIO_SOCKET, FOLIO_FRAME and FOLIO_ROOT set.\n\
-                 --screens-out DIR  write sample screens (PGM/PNG) to DIR"
+                 --screens-out DIR  write sample screens (PNG) to DIR\n\
+                 --check-books=DIR  open every book, report failures, small pages to DIR"
             );
             return ExitCode::SUCCESS;
         } else {
@@ -48,9 +52,10 @@ fn main() -> ExitCode {
         i += 1;
     }
 
-    let code = match screens_out {
-        Some(out) => folio_remarkable::app::run_screens(&root, &out),
-        None => folio_remarkable::app::run_real(),
+    let code = match (screens_out, check_out) {
+        (Some(out), _) => folio_remarkable::app::run_screens(&root, &out),
+        (None, Some(out)) => folio_remarkable::app::run_check(&root, &out),
+        (None, None) => folio_remarkable::app::run_real(),
     };
     ExitCode::from(code.clamp(0, 255) as u8)
 }

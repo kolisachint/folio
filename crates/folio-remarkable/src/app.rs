@@ -190,6 +190,9 @@ fn chars_before(ch: &Chapter, pos: Pos) -> u64 {
     blocks.map(|b| b.text_len() as u64).sum::<u64>() + u64::from(pos.1)
 }
 
+/// Images up to this size on both sides (px) are logos, not pictures.
+pub const SMALL_IMAGE: f32 = 480.0;
+
 /// How long a chapter load counts pages before showing the first
 /// (or saved) page; the rest is counted between messages.
 const COUNT_BUDGET: Duration = Duration::from_millis(25);
@@ -849,6 +852,16 @@ impl Reader {
         Some((base + block? + u64::from(pos.1)).min(end))
     }
 
+    /// End of the page (or spread) on screen, laid out now if need be.
+    fn lay_end(&mut self, fonts: &mut Fonts, settings: &Settings) -> Pos {
+        if self.spread.is_some() {
+            self.spread_pages(fonts, settings);
+        } else {
+            self.page(fonts, settings);
+        }
+        self.display_end
+    }
+
     /// Chars of the book before the page on screen.
     pub fn book_offset(&mut self) -> u64 {
         self.offset_of(self.display_pos)
@@ -1044,6 +1057,11 @@ pub fn style_for(settings: &Settings, marked: bool, named: bool) -> PageStyle {
         left_px: ((if marked { 56.0 } else { 162.0 }) * s).round() as i32,
         content_w_px: 1080.0 * s,
         opening_title_scale: 1.6,
+        initial_min_lines: 3,
+        big_word_min_lines: 2,
+        small_image_px: (SMALL_IMAGE * s) as u32,
+        picture_left_px: 28.0 * s,
+        picture_w_px: 1348.0 * s,
         opening_name_px: if named {
             (line * folio_layout::OPENING_NAME_EM).round()
         } else {
@@ -1160,8 +1178,12 @@ pub struct App<L: Link> {
     held: Option<Held>,
     /// Touch areas of the Home, All books, Contents or Notes shown.
     hits: Vec<crate::screens::Hit>,
-    /// All books: indices into `entries` as listed, and the page.
-    books_order: Vec<usize>,
+    /// All books: rows as listed, and the page.
+    books_order: Vec<desk::Row>,
+    /// Path of the open shelf ("" = the top), kept while Folio runs,
+    /// and the paths of the shelves listed.
+    shelf: String,
+    shelves: Vec<String>,
     books_page: usize,
     contents_page: usize,
     notes_page: usize,
@@ -1203,6 +1225,8 @@ impl<L: Link> App<L> {
             held: None,
             hits: Vec::new(),
             books_order: Vec::new(),
+            shelf: String::new(),
+            shelves: Vec::new(),
             books_page: 0,
             contents_page: 0,
             notes_page: 0,
@@ -2414,6 +2438,144 @@ pub fn run_screens(root: &Path, out: &Path) -> i32 {
             1
         }
     }
+}
+
+/// Hidden check (`--check-books DIR`): opens every book under `root`,
+/// turns 15 pages, shows Contents, Notes, Home and two pages, and prints
+/// what went wrong: errors, panics, steps over 2 s, empty pages and
+/// letters no font has. Writes one sheet of small pages per book.
+pub fn run_check(root: &Path, out: &Path) -> i32 {
+    let _ = fs::create_dir_all(out);
+    let link = crate::link::MemoryLink::new(1404, 1872);
+    let mut app = App::new(link, root, 1404, 1872, State::default());
+    if app.show_home(MODE_FULL).is_err() {
+        return 1;
+    }
+    let rels: Vec<String> = app.entries.iter().map(|e| e.rel.clone()).collect();
+    for (n, rel) in rels.iter().enumerate() {
+        let done = catch_unwind(AssertUnwindSafe(|| check_book(&mut app, rel)));
+        let pages = match done {
+            Ok(Ok(pages)) => pages,
+            Ok(Err(e)) => {
+                println!("{n:03} ERROR {rel}: {e}");
+                continue;
+            }
+            Err(_) => {
+                println!("{n:03} PANIC {rel}");
+                continue;
+            }
+        };
+        let name = Path::new(rel).file_stem().unwrap_or_default();
+        let name = format!("{n:03} {}.png", name.to_string_lossy());
+        if let Err(e) = contact_sheet(&pages).save(out.join(name)) {
+            println!("{n:03} {e}");
+        }
+    }
+    // Every shelf, from the top, by touch areas.
+    let mut lists = Vec::new();
+    let mut todo = vec![String::new()];
+    while let Some(path) = todo.pop() {
+        app.shelf = path;
+        if app.act(crate::screens::Action::AllBooks).is_err() {
+            return 1;
+        }
+        todo.extend(app.shelves.iter().cloned());
+        lists.extend(app.shown.clone());
+    }
+    let _ = contact_sheet(&lists).save(out.join("shelves.png"));
+    for (i, c) in lists.iter().take(3).enumerate() {
+        let img = image::GrayImage::from_raw(c.width, c.height, c.pixels.clone());
+        let _ = img.map(|g| g.save(out.join(format!("shelf-{i}.png"))));
+    }
+    println!("checked {} books", rels.len());
+    0
+}
+
+fn check_book(app: &mut App<crate::link::MemoryLink>, rel: &str) -> io::Result<Vec<Canvas>> {
+    let mut pages = Vec::new();
+    let mut note = |app: &mut App<crate::link::MemoryLink>, what: &str, t: Instant| {
+        let took = t.elapsed();
+        if took > Duration::from_secs(2) {
+            println!("SLOW {rel}: {what} {:.1} s", took.as_secs_f32());
+        }
+        if matches!(app.screen, Screen::Error) {
+            println!("FAILED {rel}: {what}");
+        }
+        let missing: usize = app
+            .cur_lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .map(|s| app.fonts.missing_glyphs(s.face, s.size, &s.text))
+            .sum();
+        if missing > 0 {
+            println!("BOXES {rel}: {what}: {missing}");
+        }
+        if let Some(c) = &app.shown {
+            let end = (c.width * 1700) as usize;
+            if !c.pixels[..end].iter().any(|&v| v < 200) {
+                println!("EMPTY {rel}: {what}");
+            }
+            pages.push(c.clone());
+        }
+        let seq = app.presenter.link.sent.iter().rev();
+        let seq = seq.clone().find(|m| m.ty == crate::proto::PRESENT);
+        if let Some(m) = seq.copied() {
+            let _ = app.presenter.on_presented(m.f[0]);
+        }
+        app.presenter.link.sent.clear();
+    };
+    let t = Instant::now();
+    app.open_rel(rel)?;
+    note(app, "open", t);
+    let t = Instant::now();
+    app.show_home(MODE_FULL)?;
+    note(app, "home", t);
+    app.open_rel(rel)?;
+    for i in 2..=16 {
+        let t = Instant::now();
+        app.on_tap(1000, 900)?;
+        if app.remove_hits.is_some() {
+            app.on_tap(1000, 100)?;
+        }
+        note(app, &format!("page {i}"), t);
+    }
+    if matches!(app.screen, Screen::Reading(_)) {
+        let t = Instant::now();
+        app.toggle_spread()?;
+        note(app, "two pages", t);
+        app.toggle_spread()?;
+        let t = Instant::now();
+        app.show_contents()?;
+        note(app, "contents", t);
+        let t = Instant::now();
+        app.show_notes()?;
+        note(app, "notes", t);
+    }
+    let t = Instant::now();
+    app.show_home(MODE_FULL)?;
+    note(app, "home again", t);
+    Ok(pages)
+}
+
+/// Pages at a fifth of their size, seven in a row.
+fn contact_sheet(pages: &[Canvas]) -> image::GrayImage {
+    const K: u32 = 5;
+    let (w, h) = (1404 / K, 1872 / K);
+    let rows = (pages.len() as u32).div_ceil(7);
+    let mut sheet = image::GrayImage::from_pixel(7 * (w + 6), rows * (h + 6), image::Luma([120]));
+    for (i, c) in pages.iter().enumerate() {
+        let (x0, y0) = (i as u32 % 7 * (w + 6), i as u32 / 7 * (h + 6));
+        for y in 0..h {
+            for x in 0..w {
+                let sum: u32 = (0..K * K)
+                    .map(|k| (y * K + k / K) * c.width + x * K + k % K)
+                    .map(|at| u32::from(c.pixels[at as usize]))
+                    .sum();
+                sheet.put_pixel(x0 + x, y0 + y, image::Luma([(sum / (K * K)) as u8]));
+            }
+        }
+    }
+    sheet
 }
 
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
@@ -4069,6 +4231,71 @@ mod tests {
         check(&mut app, "one page");
         assert!(app.spread().is_none());
         assert_eq!(at(&app), (1, (0, 0)));
+    }
+
+    #[test]
+    fn shelves_open_go_up_and_are_remembered() {
+        let d = tempdir().unwrap();
+        for rel in [
+            "Hindi/Stories/a.txt",
+            "Hindi/b.txt",
+            "English/c.txt",
+            "d.txt",
+        ] {
+            let p = d.path().join("books").join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, long_text(3)).unwrap();
+        }
+        let link = MemoryLink::new(1404, 1872);
+        let mut app = App::new(link, d.path(), 1404, 1872, State::default());
+        app.show_home(MODE_FULL).unwrap();
+        tap_action(&mut app, |a| *a == Action::AllBooks);
+        assert_eq!(app.shelves, ["English", "Hindi"]);
+        assert_eq!(app.books_order.len(), 3, "two shelves and one book");
+        tap_action(&mut app, |a| *a == Action::OpenShelf(1));
+        tap_action(&mut app, |a| *a == Action::OpenShelf(0));
+        assert_eq!(app.shelf, "Hindi/Stories");
+        tap_action(&mut app, |a| *a == Action::SortTitle);
+        assert_eq!(app.shelf, "Hindi/Stories", "sorting stays inside");
+        tap_action(&mut app, |a| matches!(a, Action::OpenBook(_)));
+        assert!(matches!(&app.screen, Screen::Reading(r) if r.rel == "Hindi/Stories/a.txt"));
+        app.show_home(MODE_FULL).unwrap();
+        tap_action(&mut app, |a| *a == Action::AllBooks);
+        assert_eq!(app.shelf, "Hindi/Stories", "remembered");
+        tap_action(&mut app, |a| *a == Action::ShelfUp);
+        assert_eq!(app.shelf, "Hindi");
+        tap_action(&mut app, |a| *a == Action::ShelfUp);
+        assert_eq!(app.shelf, "");
+        assert!(app.hits.iter().all(|h| h.action != Action::ShelfUp));
+        // A shelf that is gone falls back to the top.
+        app.shelf = "Gone".into();
+        app.show_books().unwrap();
+        assert_eq!((app.shelf.as_str(), app.books_order.len()), ("", 3));
+    }
+
+    #[test]
+    fn the_open_book_on_home_is_never_empty() {
+        let d = tempdir().unwrap();
+        let books = d.path().join("books");
+        fs::create_dir_all(&books).unwrap();
+        let img = image::GrayImage::from_pixel(600, 800, image::Luma([90]));
+        img.save(books.join("pic.png")).unwrap();
+        fs::write(books.join("cover.md"), "![](pic.png)\n").unwrap();
+        fs::write(books.join("empty.md"), "![](none.png)\n").unwrap();
+        fs::write(books.join("bad.epub"), "junk").unwrap();
+        let link = MemoryLink::new(1404, 1872);
+        let mut app = App::new(link, d.path(), 1404, 1872, State::default());
+        for rel in ["cover.md", "empty.md", "bad.epub"] {
+            app.state.record_opened(rel);
+            app.show_home(MODE_FULL).unwrap();
+            let c = app.shown.as_ref().unwrap();
+            // Inside the left page of the open book.
+            let ink = (640..1100)
+                .flat_map(|y| &c.pixels[y * 1404 + 150..y * 1404 + 440])
+                .filter(|&&v| v < 150)
+                .count();
+            assert!(ink > 100, "{rel}: {ink}");
+        }
     }
 
     #[test]

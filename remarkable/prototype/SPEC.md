@@ -57,6 +57,7 @@ Author always at +118, Italic 31/50. Progress at +207: 2 px gray 85 line; the re
 - Page block: 12,38 to 804,588, white, 2 px outline. Page edges: four 2 px gray 85 lines each side at x 20, 30, 40, 50 (mirrored), starting at y 40, and four curves below, 7 px apart.
 - Top pages: white, 4 px ink. Top curve `M58 24 C170 2 330 0 408 34 C486 0 646 2 758 24`; sides down to 552; bottom curve `C640 534 486 538 408 574 C330 538 176 534 58 552`. Gutter: 3 px line at x 408, y 34 to 574.
 - Ribbon: `436,562 436,664 455,644 474,664 474,550`, fill 85, 3 px outline.
+- A page with a picture: the picture is on the left (whole side, or the top 330 px above its text). After a cover or title page the right side shows the next chapter: its picture or its text. Never empty.
 - Text: two columns 296 wide at x 84 and 436, from y 52, at most 476 high (whole lines only). 20 px (6.4 pt), line 28 (Hindi 32), justified, hyphenated. It starts at the first word of the current page and flows left to right. Paragraph indent 28. Marks are fill 204. Stop at the end of the chapter. No text is ever scaled down from the reading page: it is set again at this size.
 
 ### Home states
@@ -72,6 +73,7 @@ Author always at +118, Italic 31/50. Progress at +207: 2 px gray 85 line; the re
 - "All books" Bold 60/80 at 112,76. Sort words right-aligned at 1292, y 66, each 100 high, at least 110 wide, Sans 29; the chosen one is Bold with a 5 px line under it.
 - Rule 3 px at y 196, x 112 to 1292. 11 rows of 136 px, 2 px gray 85 line under each. The row is the touch area.
 - Title Regular 40/58, 1 line; author Italic 29/44 gray 68; right: "71%", "New" or "page 1 of 3", Regular 29.
+- **Shelves** (folders in `books/`) come first, by name, then the loose books. A shelf row: name, "26 books" in Regular gray 68, a 40 px chevron at the right. Tap opens it; the title is then its path ("Hindi, Stories") and the strip has Back (one level up). Sorting is for the books in it. The open shelf is remembered until Folio closes.
 - Sorting: recent; title without The, A, An; author by last word. Latin before Devanagari.
 
 ## Reading
@@ -80,6 +82,8 @@ Author always at +118, Italic 31/50. Progress at +207: 2 px gray 85 line; the re
 - Text box: width 1080 ALWAYS (about 62 characters), y from 120, height = whole lines within 1580. Justified, hyphenated (English). Indent 1.4 em, none after a chapter title. No space between paragraphs.
 - **Two positions, one measure.** No mark on this page: x = 162 (centred). One or more marks: x = 56, and the margin is used. Only x changes. Line breaks and page breaks are computed once from width 1080 and must never depend on marks.
 - Chapter start: new page. Name 0.88 em gray 68, one line; title 1.6 em, line 1.5 lines high; one empty line.
+- An initial (or the big Hindi word) needs a first paragraph of at least 3 (2) lines; a shorter one is plain text. The initial is never smaller.
+- Picture page (a chapter that is one picture and at most 600 characters): the picture fills what the text leaves, up to 1348 wide, both centred on the page. Logos (up to 480 px) keep their own size.
 - Initial, Latin: square of 3 lines minus 14 px (136), 8 px down, 20 px to its right; the first 3 lines are indented by 156. Outer frame 4 px, inner frame 2 px at 7 px in; level lines 2 px gray 119 every 8 px; the letter Bold at 0.76 of the square, centred, baseline at 0.77, first drawn with a 7 px white edge, then in ink. An opening quotation mark is left out. No letter A to Z at the start: normal text.
 - First word, Hindi: Bold at 1.75 em on the same baseline; line height does not change. Never cut a letter out.
 - Margin: x 1150, width 230. A 5 px ink bar, 15 px gap, text at x 1170: quote Italic 25/37, or the typed note in Sans 25/37. 4 lines at most. Its top is the top of the mark's first line on this page. If two would touch, the later one moves down (176 px from top to top). Leave it out if it would start below y 1600.

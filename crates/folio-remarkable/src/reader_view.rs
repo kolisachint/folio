@@ -658,18 +658,17 @@ pub fn render_reader(
         }
         // Ruled initial for a Latin first paragraph.
         if let Some((block, text)) = reader.first_para_text() {
-            if let Some((letter, _)) = drop_initial(&text) {
-                let mut own = lines.iter().filter(|l| l.block == block);
-                if let Some(line) = own.next() {
-                    // A paragraph under three lines gets a smaller
-                    // square: it must not cover the next one.
-                    let short = 2usize.saturating_sub(own.count()) as f32 * line.height;
+            if let Some((letter, skip)) = drop_initial(&text) {
+                // Only where the layout left the letter out (a short
+                // paragraph keeps it).
+                let first = lines.iter().find(|l| l.block == block);
+                if let Some(line) = first.filter(|l| l.spans[0].char == skip as u32) {
                     draw_initial(
                         fonts,
                         &mut canvas,
                         tbox.x,
                         line.y_top as i32 + px(8.0, s),
-                        style.drop_indent_px as i32 - px(20.0, s) - short as i32,
+                        style.drop_indent_px as i32 - px(20.0, s),
                         letter,
                     );
                 }

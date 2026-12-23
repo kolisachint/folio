@@ -35,6 +35,9 @@ fn lead(title: &str, author: &str, text: &str, marks: &[(usize, usize)]) -> Lead
         chapter: "chapter seven".into(),
         text: paragraphs(text, marks),
         images: Vec::new(),
+        picture: None,
+        right_at: None,
+        next: None,
     }
 }
 
@@ -265,9 +268,12 @@ fn main() -> std::io::Result<()> {
         title: t.into(),
         author: a.into(),
         status: s.into(),
+        shelf: false,
     })
     .collect();
     let page = |sort, rows: Vec<BookRow>, page, pages| BooksData {
+        title: "All books".into(),
+        in_shelf: false,
         sort,
         rows,
         page,

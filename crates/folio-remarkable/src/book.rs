@@ -29,7 +29,7 @@ const MAX_SIDE: u32 = 8000;
 const MAX_DECODE_ALLOC: u64 = 48 * 1024 * 1024;
 /// Decoded images are shrunk to fit this box (the reMarkable page is
 /// 1404 px wide, so the Kindle's 600x800 box would be needlessly small).
-const MAX_W: u32 = 1150;
+const MAX_W: u32 = 1348;
 const MAX_H: u32 = 1600;
 /// Total fitted-image pixels bytes kept decoded in a `Book`.
 pub const IMAGE_CACHE_BYTES: usize = 32 * 1024 * 1024;
@@ -364,7 +364,8 @@ fn md_book(
 
 fn open_txt(path: &Path, rel: &str, name: &str) -> Result<Book, String> {
     let bytes = read_capped(path, name)?;
-    let chapter = folio_doc::txt::parse(&bytes);
+    let mut chapter = folio_doc::txt::parse(&bytes);
+    replace_runes(&mut chapter);
     Ok(Book {
         rel: rel.to_string(),
         format: Format::Txt,
@@ -379,6 +380,28 @@ fn open_txt(path: &Path, rel: &str, name: &str) -> Result<Book, String> {
         decodes: 0,
         chapters_read: 0,
     })
+}
+
+/// Runic punctuation, typed as ornaments in some Marathi texts, is in none
+/// of our fonts: show dots. One char for one, so positions stay.
+fn replace_runes(ch: &mut Chapter) {
+    for b in &mut ch.blocks {
+        if let folio_doc::Block::Paragraph(runs) | folio_doc::Block::Heading { text: runs, .. } = b
+        {
+            for r in runs {
+                if r.text.contains(|c| ('\u{16a0}'..='\u{16ff}').contains(&c)) {
+                    r.text = r
+                        .text
+                        .chars()
+                        .map(|c| match c {
+                            '\u{16a0}'..='\u{16ff}' => '•',
+                            c => c,
+                        })
+                        .collect();
+                }
+            }
+        }
+    }
 }
 
 fn read_capped(path: &Path, name: &str) -> Result<Vec<u8>, String> {

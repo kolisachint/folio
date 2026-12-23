@@ -125,6 +125,22 @@ pub struct PageStyle {
     /// Height kept free above a chapter's first line, for a chapter
     /// name the caller draws itself. Only with `opening_title_scale`.
     pub opening_name_px: f32,
+    /// Fewest lines the first paragraph must fill to get its initial
+    /// (Latin), or its big first word (Devanagari); 0 = any. The lines
+    /// beside an initial then also stay on one page.
+    pub initial_min_lines: usize,
+    pub big_word_min_lines: usize,
+    /// Images no larger than this on both sides (logos) keep their own
+    /// size, and larger ones are enlarged smoothly. Half of it counts
+    /// where a chapter has three images or more: those are pictures.
+    /// 0 = off: every image is enlarged up to 2 times.
+    pub small_image_px: u32,
+    /// A chapter that is one picture with at most a few lines fills the
+    /// page: the picture takes the room the text leaves, and both are
+    /// centred. This is the picture's left edge and largest width; a
+    /// width of 0 = off.
+    pub picture_left_px: f32,
+    pub picture_w_px: f32,
 }
 
 /// Size of the chapter name above an opening title, in ems.
@@ -175,6 +191,11 @@ impl Default for PageStyle {
             content_w_px: 0.0,
             opening_title_scale: 0.0,
             opening_name_px: 0.0,
+            initial_min_lines: 0,
+            big_word_min_lines: 0,
+            small_image_px: 0,
+            picture_left_px: 0.0,
+            picture_w_px: 0.0,
         }
     }
 }
@@ -289,6 +310,8 @@ struct Line {
     gap_after: f32,
     /// Cannot start a page: it has no counted chars of its own.
     glued: bool,
+    /// This many lines, from this one on, stay on one page (0 or 1: one).
+    keep: usize,
     ops: Vec<Op>,
 }
 
@@ -438,6 +461,8 @@ struct Ctx<'a> {
     /// Setting on, size at most [`JUSTIFY_MAX_PX`], and not Kids.
     justify: bool,
     style: PageStyle,
+    /// Tallest image; less for the logos on a picture page.
+    image_h: f32,
 }
 
 impl<'a> Ctx<'a> {
@@ -473,6 +498,7 @@ impl<'a> Ctx<'a> {
                 && s.family != Family::Kids
                 && (style.justify_all_sizes || s.size_px <= JUSTIFY_MAX_PX),
             style,
+            image_h: s.content_h(),
         }
     }
 
@@ -797,6 +823,7 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
             gap_before: 0.0,
             gap_after: 0.0,
             glued: false,
+            keep: 0,
             ops,
         });
     }
@@ -895,6 +922,61 @@ fn scale_image(img: &GrayImage, max_w: f32, max_h: f32) -> GrayImage {
     GrayImage { w, h, pixels }
 }
 
+/// Scales to fit `max_w` x `max_h`, at most `most` times, with bilinear
+/// samples when enlarging and averages when shrinking.
+pub fn smooth_image(img: &GrayImage, max_w: f32, max_h: f32, most: f32) -> GrayImage {
+    let (iw, ih) = (img.w.max(1), img.h.max(1));
+    let s = (max_w / iw as f32).min(max_h / ih as f32).min(most);
+    let w = ((iw as f32 * s) as u32).max(1);
+    let h = ((ih as f32 * s) as u32).max(1);
+    if img.pixels.len() < (iw * ih) as usize {
+        return scale_image(img, max_w, max_h);
+    }
+    // For every output column or row: the first source index, and the
+    // weights of the sources it covers.
+    let weights = |out: u32, src: u32| -> Vec<(usize, Vec<f32>)> {
+        let step = src as f32 / out as f32;
+        let reach = step.max(1.0);
+        (0..out)
+            .map(|i| {
+                let mid = (i as f32 + 0.5) * step - 0.5;
+                let a = (mid - reach).ceil().max(0.0) as usize;
+                let b = ((mid + reach).floor().max(0.0) as usize).min(src as usize - 1);
+                let mut v: Vec<f32> = (a..=b.max(a))
+                    .map(|k| (1.0 - (k as f32 - mid).abs() / reach).max(0.0))
+                    .collect();
+                let sum: f32 = v.iter().sum();
+                if sum > 0.0 {
+                    v.iter_mut().for_each(|x| *x /= sum);
+                } else {
+                    v[0] = 1.0;
+                }
+                (a.min(src as usize - 1), v)
+            })
+            .collect()
+    };
+    let cols = weights(w, iw);
+    let mut rows = Vec::with_capacity((w * ih) as usize);
+    for line in img.pixels.chunks_exact(iw as usize).take(ih as usize) {
+        for (a, v) in &cols {
+            let sum: f32 = v.iter().zip(&line[*a..]).map(|(k, p)| k * *p as f32).sum();
+            rows.push(sum);
+        }
+    }
+    let mut pixels = Vec::with_capacity((w * h) as usize);
+    for (a, v) in weights(h, ih) {
+        for x in 0..w as usize {
+            let sum: f32 = v
+                .iter()
+                .enumerate()
+                .map(|(k, f)| f * rows[(a + k) * w as usize + x])
+                .sum();
+            pixels.push(quantize16(sum.round().clamp(0.0, 255.0) as u8));
+        }
+    }
+    GrayImage { w, h, pixels }
+}
+
 /// Append the lines of `block` (nested blocks too) to `out`. `indent` is
 /// the first-line indent of a top-level paragraph; nested blocks pass 0.
 #[allow(clippy::too_many_arguments)]
@@ -943,7 +1025,19 @@ fn flatten(
                     }
                 }
             }
-            out.extend(inline(ctx, &runs_to_segs(runs), &flow, x0, w, char_base));
+            let segs = runs_to_segs(runs);
+            let mut lines = inline(ctx, &segs, &flow, x0, w, char_base);
+            let min = if flow.skip_chars > 0 {
+                ctx.style.initial_min_lines
+            } else {
+                ctx.style.big_word_min_lines
+            };
+            if first_para && lines.len() < min {
+                lines = inline(ctx, &segs, &body_flow(ctx, indent), x0, w, char_base);
+            } else if flow.skip_chars > 0 && min > 0 {
+                lines[0].keep = flow.drop_lines;
+            }
+            out.extend(lines);
         }
         Block::List {
             ordered,
@@ -975,6 +1069,7 @@ fn flatten(
                         gap_before: 0.0,
                         gap_after: 0.0,
                         glued: false,
+                        keep: 0,
                         ops: vec![],
                     });
                 }
@@ -1094,6 +1189,7 @@ fn flatten(
                 gap_before: 0.0,
                 gap_after: 0.0,
                 glued: false,
+                keep: 0,
                 ops: vec![Op::Rect {
                     x: x0 + w / 4.0,
                     dy: (h / 2.0).round(),
@@ -1105,7 +1201,13 @@ fn flatten(
         }
         Block::Image { src, alt } => match ctx.images.load(src) {
             Some(img) => {
-                let img = scale_image(&img, w, ctx.content_h);
+                let small = ctx.style.small_image_px;
+                let img = if small == 0 {
+                    scale_image(&img, w, ctx.content_h)
+                } else {
+                    let most = if img.w.max(img.h) <= small { 1.0 } else { 2.0 };
+                    smooth_image(&img, w, ctx.image_h, most)
+                };
                 let x = x0 + ((w - img.w as f32) / 2.0).max(0.0);
                 out.push(Line {
                     block: 0,
@@ -1115,6 +1217,7 @@ fn flatten(
                     gap_before: 0.0,
                     gap_after: 0.0,
                     glued: false,
+                    keep: 0,
                     ops: vec![Op::Image { x, img }],
                 });
             }
@@ -1236,6 +1339,96 @@ fn opening_lines(ctx: &mut Ctx, runs: &[Run], name: bool, last: bool) -> Vec<Lin
     lines
 }
 
+/// Most text on a picture page, in chars.
+const PICTURE_TEXT: usize = 600;
+
+/// Tallest other image on a picture page, as a share of its height.
+const PICTURE_LOGO: f32 = 0.1;
+
+/// How a picture page is laid out: the picture's block, its line, and
+/// the y the page starts at.
+struct Picture {
+    block: usize,
+    line: Line,
+    top: f32,
+}
+
+/// The plan when `ch` is a picture page, see [`PageStyle::picture_w_px`].
+fn picture_page(ctx: &mut Ctx, ch: &Chapter) -> Option<Picture> {
+    if ctx.style.picture_w_px <= 0.0 {
+        return None;
+    }
+    let mut text = 0;
+    for b in &ch.blocks {
+        match b {
+            Block::Image { .. } => {}
+            Block::Paragraph(_) | Block::Heading { .. } => text += b.text_len(),
+            _ => return None,
+        }
+    }
+    if text > PICTURE_TEXT {
+        return None;
+    }
+    let mut best: Option<(usize, GrayImage)> = None;
+    for (i, b) in ch.blocks.iter().enumerate() {
+        if let Block::Image { src, .. } = b {
+            if let Some(img) = ctx.images.load(src) {
+                let area = |g: &GrayImage| u64::from(g.w) * u64::from(g.h);
+                if best.as_ref().is_none_or(|(_, o)| area(&img) > area(o)) {
+                    best = Some((i, img));
+                }
+            }
+        }
+    }
+    let (block, img) = best?;
+    if img.w.max(img.h) <= ctx.style.small_image_px {
+        return None;
+    }
+    // Everything but the picture, with its margins collapsed.
+    let gap = 0.5 * ctx.px * ctx.line_factor();
+    let (mut rest, mut after, mut any) = (0.0f32, 0.0f32, false);
+    for (i, b) in ch.blocks.iter().enumerate() {
+        let (before, h, next) = if i == block {
+            (gap, 0.0, gap)
+        } else {
+            let lines = block_lines(ctx, b, false, false);
+            let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+                continue;
+            };
+            let h = lines.iter().map(|l| l.height).sum();
+            (first.gap_before, h, last.gap_after)
+        };
+        if any {
+            rest += before.max(after);
+        }
+        rest += h;
+        after = next;
+        any = true;
+    }
+    // A pixel to spare, so rounding never sends the last line over.
+    let room = ctx.content_h - rest - 1.0;
+    if room < 0.35 * ctx.content_h {
+        return None;
+    }
+    let img = smooth_image(&img, ctx.style.picture_w_px, room, 4.0);
+    let x = ctx.style.picture_left_px + (ctx.style.picture_w_px - img.w as f32) / 2.0;
+    Some(Picture {
+        block,
+        top: ((room - img.h as f32) / 2.0).max(0.0).floor(),
+        line: Line {
+            block: 0,
+            pos: 0,
+            height: img.h as f32,
+            ascent: 0.0,
+            gap_before: gap,
+            gap_after: gap,
+            glued: false,
+            keep: 0,
+            ops: vec![Op::Image { x, img }],
+        },
+    })
+}
+
 /// The lines of one block, kept while the pages of a chapter are laid out.
 /// The block index says which block they are.
 type BlockMemo = Option<(usize, Vec<Line>)>;
@@ -1328,13 +1521,33 @@ fn paginate_with(
     style: PageStyle,
 ) -> Page {
     let mut ctx = Ctx::with_style(fonts, images, s, style);
+    let images = |b: &&Block| matches!(b, Block::Image { .. });
+    if ch.blocks.iter().filter(images).count() > 2 {
+        ctx.style.small_image_px /= 2;
+    }
     let content_h = ctx.content_h;
     let mut placed: Vec<(f32, Line)> = Vec::new();
     let mut y = 0.0f32;
     // Bottom margin of the last placed line; collapses with the next top margin.
     let mut prev_after = 0.0f32;
     let origin = (0.0, s.top_px as f32);
-    let opening = if style.opening_title_scale > 0.0 {
+    let mut picture = if start == (0, 0) {
+        // Beside the picture itself, images are publishers' logos.
+        ctx.image_h = PICTURE_LOGO * content_h;
+        let plan = picture_page(&mut ctx, ch);
+        if plan.is_none() {
+            ctx.image_h = content_h;
+        }
+        plan
+    } else {
+        None
+    };
+    let plain = picture.is_some();
+    let opening = if plain {
+        *memo = None;
+        y = picture.as_ref().map_or(0.0, |p| p.top);
+        0
+    } else if style.opening_title_scale > 0.0 {
         opening_headings(ch)
     } else {
         0
@@ -1377,7 +1590,8 @@ fn paginate_with(
                         || t.eq_ignore_ascii_case(h)
                 })
             });
-            let first_para = matches!(ch.blocks[b], Block::Paragraph(_))
+            let first_para = !plain
+                && matches!(ch.blocks[b], Block::Paragraph(_))
                 && !is_title_para
                 && ch.blocks[..b].iter().all(|x| match x {
                     Block::Heading { .. } => true,
@@ -1392,6 +1606,10 @@ fn paginate_with(
                     _ => false,
                 });
             let lines = match &ch.blocks[b] {
+                _ if picture.as_ref().is_some_and(|p| p.block == b) => {
+                    picture.take().map(|p| vec![p.line]).unwrap_or_default()
+                }
+                block if plain => block_lines(&mut ctx, block, false, false),
                 Block::Heading { text, .. } if b < opening => {
                     opening_lines(&mut ctx, text, b == 0 && opening > 1, b + 1 == opening)
                 }
@@ -1427,7 +1645,10 @@ fn paginate_with(
             } else {
                 0.0
             };
-            if !placed.is_empty() && !line.glued && y + sb + line.height > content_h {
+            if !placed.is_empty()
+                && !line.glued
+                && y + sb + line.height * line.keep.max(1) as f32 > content_h
+            {
                 let end = (b as u32, line.pos);
                 return Page {
                     start,
@@ -2400,5 +2621,117 @@ mod tests {
         let l = lines.iter().find(|l| l.block == 1).unwrap();
         assert_eq!(l.spans[0].face, Face::SerifBold);
         assert_eq!(l.spans[1].face, Face::Serif);
+    }
+
+    struct OneImage(u32, u32);
+    impl ImageSource for OneImage {
+        fn load(&mut self, _: &str) -> Option<GrayImage> {
+            Some(GrayImage {
+                w: self.0,
+                h: self.1,
+                pixels: vec![90; (self.0 * self.1) as usize],
+            })
+        }
+    }
+
+    fn image_of(p: &Page) -> (f32, f32, u32, u32) {
+        let found = p.lines.iter().find_map(|(y, l)| match l.ops.first() {
+            Some(Op::Image { x, img }) => Some((*x, *y, img.w, img.h)),
+            _ => None,
+        });
+        found.expect("an image on the page")
+    }
+
+    #[test]
+    fn a_picture_page_fills_and_is_centred() {
+        let s = Settings::default();
+        let style = PageStyle {
+            small_image_px: 100,
+            picture_left_px: 20.0,
+            picture_w_px: 560.0,
+            ..opening_style()
+        };
+        let mut f = Fonts::new();
+        let pic = || Block::Image {
+            src: "a".into(),
+            alt: String::new(),
+        };
+        let lay = |f: &mut Fonts, blocks, w, h| {
+            let ch = chapter(blocks);
+            paginate_from_styled(f, &s, &ch, (0, 0), &mut OneImage(w, h), style)
+        };
+        // Wide: the full width, in the middle of the height.
+        let p = lay(&mut f, vec![pic(), para("One short line.")], 280, 140);
+        let (x, y, w, h) = image_of(&p);
+        assert_eq!((x, w, h), (20.0, 560, 280));
+        let last = p.text_lines().pop().unwrap();
+        let below = s.height as f32 - s.bottom_px as f32 - (last.y_top + last.height);
+        assert!((below - y).abs() < 3.0, "centred: {y} above, {below} below");
+        assert!(p.at_chapter_end);
+        // Tall: the room the text leaves; both stay on one page.
+        let p = lay(&mut f, vec![pic(), para("One short line.")], 200, 400);
+        let (_, _, _, h) = image_of(&p);
+        assert!(p.at_chapter_end && h > 600, "{h}");
+        // Much text, or only a logo: laid out as before.
+        let p = lay(&mut f, vec![pic(), para(&words(400))], 280, 140);
+        assert_eq!(image_of(&p).1, 0.0);
+        let p = lay(&mut f, vec![pic(), para("Publisher")], 90, 40);
+        assert_eq!((image_of(&p).2, image_of(&p).3), (90, 40), "its own size");
+    }
+
+    #[test]
+    fn an_initial_needs_three_lines_of_text() {
+        let s = Settings::default();
+        let style = PageStyle {
+            initial_min_lines: 3,
+            ..opening_style()
+        };
+        let mut f = Fonts::new();
+        let first = |f: &mut Fonts, text: &str| {
+            let ch = chapter(vec![para(text), para("More.")]);
+            let p = paginate_from_styled(f, &s, &ch, (0, 0), &mut NoImages, style);
+            p.text_lines()[0].spans[0].char
+        };
+        assert_eq!(first(&mut f, "CONTRACT BAIT"), 0, "plain");
+        assert_eq!(
+            first(&mut f, &format!("The {}", words(60))),
+            1,
+            "an initial"
+        );
+        // The three lines beside it stay together.
+        let mut blocks: Vec<Block> = (0..1).map(|_| head(&words(70))).collect();
+        blocks.push(para(&format!("The {}", words(60))));
+        let ch = chapter(blocks);
+        let mut at = (0, 0);
+        loop {
+            let p = paginate_from_styled(&mut f, &s, &ch, at, &mut NoImages, style);
+            let n = p.text_lines().iter().filter(|l| l.block == 1).count();
+            assert!(
+                n == 0 || n >= 3 || p.start.1 > 0,
+                "{n} lines beside an initial"
+            );
+            if p.at_chapter_end {
+                break;
+            }
+            at = p.end;
+        }
+    }
+
+    #[test]
+    fn smooth_images_keep_flat_areas_and_edges() {
+        let mut img = GrayImage {
+            w: 4,
+            h: 2,
+            pixels: vec![0, 0, 255, 255, 0, 0, 255, 255],
+        };
+        for (w, h) in [(16.0, 8.0), (2.0, 1.0), (4.0, 2.0)] {
+            let out = smooth_image(&img, w, h, 9.0);
+            assert_eq!((out.w as f32, out.h as f32), (w, h));
+            let (a, b) = (out.pixels[0], out.pixels[out.w as usize - 1]);
+            assert!(a < 60 && b > 195, "{a} {b}");
+            assert!(w < 4.0 || (a, b) == (0, 255));
+        }
+        img.pixels.clear();
+        smooth_image(&img, 10.0, 10.0, 2.0);
     }
 }
