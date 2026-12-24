@@ -7,7 +7,7 @@
 //! wanted of it. What was asked before and not begun is given up when the
 //! next question comes, so nothing goes on for a screen that is left.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -47,6 +47,8 @@ struct Desk {
     /// The job being done, unless it is one ahead.
     now: Option<Job>,
     done: Vec<Done>,
+    /// Done ahead since Folio started; not looked at again.
+    filled: HashSet<String>,
     stop: bool,
 }
 
@@ -85,9 +87,9 @@ impl Librarian {
         let mut desk = self.shared.desk();
         // What is being done right now is not asked for twice.
         let now = desk.now.clone();
-        desk.todo = jobs
-            .into_iter()
-            .filter(|j| Some(j) != now.as_ref())
+        let new = jobs.into_iter().filter(|j| Some(j) != now.as_ref());
+        desk.todo = new
+            .filter(|j| !(j.ahead && desk.filled.contains(&j.rel)))
             .collect();
         let idle = desk.todo.is_empty();
         drop(desk);
@@ -155,7 +157,9 @@ fn work(sh: &Shared) {
         });
         let mut desk = sh.desk();
         desk.now = None;
-        if !job.ahead {
+        if job.ahead {
+            desk.filled.insert(job.rel);
+        } else {
             desk.done.push(done);
         }
     }

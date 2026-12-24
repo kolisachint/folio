@@ -98,7 +98,11 @@ impl Receiver for Real {
         })?;
         #[cfg(debug_assertions)]
         if std::env::var_os("FOLIO_WIFI").is_some() {
-            eprintln!("folio-remarkable: {} code {}", session.url(), session.code());
+            eprintln!(
+                "folio-remarkable: {} code {}",
+                session.url(),
+                session.code()
+            );
         }
         Ok(Box::new(RealSession(session)))
     }
