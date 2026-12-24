@@ -132,7 +132,7 @@ impl<L: Link> App<L> {
     }
 
     /// One message, or one slice of idle work. `Some` ends the run.
-    fn step(&mut self) -> Option<i32> {
+    pub(super) fn step(&mut self) -> Option<i32> {
         if stopped_by_signal() || self.closed() {
             return self.leave(0, true);
         }
@@ -214,7 +214,7 @@ impl<L: Link> App<L> {
         (self.screen, self.sheet.clone())
     }
 
-    fn after_panic(&mut self) -> io::Result<()> {
+    pub(super) fn after_panic(&mut self) -> io::Result<()> {
         // The book that did it is not trusted again.
         self.open = None;
         self.screen = Screen::Home;
@@ -228,7 +228,7 @@ impl<L: Link> App<L> {
 
     /// Reads every message already waiting, dropping touches and strokes
     /// and doing the rest in order.
-    fn drain(&mut self) -> Option<i32> {
+    pub(super) fn drain(&mut self) -> Option<i32> {
         while self.presenter.link.poll_ready() {
             match self.presenter.link.recv_msg_timeout(Duration::ZERO) {
                 Ok(Recv::Msg(m)) => match m.ty {

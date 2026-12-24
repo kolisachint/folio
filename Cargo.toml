@@ -28,3 +28,9 @@ opt-level = 2
 
 [profile.dev.package.folio-layout]
 opt-level = 2
+
+[profile.dev.package.folio-pdf]
+opt-level = 2
+
+[profile.dev.package.folio-remarkable]
+opt-level = 1

@@ -255,7 +255,7 @@ pub struct Chapter {
     pub pos: (u32, u32),
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct List<T> {
     /// The name of the book, in the head.
     pub book: String,
@@ -263,6 +263,17 @@ pub struct List<T> {
     pub rows: Vec<T>,
     pub page: usize,
     pub pages: usize,
+}
+
+impl<T> Default for List<T> {
+    fn default() -> Self {
+        List {
+            book: String::new(),
+            rows: Vec::new(),
+            page: 0,
+            pages: 1,
+        }
+    }
 }
 
 impl<T> List<T> {

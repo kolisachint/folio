@@ -41,7 +41,7 @@ pub(super) struct Read {
     pub at: Option<f32>,
     floated: Instant,
     /// When the page on screen came up, for the reading time.
-    since: Instant,
+    pub since: Instant,
     /// The text size the pinch under way began at.
     pub pinch: Option<u8>,
 }

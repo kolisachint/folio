@@ -1172,3 +1172,486 @@ impl Reader {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use folio_layout::Canvas;
+    use tempfile::tempdir;
+
+    use super::*;
+
+    fn look(size: u8) -> Look {
+        Look::new(&crate::state::Settings {
+            size,
+            ..Default::default()
+        })
+    }
+
+    fn draw(r: &mut Reader, f: &mut Fonts, look: &Look) -> Canvas {
+        let mut c = crate::kit::page();
+        crate::screens::read::page(f, &mut c, r, look, &Default::default());
+        c
+    }
+
+    fn fixture(rel: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../folio-app/tests/fixtures")
+            .join(rel)
+    }
+
+    fn long_text(paras: usize) -> String {
+        let mut s = String::new();
+        for i in 0..paras {
+            s.push_str(&format!(
+                "Paragraph {i}. The quick brown fox jumps over the lazy dog while the \
+                 library keeps its folders in order and every page turn is clean. \
+                 Folio remembers the place. "
+            ));
+            s.push_str(&"Some repeated words to fill the page out to the edges. ".repeat(6));
+            s.push_str("\n\n");
+        }
+        s
+    }
+
+    fn open_reader(dir: &Path, rel: &str, place: &Place) -> (Reader, Fonts, Look) {
+        let book = Book::open_safe(dir, rel).unwrap();
+        let mut fonts = Fonts::new();
+        let settings = look(7);
+        let r = Reader::open(book, &mut fonts, &settings, place).unwrap();
+        (r, fonts, settings)
+    }
+
+    #[test]
+    fn page_turning_forward_and_back_within_a_chapter() {
+        let d = tempdir().unwrap();
+        fs::write(d.path().join("long.txt"), long_text(30)).unwrap();
+        let (mut r, mut fonts, settings) = open_reader(d.path(), "long.txt", &Place::default());
+        r.count_all(&mut fonts, &settings);
+        assert!(r.starts.len() > 2, "pages: {}", r.starts.len());
+        assert_eq!(r.page_idx, 0);
+        assert!(r.next_page(&mut fonts, &settings).unwrap());
+        assert_eq!(r.page_idx, 1);
+        assert!(r.next_page(&mut fonts, &settings).unwrap());
+        assert_eq!(r.page_idx, 2);
+        assert!(r.prev_page(&mut fonts, &settings).unwrap());
+        assert_eq!(r.page_idx, 1);
+        assert!(r.prev_page(&mut fonts, &settings).unwrap());
+        assert_eq!(r.page_idx, 0);
+        assert!(!r.prev_page(&mut fonts, &settings).unwrap(), "at the start");
+        // Settings page chain: pages advance monotonically.
+        let mut last = (0u32, 0u32);
+        for _ in 0..r.starts.len() {
+            let pos = r.current_pos();
+            assert!(pos >= last);
+            last = pos;
+            r.next_page(&mut fonts, &settings).unwrap();
+        }
+        assert!(!r.next_page(&mut fonts, &settings).unwrap(), "at the end");
+    }
+
+    #[test]
+    fn page_turning_across_chapters_and_back() {
+        let d = tempdir().unwrap();
+        fs::copy(fixture("alice-epub2.epub"), d.path().join("alice.epub")).unwrap();
+        let (mut r, mut fonts, settings) = open_reader(d.path(), "alice.epub", &Place::default());
+        assert!(r.book.spine_len() > 1, "spine {}", r.book.spine_len());
+        // Walk to the end of chapter 0.
+        while r.spine == 0 {
+            assert!(r.next_page(&mut fonts, &settings).unwrap());
+        }
+        assert_eq!(r.spine, 1);
+        assert_eq!(r.page_idx, 0);
+        assert_eq!(r.anchor().spine, 1);
+        // Back across the boundary lands on chapter 0's last page.
+        assert!(r.prev_page(&mut fonts, &settings).unwrap());
+        assert_eq!(r.spine, 0);
+        assert_eq!(r.page_idx, r.starts.len() - 1);
+        // And forward again.
+        assert!(r.next_page(&mut fonts, &settings).unwrap());
+        assert_eq!(r.spine, 1);
+    }
+
+    #[test]
+    fn font_change_keeps_the_same_text() {
+        let d = tempdir().unwrap();
+        fs::write(d.path().join("long.txt"), long_text(30)).unwrap();
+        let (mut r, mut fonts, settings11) = open_reader(d.path(), "long.txt", &Place::default());
+        r.next_page(&mut fonts, &settings11).unwrap();
+        r.next_page(&mut fonts, &settings11).unwrap();
+        let spine_before = r.anchor().spine;
+        for pt in [0, 4, 7] {
+            let anchor = r.current_pos();
+            let s = look(pt);
+            r.relayout(&mut fonts, &s);
+            r.count_all(&mut fonts, &s);
+            assert_eq!(r.anchor().spine, spine_before);
+            // The anchor text is still on the current page: page start
+            // is at or before it, and the next page starts after it.
+            let start = r.current_pos();
+            assert!(
+                start <= anchor,
+                "pt {pt}: start {start:?} after anchor {anchor:?}"
+            );
+            let idx = page_index_for(&r.starts, anchor);
+            assert_eq!(idx, r.page_idx);
+            if idx + 1 < r.starts.len() {
+                assert!(r.starts[idx + 1] > anchor);
+            }
+        }
+    }
+
+    #[test]
+    fn reader_open_from_saved_place() {
+        let d = tempdir().unwrap();
+        fs::write(d.path().join("long.txt"), long_text(30)).unwrap();
+        let (mut r, mut fonts, settings) = open_reader(d.path(), "long.txt", &Place::default());
+        r.next_page(&mut fonts, &settings).unwrap();
+        r.next_page(&mut fonts, &settings).unwrap();
+        let place = Place {
+            spine: r.anchor().spine,
+            block: r.anchor().block,
+            ch: r.anchor().char,
+            label: r.place_label(),
+            ..Default::default()
+        };
+        let (mut r2, mut fonts2, settings2) = open_reader(d.path(), "long.txt", &place);
+        r2.count_all(&mut fonts2, &settings2);
+        assert_eq!(r2.page_idx, 2);
+        assert_eq!(r2.anchor(), r.anchor());
+    }
+
+    #[test]
+    fn hindi_fixture_opens_and_renders_ink() {
+        let d = tempdir().unwrap();
+        fs::copy(fixture("hindi-epub3.epub"), d.path().join("hindi.epub")).unwrap();
+        let (mut r, mut fonts, settings) = open_reader(d.path(), "hindi.epub", &Place::default());
+        assert!(!r.book.title.is_empty());
+        let canvas = draw(&mut r, &mut fonts, &settings);
+        assert!(
+            canvas.pixels.iter().any(|&v| v < 128),
+            "Devanagari ink drawn"
+        );
+    }
+
+    #[test]
+    fn font_change_does_not_redecode_images() {
+        let d = tempdir().unwrap();
+        let mut img = image::GrayImage::new(60, 60);
+        for px in img.pixels_mut() {
+            *px = image::Luma([80u8]);
+        }
+        let mut buf = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+        fs::write(d.path().join("pic.png"), buf.into_inner()).unwrap();
+        let mut md = String::from("Before. ![pic](pic.png) After the picture. ");
+        for i in 0..40 {
+            md.push_str(&format!("Paragraph {i} with enough words to paginate. "));
+        }
+        fs::write(d.path().join("book.md"), md).unwrap();
+        let (mut r, mut fonts, settings) = open_reader(d.path(), "book.md", &Place::default());
+        draw(&mut r, &mut fonts, &settings);
+        let decoded = r.book.decode_count();
+        assert!(decoded >= 1, "image decoded on first layout");
+        for pt in [6, 0, 3] {
+            let s = look(pt);
+            r.relayout(&mut fonts, &s);
+            draw(&mut r, &mut fonts, &s);
+            assert_eq!(
+                r.book.decode_count(),
+                decoded,
+                "size {pt} must not re-decode"
+            );
+        }
+    }
+
+    #[test]
+    fn big_chapter_shows_first_page_before_counting_finishes() {
+        let d = tempdir().unwrap();
+        let mut big = long_text(2800); // ~1 MB
+        while big.len() < 1024 * 1024 {
+            big.push_str(&long_text(200));
+        }
+        fs::write(d.path().join("big.txt"), &big).unwrap();
+        let book = Book::open_safe(d.path(), "big.txt").unwrap();
+        let mut fonts = Fonts::new();
+        let settings = look(3);
+        let t = Instant::now();
+        let mut r = Reader::open(book, &mut fonts, &settings, &Place::default()).unwrap();
+        let first_page_elapsed = t.elapsed();
+        eprintln!("1MB chapter: first page ready in {first_page_elapsed:?}");
+        assert!(!r.counting_done(), "1 MB cannot count in one budget");
+        assert_eq!(r.current_pos(), (0, 0));
+        // The first page renders (has ink) before counting finishes.
+        let canvas = draw(&mut r, &mut fonts, &settings);
+        assert!(canvas.pixels.iter().any(|&v| v < 128), "first page ink");
+        // Forward and back are correct while counting is unfinished.
+        let p0 = r.current_pos();
+        assert!(r.next_page(&mut fonts, &settings).unwrap());
+        let p1 = r.current_pos();
+        assert!(p1 > p0);
+        assert!(r.next_page(&mut fonts, &settings).unwrap());
+        let p2 = r.current_pos();
+        assert!(p2 > p1);
+        assert!(r.prev_page(&mut fonts, &settings).unwrap());
+        assert_eq!(r.current_pos(), p1);
+        assert!(r.prev_page(&mut fonts, &settings).unwrap());
+        assert_eq!(r.current_pos(), p0);
+        assert!(!r.counting_done());
+        // Slices make progress and eventually finish; the page
+        // sequence is monotone and matches three pages in.
+        let counted = r.starts.len();
+        r.count_slice(&mut fonts, &settings, Duration::from_millis(30));
+        assert!(r.starts.len() >= counted);
+        let t = Instant::now();
+        r.count_all(&mut fonts, &settings);
+        eprintln!(
+            "1MB chapter: full count in {:?} ({} pages)",
+            t.elapsed(),
+            r.starts.len()
+        );
+        assert!(r.counting_done());
+        assert!(r.starts.len() > 100, "pages: {}", r.starts.len());
+        assert_eq!(r.current_pos(), p0, "counting does not move the page");
+        assert_eq!(r.known_page_idx(), Some(0));
+    }
+
+    #[test]
+    fn saved_deep_page_shows_at_once_and_turns_correctly() {
+        let d = tempdir().unwrap();
+        let mut big = long_text(2800);
+        while big.len() < 1024 * 1024 {
+            big.push_str(&long_text(200));
+        }
+        fs::write(d.path().join("big.txt"), &big).unwrap();
+        // Reference: fully counted starts.
+        let (mut reference, mut fonts, _) = open_reader(d.path(), "big.txt", &Place::default());
+        let big = look(7);
+        reference.count_all(&mut fonts, &big);
+        let reference_starts = reference.starts.clone();
+        assert!(
+            reference_starts.len() > 400,
+            "pages: {}",
+            reference_starts.len()
+        );
+        let deep = reference_starts.len() / 2;
+        let pos = reference_starts[deep];
+        let place = Place {
+            spine: 0,
+            block: pos.0,
+            ch: pos.1,
+            label: String::new(),
+            ..Default::default()
+        };
+        let (mut r, mut fonts, _) = open_reader(d.path(), "big.txt", &place);
+        assert_eq!(r.current_pos(), pos, "saved page shown at once");
+        assert!(!r.counting_done(), "counting lags behind the saved page");
+        let canvas = draw(&mut r, &mut fonts, &big);
+        assert!(canvas.pixels.iter().any(|&v| v < 128));
+        // Next uses the displayed page's own end: correct before
+        // counting finishes.
+        assert!(r.next_page(&mut fonts, &big).unwrap());
+        assert_eq!(r.current_pos(), reference_starts[deep + 1]);
+        // Back twice returns through the saved page to its predecessor.
+        assert!(r.prev_page(&mut fonts, &big).unwrap());
+        assert_eq!(r.current_pos(), pos);
+        assert!(r.prev_page(&mut fonts, &big).unwrap());
+        assert_eq!(r.current_pos(), reference_starts[deep - 1]);
+    }
+
+    #[test]
+    fn initial_present_for_latin_absent_for_hindi_and_digits() {
+        let d = tempdir().unwrap();
+        // Latin: first letter skipped from the flow, lines indented.
+        fs::write(
+            d.path().join("hello.txt"),
+            format!("Hello world this is a long opening paragraph with plenty of words to wrap across several lines of the page for certain. {}", long_text(6)),
+        )
+        .unwrap();
+        let (mut r, mut fonts, settings) = open_reader(d.path(), "hello.txt", &Place::default());
+        let page = r.page(&mut fonts, &settings);
+        let lines = page.text_lines();
+        assert!(lines.len() > 3);
+        let first: String = lines[0].spans.iter().map(|sp| sp.text.as_str()).collect();
+        assert!(first.starts_with("ello"), "initial left out: {first}");
+        assert_eq!(lines[0].spans[0].char, 1, "skipped letter still counted");
+        let left = settings.text_box().x;
+        assert!(
+            lines[0].spans[0].x > (left + 40) as f32,
+            "first line indented by the drop: {} vs left {left}",
+            lines[0].spans[0].x
+        );
+        assert!(
+            (lines[3].spans[0].x - left as f32).abs() < 2.0,
+            "fourth line back at the margin: {}",
+            lines[3].spans[0].x
+        );
+        // Digit: no initial, normal text.
+        fs::write(
+            d.path().join("nine.txt"),
+            format!("9 lives are not enough for this cat to sleep through the whole afternoon in the sun. {}", long_text(6)),
+        )
+        .unwrap();
+        let (mut r, mut fonts, settings) = open_reader(d.path(), "nine.txt", &Place::default());
+        let page = r.page(&mut fonts, &settings);
+        let first: String = page.text_lines()[0]
+            .spans
+            .iter()
+            .map(|sp| sp.text.as_str())
+            .collect();
+        assert!(first.starts_with('9'), "digit stays inline: {first}");
+        // Hindi: no initial; the first word is set larger instead.
+        let hindi = format!(
+            "गली के आखिरी मकान की ऊपरी खिड़की में हर रात एक दीया जलता था और लोग उसे देखते रहते थे बहुत देर तक हर शाम को। {}",
+            long_text(2)
+        );
+        fs::write(d.path().join("hindi.txt"), hindi).unwrap();
+        let (mut r, mut fonts, settings) = open_reader(d.path(), "hindi.txt", &Place::default());
+        let page = r.page(&mut fonts, &settings);
+        let lines = page.text_lines();
+        let first = &lines[0].spans[0];
+        assert!(
+            first.text.starts_with("गली"),
+            "Hindi word intact: {}",
+            first.text
+        );
+        assert!(
+            first.size > settings.settings.size_px * 1.4,
+            "first word enlarged: {} vs body {}",
+            first.size,
+            settings.settings.size_px
+        );
+    }
+
+    #[test]
+    fn go_to_lands_on_the_page_of_the_passage_and_pages_are_whole_book() {
+        let d = tempdir().unwrap();
+        fs::copy(fixture("alice-epub2.epub"), d.path().join("alice.epub")).unwrap();
+        let (mut r, mut fonts, s) = open_reader(d.path(), "alice.epub", &Place::default());
+        assert_eq!(
+            r.book_page_of(1, (0, 0)),
+            None,
+            "none until all are counted"
+        );
+        while !r.all_counted() {
+            r.count_book_slice(&mut fonts, &s, Duration::from_millis(30));
+        }
+        // Walking the book meets the same page numbers.
+        let mut page = 1;
+        loop {
+            let at = (r.spine, r.display_pos);
+            assert_eq!(r.book_page_of(at.0, at.1), Some(page));
+            if !r.next_page(&mut fonts, &s).unwrap() {
+                break;
+            }
+            page += 1;
+        }
+        assert_eq!(r.book_pages(), Some(page));
+        r.go_to(&mut fonts, &s, 0, (2, 0)).unwrap();
+        assert_eq!(r.spine, 0);
+        let (start, p) = (r.display_pos, r.page(&mut fonts, &s));
+        assert!(start <= (2, 0) && p.end > (2, 0));
+        // A new size counts again.
+        r.relayout(&mut fonts, &look(5));
+        assert!(!r.all_counted());
+    }
+
+    /// An EPUB of `n` chapters of about 45 KB each.
+    fn big_epub(path: &Path, n: usize) {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        let mut put = |name: &str, text: String| {
+            let o = zip::write::SimpleFileOptions::default();
+            z.start_file(name, o).unwrap();
+            z.write_all(text.as_bytes()).unwrap();
+        };
+        put(
+            "META-INF/container.xml",
+            r#"<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>"#.into(),
+        );
+        let list = |f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<String>();
+        let items = list(&|i| {
+            format!(r#"<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>"#)
+        });
+        let refs = list(&|i| format!(r#"<itemref idref="c{i}"/>"#));
+        put(
+            "c.opf",
+            format!(
+                r#"<package version="3.0"><metadata><title>Big</title></metadata><manifest><item id="n" href="n.xhtml" properties="nav" media-type="application/xhtml+xml"/>{items}</manifest><spine>{refs}</spine></package>"#
+            ),
+        );
+        let links = list(&|i| format!(r#"<li><a href="c{i}.xhtml">The Tale {i}</a></li>"#));
+        put(
+            "n.xhtml",
+            format!(r#"<html><body><nav epub:type="toc"><ol>{links}</ol></nav></body></html>"#),
+        );
+        let p = "The table was a large one, but the three were all crowded together at one \
+                 corner of it, and they cried out when they saw Alice coming. ";
+        let body = format!("<p>{}</p>", p.repeat(3)).repeat(110);
+        for i in 0..n {
+            put(
+                &format!("c{i}.xhtml"),
+                format!("<html><body><h1>The Tale {i}</h1>{body}</body></html>"),
+            );
+        }
+        z.finish().unwrap();
+    }
+
+    #[test]
+    fn the_first_page_of_a_big_book_does_not_wait_for_every_chapter() {
+        let d = tempdir().unwrap();
+        fs::create_dir_all(d.path().join("books")).unwrap();
+        big_epub(&d.path().join("books/big.epub"), 200);
+        let t = Instant::now();
+        let (mut r, _, _) = open_reader(&d.path().join("books"), "big.epub", &Place::default());
+        eprintln!("200 chapters: first page after {:?}", t.elapsed());
+        let read = r.book.chapters_read();
+        assert!(read < 150, "read {read} chapters for the first page");
+        assert!(r.outline.is_none() && r.tick_fractions().is_empty());
+        // The rough line is close to the exact one.
+        r.spine = 100;
+        let rough = r.progress_fraction();
+        r.outline();
+        let exact = r.progress_fraction();
+        assert!((rough - exact).abs() < 0.01, "{rough} {exact}");
+    }
+
+    #[test]
+    fn titles_that_carry_a_number_need_no_name() {
+        for t in [
+            "I. Down the Rabbit-Hole",
+            "IV",
+            "12 The Sea",
+            "Chapter One",
+            "पहला अध्याय",
+        ] {
+            assert!(carries_number(t), "{t}");
+        }
+        for t in ["A Mad Tea-Party", "I Am Born", "Civil Matters", "Loomings"] {
+            assert!(!carries_number(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_look_at_another_page_leaves_the_reader_where_it_is() {
+        let d = tempdir().unwrap();
+        fs::copy(fixture("alice-epub2.epub"), d.path().join("alice.epub")).unwrap();
+        let (mut r, mut fonts, s) = open_reader(d.path(), "alice.epub", &Place::default());
+        while !r.all_known() {
+            r.count_book_slice(&mut fonts, &s, Duration::from_millis(30));
+        }
+        let (spine, pos) = r.place_at(0.9).unwrap();
+        assert!(spine > 0);
+        let p = r.peek(&mut fonts, &s, spine, pos).unwrap();
+        assert!(p.end > pos);
+        assert_eq!((r.spine(), r.current_pos()), (0, (0, 0)));
+        // The small page is the page the jump goes to.
+        r.go_to(&mut fonts, &s, spine, pos).unwrap();
+        assert_eq!(r.page(&mut fonts, &s).end, p.end);
+        assert!(!r.stop_name(spine, pos).unwrap().is_empty());
+        let share = r.share_of(spine, pos).unwrap();
+        assert!((share - 0.9).abs() < 0.01, "{share}");
+    }
+}

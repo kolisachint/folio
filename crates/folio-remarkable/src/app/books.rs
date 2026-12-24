@@ -27,6 +27,14 @@ pub(super) struct Books {
     list: Vec<String>,
 }
 
+impl Books {
+    /// The books on the page on screen, by path.
+    pub(super) fn on_page(&self) -> &[String] {
+        let (n, all) = (self.shelves.len(), self.list.len());
+        &self.list[books::range(n, all, self.page)]
+    }
+}
+
 impl<L: Link> App<L> {
     pub(super) fn enter_books(&mut self, from: Screen) {
         if from != Screen::Books {
@@ -116,13 +124,8 @@ impl<L: Link> App<L> {
         self.want_shelf_covers();
     }
 
-    fn on_this_page(&self) -> &[String] {
-        let (n, all) = (self.books.shelves.len(), self.books.list.len());
-        &self.books.list[books::range(n, all, self.books.page)]
-    }
-
     fn want_shelf_covers(&mut self) {
-        let rels = self.on_this_page().to_vec();
+        let rels = self.books.on_page().to_vec();
         self.lib.want_covers(&self.root, rels);
     }
 
@@ -148,7 +151,8 @@ impl<L: Link> App<L> {
             sort: self.state.sort,
             boards: boards.collect(),
             tiles: self
-                .on_this_page()
+                .books
+                .on_page()
                 .iter()
                 .filter_map(|rel| self.lib.index(rel))
                 .map(|i| Tile {

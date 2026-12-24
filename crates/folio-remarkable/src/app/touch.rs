@@ -249,6 +249,11 @@ impl<L: Link> App<L> {
                 return self.read_pen(phase, x, y, ms);
             }
         }
+        if self.pdf().is_some_and(|r| r.is_touched()) {
+            // A hand on a PDF page, or a pinch under way.
+            self.touch.pen_down = None;
+            return Ok(());
+        }
         // Elsewhere the pen taps.
         match phase {
             PHASE_DOWN => {

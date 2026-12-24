@@ -471,7 +471,7 @@ impl<L: Link> App<L> {
 
     // ------------------------------------------------------ small PDF pages
 
-    fn pages_data(&mut self) -> List<Thumb> {
+    pub(super) fn pages_data(&mut self) -> List<Thumb> {
         let (page, per) = (self.menu.page, submenu::THUMBS);
         let Some(r) = self.pdf() else {
             return List::default();

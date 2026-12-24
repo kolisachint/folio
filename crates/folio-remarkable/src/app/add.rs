@@ -60,6 +60,16 @@ impl Add {
     }
 }
 
+#[cfg(test)]
+impl Add {
+    pub(super) fn card(&self) -> &Card {
+        &self.card
+    }
+    pub(super) fn rows(&self) -> usize {
+        self.rows.len()
+    }
+}
+
 impl<L: Link> App<L> {
     /// The server starts in the next idle slice, so "Getting ready…" is on
     /// the panel meanwhile.
