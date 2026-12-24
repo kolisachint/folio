@@ -169,6 +169,8 @@ fn a_hindi_book_opens_turns_and_changes_its_size() {
     assert_eq!(p.f[5], MODE_FULL, "the first picture is a full clean");
     assert_eq!(shell.ink().f[0], 0);
     assert!(shell.frame().iter().any(|&v| v < 128), "Home has ink");
+    // Its cover lands in a moment.
+    shell.settle();
 
     shell.tap(lead(), 1000);
     let p = shell.present();
@@ -292,6 +294,7 @@ fn a_highlight_is_kept_and_removed_again() {
     let mut shell = Shell::start(d.path());
     shell.present();
     assert_eq!(shell.ink().f[0], 0, "no ink on Home");
+    shell.settle();
     shell.tap(lead(), 1000);
     shell.present();
     let ink = shell.settle().expect("INK");
