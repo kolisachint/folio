@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use folio_doc::{Block, Chapter};
 use folio_layout::layout::{paginate_cached_styled, PageCache};
-use folio_layout::{opening_title, Fonts, Page, Pos};
+use folio_layout::{opening_title, Fonts, Page, PageTextLine, Pos};
 use folio_parse::epub::TocItem;
 use serde::{Deserialize, Serialize};
 
@@ -703,22 +703,32 @@ impl Reader {
         Ok(true)
     }
 
-    /// The start of a page that ends at `end` or a little after it, in a
-    /// chapter whose pages are not counted that far.
+    /// The start of the page that ends at `end`, or as little after it as
+    /// can be, in a chapter whose pages are not counted that far.
     fn page_before(&mut self, fonts: &mut Fonts, set: &Settings, end: Pos) -> Pos {
         let per_page = {
             let g = set.geometry(self.lang);
             let lines = g.text.h as f32 / g.line_h;
             (lines * g.text.w as f32 / (g.size * 0.42)) as u64
         };
-        let mut at = back_by(&self.text.chapter, end, per_page * 3 / 2);
-        loop {
-            let p = self.text.page(&mut self.book, fonts, set, self.lang, at);
+        // Every line of the text before `end`, from about two pages back.
+        let mut at = back_by(&self.text.chapter, end, per_page * 2);
+        let mut page = |at| self.text.page(&mut self.book, fonts, set, self.lang, at);
+        let mut lines = Vec::new();
+        while at < end {
+            let p = page(at);
+            lines.push(at);
+            let l = p.text_lines();
+            let start = |l: &PageTextLine| l.spans.first().map(|s| (l.block, s.char));
+            lines.extend(l.iter().filter_map(start).filter(|s| *s > at && *s < end));
             match Text::next(&p) {
-                Some(next) if next < end => at = next,
-                _ => return at,
+                Some(next) => at = next,
+                None => break,
             }
         }
+        lines.dedup();
+        let i = lines.partition_point(|&s| page(s).end < end);
+        lines.get(i).copied().unwrap_or(at)
     }
 
     /// Shows the page that holds `pos` of chapter `spine`.
@@ -884,7 +894,11 @@ impl Reader {
     /// The place as Home names it: "Chapter Seven · page 41 / 84".
     pub fn place_label(&self) -> String {
         let (n, t) = self.chapter_parts();
-        let name = if n.is_empty() { t } else { n };
+        let mut name = if n.is_empty() { t } else { n };
+        // Home says the title of the book already.
+        if name == self.book.title {
+            name.clear();
+        }
         // The word the prototype has; Hindi says पृष्ठ, Marathi पान.
         let page = match self.lang {
             Lang::Indic if self.is_marathi() => "पान",
@@ -892,10 +906,16 @@ impl Reader {
             _ => "page",
         };
         let num = |n| self.lang.digits(n);
-        match self.page_numbers() {
-            Some((p, all)) => format!("{name} · {page} {} / {}", num(p), num(all)),
-            None => name,
-        }
+        let page = match self.page_numbers() {
+            Some((p, all)) => format!("{page} {} / {}", num(p), num(all)),
+            None => String::new(),
+        };
+        let dot = if name.is_empty() || page.is_empty() {
+            ""
+        } else {
+            " · "
+        };
+        format!("{name}{dot}{page}")
     }
 
     /// Told from words that are common in one of the two and not used in
@@ -930,19 +950,27 @@ impl Reader {
         (end < to).then(|| self.words.minutes(ch, end, to))
     }
 
-    /// Share of the book read at the end of the page on screen. By letters,
+    /// Share of the book before the page on screen. By letters,
     /// so it is the same at every text setting; by the sizes of the files
     /// until every chapter was read once. Never reads a chapter.
     pub fn progress_fraction(&self) -> f32 {
-        let end = self.page_range().1.max(self.from);
+        self.fraction_to(self.from)
+    }
+
+    /// The same share at the end of the page, for the page edge.
+    pub fn fraction_read(&self) -> f32 {
+        self.fraction_to(self.page_range().1.max(self.from))
+    }
+
+    fn fraction_to(&self, from: Pos) -> f32 {
         let spine = self.text.spine;
         if let Some(o) = &self.outline {
-            let at = o.offset(spine, end).unwrap_or(0);
+            let at = o.offset(spine, from).unwrap_or(0);
             return (at as f64 / o.total().max(1) as f64) as f32;
         }
         let ch = &self.text.chapter;
         let len = letters_before(ch, (ch.blocks.len() as u32, 0));
-        let part = letters_before(ch, end) as f64 / len.max(1) as f64;
+        let part = letters_before(ch, from) as f64 / len.max(1) as f64;
         let all: u64 = self.sizes.iter().sum();
         let before: u64 = self.sizes.iter().take(spine).sum();
         let own = self.sizes.get(spine).copied().unwrap_or(0);

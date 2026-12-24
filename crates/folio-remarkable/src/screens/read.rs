@@ -34,12 +34,35 @@ pub fn undo(f: &mut Fonts, c: &mut Canvas, pdf: bool, hits: &mut Hits) {
     hits.add(r, All::Read(Act::Undo));
 }
 
+/// A dashed frame inside `r`. Every side begins and ends with a dash.
+fn dashes(c: &mut Canvas, r: Rect) {
+    const T: i32 = 6;
+    let mut side = |x: i32, y: i32, len: i32, down: bool| {
+        let n = (len + T) / (3 * T);
+        for i in 0..n {
+            let at = i * (len - 2 * T) / (n - 1).max(1);
+            block(
+                c,
+                match down {
+                    true => Rect::new(x, y + at, T, 2 * T),
+                    false => Rect::new(x + at, y, 2 * T, T),
+                },
+                INK,
+            );
+        }
+    };
+    side(r.x, r.y, r.w, false);
+    side(r.x, r.bottom() - T, r.w, false);
+    side(r.x, r.y, r.h, true);
+    side(r.right() - T, r.y, r.h, true);
+}
+
 /// The page shown once, over the first book: where to tap.
 pub fn tip(f: &mut Fonts) -> (Canvas, Hits) {
     let mut c = kit::page();
     let mut hits = Hits::new();
     let zone = |f: &mut Fonts, c: &mut Canvas, r: Rect, s: &str| {
-        shapes::dashed(c, r, 6.0, 18.0, 18.0, INK);
+        dashes(c, r);
         let (x, y) = r.centre();
         let w = measure(f, Face::SerifBold, 42.0, s);
         text_mid(
@@ -71,14 +94,14 @@ pub fn tip(f: &mut Fonts) -> (Canvas, Hits) {
     }
     zone(f, &mut c, Rect::new(104, 250, 370, 1030), "Back");
     zone(f, &mut c, Rect::new(506, 450, 838, 830), "Next page");
-    icon(&mut c, Icon::Highlight, 104.0, 1368.0, 120.0, INK);
+    icon(&mut c, Icon::Highlight, 104.0, 1340.0, 120.0, INK);
     let w = text(
         f,
         &mut c,
         Face::SerifBold,
         38.0,
         264.0,
-        1370.0,
+        1342.0,
         58.0,
         "With the pen:",
         INK,
@@ -90,13 +113,13 @@ pub fn tip(f: &mut Fonts) -> (Canvas, Hits) {
         Face::Serif,
         38.0,
         264.0 + w,
-        1370.0,
+        1342.0,
         58.0,
         s,
         INK,
     );
     let s = "Your bookmarks and highlights are in the tools.";
-    text(f, &mut c, Face::Serif, 38.0, 264.0, 1428.0, 58.0, s, INK);
+    text(f, &mut c, Face::Serif, 38.0, 264.0, 1400.0, 58.0, s, INK);
     let b = Button::new("Start reading").main();
     let x = 702 - b.width(f) / 2;
     hits.add(b.draw(f, &mut c, x, 1638), All::Read(Act::TipDone));

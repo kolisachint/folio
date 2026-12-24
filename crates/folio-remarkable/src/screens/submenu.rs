@@ -568,7 +568,7 @@ pub fn bookmarks(f: &mut Fonts, c: &mut Canvas, kind: Kind, kept: bool, d: &List
             &m.page,
             INK,
         );
-        let (tx, w) = (x + 122.0, 1206.0 - x - 122.0);
+        let (tx, w) = (x + 122.0, 1236.0 - x - 122.0);
         if kind == Kind::Text {
             one(
                 f,
@@ -610,7 +610,7 @@ pub fn bookmarks(f: &mut Fonts, c: &mut Canvas, kind: Kind, kept: bool, d: &List
         }
         block(c, Rect::new(at.x, top + h - 2, at.w, 2), kit::LIGHT);
         hits.add(
-            Rect::new(64, top, 1160, h),
+            Rect::new(64, top, 1172, h),
             go(Act::ToBookmark(m.mark.clone())),
         );
         let r = Button::sign(Icon::Close).draw(f, c, 1236, mid as i32 - 52);

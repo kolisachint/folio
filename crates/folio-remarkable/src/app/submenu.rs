@@ -325,18 +325,19 @@ impl<L: Link> App<L> {
             }
             Some(OpenBook::Pdf(r)) => {
                 let all = r.page_count().max(1);
-                let last = (all - 1).max(1) as f32;
-                let share = |p: usize| p as f32 / last;
+                // Each page has its part of the line; a knob is in the middle.
+                let share = |p: usize| p as f32 / all as f32;
+                let mid = |p: usize| (p as f32 + 0.5) / all as f32;
                 let scrub = Scrub {
-                    at: at.unwrap_or_else(|| share(r.page())),
+                    at: at.unwrap_or_else(|| mid(r.page())),
                     ticks: if all > MOST_TICKS {
                         Vec::new()
                     } else {
                         (0..all).map(share).collect()
                     },
                     pages: true,
-                    bookmarks: marks.iter().map(|m| share(m.spine as usize)).collect(),
-                    back: back.as_ref().map(|&(_, s, _)| share(s)),
+                    bookmarks: marks.iter().map(|m| mid(m.spine as usize)).collect(),
+                    back: back.as_ref().map(|&(_, s, _)| mid(s)),
                 };
                 (r.title.clone(), format!("{} of {all}", r.page() + 1), scrub)
             }

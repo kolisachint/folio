@@ -175,7 +175,7 @@ impl<L: Link> App<L> {
                 chapter: &r.chapter_label(),
                 page: r.page_numbers().map(|(p, _)| p),
                 minutes_left: r.minutes_left(),
-                place: r.progress_fraction(),
+                place: r.fraction_read(),
                 bookmarks: &bookmarks,
                 bookmarked: kept,
                 highlights: &r.highlight_ranges(),

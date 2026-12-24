@@ -735,10 +735,15 @@ fn opening_lines(ctx: &mut Ctx, f: &Fine, runs: &[Run], b: usize, opening: usize
     let mut out = Vec::new();
     let mut top = if b == 0 { 2.0 * f.line_px } else { 0.0 };
     if !label.is_empty() {
+        // The break after the label is not a line of its own.
+        let mut shown = label.clone();
+        if let Some(s) = shown.last_mut() {
+            s.text.truncate(s.text.trim_end().len());
+        }
         let p = Piece {
             face: Some(Face::Sans),
             ink: LABEL_INK,
-            ..plain_piece(&label, LABEL_PX, x0, w)
+            ..plain_piece(&shown, LABEL_PX, x0, w)
         };
         out = set(ctx, f, &p);
         // Never let the lines of a long label touch.

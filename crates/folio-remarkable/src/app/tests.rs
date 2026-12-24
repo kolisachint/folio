@@ -13,8 +13,8 @@ use crate::highlights::{Highlight, HighlightStore};
 use crate::libmeta::LibMetaCache;
 use crate::link::{MemoryLink, Recv};
 use crate::proto::{
-    INK, INK_STYLE_HIGHLIGHTER, INK_STYLE_PEN, PEN, PHASE_DOWN, PHASE_MOVE, PHASE_UP, PRESENT,
-    PRESENTED, QUIT, READY, STOP, TOUCH,
+    INK, INK_STYLE_HIGHLIGHTER, INK_STYLE_PEN, MODE_ANIMATION, PEN, PHASE_DOWN, PHASE_MOVE,
+    PHASE_UP, PRESENT, PRESENTED, QUIT, READY, STOP, TOUCH,
 };
 use crate::receiver::{Event, Script};
 use crate::screens::add::Card;
@@ -232,7 +232,7 @@ fn the_run_loop_opens_a_book_and_quits() {
     assert_eq!(state.last_opened().as_deref(), Some("long.txt"));
     let p = state.place("long.txt");
     assert_eq!((p.spine, p.block, p.ch), (0, 0, 0));
-    assert!(p.label.starts_with("page 1"), "label: {}", p.label);
+    assert!(p.label.is_empty() || p.label.starts_with("page 1 / "));
 }
 
 #[test]
@@ -246,6 +246,17 @@ fn a_presented_that_waited_is_read_before_the_timeout() {
         l.push(msg(PRESENTED, &[2]));
     });
     assert_eq!(run_with_link(link, d.path()), 0);
+}
+
+/// Where a page of a book of one chapter starts.
+fn nth_page(root: &Path, rel: &str, n: usize) -> (u32, u32) {
+    let mut app = app_of(root, State::default(), 1404, 1872);
+    app.open_book(rel, true).unwrap();
+    app.read.tip = false;
+    for _ in 0..n {
+        app.turn(true).unwrap();
+    }
+    place(&app).1
 }
 
 #[test]
@@ -264,11 +275,104 @@ fn quick_taps_still_turn_pages() {
     });
     assert_eq!(run_with_clock(link, d.path(), frozen()), 0);
     let p = State::load(d.path()).place("small.txt");
-    assert!(
-        p.label.starts_with("page 3"),
-        "two taps, two turns: {}",
-        p.label
+    assert_eq!(
+        (p.block, p.ch),
+        nth_page(d.path(), "small.txt", 2),
+        "two taps, two turns"
     );
+}
+
+#[test]
+fn taps_made_while_a_page_is_drawn_turn_two_more_pages() {
+    let d = tempdir().unwrap();
+    let mut app = reading(d.path(), "long.txt", &long_text(60));
+    let turns = |app: &Mem| app.text().unwrap().turns();
+    let presents = |app: &Mem| {
+        let sent = app.presenter.link.sent.iter();
+        sent.filter(|m| m.ty == PRESENT).count()
+    };
+    let run = |app: &mut Mem| {
+        while app.presenter.link.poll_ready() {
+            assert_eq!(app.step(), None);
+            confirm(app);
+        }
+    };
+    confirm(&mut app);
+    app.presenter.on_presented(0).unwrap();
+    // A turn looks at the clock often, and so is slow.
+    let ms = Rc::new(Cell::new(0));
+    let (t0, at) = (Instant::now(), ms.clone());
+    app.clock = Box::new(move || {
+        at.set(at.get() + 90);
+        t0 + Duration::from_millis(at.get())
+    });
+    let (before, drawn) = (turns(&app), presents(&app));
+    for id in 0..6 {
+        taps(&mut app.presenter.link, 900, 1300, id, 1000 + id * 200);
+    }
+    run(&mut app);
+    // The first was not drawn, as others waited; the next made two.
+    assert_eq!(turns(&app), before + 2, "no more than two behind");
+    assert_eq!(presents(&app), drawn + 1, "only the last page is drawn");
+    let lines = app.read.lines.clone();
+    app.show(MODE_CONTENT).unwrap();
+    assert_eq!(lines[0].block, app.read.lines[0].block, "the page it is at");
+    // One tap while a page is drawn is never lost.
+    let before = turns(&app);
+    app.on_tap(900, 1300).unwrap();
+    taps(&mut app.presenter.link, 900, 1300, 7, 9000);
+    run(&mut app);
+    assert_eq!(turns(&app), before + 2);
+    // Another touch sees the page drawn first.
+    taps(&mut app.presenter.link, 900, 1300, 8, 9200);
+    taps(&mut app.presenter.link, 1340, 70, 9, 9400);
+    run(&mut app);
+    assert_eq!(turns(&app), before + 3);
+    assert!(app.bookmark_here().is_some());
+    assert!(!app.turns.behind());
+}
+
+#[test]
+fn a_sweep_is_small_steps_and_a_clean_page() {
+    let d = tempdir().unwrap();
+    let mut app = reading(d.path(), "long.txt", &long_text(60));
+    confirm(&mut app);
+    let ms = hand_clock(&mut app);
+    app.state.set.turn = crate::state::Turn::Sweep;
+    let turn = |app: &mut Mem| {
+        let from = app.presenter.link.sent.len();
+        app.turn(true).unwrap();
+        while app.presenter.has_outstanding() {
+            let seq = last(app, PRESENT).f[0];
+            app.presenter.on_presented(seq).unwrap();
+            app.sweep_on().unwrap();
+        }
+        let sent = app.presenter.link.sent[from..].iter();
+        let l: Vec<Msg> = sent.filter(|m| m.ty == PRESENT).copied().collect();
+        l
+    };
+    ms.set(5000);
+    let l = turn(&mut app);
+    assert!((4..=6).contains(&l.len()), "{}", l.len());
+    let (end, steps) = l.split_last().unwrap();
+    for m in steps {
+        assert_eq!(m.f[5], MODE_ANIMATION);
+        assert!(m.f[3] < W / 2, "a strip: {m:?}");
+    }
+    assert_eq!((end.f[5], end.f[3], end.f[4]), (MODE_CONTENT, W, H));
+    let shown = app.shown.clone().unwrap();
+    app.show(MODE_CONTENT).unwrap();
+    confirm(&mut app);
+    assert!(shown == app.shown.clone().unwrap());
+    // Turning quickly there is no show.
+    ms.set(5400);
+    assert_eq!(turn(&mut app).len(), 1);
+    // A touch in the middle of one ends it.
+    ms.set(9000);
+    app.turn(true).unwrap();
+    assert!(app.turns.sweeping());
+    app.open_tools().unwrap();
+    assert!(!app.turns.sweeping());
 }
 
 /// A shell slow to take the PRESENT that opens a book: the app's clock
