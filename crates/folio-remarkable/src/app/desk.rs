@@ -726,18 +726,9 @@ fn lower_first(s: &str) -> String {
     }
 }
 
-/// The local hour (0-23), from the same localtime the date used.
+/// The local hour (0-23); noon when the clock cannot be read.
 fn local_hour() -> u32 {
-    // SAFETY: `tm` is plain data and both pointers are valid for the call.
-    let tm = unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&now, &mut tm).is_null() {
-            return 12;
-        }
-        tm
-    };
-    (tm.tm_hour.max(0) as u32) % 24
+    crate::device::local_now().map_or(12, |t| t.hour)
 }
 
 /// Morning scene hours: 06:00-17:59.

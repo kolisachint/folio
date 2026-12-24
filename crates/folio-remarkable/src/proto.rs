@@ -20,14 +20,30 @@ pub const PHASE_MOVE: i32 = 1;
 pub const PHASE_UP: i32 = 2;
 pub const PHASE_CANCEL: i32 = 3;
 
-/// PRESENT modes.
+/// PRESENT modes. Content: a page. Full: a page, and the panel cleans
+/// its ghosts. Ui: a small quick change (a button, a mark). Animation:
+/// one step of movement (Sweep, the opening cover), black and white and
+/// fast; always follow the last step with a content or full PRESENT.
 pub const MODE_CONTENT: i32 = 0;
 pub const MODE_FULL: i32 = 1;
 pub const MODE_UI: i32 = 2;
+pub const MODE_ANIMATION: i32 = 3;
 
-/// INK styles (field 6 of the INK message).
+/// HELLO field 2: PRESENT field 7 counts the PEN ups its picture holds.
+pub const HELLO_PEN_UPS: i32 = 1;
+
+/// INK styles (field 6 of the INK message). The eraser draws nothing.
 pub const INK_STYLE_PEN: i32 = 0;
 pub const INK_STYLE_HIGHLIGHTER: i32 = 1;
+pub const INK_STYLE_ERASER: i32 = 2;
+
+/// INK field 1: ink off, on (one rectangle, replaces all before), or one
+/// more rectangle beside those already set.
+pub const INK_OFF: i32 = 0;
+pub const INK_ON: i32 = 1;
+pub const INK_MORE: i32 = 2;
+/// The shell keeps this many INK rectangles; further ones are ignored.
+pub const INK_RECTS_MAX: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Msg {
@@ -42,12 +58,35 @@ impl Msg {
     pub fn hello() -> Self {
         let mut m = Msg::new(HELLO);
         m.f[0] = VERSION;
+        m.f[1] = HELLO_PEN_UPS;
         m
     }
     pub fn present(seq: i32, x: i32, y: i32, w: i32, h: i32, mode: i32) -> Self {
         let mut m = Msg::new(PRESENT);
         m.f = [seq, x, y, w, h, mode, 0];
         m
+    }
+    /// `self`, a PRESENT, made after `ups` PEN ups (field 7).
+    pub fn with_pen_ups(mut self, ups: u32) -> Self {
+        self.f[6] = ups as i32;
+        self
+    }
+    /// Live ink over `rects` (x, y, w, h), at most [`INK_RECTS_MAX`]: a
+    /// stroke stays inside the rectangle it starts in. `width` is in
+    /// screen pixels (page units times the zoom); 0 = the style's own
+    /// default. No rectangles = off.
+    pub fn ink_tool(rects: &[(i32, i32, i32, i32)], style: i32, width: i32) -> Vec<Self> {
+        if rects.is_empty() {
+            return vec![Self::ink_off()];
+        }
+        let mut out = Vec::new();
+        for (i, r) in rects.iter().take(INK_RECTS_MAX).enumerate() {
+            let mut m = Msg::new(INK);
+            let on = if i == 0 { INK_ON } else { INK_MORE };
+            m.f = [on, r.0, r.1, r.2, r.3, style, width];
+            out.push(m);
+        }
+        out
     }
     pub fn ink(enabled: bool, x: i32, y: i32, w: i32, h: i32, style: i32) -> Self {
         let mut m = Msg::new(INK);
@@ -116,6 +155,7 @@ mod tests {
             Msg::ink(true, 10, 20, 300, 400, INK_STYLE_HIGHLIGHTER),
             Msg::ink_highlighter((1, 2, 3, 4)),
             Msg::ink_off(),
+            Msg::present(8, 1, 2, 3, 4, MODE_ANIMATION).with_pen_ups(77),
             Msg::quit(),
             Msg::new(STOP),
             Msg {
@@ -134,11 +174,34 @@ mod tests {
         let b = encode(&Msg::hello());
         assert_eq!(&b[0..4], &1u32.to_le_bytes());
         assert_eq!(&b[4..8], &1i32.to_le_bytes());
-        assert!(b[8..].iter().all(|&v| v == 0));
+        assert_eq!(&b[8..12], &HELLO_PEN_UPS.to_le_bytes());
+        assert!(b[12..].iter().all(|&v| v == 0));
         let b = encode(&Msg::present(-1, 0, 0, 1404, 1872, 2));
         assert_eq!(&b[4..8], &(-1i32).to_le_bytes());
         assert_eq!(&b[16..20], &1404i32.to_le_bytes());
         assert_eq!(&b[24..28], &2i32.to_le_bytes());
+    }
+
+    #[test]
+    fn ink_tool_sends_one_message_per_rectangle() {
+        let two = Msg::ink_tool(
+            &[(0, 124, 1404, 650), (0, 866, 1404, 1006)],
+            INK_STYLE_PEN,
+            9,
+        );
+        assert_eq!(two.len(), 2);
+        assert_eq!(two[0].f, [INK_ON, 0, 124, 1404, 650, INK_STYLE_PEN, 9]);
+        assert_eq!(two[1].f, [INK_MORE, 0, 866, 1404, 1006, INK_STYLE_PEN, 9]);
+        assert_eq!(
+            Msg::ink_tool(&[], INK_STYLE_ERASER, 0),
+            vec![Msg::ink_off()]
+        );
+        assert_eq!(Msg::ink_tool(&[(0, 0, 9, 9); 9], 0, 1).len(), INK_RECTS_MAX);
+        // The old one-rectangle form is the same message, width 0.
+        assert_eq!(
+            Msg::ink_tool(&[(1, 2, 3, 4)], INK_STYLE_HIGHLIGHTER, 0),
+            vec![Msg::ink_highlighter((1, 2, 3, 4))]
+        );
     }
 
     #[test]
