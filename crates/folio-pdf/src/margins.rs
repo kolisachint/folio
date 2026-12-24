@@ -172,7 +172,7 @@ pub(crate) fn read_page(px: &[u8], w: u32, h: u32, size: (f32, f32), scan: bool)
     // which cells hold a patch of size.
     let tiny = |p: &Patch| {
         if scan {
-            p.area <= 5 || (p.x1 - p.x0 <= 2 && p.y1 - p.y0 <= 2)
+            p.area <= 9 || (p.x1 - p.x0 <= 3 && p.y1 - p.y0 <= 3)
         } else {
             p.area <= 2
         }
@@ -293,6 +293,32 @@ fn same_band(a: &Edge, b: &Edge) -> bool {
     len > 0.0 && dot(a, b) / len > 0.9
 }
 
+impl Class {
+    /// `boxes` holds at least one page: its index, size and ink in points.
+    fn new(size: (f32, f32), mut boxes: Vec<(usize, (f32, f32), [f32; 4])>) -> Class {
+        let wide = |b: &[f32; 4]| b[2] - b[0];
+        boxes.sort_by(|a, b| wide(&b.2).total_cmp(&wide(&a.2)));
+        let widths: Vec<f32> = boxes.iter().map(|b| wide(&b.2)).collect();
+        boxes.drain(..odd_ones(&widths));
+        let width = wide(&boxes[0].2);
+        let left = [0, 1].map(|side| {
+            let mut x: Vec<f32> = boxes
+                .iter()
+                .filter(|b| b.0 % 2 == side && wide(&b.2) > width * 0.9)
+                .map(|b| b.2[0])
+                .collect();
+            x.sort_by(f32::total_cmp);
+            x.get(x.len() / 2).copied()
+        });
+        Class {
+            size,
+            width,
+            left,
+            all: boxes[1..].iter().fold(boxes[0].2, |a, b| union(a, b.2)),
+        }
+    }
+}
+
 /// The pages looked at in a file of `n`, in order: all of them, or pairs of
 /// neighbours spread over the file (left and right pages differ in books).
 pub(crate) fn sample(n: usize) -> Vec<usize> {
@@ -318,14 +344,25 @@ pub struct Survey {
     /// Heights (y0, y1) where running titles and page numbers stand.
     heads: Vec<(f32, f32)>,
     feet: Vec<(f32, f32)>,
-    /// Widest ordinary page box, in points.
+    /// What pages of one size share. Nearly always there is one kind only;
+    /// a sheet lying on its side does not set the scale of upright ones.
+    kinds: Vec<Class>,
+}
+
+/// Pages of one size, in points.
+#[derive(Debug, Clone, PartialEq)]
+struct Class {
+    size: (f32, f32),
+    /// Widest ordinary page box.
     width: f32,
-    /// Usual left edge of that width on even and odd pages, and the size of
-    /// the pages it was measured on.
+    /// Usual left edge of that width on even and odd pages.
     left: [Option<f32>; 2],
-    usual: (f32, f32),
     /// The ordinary pages' boxes together, for a blank page.
-    all: Option<[f32; 4]>,
+    all: [f32; 4],
+}
+
+fn same_size(a: (f32, f32), b: (f32, f32)) -> bool {
+    (a.0 - b.0).abs() <= b.0 * 0.02 && (a.1 - b.1).abs() <= b.1 * 0.02
 }
 
 impl Survey {
@@ -348,13 +385,9 @@ impl Survey {
             seen,
             heads,
             feet,
-            width: 0.0,
-            left: [None, None],
-            usual: (0.0, 0.0),
-            all: None,
+            kinds: Vec::new(),
         };
-        // Boxes in points: pages of one file may differ in size.
-        let mut boxes: Vec<(usize, (f32, f32), [f32; 4])> = s
+        let mut rest: Vec<(usize, (f32, f32), [f32; 4])> = s
             .seen
             .iter()
             .filter_map(|(i, p)| {
@@ -362,21 +395,11 @@ impl Survey {
                 Some((*i, p.size, s.ink_box(p)?.map(|v| v * k)))
             })
             .collect();
-        boxes.sort_by(|a, b| (b.2[2] - b.2[0]).total_cmp(&(a.2[2] - a.2[0])));
-        let widths: Vec<f32> = boxes.iter().map(|b| b.2[2] - b.2[0]).collect();
-        boxes.drain(..odd_ones(&widths));
-        s.width = boxes.first().map_or(0.0, |b| b.2[2] - b.2[0]);
-        s.usual = boxes.first().map_or((0.0, 0.0), |b| b.1);
-        for side in 0..2 {
-            let mut x: Vec<f32> = boxes
-                .iter()
-                .filter(|b| b.0 % 2 == side && b.2[2] - b.2[0] > s.width * 0.9 && b.1 == s.usual)
-                .map(|b| b.2[0])
-                .collect();
-            x.sort_by(f32::total_cmp);
-            s.left[side] = x.get(x.len() / 2).copied();
+        while let Some(size) = rest.first().map(|b| b.1) {
+            let (same, others) = rest.into_iter().partition(|b| same_size(b.1, size));
+            rest = others;
+            s.kinds.push(Class::new(size, same));
         }
-        s.all = boxes.iter().map(|b| b.2).reduce(union);
         s
     }
 
@@ -403,25 +426,29 @@ impl Survey {
     fn page_box(&self, index: usize, p: &PageInk) -> [f32; 4] {
         let (pw, ph) = p.size;
         let k = pw / PAGE_UNITS;
+        let kind = self.kind(p.size);
         let Some(b) = self.ink_box(p) else {
-            return match self.all {
-                Some(a) if p.size == self.usual => a,
-                _ => [0.0, 0.0, pw, ph],
-            };
+            return kind.map_or([0.0, 0.0, pw, ph], |k| k.all);
         };
         let mut b = b.map(|v| v * k);
-        let spare = self.width - (b[2] - b[0]);
+        let Some(kind) = kind else {
+            return b;
+        };
+        let spare = kind.width - (b[2] - b[0]);
         if spare > 0.0 {
             // Any left edge in this range still shows all the ink. The usual
             // one keeps the text from moving sideways between pages.
-            let usual = (p.size == self.usual)
-                .then(|| self.left[index % 2].or(self.left[1 - index % 2]))
-                .flatten()
+            let usual = kind.left[index % 2]
+                .or(kind.left[1 - index % 2])
                 .unwrap_or(b[0] - spare / 2.0);
             b[0] = usual.clamp(b[0] - spare, b[0]);
-            b[2] = b[0] + self.width;
+            b[2] = b[0] + kind.width;
         }
         b
+    }
+
+    fn kind(&self, size: (f32, f32)) -> Option<&Class> {
+        self.kinds.iter().find(|k| same_size(size, k.size))
     }
 
     pub(crate) fn seen(&self, page: usize) -> Option<&PageInk> {
@@ -535,19 +562,22 @@ impl Survey {
                 b[3].min(size.1),
             ]
         };
+        let kind = self.kind(own.size);
+        let width = kind.map_or(0.0, |k| k.width);
         let mut scales: Vec<f32> = self
             .seen
             .iter()
+            .filter(|(_, p)| same_size(p.size, own.size))
             .map(|(i, p)| (i, p, self.page_box(*i, p)))
-            .filter(|(_, _, b)| b[2] - b[0] <= self.width * 1.001)
+            .filter(|(_, _, b)| b[2] - b[0] <= width * 1.001)
             .map(|(i, p, b)| fit(&grown(*i, p.size, b)))
             .collect();
         // Pages written on that were not looked at: the usual box will do.
-        if let Some(all) = self.all {
+        if let Some(k) = kind {
             scales.extend(
                 ink.iter()
                     .filter(|(i, _)| self.seen(*i).is_none())
-                    .map(|(i, _)| fit(&grown(*i, self.usual, all))),
+                    .map(|(i, _)| fit(&grown(*i, k.size, k.all))),
             );
         }
         scales.sort_by(f32::total_cmp);
