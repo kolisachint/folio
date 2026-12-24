@@ -16,6 +16,10 @@ pub(super) struct Rest {
 impl<L: Link> App<L> {
     pub(super) fn enter_rest(&mut self, from: Screen) {
         self.rest.from = Some(from);
+        // Folio may have started in a book and not looked at the others.
+        if self.lib.entries.is_empty() {
+            self.rescan();
+        }
         self.lib.want_home_covers(&self.root, &self.state);
     }
 

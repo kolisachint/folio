@@ -446,6 +446,22 @@ fn start_goes_to_the_last_book_else_home() {
 }
 
 #[test]
+fn rest_from_a_book_at_the_start_has_the_books_on_the_table() {
+    let d = tempdir().unwrap();
+    put(
+        d.path(),
+        &[("a.txt", &long_text(4)), ("b.txt", &long_text(4))],
+    );
+    let mut state = seen();
+    state.record_opened("a.txt");
+    let mut app = app_of(d.path(), state, 1404, 1872);
+    app.start().unwrap();
+    assert_eq!(app.screen, Screen::Read);
+    app.act(Act::Rest).unwrap();
+    assert_eq!((app.screen, app.lib.entries.len()), (Screen::Rest, 2));
+}
+
+#[test]
 fn a_bad_file_says_why_and_leaves_the_screen() {
     let d = tempdir().unwrap();
     put(
