@@ -9,8 +9,9 @@ Afterwards:
   OUTDIR/books/            the same titles, authors and shelves as prototype
                            v6: EPUBs with its texts, and its PDFs (tide table,
                            worksheet, picture book) printed page for page
-  OUTDIR/state/            the order on Home, reading places, highlights and
-                           bookmarks of the prototype's start
+  OUTDIR/state/            the order on Home, reading places and highlights
+                           of the prototype's start. Bookmarks and answers are
+                           only in prototype.json until the core stores them
   OUTDIR/prototype.json    the same facts for test scripts: per book its file,
                            place, highlights, bookmarks, and the strokes of the
                            answered worksheet in page units (1240 wide)

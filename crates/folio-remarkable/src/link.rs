@@ -463,8 +463,9 @@ impl<L: Link> Presenter<L> {
             self.seq = 1;
         }
         let seq = self.seq;
-        self.link
-            .send_msg(&Msg::present(seq as i32, px, py, pw, ph, screen.mode).with_pen_ups(pen_ups))?;
+        self.link.send_msg(
+            &Msg::present(seq as i32, px, py, pw, ph, screen.mode).with_pen_ups(pen_ups),
+        )?;
         self.outstanding = Some((seq, Instant::now()));
         Ok(())
     }
@@ -565,7 +566,7 @@ mod tests {
         let mut p = Presenter::new(MemoryLink::new(4, 3));
         let mut up = Msg::new(PEN);
         up.f[0] = PHASE_UP;
-        let mut stroke = |p: &mut Presenter<MemoryLink>| {
+        let stroke = |p: &mut Presenter<MemoryLink>| {
             p.link.push(up);
             p.link.recv_msg_timeout(Duration::ZERO).unwrap();
         };
