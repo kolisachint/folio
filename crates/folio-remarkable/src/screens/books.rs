@@ -268,7 +268,15 @@ fn standing(c: &mut Canvas, x: i32, base: i32, w: i32, books: &[BookFace]) {
             break;
         }
         let r = Rect::new(pen, base - bh, bw, bh);
-        kit::block(c, r, if k % 3 == 0 { kit::MARK } else { kit::PAPER });
+        kit::block(
+            c,
+            r,
+            if k.is_multiple_of(3) {
+                kit::MARK
+            } else {
+                kit::PAPER
+            },
+        );
         kit::shapes::outline(c, r, 4, INK);
         pen += bw - 4;
     }

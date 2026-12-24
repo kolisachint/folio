@@ -73,7 +73,7 @@ mod tests {
             ..Default::default()
         };
         for c in [rest(&mut f, &[]), rest(&mut f, &[(b, 2.0)]), closed(&mut f)] {
-            assert!(c.pixels.iter().any(|&p| p == 0));
+            assert!(c.pixels.contains(&0));
         }
     }
 }

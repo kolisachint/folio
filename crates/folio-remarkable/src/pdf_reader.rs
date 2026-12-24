@@ -1744,7 +1744,7 @@ mod tests {
         // At the same position the preview crop equals the full
         // render over the page area, except inside the page map
         // cell (previews do not redraw the map; finals do).
-        let vh = 900 as usize;
+        let vh = 900_usize;
         let cell = r.minimap_thumb(700, 900);
         let mut diff = 0u64;
         let mut compared = 0u64;
@@ -1794,7 +1794,7 @@ mod tests {
             other => panic!("expected present, got {other:?}"),
         };
         let full = r.render(&mut fonts, 700, 900);
-        let vh = 900 as usize;
+        let vh = 900_usize;
         let cell = r.minimap_thumb(700, 900);
         let mut off = 0;
         for y in 0..vh {
@@ -1869,8 +1869,7 @@ mod tests {
         let (bw, bh) = r.box_pt_current();
         let (s, _) = r.eff_scale_for(r.page(), r.zoom(), 1404, 1872);
         let (posx, posy) = r.pos();
-        let frame =
-            minimap::view_frame(thumb, (bw * s, bh * s), (posx, posy), (1404.0, 1872 as f32));
+        let frame = minimap::view_frame(thumb, (bw * s, bh * s), (posx, posy), (1404.0, 1872.0));
         assert!(frame.x >= outline.x && frame.y >= outline.y);
         assert!(frame.x + frame.w <= outline.x + outline.w);
         assert!(frame.y + frame.h <= outline.y + outline.h);
@@ -2111,7 +2110,7 @@ mod tests {
             Some(&base),
         );
         touch(&mut r, &mut fonts, M, 1, ex, ey, 200, Some(&base));
-        let expected = minimap::pos_for_point(thumb, (bw * s, bh * s), (700.0, 900 as f32), ex, ey);
+        let expected = minimap::pos_for_point(thumb, (bw * s, bh * s), (700.0, 900.0), ex, ey);
         let e = touch(&mut r, &mut fonts, U, 1, ex, ey, 1200, Some(&base));
         assert!(
             matches!(

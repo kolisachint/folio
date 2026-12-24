@@ -17,6 +17,7 @@ impl<L: Link> App<L> {
         let (date, tod) = today();
         let d = HomeData {
             date,
+            battery: crate::device::battery_percent(),
             tod,
             lead: self.lib.lead(&self.state).map(|i| self.lead(i)),
             others: self

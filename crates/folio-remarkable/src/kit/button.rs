@@ -145,6 +145,13 @@ impl<'a> Button<'a> {
         })
     }
 
+    /// The label as it fits `w` pixels: whole in a button of its own width.
+    fn shown(&self, f: &mut Fonts, w: i32) -> String {
+        let room = w as f32 - 2.0 * self.pad.max(4.0) - 8.0 - self.icons_w();
+        // The width was rounded to whole pixels.
+        cut(f, self.face, self.px, self.label, room.max(20.0) + 1.0)
+    }
+
     /// Draws it with its corner at `(x, y)`. Returns its place.
     pub fn draw(&self, f: &mut Fonts, c: &mut Canvas, x: i32, y: i32) -> Rect {
         let r = Rect::new(x, y, self.width(f), self.h);
@@ -167,8 +174,7 @@ impl<'a> Button<'a> {
             }
             _ => {}
         }
-        let room = r.w as f32 - 2.0 * self.pad.max(4.0) - 8.0 - self.icons_w();
-        let label = cut(f, self.face, self.px, self.label, room.max(20.0));
+        let label = self.shown(f, r.w);
         let lw = if label.is_empty() {
             0.0
         } else {
@@ -220,6 +226,15 @@ pub fn seg(
     let (h, px) = if small { (72, 28.0) } else { (106, 30.0) };
     let mut out = Vec::with_capacity(items.len());
     let mut pen = x as f32 + 4.0;
+    // Bold, where the letters have it.
+    let items: Vec<(&str, Face)> = items
+        .iter()
+        .map(|(s, face)| match face {
+            Face::Sans => (*s, Face::SansBold),
+            Face::Serif => (*s, Face::SerifBold),
+            _ => (*s, *face),
+        })
+        .collect();
     for (i, (s, face)) in items.iter().enumerate() {
         let line = if i > 0 { 3.0 } else { 0.0 };
         let w = (measure(f, *face, px, s) + 56.0 + line).max(100.0);
@@ -344,6 +359,30 @@ pub fn pager(
 mod tests {
     use super::*;
     use crate::kit::page;
+
+    #[test]
+    fn a_button_of_its_own_width_shows_its_whole_label() {
+        let mut f = Fonts::new();
+        for label in [
+            "Go on",
+            "Add books",
+            "On",
+            "Small",
+            "Close Folio",
+            "पढ़ना जारी रखें",
+        ] {
+            for b in [
+                Button::new(label),
+                Button::new(label).small(),
+                Button::new(label).chip().icon(Icon::Mark),
+                Button::new(label).icon(Icon::Plus).after(Icon::Right),
+            ] {
+                let w = b.width(&mut f);
+                assert_eq!(b.shown(&mut f, w), label);
+                assert!(b.shown(&mut f, w - 30).chars().count() < label.chars().count());
+            }
+        }
+    }
 
     #[test]
     fn widths_match_the_prototype() {

@@ -402,9 +402,7 @@ pub fn contents(f: &mut Fonts, c: &mut Canvas, d: &List<Chapter>, all: usize) ->
         if let Some((pages, read)) = r.leaves {
             chapter_leaves(c, 164, (top + lh) as i32, pages, read);
         }
-        if i + 1 < d.rows.len() {
-            block(c, Rect::new(row.x, row.bottom() - 2, row.w, 2), kit::LIGHT);
-        }
+        block(c, Rect::new(row.x, row.bottom() - 2, row.w, 2), kit::LIGHT);
         let (spine, pos) = (r.spine, r.pos);
         hits.add(row, go(Act::GoTo { spine, pos }));
     }
@@ -602,9 +600,7 @@ pub fn bookmarks(f: &mut Fonts, c: &mut Canvas, kind: Kind, kept: bool, d: &List
                 INK,
             );
         }
-        if i + 1 < d.rows.len() {
-            block(c, Rect::new(at.x, top + h - 2, at.w, 2), kit::LIGHT);
-        }
+        block(c, Rect::new(at.x, top + h - 2, at.w, 2), kit::LIGHT);
         hits.add(Rect::new(64, top, 1160, h), go(Act::ToBookmark(m.mark)));
         let r = Button::sign(Icon::Close).draw(f, c, 1236, mid as i32 - 52);
         hits.add(r, go(Act::DropBookmark(m.mark)));
@@ -685,9 +681,7 @@ pub fn highlights(f: &mut Fonts, c: &mut Canvas, kind: Kind, d: &List<Mine>) -> 
                 All::Pdf(super::pdf::Act::Page(*page))
             }
         };
-        if i + 1 < d.rows.len() {
-            block(c, Rect::new(row.x, row.bottom() - 2, row.w, 2), kit::LIGHT);
-        }
+        block(c, Rect::new(row.x, row.bottom() - 2, row.w, 2), kit::LIGHT);
         hits.add(row, act);
     }
     hits

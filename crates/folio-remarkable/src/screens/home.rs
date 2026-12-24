@@ -43,6 +43,8 @@ pub struct Other {
 pub struct HomeData {
     /// "Thursday 24 December".
     pub date: String,
+    /// Percent; `None` when it cannot be read.
+    pub battery: Option<u8>,
     pub tod: Tod,
     /// `None`: no books yet.
     pub lead: Option<Lead>,
@@ -57,6 +59,10 @@ pub fn draw(f: &mut Fonts, d: &HomeData) -> Drawn {
         None => "Welcome to Folio",
     };
     text(f, &mut c, Face::Sans, 29.0, 64.0, 52.0, 44.0, top, SECOND);
+    if let (Some(n), Some(_)) = (d.battery, &d.lead) {
+        let s = format!("Battery {n}%");
+        text(f, &mut c, Face::Sans, 29.0, 64.0, 96.0, 44.0, &s, SECOND);
+    }
     let close = Button::new("Close Folio").icon(Icon::Exit).quiet();
     hits.add(close.draw_right(f, &mut c, W - 44, 36), Act::CloseFolio);
     match &d.lead {

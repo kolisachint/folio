@@ -176,7 +176,7 @@ pub fn frame(f: &mut Fonts, c: &mut Canvas, d: &Frame) -> FrameRects {
                 if i == on {
                     block(c, Rect::new(r.x, r.bottom() - 14, r.w, 14), INK);
                 }
-                text_centre(f, c, face, 33.0, pen + w / 2.0, r.y as f32, 100.0, s, INK);
+                text(f, c, face, 33.0, pen, r.y as f32, 100.0, s, INK);
                 tabs.push(r);
                 pen += w + 36.0;
             }
