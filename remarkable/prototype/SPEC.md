@@ -240,3 +240,64 @@ All three: the cover, title and Continue open the current page; every other cove
 - Bubble while the level changes and 0.7 s after: 572,96 260x120, radius 60, black, Sans Bold 54 white, "1.75×".
 - Zoomed: one finger drags the page after 24 px. A tap moves on by one view less 160 px. Fit: a swipe over 120 px, mostly sideways, or a tap turns the page. Double tap within 300 ms: 2× at that point; again: Fit.
 - Minimap: 1215,1487 161x209, 3 px outline, view frame 6 px. It shows when zoomed or moved and goes after 4 s; the Minimap button (black while on) keeps it, also at Fit. A touch or drag inside it centres the view there.
+
+## Version 6 (awaiting owner sign-off)
+
+Looks: `folio-rm-v6.html`, hash `#go=ws.split&bare=1&look=0` (names: the buttons under "Every screen"). Built on v5, which was never written up here. Where this differs from a section above, this one wins. Shades of gray only: the panel has no colour.
+
+**Gone:** two pages, the leaf and all other page-turn movement, writing in books, notes in the margin, note cards.
+
+**Movement.** v5 had 22 animation calls, v6 has 4: the cover that opens (3 steps), Sweep if chosen, a sent book landing on the pile, the sky when Folio starts. Every other change is one update.
+
+### The bar and its submenus
+
+Six equal places, 156 high, at the bottom, the same in books and PDFs: Home, Contents (Pages in a PDF), Bookmarks, Highlights, Text, and last Rest (book) or Write (PDF). A submenu opens above the bar in one frame: title left, close right, body, bar. The open place is black; tapping it again goes back to the tools.
+
+### Bookmarks
+
+- Make: tap the ribbon, top right, touch area 180x150. Outline = not kept, black and longer = kept. Tap again to take it out. Also "Bookmark this page" in the tools and in Bookmarks.
+- Find: the four nearest are buttons in the tools; all are in Bookmarks with page, chapter and first words; black tabs on the page edge; small ribbons on the line and in Contents.
+- Kept as chapter and first word of the page, so they survive a change of text size. In a PDF, by page; they move when answer pages are added or removed before them.
+
+### Highlights
+
+In a book the pen only highlights, snapped to words. Outside the text it does nothing. Tap a highlight to remove it.
+
+### Text
+
+Same rows in the same places for books and PDFs. A row a PDF cannot change says "Set by the PDF".
+
+| Row | Book | PDF |
+|---|---|---|
+| Quick set | Most on a page, Balanced, Easy to read | Fill the screen, Balanced, Easy to read |
+| Size | 8 sizes | 1, 1.25, 1.5, 2, 3, 4x |
+| Letters | Book, Clear, Kids | set by the PDF |
+| Darkness | Normal, Darker | the same |
+| Lines | Super compact 1.2, Compact 1.33, Normal 1.47, Relaxed 1.65, Wide 1.86 (Hindi, Marathi +0.16) | set by the PDF |
+| Margins | Thin 44, Normal 104, Wide 202 px | Thin 14, Normal 56, As printed. Remembered apart from books; starts as Thin |
+| Paragraphs, Right side | Indented / Space between, Even / Ragged | set by the PDF |
+| Page turn | Still (default), Sweep | the same |
+| Last rows | Page edge, Bottom line: Shown / Hidden | While writing: Print turns gray / stays black |
+
+### Finding PDF margins
+
+1. Find the rows of ink on each page and join them into bands.
+2. Drop a band under 60 units high at the top or bottom only if it stands more than 30 units apart and at the same height on another page (page number, running title).
+3. All pages share the widest width and one scale, so letters keep their size from page to page.
+4. Writing outside the box makes the box larger at the next opening. Nothing written is ever hidden.
+
+The prototype measures its own page elements. The tablet must do this on a small rendering, ignore specks from scans, and leave out single odd pages (wide tables) when it picks the shared scale.
+
+### Worksheets: write, add answer pages, export
+
+- Write opens a 124 px bar at the top, away from the hand: Done, Pen, Highlight, Eraser, three pen sizes, Undo, page before, page after, Add page. While it is open a hand on the glass does nothing; pages turn only with the buttons; two fingers zoom.
+- Pen 5, 8 (default) or 13 units on a 1240 wide page; highlighter 36, straightened when level. The eraser takes whole strokes, never print. Print is drawn at half strength while writing, so the answer stands out from it.
+- The pen also writes when only reading a PDF; Undo and Writing tools then appear.
+- Answer pages: Lined, Squared or Blank, 1 to 4 at a time, after this page or at the end. On the last answer page the "next" button becomes New and adds one more of the same paper.
+- Show question: the question page is held in the upper 650 px, the answer page below. Both can be written on. Arrows move the question; Top and Bottom move the answer page.
+- Done offers Export, Close, Keep writing. Export: questions and answers, or answer pages only; print black or gray; one PDF to the phone by QR code, and in the `exported` folder.
+- The PDF that was sent is never changed. Writing is stored beside it. Clear writing (hold the book) empties the worksheet for another try.
+
+### To prove on the tablet
+
+Pen delay over a gray PDF page, palm on the glass during Write, whether half-strength print reads well, margin finding on scanned school PDFs, and writing the strokes into an exported PDF.
