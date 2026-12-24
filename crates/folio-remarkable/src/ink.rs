@@ -855,7 +855,7 @@ mod tests {
             let done = l.finish();
             let mut whole = Canvas::new(600, 500);
             done.draw(&mut whole, &v);
-            assert!(whole.pixels.iter().any(|&p| p == 0));
+            assert!(whole.pixels.contains(&0));
             // Only the last half step was missing; drawing the finished line
             // over it completes the picture exactly.
             done.draw(&mut live, &v);

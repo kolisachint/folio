@@ -804,7 +804,7 @@ mod tests {
     /// A page with a running title at its top and a number at its foot.
     fn book_page(i: usize) -> Sheet {
         Sheet::new(255)
-            .fill(if i % 2 == 0 { 220 } else { 60 }, 25, 60, 4, 0)
+            .fill(if i.is_multiple_of(2) { 220 } else { 60 }, 25, 60, 4, 0)
             .text(50, 60, 240, 40)
             .fill(168, 450, 4 + i % 3, 5, 0)
     }

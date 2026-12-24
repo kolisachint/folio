@@ -421,7 +421,7 @@ impl Worksheet {
         place: Place,
         current: usize,
         height: f32,
-        marks: &mut Vec<usize>,
+        marks: &mut [usize],
     ) -> Option<usize> {
         let question = match self.pages.get(current)?.kind {
             Kind::Source(s) => s,
@@ -463,7 +463,7 @@ impl Worksheet {
     }
 
     /// "New": one more page of the same paper at the end.
-    pub fn add_same(&mut self, current: usize, marks: &mut Vec<usize>) -> Option<usize> {
+    pub fn add_same(&mut self, current: usize, marks: &mut [usize]) -> Option<usize> {
         let Kind::Answer { paper, height, .. } = self.pages.get(current)?.kind else {
             return None;
         };
@@ -701,14 +701,12 @@ impl Worksheet {
         }
         // Pages the list does not have: a longer PDF under the same name.
         // They go after the last PDF page, before answers at the end.
-        let mut at = pages
+        let at = pages
             .iter()
             .rposition(|p| !p.is_answer())
             .map_or(0, |i| i + 1);
-        for s in (0..sources).filter(|s| !seen[*s]) {
-            pages.insert(at, Page::new(Kind::Source(s)));
-            at += 1;
-        }
+        let more = (0..sources).filter(|s| !seen[*s]);
+        pages.splice(at..at, more.map(|s| Page::new(Kind::Source(s))));
         for (kind, strokes) in inks {
             let same = |k: Kind| match (k, kind) {
                 (Kind::Source(a), Kind::Source(b)) => a == b,

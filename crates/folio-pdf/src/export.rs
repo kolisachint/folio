@@ -175,6 +175,7 @@ impl Pdf {
     /// place of; it goes only once the new one is whole.
     ///
     /// On any error nothing is left in `dir` and older files are untouched.
+    #[allow(clippy::too_many_arguments)]
     pub fn export(
         &self,
         dir: &Path,
