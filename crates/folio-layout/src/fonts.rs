@@ -14,11 +14,12 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 
 use harfrust::{Direction, Language, Script};
 use swash::scale::{image::Image, Render, ScaleContext, Source};
 use swash::shape::ShapeContext;
-use swash::zeno::{Angle, Format, Transform};
+use swash::zeno::{Angle, Format, Stroke, Transform};
 use swash::FontRef;
 
 use crate::canvas::Canvas;
@@ -328,8 +329,26 @@ pub struct Fonts {
     scale: ScaleContext,
     /// harfrust data per Devanagari font, built once (see [`DevaShaper`]).
     hb: HashMap<Font, DevaShaper>,
-    cache: HashMap<(Font, bool, u32, u16), Option<Glyph>>,
+    cache: HashMap<GlyphKey, Option<Glyph>>,
+    /// Advances of words at [`WORD_PX`], per face: see [`Fonts::word_advances`].
+    words: HashMap<Face, HashMap<Box<str>, Rc<[f32]>>>,
+    words_n: usize,
+    /// Parsed fonts. One [`FontRef`] per font, so that swash finds its own
+    /// tables for it again; a new one each time would start from nothing.
+    refs: HashMap<Font, FontRef<'static>>,
 }
+
+/// Font, slanted, quarter-pixel size, glyph, darker.
+type GlyphKey = (Font, bool, u32, u16, bool);
+
+/// Size at which [`Fonts::word_advances`] measures; widths scale with size.
+pub const WORD_PX: f32 = 1000.0;
+
+/// Most words remembered with their widths; all are dropped past it.
+const WORDS_MAX: usize = 24_000;
+
+/// Width of the outline that darker text gets around each glyph.
+const DARK_STROKE_PX: f32 = 0.9;
 
 impl Default for Fonts {
     fn default() -> Self {
@@ -347,6 +366,9 @@ impl Fonts {
             scale: ScaleContext::new(),
             hb: HashMap::new(),
             cache: HashMap::new(),
+            words: HashMap::new(),
+            words_n: 0,
+            refs: HashMap::new(),
         }
     }
 
@@ -392,7 +414,8 @@ impl Fonts {
         out: &mut Vec<Placed>,
     ) {
         let (font, skew) = face.latin();
-        let mut shaper = self.shape.builder(font.font_ref()).size(size_px).build();
+        let font_ref = *self.refs.entry(font).or_insert_with(|| font.font_ref());
+        let mut shaper = self.shape.builder(font_ref).size(size_px).build();
         shaper.add_str(text);
         shaper.shape_with(|c| {
             for g in c.glyphs {
@@ -455,6 +478,36 @@ impl Fonts {
         out
     }
 
+    /// [`Fonts::byte_advances`] of one word at [`WORD_PX`], remembered: a
+    /// book repeats its words, and a width grows in step with the size, so
+    /// a new size, margin or line height shapes nothing again.
+    pub fn word_advances(&mut self, face: Face, word: &str) -> Rc<[f32]> {
+        if let Some(a) = self.words.get(&face).and_then(|m| m.get(word)) {
+            return a.clone();
+        }
+        let a: Rc<[f32]> = self.byte_advances(face, WORD_PX, word).into();
+        // A "word" of a broken file may be a page long: not worth keeping.
+        if word.len() <= 64 {
+            if self.words_n >= WORDS_MAX {
+                self.words.clear();
+                self.words_n = 0;
+            }
+            let m = self.words.entry(face).or_default();
+            m.insert(word.into(), a.clone());
+            self.words_n += 1;
+        }
+        a
+    }
+
+    /// How far right of the pen the ink of `text`'s first glyph starts.
+    pub fn ink_left(&mut self, face: Face, size_px: f32, text: &str) -> f32 {
+        let Some(g) = self.shaped(face, size_px, text).first().copied() else {
+            return 0.0;
+        };
+        self.glyph(g.font, g.skew, size_px, g.id, false)
+            .map_or(0.0, |m| m.left as f32)
+    }
+
     /// Advance width of `text` in pixels.
     pub fn measure_text(&mut self, face: Face, size_px: f32, text: &str) -> f32 {
         self.shaped(face, size_px, text)
@@ -473,7 +526,7 @@ impl Fonts {
         baseline_y: f32,
         text: &str,
     ) -> f32 {
-        self.paint(canvas, face, size_px, x, baseline_y, text, None)
+        self.paint(canvas, face, size_px, x, baseline_y, text, None, false)
     }
 
     /// Like [`Fonts::draw_text`], but the ink is `ink` (0 black, 136 grey,
@@ -489,7 +542,23 @@ impl Fonts {
         text: &str,
         ink: u8,
     ) -> f32 {
-        self.paint(canvas, face, size_px, x, baseline_y, text, Some(ink))
+        self.paint(canvas, face, size_px, x, baseline_y, text, Some(ink), false)
+    }
+
+    /// Like [`Fonts::draw_text_ink`], a little bolder: every glyph gets a
+    /// thin outline. Widths do not change, so no line breaks elsewhere.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_dark(
+        &mut self,
+        canvas: &mut Canvas,
+        face: Face,
+        size_px: f32,
+        x: f32,
+        baseline_y: f32,
+        text: &str,
+        ink: u8,
+    ) -> f32 {
+        self.paint(canvas, face, size_px, x, baseline_y, text, Some(ink), true)
     }
 
     /// Shared body of the draw functions. `ink` None blends the glyph masks
@@ -504,11 +573,12 @@ impl Fonts {
         baseline_y: f32,
         text: &str,
         ink: Option<u8>,
+        dark: bool,
     ) -> f32 {
         let glyphs = self.shaped(face, size_px, text);
         let mut pen = x;
         for g in glyphs {
-            if let Some(m) = self.glyph(g.font, g.skew, size_px, g.id) {
+            if let Some(m) = self.glyph(g.font, g.skew, size_px, g.id, dark) {
                 let px = (pen + g.x).round() as i32 + m.left;
                 let py = (baseline_y - g.y).round() as i32 - m.top;
                 match ink {
@@ -521,36 +591,82 @@ impl Fonts {
         pen - x
     }
 
-    fn glyph(&mut self, font: Font, skew: bool, size_px: f32, id: u16) -> Option<&Glyph> {
-        let key = (font, skew, (size_px * 4.0).round() as u32, id);
+    fn glyph(
+        &mut self,
+        font: Font,
+        skew: bool,
+        size_px: f32,
+        id: u16,
+        dark: bool,
+    ) -> Option<&Glyph> {
+        let key = (font, skew, (size_px * 4.0).round() as u32, id, dark);
         if !self.cache.contains_key(&key) {
             if self.cache.len() >= CACHE_MAX {
                 self.cache.clear();
             }
+            let font_ref = *self.refs.entry(font).or_insert_with(|| font.font_ref());
             let mut scaler = self
                 .scale
-                .builder(font.font_ref())
+                .builder(font_ref)
                 .size(size_px)
                 .hint(true)
                 .build();
             let slant = skew
                 .then(|| Transform::skew(Angle::from_degrees(SLANT_DEG), Angle::from_degrees(0.0)));
-            let img: Option<Image> = Render::new(&[Source::Outline])
-                .format(Format::Alpha)
-                .transform(slant)
-                .render(&mut scaler, id);
-            let g = img
-                .filter(|i| i.placement.width > 0 && i.placement.height > 0)
-                .map(|i| Glyph {
-                    left: i.placement.left,
-                    top: i.placement.top,
-                    width: i.placement.width,
-                    height: i.placement.height,
-                    mask: i.data,
-                });
+            let mut draw = |outline: bool| -> Option<Glyph> {
+                let mut r = Render::new(&[Source::Outline]);
+                r.format(Format::Alpha).transform(slant);
+                if outline {
+                    r.style(Stroke::new(DARK_STROKE_PX));
+                }
+                let img: Option<Image> = r.render(&mut scaler, id);
+                img.filter(|i| i.placement.width > 0 && i.placement.height > 0)
+                    .map(|i| Glyph {
+                        left: i.placement.left,
+                        top: i.placement.top,
+                        width: i.placement.width,
+                        height: i.placement.height,
+                        mask: i.data,
+                    })
+            };
+            let mut g = draw(false);
+            if dark {
+                g = match (g, draw(true)) {
+                    (Some(a), Some(b)) => Some(over(&a, &b)),
+                    (a, b) => a.or(b),
+                };
+            }
             self.cache.insert(key, g);
         }
         self.cache.get(&key).and_then(|g| g.as_ref())
+    }
+}
+
+/// Two masks of one glyph, one painted over the other.
+fn over(a: &Glyph, b: &Glyph) -> Glyph {
+    let left = a.left.min(b.left);
+    let top = a.top.max(b.top);
+    let right = (a.left + a.width as i32).max(b.left + b.width as i32);
+    let bottom = (a.top - a.height as i32).min(b.top - b.height as i32);
+    let (w, h) = ((right - left) as u32, (top - bottom) as u32);
+    let mut mask = vec![0u8; (w * h) as usize];
+    for g in [a, b] {
+        let dx = (g.left - left) as usize;
+        let dy = (top - g.top) as usize;
+        for (y, row) in g.mask.chunks_exact(g.width as usize).enumerate() {
+            let at = (y + dy) * w as usize + dx;
+            for (d, s) in mask[at..at + row.len()].iter_mut().zip(row) {
+                let (p, q) = (255 - u32::from(*d), 255 - u32::from(*s));
+                *d = (255 - p * q / 255) as u8;
+            }
+        }
+    }
+    Glyph {
+        left,
+        top,
+        width: w,
+        height: h,
+        mask,
     }
 }
 
