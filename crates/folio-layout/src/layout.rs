@@ -22,6 +22,9 @@ use crate::canvas::{quantize16, Canvas};
 use crate::fonts::{has_devanagari, Face, Family, Fonts, LineMetrics};
 use crate::linebreak::{break_lines_with, Limits};
 
+mod fine;
+pub use fine::{title_size, Fine, LABEL_PX};
+
 /// `(top-level block index, char offset in that block)`.
 pub type Pos = (u32, u32);
 
@@ -141,6 +144,8 @@ pub struct PageStyle {
     /// width of 0 = off.
     pub picture_left_px: f32,
     pub picture_w_px: f32,
+    /// Set the text like a printed book: see [`Fine`]. `None` = off.
+    pub fine: Option<Fine>,
 }
 
 /// Size of the chapter name above an opening title, in ems.
@@ -196,6 +201,7 @@ impl Default for PageStyle {
             small_image_px: 0,
             picture_left_px: 0.0,
             picture_w_px: 0.0,
+            fine: None,
         }
     }
 }
@@ -277,6 +283,10 @@ enum Op {
         text: String,
         /// 0 is black, as for all text but a chapter's name.
         ink: u8,
+        /// Baseline moved down from the line's own (a drop initial).
+        dy: f32,
+        /// Drawn a little bolder ([`Fine::dark`]).
+        dark: bool,
     },
     /// `dy` relative to the line top.
     Rect {
@@ -446,6 +456,19 @@ impl Page {
         }
         out
     }
+
+    /// Canvas y of the baseline of each line of [`Page::text_lines`].
+    pub fn text_baselines(&self) -> Vec<f32> {
+        self.lines
+            .iter()
+            .filter(|(_, l)| {
+                l.ops
+                    .iter()
+                    .any(|op| matches!(op, Op::Text { char: Some(_), .. }))
+            })
+            .map(|(y, l)| (self.origin.1 + y + l.ascent).round())
+            .collect()
+    }
 }
 
 struct Ctx<'a> {
@@ -494,7 +517,8 @@ impl<'a> Ctx<'a> {
             content_w,
             family: s.family,
             roomy: s.roomy,
-            justify: s.justify
+            justify: s.justify && style.fine.is_some()
+                || s.justify
                 && s.family != Family::Kids
                 && (style.justify_all_sizes || s.size_px <= JUSTIFY_MAX_PX),
             style,
@@ -592,6 +616,9 @@ fn cut_ok_for(prefix: &[f32]) -> impl Fn(usize) -> bool + '_ {
 
 /// Lay out inline segments into wrapped lines.
 fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: u32) -> Vec<Line> {
+    if let Some(f) = ctx.style.fine {
+        return fine::inline(ctx, &f, segs, flow, x0, w, char_base);
+    }
     // Owned copy only when a style transform applies (drop initial /
     // enlarged first word); the default path is untouched.
     let mut skipped_counted: u32 = 0;
@@ -781,6 +808,8 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
                             char: Some(char_base + counted_before[lo]),
                             text: t.to_string(),
                             ink: 0,
+                            dy: 0.0,
+                            dark: false,
                         });
                     }
                     pen += w;
@@ -801,6 +830,8 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
                                     char: Some(char_base + counted_before[a]),
                                     text: text[a..b].to_string(),
                                     ink: 0,
+                                    dy: 0.0,
+                                    dark: false,
                                 });
                             }
                             pen += w;
@@ -1082,6 +1113,8 @@ fn flatten(
                     char: None,
                     text: marker,
                     ink: 0,
+                    dy: 0.0,
+                    dark: false,
                 });
             }
         }
@@ -1552,12 +1585,16 @@ fn paginate_with(
     } else {
         0
     };
-    if opening > 0 && start == (0, 0) {
+    if opening > 0 && start == (0, 0) && style.fine.is_none() {
         y = style.opening_name_px;
     }
     let mut b = start.0 as usize;
     while b < ch.blocks.len() {
-        if !matches!(memo, Some((m, _)) if *m == b) {
+        let known = matches!(memo, Some((m, _)) if *m == b);
+        let is_picture = picture.as_ref().is_some_and(|p| p.block == b);
+        if let (false, false, Some(f)) = (known, is_picture, &style.fine) {
+            *memo = Some((b, fine::lines(&mut ctx, f, ch, b, opening, plain)));
+        } else if !known {
             let indent_first = b > 0
                 && !matches!(
                     ch.blocks[b - 1],
@@ -1639,6 +1676,8 @@ fn paginate_with(
             // A page starts with no top margin.
             let sb = if placed.is_empty() {
                 0.0
+            } else if i == 0 && style.fine.is_some() {
+                line.gap_before + prev_after
             } else if i == 0 {
                 // Margins collapse: the gap is the larger of the two.
                 line.gap_before.max(prev_after)
@@ -1649,7 +1688,11 @@ fn paginate_with(
                 && !line.glued
                 && y + sb + line.height * line.keep.max(1) as f32 > content_h
             {
-                let end = (b as u32, line.pos);
+                let end = if style.fine.is_some() {
+                    fine::page_break(&mut placed, ch, lines, b, skip, i, opening)
+                } else {
+                    (b as u32, line.pos)
+                };
                 return Page {
                     start,
                     end,
@@ -1701,10 +1744,14 @@ pub fn render_clipped(fonts: &mut Fonts, page: &Page, canvas: &mut Canvas, dy: i
                     x,
                     text,
                     ink,
+                    dy,
+                    dark,
                     ..
                 } => {
-                    let base = (top + line.ascent).round();
-                    if *ink == 0 {
+                    let base = (top + line.ascent + dy).round();
+                    if *dark {
+                        fonts.draw_text_dark(canvas, *face, *size, *x, base, text, *ink);
+                    } else if *ink == 0 {
                         fonts.draw_text(canvas, *face, *size, *x, base, text);
                     } else {
                         fonts.draw_text_ink(canvas, *face, *size, *x, base, text, *ink);

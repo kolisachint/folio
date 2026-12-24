@@ -9,6 +9,7 @@
 
 pub mod app;
 pub mod book;
+pub mod book_page;
 pub mod draw;
 pub mod gesture;
 pub mod highlights;

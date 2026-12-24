@@ -9,4 +9,6 @@ publish.workspace = true
 [dependencies]
 folio-doc = { workspace = true }
 harfrust = "0.16"
+# English hyphenation patterns only (27 KB), used only with `PageStyle::fine`.
+hypher = { version = "0.1.8", default-features = false, features = ["alloc", "english"] }
 swash = "0.2"

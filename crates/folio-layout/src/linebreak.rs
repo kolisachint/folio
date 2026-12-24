@@ -92,7 +92,7 @@ fn wrap_hard_line(
 }
 
 /// Splits `text[ls..le]` into words, each ending at a break opportunity.
-fn tokenize(text: &str, ls: usize, le: usize) -> Vec<(usize, usize)> {
+pub(crate) fn tokenize(text: &str, ls: usize, le: usize) -> Vec<(usize, usize)> {
     let mut tokens = Vec::new();
     let mut a = ls;
     for (i, c) in text[ls..le].char_indices() {
@@ -122,7 +122,7 @@ fn fits(
 /// End of the longest prefix of `text[a..b]` that fits and ends where
 /// `cut_ok` allows. If no allowed end fits, the first allowed end is taken,
 /// so there is always progress. Ends at `b` are always allowed.
-fn fit_prefix(
+pub(crate) fn fit_prefix(
     text: &str,
     a: usize,
     b: usize,
