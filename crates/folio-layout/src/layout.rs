@@ -519,8 +519,8 @@ impl<'a> Ctx<'a> {
             roomy: s.roomy,
             justify: s.justify && style.fine.is_some()
                 || s.justify
-                && s.family != Family::Kids
-                && (style.justify_all_sizes || s.size_px <= JUSTIFY_MAX_PX),
+                    && s.family != Family::Kids
+                    && (style.justify_all_sizes || s.size_px <= JUSTIFY_MAX_PX),
             style,
             image_h: s.content_h(),
         }

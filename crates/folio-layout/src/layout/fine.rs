@@ -204,9 +204,8 @@ fn set(ctx: &mut Ctx, f: &Fine, p: &Piece) -> Vec<Line> {
         let end = c.a + text[c.a..c.b].trim_end_matches([' ', SOFT_HYPHEN]).len();
         let nat = prefix[end] - prefix[c.a] + if c.hyphen { hyphen_w } else { 0.0 };
         let avail = width_at(i);
-        let mut pen = p.x0
-            + if i == 0 { p.indent } else { 0.0 }
-            + if i < p.drop.1 { p.drop.0 } else { 0.0 };
+        let mut pen =
+            p.x0 + if i == 0 { p.indent } else { 0.0 } + if i < p.drop.1 { p.drop.0 } else { 0.0 };
         let mut extra = 0.0;
         match p.align {
             Align::Justify if !c.last => {
@@ -342,14 +341,7 @@ fn break_text(
                         let o = s.as_ptr() as usize - text.as_ptr() as usize;
                         prefix[o + s.len()] - prefix[o]
                     };
-                    let e = fit_prefix(
-                        text,
-                        a,
-                        b,
-                        width_at(n),
-                        &mut width_of,
-                        &cut_ok_for(prefix),
-                    );
+                    let e = fit_prefix(text, a, b, width_at(n), &mut width_of, &cut_ok_for(prefix));
                     n = push(a, e, false, e == le);
                     cur = e;
                     a = e;
@@ -371,7 +363,8 @@ fn break_text(
 
 /// Ends, in bytes, where the word `text[a..b]` may be cut with a hyphen.
 /// Its own soft hyphens win; else the English patterns, on its runs of
-/// Latin letters, leaving at least 2 letters before and 3 after the cut.
+/// Latin letters, leaving at least 2 letters before and 3 after the cut and
+/// never in a word with a capital, as in the prototype.
 fn word_cuts(text: &str, a: usize, b: usize, hyphenate: bool) -> Vec<usize> {
     let word = &text[a..b];
     if has_devanagari(word) {
@@ -394,8 +387,8 @@ fn word_cuts(text: &str, a: usize, b: usize, hyphenate: bool) -> Vec<usize> {
         let n = rest
             .find(|c: char| !c.is_alphabetic())
             .unwrap_or(rest.len());
-        // Very long runs are not English words.
-        if (5..=45).contains(&n) {
+        // Names stay whole. Very long runs are not English words.
+        if (5..=45).contains(&n) && !rest.starts_with(char::is_uppercase) {
             let mut e = a + at;
             for s in hypher::hyphenate_bounded(&rest[..n], hypher::Lang::English, 2, 3) {
                 e += s.len();
@@ -426,7 +419,8 @@ pub(super) fn lines(
         return block_lines(ctx, block, false, false);
     }
     // A title said twice stands right after the headings.
-    let repeated = |i: usize| opening > 0 && i >= opening && i < opening + 3 && repeats_title(ch, i);
+    let repeated =
+        |i: usize| opening > 0 && i >= opening && i < opening + 3 && repeats_title(ch, i);
     if repeated(b) {
         return Vec::new();
     }
@@ -840,8 +834,7 @@ fn label_len(text: &str) -> usize {
     );
     let mark = no.trim().trim_end_matches(['.', ':', '—', '–']);
     let numeral = !mark.is_empty()
-        && (mark.chars().all(char::is_numeric)
-            || mark.chars().all(|c| "IVXLCivxlc".contains(c)));
+        && (mark.chars().all(char::is_numeric) || mark.chars().all(|c| "IVXLCivxlc".contains(c)));
     let rest = &text[kind.len() + no.len()..];
     // "Chapter 5 Rules" may be one phrase, so the number must end in a mark.
     if is_kind && numeral && mark.len() < no.trim().len() && !rest.trim().is_empty() {
@@ -855,7 +848,8 @@ fn label_len(text: &str) -> usize {
 // -------------------------------------------------------------- pages
 
 /// Where a page ends when line `i` of block `b` does not fit: never after
-/// one line of a paragraph or before its last, never after a heading.
+/// one line of a paragraph, never before its last unless it has just three,
+/// never after a heading.
 /// Lines that go to the next page are taken off `placed`. `skip` is the
 /// block's first line on this page.
 pub(super) fn page_break(

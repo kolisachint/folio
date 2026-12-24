@@ -393,7 +393,10 @@ impl Bookmark {
         for b in blocks {
             let text = block_text(&ch.blocks[b]);
             for (i, _) in text.match_indices(first) {
-                let word_start = text[..i].chars().next_back().is_none_or(char::is_whitespace);
+                let word_start = text[..i]
+                    .chars()
+                    .next_back()
+                    .is_none_or(char::is_whitespace);
                 let at = (b as u32, text[..i].chars().count() as u32);
                 if word_start && words_from(ch, at, BOOKMARK_WORDS) == self.words {
                     return at;
@@ -642,12 +645,7 @@ pub fn draw(fonts: &mut Fonts, page: &Page, info: &PageInfo) -> (Canvas, PageHit
         highlights,
         ribbon: Rect::new(W as i32 - 180, 0, 180, 150),
         undo,
-        text: Rect::new(
-            g.text.x - 30,
-            g.text.y - 20,
-            g.text.w + 60,
-            g.text.h + 40,
-        ),
+        text: Rect::new(g.text.x - 30, g.text.y - 20, g.text.w + 60, g.text.h + 40),
     };
     (c, hits)
 }

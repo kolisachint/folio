@@ -144,7 +144,13 @@ fn states() -> Vec<State> {
     vec![
         s("read", "alice", 6, table, t),
         s("read.chapter", "alice", 0, None, t),
-        s("read.verse", "alice", 4, Some("“You are old, Father William,”"), t),
+        s(
+            "read.verse",
+            "alice",
+            4,
+            Some("“You are old, Father William,”"),
+            t,
+        ),
         s("read.hindi", "eidgah", 0, None, t),
         s("read.marathi", "manu", 0, None, t),
         s("text.most", "alice", 6, table, Quick::Most.apply(t)),
@@ -177,7 +183,13 @@ fn states() -> Vec<State> {
         s("mark.on", "alice", 5, Some("“Then it doesn’t matter"), t),
         s("hl.undo", "alice", 6, table, t),
         // A long verse with a refrain, at the foot of a page.
-        s("song", "alice", 5, Some("said the Duchess, “chop off her head!”"), t),
+        s(
+            "song",
+            "alice",
+            5,
+            Some("said the Duchess, “chop off her head!”"),
+            t,
+        ),
         s("hl.one", "alice", 6, table, t),
     ]
 }
@@ -188,9 +200,21 @@ const MARKS: [(&str, usize, &str); 8] = [
         0,
         "“and what is the use of a book,” thought Alice “without pictures or conversations?”",
     ),
-    ("alice", 1, "Who in the world am I? Ah, that’s the great puzzle!”"),
-    ("alice", 5, "“Then it doesn’t matter which way you go,” said the Cat."),
-    ("alice", 6, "“There’s plenty of room!” said Alice indignantly,"),
+    (
+        "alice",
+        1,
+        "Who in the world am I? Ah, that’s the great puzzle!”",
+    ),
+    (
+        "alice",
+        5,
+        "“Then it doesn’t matter which way you go,” said the Cat.",
+    ),
+    (
+        "alice",
+        6,
+        "“There’s plenty of room!” said Alice indignantly,",
+    ),
     ("alice", 6, "“Why is a raven like a writing-desk?”"),
     ("eidgah", 0, "मैं सबसे पहले आऊँगा।"),
     ("eidgah", 2, "“तीन पैसे दिये।”"),
@@ -233,8 +257,7 @@ fn draw_state(fonts: &mut Fonts, s: &State) -> Canvas {
             c.blocks.iter().map(text).sum::<usize>() as u64
         })
         .collect();
-    let share =
-        |c: usize, at: Pos| share_of_book(&sizes, c, words[c].share(&b.chapters[c], at));
+    let share = |c: usize, at: Pos| share_of_book(&sizes, c, words[c].share(&b.chapters[c], at));
 
     let kept: Vec<(usize, Bookmark)> = KEPT
         .iter()
@@ -405,7 +428,10 @@ fn main() {
     std::fs::create_dir_all(&out).expect("output folder");
     for s in states() {
         if want.is_empty() || want.iter().any(|w| w == s.name) {
-            save(&draw_state(&mut fonts, &s), &out.join(format!("{}.png", s.name)));
+            save(
+                &draw_state(&mut fonts, &s),
+                &out.join(format!("{}.png", s.name)),
+            );
         }
     }
 }

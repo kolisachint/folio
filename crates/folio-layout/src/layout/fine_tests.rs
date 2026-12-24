@@ -61,15 +61,7 @@ fn starts(ch: &Chapter, f: Fine) -> Vec<Pos> {
     let mut out = vec![(0, 0)];
     loop {
         let at = out[out.len() - 1];
-        let p = paginate_cached_styled(
-            &mut fonts,
-            &s,
-            ch,
-            at,
-            &mut NoImages,
-            &mut cache,
-            style(f),
-        );
+        let p = paginate_cached_styled(&mut fonts, &s, ch, at, &mut NoImages, &mut cache, style(f));
         if p.at_chapter_end {
             return out;
         }
@@ -105,7 +97,11 @@ suppose it doesn’t mind.”";
 
 #[test]
 fn chapter_opening_matches_the_prototype() {
-    let ch = chapter(vec![head("Chapter Seven"), head("A Mad Tea-Party"), para(TEA)]);
+    let ch = chapter(vec![
+        head("Chapter Seven"),
+        head("A Mad Tea-Party"),
+        para(TEA),
+    ]);
     let p = page_at(&ch, (0, 0), fine_on());
     let lines = p.text_lines();
     let base = p.text_baselines();
@@ -148,7 +144,11 @@ fn even_lines_end_at_the_right_edge_in_every_script_and_size() {
                 &mut NoImages,
                 style(fine_on()),
             );
-            let lines: Vec<_> = p.text_lines().into_iter().filter(|l| l.block == 2).collect();
+            let lines: Vec<_> = p
+                .text_lines()
+                .into_iter()
+                .filter(|l| l.block == 2)
+                .collect();
             assert!(lines.len() > 1);
             for l in &lines[..lines.len() - 1] {
                 let end = l.spans.last().unwrap().end_x;
@@ -190,14 +190,7 @@ fn soft_hyphens_are_cuts_and_never_drawn() {
         };
         let mut f = fine_on();
         f.hyphenate = false;
-        let p = paginate_from_styled(
-            &mut Fonts::new(),
-            &s,
-            &ch,
-            (0, 0),
-            &mut NoImages,
-            style(f),
-        );
+        let p = paginate_from_styled(&mut Fonts::new(), &s, &ch, (0, 0), &mut NoImages, style(f));
         let text = drawn(&p);
         assert!(text.iter().all(|l| !l.contains('\u{ad}')));
         assert!(text.iter().any(|l| l.ends_with('-')), "{text:?}");
@@ -225,13 +218,15 @@ fn words_are_cut_where_the_patterns_allow() {
     assert_eq!(cuts("table."), ["ta", "ble."]);
     assert_eq!(cuts("waistcoat-"), ["waist", "coat-"]);
     assert_eq!(cuts("very"), ["very"]);
+    assert_eq!(cuts("“Longitude"), ["“Longitude"]);
     assert_eq!(cuts("मनोहर"), ["मनोहर"]);
     assert_eq!(cuts("don’t"), ["don’t"]);
 }
 
 #[test]
-fn no_page_begins_or_ends_with_one_line_of_a_paragraph() {
-    // Paragraphs of 1 to 7 lines, so breaks fall everywhere.
+fn pages_do_not_part_one_line_from_its_paragraph() {
+    // Paragraphs of 1 to 7 lines, so breaks fall everywhere. Only three
+    // lines may be parted 2 and 1.
     let blocks: Vec<Block> = (0..120)
         .map(|i| para(&"the cat sat on the mat and looked at ".repeat(1 + 2 * (i * 5 % 7))))
         .collect();
@@ -247,7 +242,7 @@ fn no_page_begins_or_ends_with_one_line_of_a_paragraph() {
             assert!(n >= 2, "one line of block {last} at the foot");
             let next = page_at(&ch, w[1], fine_on());
             let m = next.lines.iter().filter(|l| l.1.block == w[1].0).count();
-            assert!(m >= 2, "one line of block {last} at the head");
+            assert!(m >= 2 || n == 2, "one line of block {last} at the head");
         }
     }
 }
@@ -304,7 +299,11 @@ fn space_between_paragraphs_replaces_the_indent() {
 
 #[test]
 fn hindi_opens_with_a_large_first_word() {
-    let ch = chapter(vec![head("ईदगाह"), head("भाग १"), para("रमजान के पूरे तीस रोजों के बाद")]);
+    let ch = chapter(vec![
+        head("ईदगाह"),
+        head("भाग १"),
+        para("रमजान के पूरे तीस रोजों के बाद"),
+    ]);
     let p = page_at(&ch, (0, 0), fine_on());
     let l = p.text_lines().into_iter().find(|l| l.block == 2).unwrap();
     assert_eq!(l.height, 55.0);
@@ -323,7 +322,10 @@ fn one_heading_is_split_into_label_and_title() {
     assert_eq!(n("Down the Rabbit-Hole"), 0);
     assert_eq!(n("Chapter 5"), 0);
     assert_eq!(n("Part of the Way"), 0);
-    let ch = chapter(vec![head("CHAPTER I.\nDown the Rabbit-Hole"), para("Text.")]);
+    let ch = chapter(vec![
+        head("CHAPTER I.\nDown the Rabbit-Hole"),
+        para("Text."),
+    ]);
     let p = page_at(&ch, (0, 0), fine_on());
     let l = p.text_lines();
     assert_eq!((l[0].spans[0].size, l[1].spans[0].size), (28.0, 61.0));
@@ -354,7 +356,10 @@ fn darker_text_has_the_same_places_and_more_ink() {
         c.pixels.iter().map(|&v| 255 - u64::from(v)).sum()
     };
     let (light, bold) = (ink(&a), ink(&b));
-    assert!(bold > light * 110 / 100 && bold < light * 160 / 100, "{light} {bold}");
+    assert!(
+        bold > light * 110 / 100 && bold < light * 160 / 100,
+        "{light} {bold}"
+    );
 }
 
 #[test]

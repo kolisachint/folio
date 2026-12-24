@@ -105,7 +105,10 @@ fn quick_sets_are_recognised_and_leave_the_rest() {
     for q in Quick::ALL {
         let s = q.apply(mine);
         assert_eq!(Quick::of(s), Some(q));
-        assert_eq!((s.letters, s.ragged, s.page_edge), (Letters::Kids, true, false));
+        assert_eq!(
+            (s.letters, s.ragged, s.page_edge),
+            (Letters::Kids, true, false)
+        );
     }
     assert_eq!(Quick::of(TextSettings { size: 7, ..t }), None);
 }
@@ -252,7 +255,10 @@ fn page_numbers_and_the_bottom_line() {
             .filter(|&i| c.pixels[i] < 128)
             .count()
     };
-    let (foot, edge) = (Rect::new(104, 1776, 1196, 36), Rect::new(1310, 150, 94, 1690));
+    let (foot, edge) = (
+        Rect::new(104, 1776, 1196, 36),
+        Rect::new(1310, 150, 94, 1690),
+    );
     let (c, _) = draw(&mut fonts, p, &info(true, true));
     assert!(ink(&c, foot) > 500 && ink(&c, edge) > 5000);
     let (c, hits) = draw(&mut fonts, p, &info(false, false));
@@ -309,7 +315,10 @@ fn minutes_and_shares_count_words() {
 #[test]
 fn languages_are_told_apart() {
     assert_eq!(Lang::guess(TEA), Lang::English);
-    assert_eq!(Lang::guess("रमजान के पूरे तीस रोजों के बाद आज ईद आयी है।"), Lang::Indic);
+    assert_eq!(
+        Lang::guess("रमजान के पूरे तीस रोजों के बाद आज ईद आयी है।"),
+        Lang::Indic
+    );
     let french = "Longtemps, je me suis couché de bonne heure. Parfois, à peine ma bougie \
                   éteinte, mes yeux se fermaient si vite que je n’avais pas le temps de me dire: \
                   Je m’endors. Et, une demi-heure après, la pensée qu’il était temps de chercher \
