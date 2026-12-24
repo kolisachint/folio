@@ -10,7 +10,7 @@ use std::io;
 
 use folio_layout::Canvas;
 
-use super::{LiveInk, App, Sheet};
+use super::{App, LiveInk, Sheet};
 use crate::kit::{Rect, H, W};
 use crate::link::{rect_union, Link};
 use crate::proto::{INK_STYLE_HIGHLIGHTER, INK_STYLE_PEN, MODE_CONTENT, PHASE_UP};
@@ -66,7 +66,13 @@ impl<L: Link> App<L> {
         self.write.bar.last_answer = false;
         write::bar(&mut self.fonts, c, hits, &self.write.bar);
         if self.write.split {
-            write::between(&mut self.fonts, c, hits, self.write.question, self.write.half);
+            write::between(
+                &mut self.fonts,
+                c,
+                hits,
+                self.write.question,
+                self.write.half,
+            );
         }
     }
 

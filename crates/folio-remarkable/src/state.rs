@@ -138,7 +138,13 @@ impl Quick {
     pub fn apply(self, s: &mut Settings) {
         let (size, lines, margin, para, weight) = match self {
             Quick::Most => (1, Lines::Tight, Margin::Thin, Para::Indent, Weight::Normal),
-            Quick::Balanced => (2, Lines::Normal, Margin::Normal, Para::Indent, Weight::Normal),
+            Quick::Balanced => (
+                2,
+                Lines::Normal,
+                Margin::Normal,
+                Para::Indent,
+                Weight::Normal,
+            ),
             Quick::Easy => (4, Lines::Relaxed, Margin::Normal, Para::Space, Weight::Dark),
         };
         (s.size, s.lines, s.margin) = (size, lines, margin);
@@ -347,7 +353,10 @@ impl State {
 
     /// The bookmarks of a book, in the order of its pages.
     pub fn bookmarks(&self, rel: &str) -> Vec<Bookmark> {
-        let mut l = self.books.get(rel).map_or(Vec::new(), |b| b.bookmarks.clone());
+        let mut l = self
+            .books
+            .get(rel)
+            .map_or(Vec::new(), |b| b.bookmarks.clone());
         l.sort_by_key(Bookmark::at);
         l
     }

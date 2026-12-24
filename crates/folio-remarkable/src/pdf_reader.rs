@@ -29,9 +29,9 @@ use std::time::{Duration, Instant};
 use folio_layout::{Canvas, Fonts, GrayImage};
 use folio_pdf::{PageBox, Pdf, Point, SCREEN_H, SCREEN_W};
 
+use crate::app::zones::{move_of, zone, Move, Zone};
 use crate::book::Book;
 use crate::gesture::{Gesture, GestureRecognizer, PhaseKind};
-use crate::app::zones::{move_of, zone, Move, Zone};
 use crate::kit::{self, Rect};
 use crate::minimap;
 use crate::proto::{MODE_CONTENT, MODE_UI};
@@ -543,7 +543,7 @@ impl PdfReader {
                 self.minimap_candidate = false;
                 if self.minimap_dragging {
                     self.minimap_dragging = false;
-                                effect = self.final_present(fonts, w, h, MODE_CONTENT, true);
+                    effect = self.final_present(fonts, w, h, MODE_CONTENT, true);
                 }
                 // Fall through: the pinch itself is handled below
                 // (Pinch Begin records its start state).
@@ -590,7 +590,15 @@ impl PdfReader {
                 }
                 // Reported in place of the end of a drag.
                 Gesture::Swipe { dx, dy, .. } => {
-                    let e = self.on_drag((x - dx, y - dy), (dx, dy), PhaseKind::End, time_ms, fonts, w, h);
+                    let e = self.on_drag(
+                        (x - dx, y - dy),
+                        (dx, dy),
+                        PhaseKind::End,
+                        time_ms,
+                        fonts,
+                        w,
+                        h,
+                    );
                     if let Some(e) = e {
                         effect = e;
                     }
@@ -604,7 +612,7 @@ impl PdfReader {
         if !self.gesture.is_active() {
             self.minimap_candidate = false;
             self.minimap_dragging = false;
-            }
+        }
         effect
     }
 
@@ -693,13 +701,13 @@ impl PdfReader {
                 self.last_preview_ms = None;
                 if self.zoom > 1.0 {
                     self.ensure_preview(w, h);
-                            }
+                }
                 self.on_drag_move(delta, time_ms, fonts, w, h, true)
             }
             PhaseKind::Move => self.on_drag_move(delta, time_ms, fonts, w, h, false),
             PhaseKind::End => {
                 let start = self.drag_start_pos.take();
-                        if self.zoom <= 1.0 {
+                if self.zoom <= 1.0 {
                     self.on_move(from, delta, fonts, w, h)
                 } else {
                     // Land exactly on the release point (the up
@@ -771,7 +779,7 @@ impl PdfReader {
                     centre,
                 });
                 self.last_bubble_ms = None;
-                        None
+                None
             }
             PhaseKind::Move => {
                 let target = self.pinch_zoom(scale);
@@ -794,7 +802,7 @@ impl PdfReader {
             }
             PhaseKind::End => {
                 let start = self.pinch_start.take()?;
-                        // Restore the start, then settle at the final zoom
+                // Restore the start, then settle at the final zoom
                 // keeping the start-centre page point under the
                 // lifting centre.
                 self.zoom = start.zoom;
@@ -861,7 +869,8 @@ impl PdfReader {
         w: u32,
         h: u32,
     ) -> Option<TouchEffect> {
-        let full = |(x, y): (i32, i32)| (x * kit::W / w.max(1) as i32, y * kit::H / h.max(1) as i32);
+        let full =
+            |(x, y): (i32, i32)| (x * kit::W / w.max(1) as i32, y * kit::H / h.max(1) as i32);
         match move_of(full(from), full(by))? {
             Move::Next => Some(self.turn(true, fonts, w, h)),
             Move::Back => Some(self.turn(false, fonts, w, h)),
@@ -930,13 +939,7 @@ impl PdfReader {
             return;
         };
         let (s, _) = self.eff_scale_for(self.page, self.zoom, w, h);
-        let pos = minimap::pos_for_point(
-            thumb,
-            (bw * s, bh * s),
-            (w as f32, h as f32),
-            x,
-            y,
-        );
+        let pos = minimap::pos_for_point(thumb, (bw * s, bh * s), (w as f32, h as f32), x, y);
         self.x = pos.0;
         self.y = pos.1;
         self.preview = None;
@@ -960,7 +963,7 @@ impl PdfReader {
         self.move_view_to_minimap_point(x, y, w, h);
         if phase == PhaseKind::End {
             self.minimap_dragging = false;
-                return Some(self.final_present(fonts, w, h, MODE_CONTENT, true));
+            return Some(self.final_present(fonts, w, h, MODE_CONTENT, true));
         }
         let due = self
             .last_preview_ms
@@ -1004,10 +1007,7 @@ impl PdfReader {
         let Some(p) = &self.preview else {
             return false;
         };
-        sx >= 0
-            && sy >= 0
-            && sx + w as i32 <= p.img.w as i32
-            && sy + h as i32 <= p.img.h as i32
+        sx >= 0 && sy >= 0 && sx + w as i32 <= p.img.w as i32 && sy + h as i32 <= p.img.h as i32
     }
 
     /// Renders (once per page/zoom, and again when the view moves
@@ -1076,9 +1076,9 @@ impl PdfReader {
             (self.pdf.render_fit(self.page, fw, fh, self.trimmed()), e)
         } else {
             let (_, zoom) = self.eff_scale_for(self.page, self.zoom, w, h);
-            let view = self
-                .pdf
-                .render_region(self.page, zoom, self.x, self.y, w, h, self.trimmed());
+            let view =
+                self.pdf
+                    .render_region(self.page, zoom, self.x, self.y, w, h, self.trimmed());
             (view, 0)
         };
         match view {
@@ -1205,12 +1205,7 @@ pub fn draw_zoom_bubble(fonts: &mut Fonts, canvas: &mut Canvas, w: u32, h: u32, 
     let label = zoom_label(zoom);
     let tw = fonts.measure_text(folio_layout::Face::SansBold, size, &label);
     let bw = (tw as i32 + (56.0 * s).round() as i32).max(bw.min(400));
-    let rect = Rect::new(
-        (w as i32 - bw) / 2,
-        (h as i32 - bh) / 2,
-        bw,
-        bh.max(40),
-    );
+    let rect = Rect::new((w as i32 - bw) / 2, (h as i32 - bh) / 2, bw, bh.max(40));
     // Pill: a middle band with a filled disc at each end.
     let r = rect.h / 2;
     canvas.fill_rect(
@@ -1643,7 +1638,12 @@ mod tests {
 
     #[test]
     fn zoom_names() {
-        for (z, s) in [(1.0, "Whole page"), (1.25, "1.25×"), (1.5, "1.5×"), (2.0, "2×")] {
+        for (z, s) in [
+            (1.0, "Whole page"),
+            (1.25, "1.25×"),
+            (1.5, "1.5×"),
+            (2.0, "2×"),
+        ] {
             assert_eq!(zoom_label(z), s);
         }
     }
@@ -1869,12 +1869,8 @@ mod tests {
         let (bw, bh) = r.box_pt_current();
         let (s, _) = r.eff_scale_for(r.page(), r.zoom(), 1404, 1872);
         let (posx, posy) = r.pos();
-        let frame = minimap::view_frame(
-            thumb,
-            (bw * s, bh * s),
-            (posx, posy),
-            (1404.0, 1872 as f32),
-        );
+        let frame =
+            minimap::view_frame(thumb, (bw * s, bh * s), (posx, posy), (1404.0, 1872 as f32));
         assert!(frame.x >= outline.x && frame.y >= outline.y);
         assert!(frame.x + frame.w <= outline.x + outline.w);
         assert!(frame.y + frame.h <= outline.y + outline.h);
@@ -2115,13 +2111,7 @@ mod tests {
             Some(&base),
         );
         touch(&mut r, &mut fonts, M, 1, ex, ey, 200, Some(&base));
-        let expected = minimap::pos_for_point(
-            thumb,
-            (bw * s, bh * s),
-            (700.0, 900 as f32),
-            ex,
-            ey,
-        );
+        let expected = minimap::pos_for_point(thumb, (bw * s, bh * s), (700.0, 900 as f32), ex, ey);
         let e = touch(&mut r, &mut fonts, U, 1, ex, ey, 1200, Some(&base));
         assert!(
             matches!(

@@ -321,7 +321,9 @@ fn a_highlight_is_kept_and_removed_again() {
     assert_eq!(shell.present().f[5], MODE_UI);
     assert_eq!(shell.ink().f[0], 0, "no ink under the sheet");
     let mut c = kit::page();
-    let quote = HighlightStore::load(d.path(), "long.txt").highlights[0].quote.clone();
+    let quote = HighlightStore::load(d.path(), "long.txt").highlights[0]
+        .quote
+        .clone();
     let hits = submenu::highlight(&mut Fonts::new(), &mut c, 0, &quote);
     shell.tap(button(&hits, submenu::Act::RemoveHighlight(0)), 22_000);
     assert_eq!(shell.present().f[5], MODE_CONTENT);

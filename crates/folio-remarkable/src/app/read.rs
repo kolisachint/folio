@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use folio_layout::{PageTextLine, Pos};
 
 use super::zones::{zone, Zone};
-use super::{LiveInk, App, Float, OpenBook, Sheet};
+use super::{App, Float, LiveInk, OpenBook, Sheet};
 use crate::book::{Book, Format};
 use crate::gesture::PhaseKind;
 use crate::highlights::{self, ChapterText, Highlight, HighlightStore};
@@ -172,7 +172,9 @@ impl<L: Link> App<L> {
     /// What stands around the text of the page.
     fn around(&mut self) -> Around {
         let set = self.state.set.clone();
-        let marks = self.rel().map_or(Vec::new(), |rel| self.state.bookmarks(&rel));
+        let marks = self
+            .rel()
+            .map_or(Vec::new(), |rel| self.state.bookmarks(&rel));
         let kept = self.bookmark_here().is_some();
         let Some((r, fonts, look)) = self.text_parts() else {
             return Around::default();
@@ -207,7 +209,11 @@ impl<L: Link> App<L> {
     pub(super) fn count_idle(&mut self) {
         if let Some((r, fonts, look)) = self.text_parts() {
             let known = |r: &Reader| {
-                (r.counting_done(), r.known_stops().is_some(), r.all_counted())
+                (
+                    r.counting_done(),
+                    r.known_stops().is_some(),
+                    r.all_counted(),
+                )
             };
             let before = known(r);
             r.count_book_slice(fonts, &look, Duration::from_millis(30));
@@ -373,7 +379,11 @@ impl<L: Link> App<L> {
         let at = self.read.at.take();
         let floating = self.float.take().is_some();
         let Some(share) = at.filter(|_| go) else {
-            return if floating { self.update_sheet() } else { Ok(()) };
+            return if floating {
+                self.update_sheet()
+            } else {
+                Ok(())
+            };
         };
         let tools = self.sheet.is_some();
         if self.pdf().is_some() {
@@ -529,7 +539,10 @@ impl<L: Link> App<L> {
                 false => self.clear_ink(),
             };
         };
-        let took = self.pen_since.take().map_or(u64::MAX, |t0| ms.saturating_sub(t0));
+        let took = self
+            .pen_since
+            .take()
+            .map_or(u64::MAX, |t0| ms.saturating_sub(t0));
         self.finish_stroke(&points, ms, took)?;
         // A stroke that marked nothing presented nothing.
         self.clear_ink()
@@ -549,7 +562,13 @@ impl<L: Link> App<L> {
         let slip = highlights::stroke_length(points) < highlights::MIN_FULL_STROKE_PX
             || took < highlights::MIN_FULL_STROKE_MS;
         let spine = r.spine() as u32;
-        if slip && !r.highlights.highlights.iter().any(|h| joins(h, spine, range, ms, &ct)) {
+        if slip
+            && !r
+                .highlights
+                .highlights
+                .iter()
+                .any(|h| joins(h, spine, range, ms, &ct))
+        {
             return Ok(());
         }
         let before = r.highlights.highlights.clone();
@@ -560,9 +579,13 @@ impl<L: Link> App<L> {
                 return false;
             };
             let spans = lines.iter().filter_map(line_range);
-            spans.into_iter().any(|l| overlaps(l, range) && overlaps(l, hr))
+            spans
+                .into_iter()
+                .any(|l| overlaps(l, range) && overlaps(l, hr))
         };
-        let i = r.highlights.add(spine, range.0, range.1, ms, &ct, &same_line);
+        let i = r
+            .highlights
+            .add(spine, range.0, range.1, ms, &ct, &same_line);
         r.highlights.highlights[i].created_ms = crate::state::now_ms();
         self.read.undo = Some(before);
         self.save_marks();

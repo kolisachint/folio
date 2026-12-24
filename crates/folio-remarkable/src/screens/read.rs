@@ -49,7 +49,10 @@ pub fn foot(chapter: String, letters: u64, page: Option<usize>, deva: bool) -> F
     let left = match letters {
         _ if deva => String::new(),
         0 => "chapter ends here".to_string(),
-        n => format!("{} min left in chapter", (n as f32 / 1260.0).round().max(1.0)),
+        n => format!(
+            "{} min left in chapter",
+            (n as f32 / 1260.0).round().max(1.0)
+        ),
     };
     Foot {
         chapter,
@@ -94,7 +97,18 @@ fn opening(f: &mut Fonts, c: &mut Canvas, r: &Reader, look: &Look, lines: &[Page
     if !name.is_empty() {
         let lh = (look.line * folio_layout::OPENING_NAME_EM).round();
         let w = at.w as f32;
-        one(f, c, Face::Sans, 28.0, at.x as f32, at.y as f32, lh, w, name, SECOND);
+        one(
+            f,
+            c,
+            Face::Sans,
+            28.0,
+            at.x as f32,
+            at.y as f32,
+            lh,
+            w,
+            name,
+            SECOND,
+        );
     }
     let first = r.first_para_text().and_then(|(block, text)| {
         let (_, skip) = drop_initial(&text)?;
@@ -105,7 +119,15 @@ fn opening(f: &mut Fonts, c: &mut Canvas, r: &Reader, look: &Look, lines: &[Page
     if let (Some((letter, _)), Some(line)) = (initial, first) {
         let base = line.y_top + look.line * 2.5 + look.settings.size_px * 0.388;
         let (face, px) = (look.bold(), look.initial_px());
-        f.draw_text_ink(c, face, px, at.x as f32 - 4.0, base, &letter.to_string(), INK);
+        f.draw_text_ink(
+            c,
+            face,
+            px,
+            at.x as f32 - 4.0,
+            base,
+            &letter.to_string(),
+            INK,
+        );
     }
 }
 
@@ -135,7 +157,9 @@ pub fn undo(f: &mut Fonts, c: &mut Canvas, pdf: bool, hits: &mut Hits) {
         hits.add(r, All::Read(Act::Write));
         right = r.x - 20;
     }
-    let r = Button::new("Undo").icon(Icon::Undo).draw_right(f, c, right, y);
+    let r = Button::new("Undo")
+        .icon(Icon::Undo)
+        .draw_right(f, c, right, y);
     hits.add(r, All::Read(Act::Undo));
 }
 
@@ -147,22 +171,59 @@ pub fn tip(f: &mut Fonts) -> (Canvas, Hits) {
         shapes::dashed(c, r, 6.0, 18.0, 18.0, INK);
         let (x, y) = r.centre();
         let w = measure(f, Face::SerifBold, 42.0, s);
-        text_mid(f, c, Face::SerifBold, 42.0, x as f32 - w / 2.0, y as f32, s, INK);
+        text_mid(
+            f,
+            c,
+            Face::SerifBold,
+            42.0,
+            x as f32 - w / 2.0,
+            y as f32,
+            s,
+            INK,
+        );
     };
-    zone(f, &mut c, Rect::new(104, 60, 900, 150), "Tap here for tools");
+    zone(
+        f,
+        &mut c,
+        Rect::new(104, 60, 900, 150),
+        "Tap here for tools",
+    );
     zone(f, &mut c, Rect::new(1044, 60, 300, 350), "");
     shapes::ribbon(&mut c, 1171.0, 60.0, 46.0, 86.0, true);
     let s = "Tap the ribbon to keep this page";
-    for (i, l) in kit::text::lines(f, Face::SerifBold, 36.0, s, 280.0, 4).iter().enumerate() {
+    for (i, l) in kit::text::lines(f, Face::SerifBold, 36.0, s, 280.0, 4)
+        .iter()
+        .enumerate()
+    {
         let y = 180.0 + i as f32 * 50.0;
         kit::text::text_centre(f, &mut c, Face::SerifBold, 36.0, 1194.0, y, 50.0, l, INK);
     }
     zone(f, &mut c, Rect::new(104, 250, 370, 1030), "Back");
     zone(f, &mut c, Rect::new(506, 450, 838, 830), "Next page");
     icon(&mut c, Icon::Highlight, 104.0, 1368.0, 120.0, INK);
-    let w = text(f, &mut c, Face::SerifBold, 38.0, 264.0, 1370.0, 58.0, "With the pen:", INK);
+    let w = text(
+        f,
+        &mut c,
+        Face::SerifBold,
+        38.0,
+        264.0,
+        1370.0,
+        58.0,
+        "With the pen:",
+        INK,
+    );
     let s = " draw over words to highlight them.";
-    text(f, &mut c, Face::Serif, 38.0, 264.0 + w, 1370.0, 58.0, s, INK);
+    text(
+        f,
+        &mut c,
+        Face::Serif,
+        38.0,
+        264.0 + w,
+        1370.0,
+        58.0,
+        s,
+        INK,
+    );
     let s = "Your bookmarks and highlights are in the tools.";
     text(f, &mut c, Face::Serif, 38.0, 264.0, 1428.0, 58.0, s, INK);
     let b = Button::new("Start reading").main();
@@ -182,10 +243,31 @@ pub fn preview(f: &mut Fonts, c: &mut Canvas, page: &Canvas, title: &str, number
     block(c, r, PAPER);
     outline(c, r, 7, INK);
     let right = r.right() as f32 - 37.0;
-    text_right(f, c, Face::SansBold, 66.0, right, r.y as f32 + 21.0, 90.0, number, INK);
+    text_right(
+        f,
+        c,
+        Face::SansBold,
+        66.0,
+        right,
+        r.y as f32 + 21.0,
+        90.0,
+        number,
+        INK,
+    );
     let room = r.w as f32 - 104.0 - measure(f, Face::SansBold, 66.0, number);
     let x = r.x as f32 + 37.0;
-    one(f, c, Face::Sans, 31.0, x, r.y as f32 + 21.0, 90.0, room, title, INK);
+    one(
+        f,
+        c,
+        Face::Sans,
+        31.0,
+        x,
+        r.y as f32 + 21.0,
+        90.0,
+        room,
+        title,
+        INK,
+    );
     let at = Rect::new(r.x + 30, r.y + 119, w, h);
     outline(c, at.grow(4), 4, INK);
     shrink(c, at, page);

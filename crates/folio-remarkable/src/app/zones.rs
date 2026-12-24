@@ -45,9 +45,13 @@ pub enum Move {
     Back,
     /// Down, from anywhere: shuts a sheet. `top`: it began near the top,
     /// which on a page goes Home.
-    Down { top: bool },
+    Down {
+        top: bool,
+    },
     /// Up. `bottom`: it began near the bottom, which calls the tools.
-    Up { bottom: bool },
+    Up {
+        bottom: bool,
+    },
 }
 
 /// `from` is where the finger went down, `by` how far it went.
@@ -106,9 +110,15 @@ mod tests {
         assert_eq!(move_of(mid, (120, -80)), Some(Move::Back));
         assert_eq!(move_of(mid, (100, 0)), None, "too short");
         assert_eq!(move_of(mid, (120, 110)), None, "too steep");
-        assert_eq!(move_of((700, 300), (10, 200)), Some(Move::Down { top: true }));
+        assert_eq!(
+            move_of((700, 300), (10, 200)),
+            Some(Move::Down { top: true })
+        );
         assert_eq!(move_of(mid, (10, 200)), Some(Move::Down { top: false }));
-        assert_eq!(move_of((700, 1700), (0, -170)), Some(Move::Up { bottom: true }));
+        assert_eq!(
+            move_of((700, 1700), (0, -170)),
+            Some(Move::Up { bottom: true })
+        );
         assert_eq!(move_of(mid, (0, -170)), Some(Move::Up { bottom: false }));
         assert!(on_edge((1350, 900), (4, 30)) && !on_edge((1350, 900), (-30, 4)));
         assert!(!on_edge((1300, 900), (4, 30)));

@@ -219,12 +219,8 @@ impl Path {
                         ctrl2.map_or(cur, |c: Pt| (2.0 * cur.0 - c.0, 2.0 * cur.1 - c.1))
                     };
                     let p = pt(&mut s)?;
-                    let part = |o: Pt| {
-                        (
-                            o.0 + (a.0 - o.0) * 2.0 / 3.0,
-                            o.1 + (a.1 - o.1) * 2.0 / 3.0,
-                        )
-                    };
+                    let part =
+                        |o: Pt| (o.0 + (a.0 - o.0) * 2.0 / 3.0, o.1 + (a.1 - o.1) * 2.0 / 3.0);
                     let (m, n) = (part(cur), part(p));
                     cubic(&mut pts, at.map(cur), at.map(m), at.map(n), at.map(p));
                     c2 = Some(a);
@@ -703,7 +699,16 @@ mod tests {
 
     #[test]
     fn bad_data_and_off_canvas_shapes_are_harmless() {
-        for d in ["", "M", "M1", "L5 5", "M0 0 X 3", "M0 0A1 1 0 0", "Z", "M1 1e"] {
+        for d in [
+            "",
+            "M",
+            "M1",
+            "L5 5",
+            "M0 0 X 3",
+            "M0 0A1 1 0 0",
+            "Z",
+            "M1 1e",
+        ] {
             let mut c = Canvas::new(10, 10);
             fill(&mut c, &Path::parse(d, At::ONE), 0);
         }

@@ -80,7 +80,12 @@ pub fn cells(
 }
 
 /// The reader's bar at the bottom: six places, the open one black.
-pub fn bar(f: &mut Fonts, c: &mut Canvas, items: &[(Icon, &str); 6], on: Option<usize>) -> [Rect; 6] {
+pub fn bar(
+    f: &mut Fonts,
+    c: &mut Canvas,
+    items: &[(Icon, &str); 6],
+    on: Option<usize>,
+) -> [Rect; 6] {
     let v = cells(f, c, H - BAR_H, items, on, true);
     std::array::from_fn(|i| v[i])
 }
@@ -133,13 +138,34 @@ pub fn frame(f: &mut Fonts, c: &mut Canvas, d: &Frame) -> FrameRects {
     let h = 8 + 118 + d.body + if paged.is_some() { 132 } else { 0 } + BAR_H;
     let top = sheet(c, h);
     let t = top as f32;
-    let tw = text(f, c, Face::SerifBold, 44.0, 64.0, t + 22.0, 70.0, d.title, INK);
+    let tw = text(
+        f,
+        c,
+        Face::SerifBold,
+        44.0,
+        64.0,
+        t + 22.0,
+        70.0,
+        d.title,
+        INK,
+    );
     let x = 64.0 + tw + 40.0;
     let mut tabs = Vec::new();
     match d.head {
         Head::None => {}
         Head::Sub(s) => {
-            one(f, c, Face::Sans, 29.0, x, t + 1.0, 112.0, 1220.0 - x, s, SECOND);
+            one(
+                f,
+                c,
+                Face::Sans,
+                29.0,
+                x,
+                t + 1.0,
+                112.0,
+                1220.0 - x,
+                s,
+                SECOND,
+            );
         }
         Head::Tabs(names, on) => {
             let mut pen = x;
@@ -150,17 +176,7 @@ pub fn frame(f: &mut Fonts, c: &mut Canvas, d: &Frame) -> FrameRects {
                 if i == on {
                     block(c, Rect::new(r.x, r.bottom() - 14, r.w, 14), INK);
                 }
-                text_centre(
-                    f,
-                    c,
-                    face,
-                    33.0,
-                    pen + w / 2.0,
-                    r.y as f32,
-                    100.0,
-                    s,
-                    INK,
-                );
+                text_centre(f, c, face, 33.0, pen + w / 2.0, r.y as f32, 100.0, s, INK);
                 tabs.push(r);
                 pen += w + 36.0;
             }

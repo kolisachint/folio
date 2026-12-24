@@ -29,7 +29,12 @@ impl<L: Link> App<L> {
 
     pub(super) fn draw_rest(&mut self) -> Drawn {
         let mut l: Vec<(BookFace, f32)> = Vec::new();
-        for i in self.lib.lead(&self.state).into_iter().chain(self.lib.others(&self.state)) {
+        for i in self
+            .lib
+            .lead(&self.state)
+            .into_iter()
+            .chain(self.lib.others(&self.state))
+        {
             l.push((self.lib.face(i), self.lib.thick(i)));
         }
         Drawn {
@@ -59,7 +64,10 @@ impl<L: Link> App<L> {
         let book = match self.lib.index(&rel) {
             Some(i) => self.lib.face(i),
             None => BookFace {
-                title: self.text().map(|r| r.book.title.clone()).unwrap_or_default(),
+                title: self
+                    .text()
+                    .map(|r| r.book.title.clone())
+                    .unwrap_or_default(),
                 rel,
                 ..Default::default()
             },

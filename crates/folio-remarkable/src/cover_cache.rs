@@ -52,11 +52,7 @@ fn put_u64(buf: &mut Vec<u8>, v: u64) {
 /// Reads a cached cover. `Some(None)` means the book is known to
 /// have no cover; `None` is a miss (no file, corrupt, or the book
 /// changed since). Never panics on bad bytes.
-fn read_cover_cache(
-    state_dir: &Path,
-    rel: &str,
-    stamp: Stamp,
-) -> Option<Option<GrayImage>> {
+fn read_cover_cache(state_dir: &Path, rel: &str, stamp: Stamp) -> Option<Option<GrayImage>> {
     let bytes = std::fs::read(cover_cache_file(state_dir, rel)).ok()?;
     let mut at = 0usize;
     let take = |at: &mut usize, n: usize| -> Option<&[u8]> {
@@ -95,12 +91,7 @@ fn read_cover_cache(
 /// Writes a cover (or the known-no-cover marker) atomically:
 /// a temp file in the same directory, then a rename. Evicts the
 /// oldest cache files past the size/count budget.
-fn write_cover_cache(
-    state_dir: &Path,
-    rel: &str,
-    stamp: Stamp,
-    cover: &Option<GrayImage>,
-) {
+fn write_cover_cache(state_dir: &Path, rel: &str, stamp: Stamp, cover: &Option<GrayImage>) {
     write_cover_cache_limited(
         state_dir,
         rel,

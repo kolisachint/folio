@@ -46,14 +46,28 @@ pub fn draw(f: &mut Fonts, d: &ExportData) -> Drawn {
     let row = |f: &mut Fonts, c: &mut Canvas, y: i32, label: &str, items: [&str; 2], on: bool| {
         text(f, c, Face::Sans, 30.0, 80.0, y as f32, 114.0, label, INK);
         block(c, Rect::new(80, y + 114, 1244, 2), RULE);
-        seg(f, c, 316, y + 4, &items.map(|s| (s, Face::Sans)), Some(usize::from(on)), false)
+        seg(
+            f,
+            c,
+            316,
+            y + 4,
+            &items.map(|s| (s, Face::Sans)),
+            Some(usize::from(on)),
+            false,
+        )
     };
     let items = ["Questions and answers", "Answer pages only"];
-    for (i, r) in row(f, c, 180, "Pages", items, d.answers_only).into_iter().enumerate() {
+    for (i, r) in row(f, c, 180, "Pages", items, d.answers_only)
+        .into_iter()
+        .enumerate()
+    {
         hits.add(r, All::Export(Act::AnswersOnly(i == 1)));
     }
     let items = ["Black", "Gray, so the writing stands out"];
-    for (i, r) in row(f, c, 296, "Printed text", items, d.gray_print).into_iter().enumerate() {
+    for (i, r) in row(f, c, 296, "Printed text", items, d.gray_print)
+        .into_iter()
+        .enumerate()
+    {
         hits.add(r, All::Export(Act::GrayPrint(i == 1)));
     }
     let (w, h) = THUMB;
@@ -63,24 +77,68 @@ pub fn draw(f: &mut Fonts, d: &ExportData) -> Drawn {
         outline(c, r.grow(3), 3, INK);
         paste(c, r, img);
         let cx = r.x as f32 + w as f32 / 2.0;
-        text_centre(f, c, Face::Sans, 27.0, cx, (r.bottom() + 6) as f32, 50.0, name, INK);
+        text_centre(
+            f,
+            c,
+            Face::Sans,
+            27.0,
+            cx,
+            (r.bottom() + 6) as f32,
+            50.0,
+            name,
+            INK,
+        );
     }
     if d.more > 0 {
         let r = at(d.pages.len());
         dashed(c, r, 3.0, 9.0, 9.0, INK);
         let cx = r.x as f32 + w as f32 / 2.0;
         let s = format!("{} more", d.more);
-        text_centre(f, c, Face::SansBold, 34.0, cx, r.y as f32, h as f32, &s, INK);
+        text_centre(
+            f,
+            c,
+            Face::SansBold,
+            34.0,
+            cx,
+            r.y as f32,
+            h as f32,
+            &s,
+            INK,
+        );
     }
     if d.pages.is_empty() {
         let s = "There are no answer pages yet. Choose “Questions and answers”.";
-        text::block(f, c, Face::Serif, 36.0, 80.0, 462.0, 54.0, 1244.0, 2, s, INK);
+        text::block(
+            f,
+            c,
+            Face::Serif,
+            36.0,
+            80.0,
+            462.0,
+            54.0,
+            1244.0,
+            2,
+            s,
+            INK,
+        );
     }
     outline(c, Rect::new(80, 880, 1244, 620), 5, INK);
     outline(c, Rect::new(94, 894, 1216, 592), 2, INK);
     phone(f, c, &mut hits, d);
     let s = "The PDF is also in the exported folder, for a USB cable. The worksheet you were sent stays as it was, so it can be used again.";
-    text::block(f, c, Face::Serif, 33.0, 80.0, 1530.0, 52.0, 1244.0, 3, s, INK);
+    text::block(
+        f,
+        c,
+        Face::Serif,
+        33.0,
+        80.0,
+        1530.0,
+        52.0,
+        1244.0,
+        3,
+        s,
+        INK,
+    );
     bottom_bar(f, c, &mut hits, None);
     Drawn { canvas, hits }
 }
@@ -100,7 +158,19 @@ fn phone(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, d: &ExportData) {
             ),
         };
         text(f, c, Face::SerifBold, 56.0, 176.0, 990.0, 74.0, head, INK);
-        let n = text::block(f, c, Face::Serif, 37.0, 176.0, 1076.0, 56.0, 980.0, 3, body, INK);
+        let n = text::block(
+            f,
+            c,
+            Face::Serif,
+            37.0,
+            176.0,
+            1076.0,
+            56.0,
+            980.0,
+            3,
+            body,
+            INK,
+        );
         if d.card != Card::Starting {
             let b = Button::new("Try again").icon(Icon::Again).main();
             let r = b.draw(f, c, 176, 1116 + n as i32 * 56);
@@ -112,16 +182,46 @@ fn phone(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, d: &ExportData) {
     let (x, w) = (680.0, 590.0);
     if d.sent {
         icon(c, Icon::Check, x, 940.0, 120.0, INK);
-        text(f, c, Face::SerifBold, 52.0, x, 1080.0, 68.0, "It is on your phone", INK);
+        text(
+            f,
+            c,
+            Face::SerifBold,
+            52.0,
+            x,
+            1080.0,
+            68.0,
+            "It is on your phone",
+            INK,
+        );
         let s = "Share it or print it from there. Scan again to send it to another phone.";
         text::block(f, c, Face::Serif, 34.0, x, 1164.0, 52.0, w, 4, s, INK);
         return;
     }
-    text(f, c, Face::SerifBold, 46.0, x, 940.0, 62.0, "Scan with your phone", INK);
+    text(
+        f,
+        c,
+        Face::SerifBold,
+        46.0,
+        x,
+        940.0,
+        62.0,
+        "Scan with your phone",
+        INK,
+    );
     let s = "The finished PDF opens there. Share it or print it.";
     let n = text::block(f, c, Face::Serif, 33.0, x, 1012.0, 50.0, w, 3, s, INK);
     let mut y = 1012.0 + n as f32 * 50.0 + 24.0;
-    text(f, c, Face::Sans, 27.0, x, y, 42.0, "Without the camera, open", SECOND);
+    text(
+        f,
+        c,
+        Face::Sans,
+        27.0,
+        x,
+        y,
+        42.0,
+        "Without the camera, open",
+        SECOND,
+    );
     y += 42.0;
     for s in [address.clone(), format!("Code {code}")] {
         one(f, c, Face::Serif, 40.0, x, y, 78.0, w, &s, INK);

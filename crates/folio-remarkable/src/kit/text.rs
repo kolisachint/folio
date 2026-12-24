@@ -366,8 +366,7 @@ mod tests {
             0,
         );
         // Nothing may be drawn past the right edge given.
-        let past = (301..400)
-            .any(|x| (100..150).any(|y| c.pixels[y * 400 + x] != 255));
+        let past = (301..400).any(|x| (100..150).any(|y| c.pixels[y * 400 + x] != 255));
         assert!(!past);
     }
 

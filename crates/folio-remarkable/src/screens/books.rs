@@ -21,7 +21,10 @@ pub enum Act {
     /// The sheet of a held book, by its path.
     Hold(String),
     AskMove(String),
-    MoveTo { rel: String, shelf: String },
+    MoveTo {
+        rel: String,
+        shelf: String,
+    },
     AskRemove(String),
     Remove(String),
     AskClear(String),
@@ -95,9 +98,16 @@ pub fn draw(f: &mut Fonts, d: &BooksData) -> Drawn {
     let c = &mut c;
     let mut hits = Hits::new();
     let mut x = LEFT;
-    if let Some((up, _)) = d.shelf.rsplit_once('/').or(Some(("", ""))).filter(|_| !d.shelf.is_empty()) {
+    if let Some((up, _)) = d
+        .shelf
+        .rsplit_once('/')
+        .or(Some(("", "")))
+        .filter(|_| !d.shelf.is_empty())
+    {
         let label = up.rsplit('/').next().filter(|s| !s.is_empty());
-        let back = Button::new(label.unwrap_or("All books")).icon(Icon::Left).pad(24.0);
+        let back = Button::new(label.unwrap_or("All books"))
+            .icon(Icon::Left)
+            .pad(24.0);
         let r = back.draw(f, c, x, 44);
         hits.add(r, All::Books(Act::Shelf(up.to_string())));
         x = r.right() + 26;
@@ -107,10 +117,25 @@ pub fn draw(f: &mut Fonts, d: &BooksData) -> Drawn {
         _ => ("All books", 68.0),
     };
     let w = (if d.shelf.is_empty() { 720 } else { 880 } - x) as f32;
-    one(f, c, Face::SerifBold, px, x as f32, 46.0, 100.0, w, title, INK);
+    one(
+        f,
+        c,
+        Face::SerifBold,
+        px,
+        x as f32,
+        46.0,
+        100.0,
+        w,
+        title,
+        INK,
+    );
 
     if !d.tiles.is_empty() || !d.boards.is_empty() {
-        let sorts = [("Recent", Sort::Recent), ("Title", Sort::Title), ("Author", Sort::Author)];
+        let sorts = [
+            ("Recent", Sort::Recent),
+            ("Title", Sort::Title),
+            ("Author", Sort::Author),
+        ];
         let labels = sorts.map(|(s, _)| (s, Face::Sans));
         // Its width is known only after drawing, so it is measured first.
         let mut probe = Canvas::new(1, 1);
@@ -124,22 +149,46 @@ pub fn draw(f: &mut Fonts, d: &BooksData) -> Drawn {
     let mut y = 172;
     for b in &d.boards {
         board(f, c, y, b);
-        hits.add(Rect::new(LEFT, y, WIDE, SHELF_H), All::Books(Act::Shelf(b.path.clone())));
+        hits.add(
+            Rect::new(LEFT, y, WIDE, SHELF_H),
+            All::Books(Act::Shelf(b.path.clone())),
+        );
         y += SHELF_H;
     }
     y += if d.boards.is_empty() { 8 } else { 30 };
     for (i, t) in d.tiles.iter().enumerate() {
         let (col, row) = ((i % COLUMNS) as i32, (i / COLUMNS) as i32);
-        let r = Rect::new(LEFT + col * (COVER.0 + GAP), y + row * (TILE + 22), COVER.0, TILE);
+        let r = Rect::new(
+            LEFT + col * (COVER.0 + GAP),
+            y + row * (TILE + 22),
+            COVER.0,
+            TILE,
+        );
         tile(f, c, r, t);
         hits.book(r, All::Open(t.book.rel.clone()), &t.book.rel);
     }
     if d.tiles.is_empty() && d.boards.is_empty() {
         let s = format!(
             "{} Send some from your phone and they will stand here.",
-            if d.shelf.is_empty() { "No books yet." } else { "This shelf is empty." }
+            if d.shelf.is_empty() {
+                "No books yet."
+            } else {
+                "This shelf is empty."
+            }
         );
-        let n = text::block(f, c, Face::Serif, 40.0, 80.0, y as f32 + 60.0, 60.0, 900.0, 4, &s, INK);
+        let n = text::block(
+            f,
+            c,
+            Face::Serif,
+            40.0,
+            80.0,
+            y as f32 + 60.0,
+            60.0,
+            900.0,
+            4,
+            &s,
+            INK,
+        );
         let add = Button::new("Add books").icon(Icon::Plus).main();
         let at = y + 100 + n as i32 * 60;
         hits.add(add.draw(f, c, LEFT, at), All::Go(Screen::Add));
@@ -163,13 +212,49 @@ fn board(f: &mut Fonts, c: &mut Canvas, y: i32, b: &Board) {
     let x = LEFT as f32 + 4.0;
     let two = !b.inside.is_empty();
     let top = (base - 5 - if two { 98 } else { 58 }) as f32;
-    one(f, c, Face::SerifBold, 44.0, x, top, 58.0, 420.0, &b.name, INK);
+    one(
+        f,
+        c,
+        Face::SerifBold,
+        44.0,
+        x,
+        top,
+        58.0,
+        420.0,
+        &b.name,
+        INK,
+    );
     if two {
-        one(f, c, Face::SerifItalic, 28.0, x, top + 58.0, 40.0, 420.0, &b.inside, SECOND);
+        one(
+            f,
+            c,
+            Face::SerifItalic,
+            28.0,
+            x,
+            top + 58.0,
+            40.0,
+            420.0,
+            &b.inside,
+            SECOND,
+        );
     }
     standing(c, LEFT + 450, base, 640, &b.books);
-    let s = format!("{} {}", b.count, if b.count == 1 { "book" } else { "books" });
-    text_right(f, c, Face::Sans, 28.0, (LEFT + WIDE - 4) as f32, base as f32 - 49.0, 40.0, &s, INK);
+    let s = format!(
+        "{} {}",
+        b.count,
+        if b.count == 1 { "book" } else { "books" }
+    );
+    text_right(
+        f,
+        c,
+        Face::Sans,
+        28.0,
+        (LEFT + WIDE - 4) as f32,
+        base as f32 - 49.0,
+        40.0,
+        &s,
+        INK,
+    );
 }
 
 /// CALL SITE for the art: spines of books standing on a board, bottoms at
@@ -224,24 +309,70 @@ pub fn held(f: &mut Fonts, c: &mut Canvas, d: &HeldData) -> Hits {
     let deva = folio_layout::fonts::has_devanagari(&d.book.title);
     let lh = if deva { 72.0 } else { 62.0 };
     let (x, mut y, w) = (338.0, top as f32 + 44.0, 838.0);
-    y += lh * text::block(f, c, Face::SerifBold, 52.0, x, y, lh, w, 2, &d.book.title, INK) as f32;
-    one(f, c, Face::SerifItalic, 34.0, x, y, 52.0, w, &d.book.author, INK);
+    y += lh
+        * text::block(
+            f,
+            c,
+            Face::SerifBold,
+            52.0,
+            x,
+            y,
+            lh,
+            w,
+            2,
+            &d.book.title,
+            INK,
+        ) as f32;
+    one(
+        f,
+        c,
+        Face::SerifItalic,
+        34.0,
+        x,
+        y,
+        52.0,
+        w,
+        &d.book.author,
+        INK,
+    );
     let shelf = match d.shelf.as_str() {
         "" => "On no shelf".to_string(),
         s => format!("On shelf {s}"),
     };
     one(f, c, Face::Sans, 28.0, x, y + 60.0, 44.0, w, &shelf, SECOND);
-    one(f, c, Face::Sans, 28.0, x, y + 104.0, 44.0, w, &d.facts, SECOND);
-    hits.add(Button::sign(Icon::Close).draw_right(f, c, W - 80, top + 44), All::Shut);
+    one(
+        f,
+        c,
+        Face::Sans,
+        28.0,
+        x,
+        y + 104.0,
+        44.0,
+        w,
+        &d.facts,
+        SECOND,
+    );
+    hits.add(
+        Button::sign(Icon::Close).draw_right(f, c, W - 80, top + 44),
+        All::Shut,
+    );
 
     let mut items = vec![(Icon::Page, "Open", All::Open(rel.clone()))];
     if d.written {
-        items.push((Icon::Eraser, "Clear writing", All::Books(Act::AskClear(rel.clone()))));
+        items.push((
+            Icon::Eraser,
+            "Clear writing",
+            All::Books(Act::AskClear(rel.clone())),
+        ));
         items.push((Icon::Export, "Export", All::Books(Act::Export(rel.clone()))));
     } else {
         items.push((Icon::Again, "Start again", All::Restart(rel.clone())));
     }
-    items.push((Icon::Move, "Move to shelf", All::Books(Act::AskMove(rel.clone()))));
+    items.push((
+        Icon::Move,
+        "Move to shelf",
+        All::Books(Act::AskMove(rel.clone())),
+    ));
     items.push((Icon::Bin, "Remove", All::Books(Act::AskRemove(rel.clone()))));
     let labels: Vec<(Icon, &str)> = items.iter().map(|(i, s, _)| (*i, *s)).collect();
     let cells = bars::cells(f, c, H - bars::BAR_H, &labels, None, true);
@@ -259,12 +390,30 @@ pub fn move_to(f: &mut Fonts, c: &mut Canvas, rel: &str, now: &str, shelves: &[S
     let shown = &shelves[..shelves.len().min(24)];
     let rows = shown.len().div_ceil(2) as i32;
     let top = sheet(c, 8 + 40 + 86 + rows * 124 - 20 + 50);
-    text(f, c, Face::SerifBold, 46.0, 80.0, top as f32 + 40.0, 66.0, "Move to…", INK);
+    text(
+        f,
+        c,
+        Face::SerifBold,
+        46.0,
+        80.0,
+        top as f32 + 40.0,
+        66.0,
+        "Move to…",
+        INK,
+    );
     for (i, p) in shown.iter().enumerate() {
         let i = i as i32;
-        let name = if p.is_empty() { "No shelf".to_string() } else { p.replace('/', ", ") };
+        let name = if p.is_empty() {
+            "No shelf".to_string()
+        } else {
+            p.replace('/', ", ")
+        };
         let name = cut(f, Face::SansBold, 32.0, &name, 480.0);
-        let b = Button::new(&name).icon(Icon::Books).wide(608).left().on(p == now);
+        let b = Button::new(&name)
+            .icon(Icon::Books)
+            .wide(608)
+            .left()
+            .on(p == now);
         let r = b.draw(f, c, 80 + (i % 2) * 636, top + 126 + (i / 2) * 124);
         let (rel, shelf) = (rel.to_string(), p.clone());
         hits.add(r, All::Books(Act::MoveTo { rel, shelf }));
@@ -299,9 +448,15 @@ pub fn ask(f: &mut Fonts, c: &mut Canvas, d: &Ask) -> Hits {
     }
     let y = y as i32 + 40;
     if let Some((kind, label, act)) = &d.yes {
-        hits.add(Button::new(label).icon(*kind).draw(f, c, 104, y), act.clone());
+        hits.add(
+            Button::new(label).icon(*kind).draw(f, c, 104, y),
+            act.clone(),
+        );
     }
-    hits.add(Button::new(d.no).main().draw_right(f, c, 1300, y), All::Shut);
+    hits.add(
+        Button::new(d.no).main().draw_right(f, c, 1300, y),
+        All::Shut,
+    );
     hits
 }
 
@@ -404,8 +559,17 @@ mod tests {
             ..d
         };
         let out = draw(&mut f, &d);
-        assert!(out.hits.of(&All::Books(Act::Shelf("Hindi".into()))).is_some());
-        let out = draw(&mut f, &BooksData { pages: 1, ..Default::default() });
+        assert!(out
+            .hits
+            .of(&All::Books(Act::Shelf("Hindi".into())))
+            .is_some());
+        let out = draw(
+            &mut f,
+            &BooksData {
+                pages: 1,
+                ..Default::default()
+            },
+        );
         assert_hits(&out.hits);
     }
 
@@ -430,6 +594,9 @@ mod tests {
         assert_eq!(h.0.len(), 3);
         assert_hits(&ask_remove(&mut f, &mut c, "1.epub", "ईदगाह"));
         assert_hits(&ask_clear(&mut f, &mut c, "1.epub", "Maths Worksheet 4"));
-        assert_eq!(trouble(&mut f, &mut c, "This file is locked", "x").0.len(), 1);
+        assert_eq!(
+            trouble(&mut f, &mut c, "This file is locked", "x").0.len(),
+            1
+        );
     }
 }

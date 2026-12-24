@@ -166,10 +166,8 @@ pub fn assert_hits(hits: &Hits) {
     for (i, a) in hits.0.iter().enumerate() {
         for b in &hits.0[i + 1..] {
             let (p, q) = (a.rect, b.rect);
-            let apart = p.right() <= q.x
-                || q.right() <= p.x
-                || p.bottom() <= q.y
-                || q.bottom() <= p.y;
+            let apart =
+                p.right() <= q.x || q.right() <= p.x || p.bottom() <= q.y || q.bottom() <= p.y;
             assert!(apart, "overlap: {p:?} {:?}, {q:?} {:?}", a.act, b.act);
         }
     }

@@ -69,7 +69,17 @@ pub fn draw(f: &mut Fonts, d: &AddData) -> Drawn {
     let mut canvas = kit::page();
     let c = &mut canvas;
     let mut hits = Hits::new();
-    text(f, c, Face::SerifBold, 74.0, 112.0, 56.0, 88.0, "Send books here", INK);
+    text(
+        f,
+        c,
+        Face::SerifBold,
+        74.0,
+        112.0,
+        56.0,
+        88.0,
+        "Send books here",
+        INK,
+    );
     if matches!(d.card, Card::Open { .. }) {
         let s = "Scan with your phone. It must be on the same Wi-Fi.";
         text(f, c, Face::SerifItalic, 36.0, 112.0, 152.0, 52.0, s, INK);
@@ -81,7 +91,11 @@ pub fn draw(f: &mut Fonts, d: &AddData) -> Drawn {
     let s = "Books can be sent only while this page is open.";
     text(f, c, Face::Sans, 27.0, 112.0, 872.0, 40.0, s, SECOND);
 
-    let got = d.items.iter().filter(|i| matches!(i.what, What::Arrived(_))).count();
+    let got = d
+        .items
+        .iter()
+        .filter(|i| matches!(i.what, What::Arrived(_)))
+        .count();
     let coming = d.items.iter().any(|i| matches!(i.what, What::Receiving(_)));
     let head = match (got, coming) {
         (1.., _) => "Just arrived",
@@ -98,7 +112,19 @@ pub fn draw(f: &mut Fonts, d: &AddData) -> Drawn {
     text_right(f, c, Face::Sans, 29.0, 1292.0, 958.0, 60.0, &right, INK);
     if d.items.is_empty() {
         let s = "Each book you send lands on the table below. Tap it to start reading.";
-        text::block(f, c, Face::Serif, 36.0, 112.0, 1036.0, 54.0, 900.0, 3, s, INK);
+        text::block(
+            f,
+            c,
+            Face::Serif,
+            36.0,
+            112.0,
+            1036.0,
+            54.0,
+            900.0,
+            3,
+            s,
+            INK,
+        );
     }
     let shown = &d.items[..d.items.len().min(SHOWN)];
     let mut y = BASE - shown.len() as i32 * 108;
@@ -156,7 +182,16 @@ fn label(f: &mut Fonts, c: &mut Canvas, r: Rect, name: &str, right: &str, ink: u
     text_right(f, c, Face::Sans, 29.0, end, cy - 30.0, 60.0, &right, ink);
     let w = r.w as f32 - 164.0 - measure(f, Face::Sans, 29.0, &right);
     let name = cut(f, Face::SerifBold, 38.0, name, w);
-    text_mid(f, c, Face::SerifBold, 38.0, r.x as f32 + 74.0, cy, &name, ink);
+    text_mid(
+        f,
+        c,
+        Face::SerifBold,
+        38.0,
+        r.x as f32 + 74.0,
+        cy,
+        &name,
+        ink,
+    );
 }
 
 fn card(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, card: &Card) {
@@ -196,7 +231,19 @@ fn card(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, card: &Card) {
     };
     let y = if again.is_empty() { 440.0 } else { 350.0 };
     text(f, c, Face::SerifBold, 56.0, 176.0, y, 74.0, head, INK);
-    let n = text::block(f, c, Face::Serif, 37.0, 176.0, y + 86.0, 56.0, 780.0, 4, body, INK);
+    let n = text::block(
+        f,
+        c,
+        Face::Serif,
+        37.0,
+        176.0,
+        y + 86.0,
+        56.0,
+        780.0,
+        4,
+        body,
+        INK,
+    );
     if !again.is_empty() {
         let y = y as i32 + 126 + n as i32 * 56;
         let b = Button::new(again).icon(Icon::Again).main();
@@ -276,7 +323,13 @@ mod tests {
             name: "Heidi.epub".into(),
             what: What::Receiving(60),
         });
-        let out = draw(&mut f, &AddData { card: open(), items });
+        let out = draw(
+            &mut f,
+            &AddData {
+                card: open(),
+                items,
+            },
+        );
         assert_hits(&out.hits);
         // Two books and the bar.
         assert_eq!(out.hits.0.len(), 5);

@@ -42,7 +42,10 @@ pub enum Act {
     TextTab(usize),
     Set(Set),
     /// Opens a place of the book.
-    GoTo { spine: usize, pos: (u32, u32) },
+    GoTo {
+        spine: usize,
+        pos: (u32, u32),
+    },
     ToBookmark(Bookmark),
     DropBookmark(Bookmark),
     /// "Back to page 12".
@@ -74,13 +77,23 @@ fn six(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, kind: Kind, on: Option<Ta
     };
     let items = [
         (Icon::Home, "Home"),
-        if fixed { (Icon::Grid, "Pages") } else { (Icon::List, "Contents") },
+        if fixed {
+            (Icon::Grid, "Pages")
+        } else {
+            (Icon::List, "Contents")
+        },
         (Icon::Mark, "Bookmarks"),
         (Icon::Highlight, "Highlights"),
         (Icon::Text, "Text"),
         last,
     ];
-    let tabs = [Tab::Home, Tab::Contents, Tab::Bookmarks, Tab::Highlights, Tab::Text];
+    let tabs = [
+        Tab::Home,
+        Tab::Contents,
+        Tab::Bookmarks,
+        Tab::Highlights,
+        Tab::Text,
+    ];
     let at = on.and_then(|t| tabs.iter().position(|x| *x == t));
     for (i, r) in bar(f, c, &items, at).into_iter().enumerate() {
         let act = match (tabs.get(i), kind) {
@@ -153,7 +166,18 @@ pub fn tools(f: &mut Fonts, c: &mut Canvas, d: &ToolsData) -> Hits {
         hits.add(r, go(Act::Back));
         right = r.x as f32 - 40.0;
     }
-    one(f, c, Face::SansBold, 31.0, 64.0, row, 102.0, right - 64.0, &d.where_, INK);
+    one(
+        f,
+        c,
+        Face::SansBold,
+        31.0,
+        64.0,
+        row,
+        102.0,
+        right - 64.0,
+        &d.where_,
+        INK,
+    );
     if chips {
         let y = top + 112 + 4;
         let (sign, s) = match d.kept {
@@ -167,7 +191,10 @@ pub fn tools(f: &mut Fonts, c: &mut Canvas, d: &ToolsData) -> Hits {
         hits.add(b.draw(f, c, 64, y), All::Mark);
         let mut right = 1340;
         for (m, page) in d.near.iter().rev() {
-            let r = Button::new(page).icon(Icon::MarkOn).chip().draw_right(f, c, right, y);
+            let r = Button::new(page)
+                .icon(Icon::MarkOn)
+                .chip()
+                .draw_right(f, c, right, y);
             hits.add(r, go(Act::ToBookmark(*m)));
             right = r.x - 16;
         }
@@ -195,7 +222,10 @@ pub fn home(f: &mut Fonts, c: &mut Canvas, kind: Kind, books: &[BookFace]) -> Hi
     let first = Button::new("Home screen").icon(Icon::Home).main();
     for (b, act) in [
         (first, All::Go(Screen::Home)),
-        (Button::new("All books").icon(Icon::Books), All::Go(Screen::Books)),
+        (
+            Button::new("All books").icon(Icon::Books),
+            All::Go(Screen::Books),
+        ),
         (Button::new("Rest").icon(Icon::Moon), All::Rest),
     ] {
         let r = b.draw(f, c, x, y);
@@ -206,7 +236,17 @@ pub fn home(f: &mut Fonts, c: &mut Canvas, kind: Kind, books: &[BookFace]) -> Hi
     hits.add(close.draw_right(f, c, 1340, y), All::CloseFolio);
     if !books.is_empty() {
         let s = "Or go straight to another book";
-        text(f, c, Face::Sans, 28.0, 64.0, (y + 138) as f32, 44.0, s, SECOND);
+        text(
+            f,
+            c,
+            Face::Sans,
+            28.0,
+            64.0,
+            (y + 138) as f32,
+            44.0,
+            s,
+            SECOND,
+        );
     }
     for (i, b) in books.iter().enumerate() {
         let r = Rect::new(64 + i as i32 * 330, y + 196, 285, 399);
@@ -290,16 +330,48 @@ impl<T> List<T> {
 /// `all`: chapters in the whole book, for the height of a row.
 pub fn contents(f: &mut Fonts, c: &mut Canvas, d: &List<Chapter>, all: usize) -> Hits {
     let mut hits = Hits::new();
-    let at = panel(f, c, &mut hits, Kind::Text, Tab::Contents, &d.frame("Contents")).body;
+    let at = panel(
+        f,
+        c,
+        &mut hits,
+        Kind::Text,
+        Tab::Contents,
+        &d.frame("Contents"),
+    )
+    .body;
     let h = row_h(all);
     for (i, r) in d.rows.iter().enumerate() {
         let row = Rect::new(at.x, at.y + i as i32 * h, at.w, h);
         let mid = row.y as f32 + (h as f32 - 60.0) / 2.0;
-        let (face, ink) = if r.here { (Face::SansBold, INK) } else { (Face::Sans, SECOND) };
-        text_right(f, c, face, 30.0, 138.0, mid, 60.0, &r.number.to_string(), ink);
+        let (face, ink) = if r.here {
+            (Face::SansBold, INK)
+        } else {
+            (Face::Sans, SECOND)
+        };
+        text_right(
+            f,
+            c,
+            face,
+            30.0,
+            138.0,
+            mid,
+            60.0,
+            &r.number.to_string(),
+            ink,
+        );
         let mut right = 1328.0;
         if let Some(p) = r.page {
-            text_right(f, c, Face::Sans, 32.0, right, mid, 60.0, &p.to_string(), INK);
+            text_right(
+                f,
+                c,
+                Face::Sans,
+                32.0,
+                right,
+                mid,
+                60.0,
+                &p.to_string(),
+                INK,
+            );
         }
         right -= 84.0 + 26.0;
         let n = r.bookmarks.min(4) as i32;
@@ -315,7 +387,18 @@ pub fn contents(f: &mut Fonts, c: &mut Canvas, d: &List<Chapter>, all: usize) ->
         let face = if r.here { Face::SerifBold } else { Face::Serif };
         let lh = if h > 99 { 54.0 } else { 48.0 };
         let top = row.y as f32 + (h as f32 - lh - 24.0) / 2.0;
-        one(f, c, face, 37.0, 164.0, top, lh, right - 164.0, &r.title, INK);
+        one(
+            f,
+            c,
+            face,
+            37.0,
+            164.0,
+            top,
+            lh,
+            right - 164.0,
+            &r.title,
+            INK,
+        );
         if let Some((pages, read)) = r.leaves {
             chapter_leaves(c, 164, (top + lh) as i32, pages, read);
         }
@@ -342,12 +425,22 @@ pub struct Thumb {
 pub fn pages(f: &mut Fonts, c: &mut Canvas, kind: Kind, d: &List<Thumb>) -> Hits {
     let mut hits = Hits::new();
     let at = panel(f, c, &mut hits, kind, Tab::Contents, &d.frame("Pages")).body;
-    let h = 340.max(d.rows.iter().filter_map(|t| t.image.as_ref()).map(|i| i.h as i32).max().unwrap_or(0));
+    let h = 340.max(
+        d.rows
+            .iter()
+            .filter_map(|t| t.image.as_ref())
+            .map(|i| i.h as i32)
+            .max()
+            .unwrap_or(0),
+    );
     let h = h.min(500);
     let gap = (at.w - 4 * THUMB_W) / 3;
     for (i, t) in d.rows.iter().enumerate() {
         let i = i as i32;
-        let (x, y) = (at.x + i % 4 * (THUMB_W + gap), at.y + 30 + i / 4 * (h + 62 + 28));
+        let (x, y) = (
+            at.x + i % 4 * (THUMB_W + gap),
+            at.y + 30 + i / 4 * (h + 62 + 28),
+        );
         thumb(c, Rect::new(x, y, THUMB_W, h), t.image.as_ref(), t.here);
         let face = if t.here { Face::SansBold } else { Face::Sans };
         let (cx, top) = ((x + THUMB_W / 2) as f32, (y + h + 10) as f32);
@@ -382,7 +475,19 @@ fn empty(f: &mut Fonts, c: &mut Canvas, y: i32, sign: Icon, head: &str, body: &s
     icon(c, sign, 64.0, y as f32 + 64.0, 130.0, INK);
     let (x, y) = (238.0, y as f32 + 64.0);
     text(f, c, Face::SerifBold, 38.0, x, y, 58.0, head, INK);
-    text::block(f, c, Face::Serif, 38.0, x, y + 58.0, 58.0, 1100.0, 4, body, INK);
+    text::block(
+        f,
+        c,
+        Face::Serif,
+        38.0,
+        x,
+        y + 58.0,
+        58.0,
+        1100.0,
+        4,
+        body,
+        INK,
+    );
 }
 
 // ----------------------------------------------------------- bookmarks
@@ -426,7 +531,11 @@ pub fn bookmarks(f: &mut Fonts, c: &mut Canvas, kind: Kind, kept: bool, d: &List
         return hits;
     }
     // Six rows of 190 do not fit under the button; they are cut to fit.
-    let h = if kind == Kind::Text { 158 } else { ((at.bottom() - y) / ROWS as i32).min(190) };
+    let h = if kind == Kind::Text {
+        158
+    } else {
+        ((at.bottom() - y) / ROWS as i32).min(190)
+    };
     for (i, m) in d.rows.iter().enumerate() {
         let top = y + i as i32 * h;
         let mid = top as f32 + h as f32 / 2.0;
@@ -434,16 +543,64 @@ pub fn bookmarks(f: &mut Fonts, c: &mut Canvas, kind: Kind, kept: bool, d: &List
             ribbon(c, 64.0, mid - 35.0, 46.0, 70.0, true);
             142.0
         } else {
-            thumb(c, Rect::new(64, top + 8, MARK_W, h - 16), m.image.as_ref(), false);
+            thumb(
+                c,
+                Rect::new(64, top + 8, MARK_W, h - 16),
+                m.image.as_ref(),
+                false,
+            );
             220.0
         };
-        text(f, c, Face::SansBold, 42.0, x, mid - 30.0, 60.0, &m.page, INK);
+        text(
+            f,
+            c,
+            Face::SansBold,
+            42.0,
+            x,
+            mid - 30.0,
+            60.0,
+            &m.page,
+            INK,
+        );
         let (tx, w) = (x + 122.0, 1206.0 - x - 122.0);
         if kind == Kind::Text {
-            one(f, c, Face::Sans, 27.0, tx, mid - 48.0, 42.0, w, &m.chapter, SECOND);
-            one(f, c, Face::Serif, 35.0, tx, mid - 6.0, 54.0, w, &m.words, INK);
+            one(
+                f,
+                c,
+                Face::Sans,
+                27.0,
+                tx,
+                mid - 48.0,
+                42.0,
+                w,
+                &m.chapter,
+                SECOND,
+            );
+            one(
+                f,
+                c,
+                Face::Serif,
+                35.0,
+                tx,
+                mid - 6.0,
+                54.0,
+                w,
+                &m.words,
+                INK,
+            );
         } else {
-            one(f, c, Face::Serif, 36.0, tx, mid - 30.0, 60.0, w, &m.chapter, INK);
+            one(
+                f,
+                c,
+                Face::Serif,
+                36.0,
+                tx,
+                mid - 30.0,
+                60.0,
+                w,
+                &m.chapter,
+                INK,
+            );
         }
         if i + 1 < d.rows.len() {
             block(c, Rect::new(at.x, top + h - 2, at.w, 2), kit::LIGHT);
@@ -477,7 +634,15 @@ pub enum Mine {
 
 pub fn highlights(f: &mut Fonts, c: &mut Canvas, kind: Kind, d: &List<Mine>) -> Hits {
     let mut hits = Hits::new();
-    let at = panel(f, c, &mut hits, kind, Tab::Highlights, &d.frame("Highlights")).body;
+    let at = panel(
+        f,
+        c,
+        &mut hits,
+        kind,
+        Tab::Highlights,
+        &d.frame("Highlights"),
+    )
+    .body;
     if d.rows.is_empty() {
         let s = match kind {
             Kind::Text => "Draw over a line with the pen. The words you mark are kept here.",
@@ -491,18 +656,32 @@ pub fn highlights(f: &mut Fonts, c: &mut Canvas, kind: Kind, d: &List<Mine>) -> 
         let row = Rect::new(at.x, at.y + i as i32 * 190, at.w, 190);
         let mid = row.y as f32 + 95.0;
         let act = match m {
-            Mine::Quote { chapter, quote, page, spine, pos } => {
+            Mine::Quote {
+                chapter,
+                quote,
+                page,
+                spine,
+                pos,
+            } => {
                 text_right(f, c, Face::Sans, 32.0, 1340.0, mid - 30.0, 60.0, page, INK);
                 let w = 1340.0 - 34.0 - 64.0 - measure(f, Face::Sans, 32.0, page);
                 let ls = lines(f, Face::Serif, 36.0, quote, w, 2);
                 let top = mid - (42.0 + ls.len() as f32 * 54.0) / 2.0;
                 one(f, c, Face::Sans, 27.0, 64.0, top, 42.0, w, chapter, SECOND);
                 marked(f, c, 36.0, 64.0, top + 42.0, 54.0, &ls);
-                go(Act::GoTo { spine: *spine, pos: *pos })
+                go(Act::GoTo {
+                    spine: *spine,
+                    pos: *pos,
+                })
             }
             Mine::Strip { image, name, page } => {
                 text_right(f, c, Face::Sans, 30.0, 1340.0, mid - 30.0, 60.0, name, INK);
-                thumb(c, Rect::new(64, row.y + 25, 1076, 140), image.as_ref(), false);
+                thumb(
+                    c,
+                    Rect::new(64, row.y + 25, 1076, 140),
+                    image.as_ref(),
+                    false,
+                );
                 All::Pdf(super::pdf::Act::Page(*page))
             }
         };
@@ -534,12 +713,17 @@ pub fn highlight(f: &mut Fonts, c: &mut Canvas, index: usize, quote: &str) -> Hi
     let top = sheet(c, 8 + 40 + ls.len() as i32 * 64 + 36 + 104 + 44);
     marked(f, c, 42.0, 104.0, top as f32 + 40.0, 64.0, &ls);
     let y = H - 44 - 104;
-    let r = Button::new("Remove highlight").icon(Icon::Bin).draw(f, c, 104, y);
+    let r = Button::new("Remove highlight")
+        .icon(Icon::Bin)
+        .draw(f, c, 104, y);
     hits.add(r, go(Act::RemoveHighlight(index)));
     let r = Button::new("Done").main().draw_right(f, c, 1300, y);
     hits.add(r, All::Shut);
     let all = Button::new("All highlights").icon(Icon::Highlight);
-    hits.add(all.draw_right(f, c, r.x - 28, y), All::Menu(Tab::Highlights));
+    hits.add(
+        all.draw_right(f, c, r.x - 28, y),
+        All::Menu(Tab::Highlights),
+    );
     hits
 }
 
@@ -582,7 +766,10 @@ fn choices<T: Copy + PartialEq>(
         })
         .collect();
     let on = items.iter().position(|(_, v)| Some(*v) == now);
-    for (r, (_, v)) in seg(f, c, 300, y + 4, &faced, on, false).into_iter().zip(items) {
+    for (r, (_, v)) in seg(f, c, 300, y + 4, &faced, on, false)
+        .into_iter()
+        .zip(items)
+    {
         hits.add(r, go(Act::Set(act(*v))));
     }
 }
@@ -598,7 +785,19 @@ pub fn text_menu(f: &mut Fonts, c: &mut Canvas, d: &TextData) -> Hits {
         };
         let at = panel(f, c, &mut hits, d.kind, Tab::Text, &fr).body;
         let s = "This is a picture book. The words are part of the pictures.";
-        text::block(f, c, Face::Serif, 36.0, 64.0, at.y as f32 + 40.0, 54.0, 1276.0, 2, s, INK);
+        text::block(
+            f,
+            c,
+            Face::Serif,
+            36.0,
+            64.0,
+            at.y as f32 + 40.0,
+            54.0,
+            1276.0,
+            2,
+            s,
+            INK,
+        );
         return hits;
     }
     let pdf = d.kind == Kind::Pdf;
@@ -621,15 +820,37 @@ pub fn text_menu(f: &mut Fonts, c: &mut Canvas, d: &TextData) -> Hits {
         y
     };
     let by = |f: &mut Fonts, c: &mut Canvas, y: i32| {
-        text(f, c, Face::Sans, 29.0, 300.0, y as f32, 114.0, "Set by the PDF", SECOND);
+        text(
+            f,
+            c,
+            Face::Sans,
+            29.0,
+            300.0,
+            y as f32,
+            114.0,
+            "Set by the PDF",
+            SECOND,
+        );
     };
     let s = &d.set;
     let h = &mut hits;
     if d.tab == 0 {
         let y = row(f, c, "Quick set");
-        let most = if pdf { "Fill the screen" } else { "Most on a page" };
-        let l = [(most, Quick::Most), ("Balanced", Quick::Balanced), ("Easy to read", Quick::Easy)];
-        let now = if pdf { Quick::of_pdf(s, d.zoom) } else { Quick::of(s) };
+        let most = if pdf {
+            "Fill the screen"
+        } else {
+            "Most on a page"
+        };
+        let l = [
+            (most, Quick::Most),
+            ("Balanced", Quick::Balanced),
+            ("Easy to read", Quick::Easy),
+        ];
+        let now = if pdf {
+            Quick::of_pdf(s, d.zoom)
+        } else {
+            Quick::of(s)
+        };
         choices(f, c, h, y, &l, now, Set::Quick);
         let y = row(f, c, "Size");
         let (at, n, name) = if pdf {
@@ -645,7 +866,11 @@ pub fn text_menu(f: &mut Fonts, c: &mut Canvas, d: &TextData) -> Hits {
         if pdf {
             by(f, c, y);
         } else {
-            let l = [("Book", Letters::Book), ("Clear", Letters::Clear), ("Kids", Letters::Kids)];
+            let l = [
+                ("Book", Letters::Book),
+                ("Clear", Letters::Clear),
+                ("Kids", Letters::Kids),
+            ];
             choices(f, c, h, y, &l, Some(s.face), Set::Face);
         }
         let y = row(f, c, "Darkness");
@@ -668,7 +893,11 @@ pub fn text_menu(f: &mut Fonts, c: &mut Canvas, d: &TextData) -> Hits {
     }
     let y = row(f, c, "Margins");
     let wide = if pdf { "As printed" } else { "Wide" };
-    let l = [("Thin", Margin::Thin), ("Normal", Margin::Normal), (wide, Margin::Wide)];
+    let l = [
+        ("Thin", Margin::Thin),
+        ("Normal", Margin::Normal),
+        (wide, Margin::Wide),
+    ];
     let now = if pdf { s.pdf_margin } else { s.margin };
     choices(f, c, h, y, &l, Some(now), Set::Margin);
     let y = row(f, c, "Paragraphs");
@@ -690,7 +919,10 @@ pub fn text_menu(f: &mut Fonts, c: &mut Canvas, d: &TextData) -> Hits {
     choices(f, c, h, y, &l, Some(s.turn), Set::Turn);
     if pdf {
         let y = row(f, c, "While writing");
-        let l = [("Print turns gray", Fade::Gray), ("Print stays black", Fade::Black)];
+        let l = [
+            ("Print turns gray", Fade::Gray),
+            ("Print stays black", Fade::Black),
+        ];
         choices(f, c, h, y, &l, Some(s.fade), Set::Fade);
     } else {
         let l = [("Shown", true), ("Hidden", false)];
@@ -742,7 +974,12 @@ mod tests {
         let mut f = Fonts::new();
         let c = &mut kit::page();
         let b = BookFace::default();
-        assert_hits(&home(&mut f, c, Kind::Text, &[b.clone(), b.clone(), b.clone(), b]));
+        assert_hits(&home(
+            &mut f,
+            c,
+            Kind::Text,
+            &[b.clone(), b.clone(), b.clone(), b],
+        ));
         assert_hits(&home(&mut f, c, Kind::Pdf, &[]));
         for all in [12, 135] {
             let rows = (0..chapters_per_page(all))

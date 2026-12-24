@@ -109,14 +109,30 @@ pub fn bar(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, d: &Bar) {
         }
     };
     let (tool, o) = (d.tool, None::<Act>);
-    place(f, c, &mut x, 140, (Some(Icon::Check), "Done"), false, Some(Act::Done));
+    place(
+        f,
+        c,
+        &mut x,
+        140,
+        (Some(Icon::Check), "Done"),
+        false,
+        Some(Act::Done),
+    );
     line(c, &mut x);
     for (t, w, kind, s) in [
         (Tool::Pen, 112, Icon::Pen, "Pen"),
         (Tool::Highlight, 142, Icon::Highlight, "Highlight"),
         (Tool::Eraser, 112, Icon::Eraser, "Eraser"),
     ] {
-        place(f, c, &mut x, w, (Some(kind), s), tool == t, Some(Act::Tool(t)));
+        place(
+            f,
+            c,
+            &mut x,
+            w,
+            (Some(kind), s),
+            tool == t,
+            Some(Act::Tool(t)),
+        );
     }
     line(c, &mut x);
     for (i, dot) in [12.0, 22.0, 34.0].into_iter().enumerate() {
@@ -126,7 +142,11 @@ pub fn bar(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, d: &Bar) {
         fill(c, &p, if on { PAPER } else { INK });
     }
     line(c, &mut x);
-    let act = if d.can_undo { Some(Act::Undo) } else { o.clone() };
+    let act = if d.can_undo {
+        Some(Act::Undo)
+    } else {
+        o.clone()
+    };
     place(f, c, &mut x, 112, (Some(Icon::Undo), "Undo"), false, act);
     line(c, &mut x);
     let act = (d.page > 0).then_some(Act::Turn(-1));
@@ -138,14 +158,30 @@ pub fn bar(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, d: &Bar) {
     x += 128;
     let last = d.page + 1 >= d.pages;
     if last && d.last_answer {
-        place(f, c, &mut x, 84, (Some(Icon::Plus), "New"), false, Some(Act::More));
+        place(
+            f,
+            c,
+            &mut x,
+            84,
+            (Some(Icon::Plus), "New"),
+            false,
+            Some(Act::More),
+        );
     } else {
         let act = (!last).then_some(Act::Turn(1));
         place(f, c, &mut x, 84, (Some(Icon::Right), ""), false, act);
     }
     line(c, &mut x);
     let rest = W - x;
-    place(f, c, &mut x, rest, (Some(Icon::AddPage), "Add page"), false, Some(Act::AddPage));
+    place(
+        f,
+        c,
+        &mut x,
+        rest,
+        (Some(Icon::AddPage), "Add page"),
+        false,
+        Some(Act::AddPage),
+    );
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,7 +231,17 @@ fn paper(c: &mut Canvas, r: Rect, kind: Paper) {
 pub fn add_pages(f: &mut Fonts, c: &mut Canvas, d: &AddPages) -> Hits {
     let mut hits = Hits::new();
     let top = sheet(c, 994);
-    text(f, c, Face::SerifBold, 50.0, 80.0, top as f32 + 40.0, 68.0, "Add answer pages", INK);
+    text(
+        f,
+        c,
+        Face::SerifBold,
+        50.0,
+        80.0,
+        top as f32 + 40.0,
+        68.0,
+        "Add answer pages",
+        INK,
+    );
     let y = top + 40 + 68 + 26 + 12;
     for (i, (kind, s)) in [
         (Paper::Lined, "Lined"),
@@ -241,16 +287,25 @@ pub fn add_pages(f: &mut Fonts, c: &mut Canvas, d: &AddPages) -> Hits {
         1 => "Add 1 page".to_string(),
         n => format!("Add {n} pages"),
     };
-    let r = Button::new(&s).icon(Icon::Plus).main().draw_right(f, c, 1324, y);
+    let r = Button::new(&s)
+        .icon(Icon::Plus)
+        .main()
+        .draw_right(f, c, 1324, y);
     hits.add(r, All::Write(Act::AddNow));
-    hits.add(Button::new("Cancel").draw_right(f, c, r.x - 28, y), All::Shut);
+    hits.add(
+        Button::new("Cancel").draw_right(f, c, r.x - 28, y),
+        All::Shut,
+    );
     hits
 }
 
 /// "Show question" over an answer page.
 pub fn show_question(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits) {
     let b = Button::new("Show question").icon(Icon::Split);
-    hits.add(b.draw_right(f, c, W - 24, BAR + 18), All::Write(Act::Split(true)));
+    hits.add(
+        b.draw_right(f, c, W - 24, BAR + 18),
+        All::Write(Act::Split(true)),
+    );
 }
 
 /// The bar between the question and the answer page.
@@ -272,11 +327,24 @@ pub fn between(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, question: usize, 
     let mut probe = Canvas::new(1, 1);
     let v = seg(f, &mut probe, 0, 0, &items, None, true);
     let x = W - 20 - v[1].right() - 4;
-    for (i, r) in seg(f, c, x, y + 10, &items, Some(half), true).into_iter().enumerate() {
+    for (i, r) in seg(f, c, x, y + 10, &items, Some(half), true)
+        .into_iter()
+        .enumerate()
+    {
         hits.add(r, All::Write(Act::Half(i)));
     }
     let s = "Answer page";
-    kit::text::text_right(f, c, Face::Sans, 28.0, x as f32 - 14.0, y as f32, 92.0, s, INK);
+    kit::text::text_right(
+        f,
+        c,
+        Face::Sans,
+        28.0,
+        x as f32 - 14.0,
+        y as f32,
+        92.0,
+        s,
+        INK,
+    );
 }
 
 /// "2 question pages and 1 answer page".
@@ -292,9 +360,8 @@ pub fn count_text(questions: usize, answers: usize) -> String {
 /// "Your writing is saved". `counts` is from [`count_text`].
 pub fn done(f: &mut Fonts, c: &mut Canvas, counts: &str) -> Hits {
     let mut hits = Hits::new();
-    let body = format!(
-        "{counts}. Export makes one PDF of them, to share or print from your phone."
-    );
+    let body =
+        format!("{counts}. Export makes one PDF of them, to share or print from your phone.");
     let ls = kit::text::lines(f, Face::Serif, 36.0, &body, 1196.0, 4);
     let top = sheet(c, 8 + 48 + 74 + 14 + ls.len() as i32 * 54 + 40 + 104 + 50) + 48;
     let s = "Your writing is saved";
@@ -304,11 +371,19 @@ pub fn done(f: &mut Fonts, c: &mut Canvas, counts: &str) -> Hits {
         text(f, c, Face::Serif, 36.0, 104.0, y, 54.0, l, INK);
     }
     let y = top + 88 + ls.len() as i32 * 54 + 40;
-    let r = Button::new("Keep writing").icon(Icon::Pen).draw(f, c, 104, y);
+    let r = Button::new("Keep writing")
+        .icon(Icon::Pen)
+        .draw(f, c, 104, y);
     hits.add(r, All::Shut);
-    let r = Button::new("Export").icon(Icon::Export).main().draw_right(f, c, 1300, y);
+    let r = Button::new("Export")
+        .icon(Icon::Export)
+        .main()
+        .draw_right(f, c, 1300, y);
     hits.add(r, All::Go(Screen::Export));
-    hits.add(Button::new("Close").draw_right(f, c, r.x - 28, y), All::Write(Act::Close));
+    hits.add(
+        Button::new("Close").draw_right(f, c, r.x - 28, y),
+        All::Write(Act::Close),
+    );
     hits
 }
 

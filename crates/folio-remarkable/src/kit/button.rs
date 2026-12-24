@@ -129,7 +129,11 @@ impl<'a> Button<'a> {
 
     fn icons_w(&self) -> f32 {
         let n = usize::from(self.before.is_some()) + usize::from(self.after.is_some());
-        let gaps = if self.label.is_empty() { n.max(1) - 1 } else { n };
+        let gaps = if self.label.is_empty() {
+            n.max(1) - 1
+        } else {
+            n
+        };
         n as f32 * SIZE + gaps as f32 * self.gap
     }
 
@@ -280,7 +284,16 @@ pub fn stepper(
             .wide((w + 136.0).round() as i32)
             .draw(f, c, x, cy - 52);
         let ink = if off { RULE } else { INK };
-        text_mid(f, c, Face::SerifBold, px, x as f32 + 38.0, cy as f32, "A", ink);
+        text_mid(
+            f,
+            c,
+            Face::SerifBold,
+            px,
+            x as f32 + 38.0,
+            cy as f32,
+            "A",
+            ink,
+        );
         let ix = x as f32 + 38.0 + w + 16.0;
         icon(c, sign, ix, cy as f32 - SIZE / 2.0, SIZE, ink);
         r
@@ -301,10 +314,7 @@ pub fn stepper(
         let x = more.right() as f32 + 30.0;
         text_mid(f, c, Face::Sans, 30.0, x, cy as f32, s, INK);
     }
-    (
-        (at > 0).then_some(less),
-        (at + 1 < n).then_some(more),
-    )
+    ((at > 0).then_some(less), (at + 1 < n).then_some(more))
 }
 
 /// Previous, "2 of 5", Next between `x0` and `x1`, 104 px high. A place
@@ -346,11 +356,19 @@ mod tests {
             (Button::new("8").icon(Icon::MarkOn).chip(), 122),
             (Button::sign(Icon::Close), 104),
         ] {
-            assert!((b.width(&mut f) - w).abs() <= 2, "{b:?}: {}", b.width(&mut f));
+            assert!(
+                (b.width(&mut f) - w).abs() <= 2,
+                "{b:?}: {}",
+                b.width(&mut f)
+            );
         }
         let mut c = page();
         let on = Face::SansBold;
-        let l = [("Most on a page", on), ("Balanced", on), ("Easy to read", on)];
+        let l = [
+            ("Most on a page", on),
+            ("Balanced", on),
+            ("Easy to read", on),
+        ];
         let r = seg(&mut f, &mut c, 300, 1007, &l, Some(1), false);
         assert!((r[2].right() - 1025).abs() <= 2, "{r:?}");
         assert!((r[1].x - 588).abs() <= 2, "{r:?}");

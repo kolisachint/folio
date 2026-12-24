@@ -100,7 +100,10 @@ fn press(app: &mut Mem, want: impl Fn(&Act) -> bool) {
         None => &app.base_hits,
     };
     let hit = hits.iter().find(|h| want(&h.act));
-    let (x, y) = hit.unwrap_or_else(|| panic!("no such button: {hits:?}")).rect.centre();
+    let (x, y) = hit
+        .unwrap_or_else(|| panic!("no such button: {hits:?}"))
+        .rect
+        .centre();
     app.on_tap(x, y).unwrap();
 }
 
@@ -134,7 +137,9 @@ fn place(app: &Mem) -> (usize, folio_layout::Pos) {
 fn over_words(app: &mut Mem) -> (i32, i32, i32) {
     let lines = app.read.lines.clone();
     let wide = |l: &&folio_layout::PageTextLine| {
-        l.spans.last().is_some_and(|s| s.end_x - l.spans[0].x > 700.0)
+        l.spans
+            .last()
+            .is_some_and(|s| s.end_x - l.spans[0].x > 700.0)
     };
     let l = lines.iter().find(wide).expect("a line");
     let x = l.spans[0].x as i32;
@@ -143,7 +148,8 @@ fn over_words(app: &mut Mem) -> (i32, i32, i32) {
 
 fn stroke(app: &mut Mem, x1: i32, x2: i32, y: i32, t: i32) {
     app.on_pen(PHASE_DOWN, x1, y, 2000, t).unwrap();
-    app.on_pen(PHASE_MOVE, (x1 + x2) / 2, y, 2000, t + 100).unwrap();
+    app.on_pen(PHASE_MOVE, (x1 + x2) / 2, y, 2000, t + 100)
+        .unwrap();
     app.on_pen(PHASE_UP, x2, y, 0, t + 200).unwrap();
 }
 
@@ -159,7 +165,8 @@ fn draw_finger(app: &mut Mem, from: (i32, i32), to: (i32, i32), t: i64) {
     for i in 1..=4 {
         let x = from.0 + (to.0 - from.0) * i / 4;
         let y = from.1 + (to.1 - from.1) * i / 4;
-        app.on_touch(PHASE_MOVE, 1, x, y, t + i64::from(i) * 300).unwrap();
+        app.on_touch(PHASE_MOVE, 1, x, y, t + i64::from(i) * 300)
+            .unwrap();
     }
     app.on_touch(PHASE_UP, 1, to.0, to.1, t + 1500).unwrap();
 }
@@ -257,7 +264,11 @@ fn quick_taps_still_turn_pages() {
     });
     assert_eq!(run_with_clock(link, d.path(), frozen()), 0);
     let p = State::load(d.path()).place("small.txt");
-    assert!(p.label.starts_with("page 3"), "two taps, two turns: {}", p.label);
+    assert!(
+        p.label.starts_with("page 3"),
+        "two taps, two turns: {}",
+        p.label
+    );
 }
 
 /// A shell slow to take the PRESENT that opens a book: the app's clock
@@ -413,7 +424,10 @@ fn close_folio_does_not_wait_for_a_dead_panel() {
 #[test]
 fn start_goes_to_the_last_book_else_home() {
     let d = tempdir().unwrap();
-    put(d.path(), &[("long.txt", &long_text(10)), ("broken.epub", "junk")]);
+    put(
+        d.path(),
+        &[("long.txt", &long_text(10)), ("broken.epub", "junk")],
+    );
     for (rel, screen) in [
         (Some("long.txt"), Screen::Read),
         (Some("broken.epub"), Screen::Home),
@@ -465,14 +479,17 @@ fn titles_land_without_moving_the_list() {
     // The names of the files are in the other order than the titles.
     put(
         d.path(),
-        &[("aaa.md", "# Zebra Tales\n\nbody\n"), ("zzz.md", "# Apple Stories\n\nbody\n")],
+        &[
+            ("aaa.md", "# Zebra Tales\n\nbody\n"),
+            ("zzz.md", "# Apple Stories\n\nbody\n"),
+        ],
     );
     let mut app = home(d.path());
     app.act(Act::Go(Screen::Books)).unwrap();
-    app.act(Act::Books(books_screen::Act::Sort(Sort::Title))).unwrap();
-    let rels = |app: &Mem| -> Vec<String> {
-        app.lib.entries.iter().map(|e| e.rel.clone()).collect()
-    };
+    app.act(Act::Books(books_screen::Act::Sort(Sort::Title)))
+        .unwrap();
+    let rels =
+        |app: &Mem| -> Vec<String> { app.lib.entries.iter().map(|e| e.rel.clone()).collect() };
     assert_eq!(rels(&app), ["aaa.md", "zzz.md"]);
     assert!(app.lib.busy());
     let list = app.books.on_page().to_vec();
@@ -483,7 +500,11 @@ fn titles_land_without_moving_the_list() {
     assert_eq!(app.lib.entries[0].title, "Zebra Tales");
     assert!(!LibMetaCache::load(d.path()).is_empty(), "saved");
     app.act(Act::Go(Screen::Home)).unwrap();
-    assert_eq!(rels(&app), ["zzz.md", "aaa.md"], "known titles sort at once");
+    assert_eq!(
+        rels(&app),
+        ["zzz.md", "aaa.md"],
+        "known titles sort at once"
+    );
 }
 
 #[test]
@@ -491,7 +512,10 @@ fn covers_are_read_between_messages_and_kept() {
     let d = tempdir().unwrap();
     put(
         d.path(),
-        &[("doc.pdf", "fixture:three-page.pdf"), ("notes.txt", &long_text(5))],
+        &[
+            ("doc.pdf", "fixture:three-page.pdf"),
+            ("notes.txt", &long_text(5)),
+        ],
     );
     let mut app = home(d.path());
     let cover = |app: &Mem| app.lib.face(app.lib.index("doc.pdf").unwrap()).image;
@@ -533,7 +557,9 @@ fn shelves_open_and_go_up() {
     assert!(has(&app, &Act::Open("d.txt".into())));
     press(&mut app, |a| *a == shelf("Hindi"));
     press(&mut app, |a| *a == shelf("Hindi/Stories"));
-    press(&mut app, |a| *a == Act::Books(books_screen::Act::Sort(Sort::Title)));
+    press(&mut app, |a| {
+        *a == Act::Books(books_screen::Act::Sort(Sort::Title))
+    });
     assert_eq!(app.books.shelf, "Hindi/Stories", "sorting stays inside");
     assert_eq!(State::load(d.path()).sort, Sort::Title);
     press(&mut app, |a| *a == shelf("Hindi"));
@@ -556,7 +582,11 @@ fn a_held_book_moves_and_goes_with_all_that_is_kept_about_it() {
     app.toggle_mark().unwrap();
     app.act(Act::Go(Screen::Books)).unwrap();
     let ms = hand_clock(&mut app);
-    let at = app.base_hits.of(&Act::Open("long.txt".into())).unwrap().centre();
+    let at = app
+        .base_hits
+        .of(&Act::Open("long.txt".into()))
+        .unwrap()
+        .centre();
     app.on_touch(PHASE_DOWN, 1, at.0, at.1, 0).unwrap();
     ms.set(500);
     app.idle(true).unwrap();
@@ -566,10 +596,13 @@ fn a_held_book_moves_and_goes_with_all_that_is_kept_about_it() {
     assert_eq!(app.sheet, Some(Sheet::Book("long.txt".into())));
     app.on_touch(PHASE_UP, 1, at.0, at.1, 700).unwrap();
     assert!(app.sheet.is_some(), "the finger that held does not tap");
-    press(&mut app, |a| matches!(a, Act::Books(books_screen::Act::AskMove(_))));
     press(&mut app, |a| {
-        matches!(a, Act::Books(books_screen::Act::MoveTo { shelf, .. }) if shelf == "Shelf")
+        matches!(a, Act::Books(books_screen::Act::AskMove(_)))
     });
+    press(
+        &mut app,
+        |a| matches!(a, Act::Books(books_screen::Act::MoveTo { shelf, .. }) if shelf == "Shelf"),
+    );
     let to = "Shelf/long.txt";
     assert!(d.path().join("books").join(to).exists());
     assert_eq!(app.bubble.as_ref().unwrap().text, "Now on Shelf");
@@ -579,7 +612,8 @@ fn a_held_book_moves_and_goes_with_all_that_is_kept_about_it() {
     assert_eq!(HighlightStore::count_for(d.path(), to), 1);
     assert_eq!(HighlightStore::count_for(d.path(), "long.txt"), 0);
     // Removed: the file goes, what was kept stays for its return.
-    app.act(Act::Books(books_screen::Act::Remove(to.into()))).unwrap();
+    app.act(Act::Books(books_screen::Act::Remove(to.into())))
+        .unwrap();
     assert!(!d.path().join("books").join(to).exists());
     assert_eq!(State::load(d.path()).bookmarks(to).len(), 1);
     assert_eq!(HighlightStore::count_for(d.path(), to), 1);
@@ -634,7 +668,11 @@ fn taps_and_moves_over_a_page() {
     assert_eq!(app.sheet, Some(Sheet::Tools));
     assert_eq!(last(&app, INK).f[0], 0, "no ink under the tools");
     finger(&mut app, 700, 900, 10_000);
-    assert_eq!((&app.sheet, place(&app)), (&None, first), "a tap beside them");
+    assert_eq!(
+        (&app.sheet, place(&app)),
+        (&None, first),
+        "a tap beside them"
+    );
     assert_eq!(last(&app, INK).f[0], 1);
     draw_finger(&mut app, (700, 1700), (700, 1400), 11_000);
     assert_eq!(app.sheet, Some(Sheet::Tools));
@@ -693,7 +731,9 @@ fn a_highlight_survives_a_new_size_and_a_new_start() {
     let kept = app.shown.as_ref().unwrap();
     assert!(band(&app) && kept.pixels.contains(&204) && kept.pixels.contains(&0));
     app.act(Act::Menu(Tab::Text)).unwrap();
-    press(&mut app, |a| *a == Act::Menus(menus::Act::Set(menus::Set::Size(1))));
+    press(&mut app, |a| {
+        *a == Act::Menus(menus::Act::Set(menus::Set::Size(1)))
+    });
     assert_eq!(app.sheet, Some(Sheet::Menu(Tab::Text)), "Text stays open");
     assert_eq!(app.state.set.size, 3);
     assert!(band(&app), "after another size");
@@ -749,7 +789,9 @@ fn undo_takes_a_highlight_back_until_the_next_turn() {
     let r = app.read.bands[0].1.centre();
     app.on_tap(r.0, r.1).unwrap();
     assert_eq!(app.sheet, Some(Sheet::Highlight(0)));
-    press(&mut app, |a| *a == Act::Menus(menus::Act::RemoveHighlight(0)));
+    press(&mut app, |a| {
+        *a == Act::Menus(menus::Act::RemoveHighlight(0))
+    });
     assert_eq!((marks(&app), &app.sheet), (0, &None));
     press(&mut app, |a| *a == undo);
     assert_eq!(marks(&app), 1);
@@ -790,7 +832,10 @@ fn highlights_are_saved_before_slow_work_with_the_time_of_day() {
         r.highlights.highlights.push(mark);
     }
     app.save_before_slow();
-    assert_eq!(HighlightStore::load(d.path(), "long.txt").highlights.len(), 3);
+    assert_eq!(
+        HighlightStore::load(d.path(), "long.txt").highlights.len(),
+        3
+    );
 }
 
 #[test]
@@ -805,7 +850,8 @@ fn the_ribbon_keeps_a_page_through_a_new_size() {
     assert_eq!(State::load(d.path()).bookmarks("long.txt"), [mark]);
     for size in [7, 0, 2] {
         let now = app.state.set.size;
-        app.menu_act(menus::Act::Set(menus::Set::Size(size - i32::from(now)))).unwrap();
+        app.menu_act(menus::Act::Set(menus::Set::Size(size - i32::from(now))))
+            .unwrap();
         assert_eq!(app.bookmark_here(), Some(mark), "size {size}");
     }
     app.turn(false).unwrap();
@@ -833,7 +879,9 @@ fn contents_the_scrub_line_and_the_edge_go_to_places() {
     }
     let start = place(&app);
     app.open_menu(Tab::Contents).unwrap();
-    press(&mut app, |a| matches!(a, Act::Menus(menus::Act::GoTo { spine: 1, .. })));
+    press(&mut app, |a| {
+        matches!(a, Act::Menus(menus::Act::GoTo { spine: 1, .. }))
+    });
     assert_eq!((app.screen, place(&app).0), (Screen::Read, 1));
     app.jump(start.0, start.1, false).unwrap();
     // A finger along the line: a small page, then the place.
@@ -933,7 +981,11 @@ impl Panel {
         app.draw_base();
         let want = app.compose();
         let (w, h) = app.panel;
-        let want = if (w as i32, h as i32) == (W, H) { want } else { fit(&want, w, h) };
+        let want = if (w as i32, h as i32) == (W, H) {
+            want
+        } else {
+            fit(&want, w, h)
+        };
         let mut have = Canvas::new(w, h);
         have.pixels.copy_from_slice(&self.pixels);
         let bad = diff_rect(&have, &want);
@@ -1009,7 +1061,9 @@ fn the_panel_always_shows_what_the_app_last_drew() {
                 }
                 let sets: Vec<Act> = acts(&app)
                     .into_iter()
-                    .filter(|a| matches!(a, Act::Menus(menus::Act::Set(_) | menus::Act::TextTab(_))))
+                    .filter(|a| {
+                        matches!(a, Act::Menus(menus::Act::Set(_) | menus::Act::TextTab(_)))
+                    })
                     .collect();
                 assert!(sets.len() > 4);
                 for a in sets {
@@ -1022,10 +1076,14 @@ fn the_panel_always_shows_what_the_app_last_drew() {
                 p.check(&mut app, "turn");
             }
         }
-        app.act(Act::Read(crate::screens::read::Act::Write)).unwrap();
+        app.act(Act::Read(crate::screens::read::Act::Write))
+            .unwrap();
         p.check(&mut app, "write");
         for a in acts(&app) {
-            if matches!(a, Act::Write(write_screen::Act::Tool(_) | write_screen::Act::Pen(_))) {
+            if matches!(
+                a,
+                Act::Write(write_screen::Act::Tool(_) | write_screen::Act::Pen(_))
+            ) {
                 app.act(a).unwrap();
                 p.check(&mut app, "pen");
             }
@@ -1059,9 +1117,13 @@ fn a_pdf_opens_whole_and_takes_no_ink_until_write() {
     assert_eq!(last(&app, PRESENT).f[5], MODE_FULL);
     stroke(&mut app, 200, 900, 800, 1000);
     assert_eq!(page_of(&app), 0);
-    assert!(HighlightStore::load(d.path(), "doc.pdf").highlights.is_empty());
+    assert!(HighlightStore::load(d.path(), "doc.pdf")
+        .highlights
+        .is_empty());
     app.open_tools().unwrap();
-    press(&mut app, |a| *a == Act::Read(crate::screens::read::Act::Write));
+    press(&mut app, |a| {
+        *a == Act::Read(crate::screens::read::Act::Write)
+    });
     let ink = last(&app, INK);
     assert_eq!((ink.f[0], ink.f[5]), (1, INK_STYLE_PEN));
     assert!(ink.f[2] >= write_screen::BAR, "not over the bar");
@@ -1106,7 +1168,11 @@ fn a_pinch_in_a_pdf_is_not_disturbed_by_the_pen() {
     app.on_touch(PHASE_UP, 2, 1100, 800, 200).unwrap();
     app.on_touch(PHASE_UP, 1, 500, 800, 210).unwrap();
     let r = app.pdf().unwrap();
-    assert!((r.zoom() - 2.0).abs() < 0.01 && r.page() == 0, "{}", r.zoom());
+    assert!(
+        (r.zoom() - 2.0).abs() < 0.01 && r.page() == 0,
+        "{}",
+        r.zoom()
+    );
     assert_eq!(app.bubble.as_ref().unwrap().text, "2×");
 }
 
@@ -1119,7 +1185,11 @@ fn the_next_pdf_page_is_drawn_ahead() {
     app.presenter.on_presented(1).unwrap();
     app.presenter.on_presented(2).unwrap();
     app.idle(false).unwrap();
-    assert_eq!(app.pdf().unwrap().cache_len(), before, "not while a message waits");
+    assert_eq!(
+        app.pdf().unwrap().cache_len(),
+        before,
+        "not while a message waits"
+    );
     app.idle(true).unwrap();
     assert!(app.pdf().unwrap().cache_len() > before);
 }
@@ -1129,13 +1199,21 @@ fn pages_of_a_pdf_are_drawn_small_between_messages() {
     let d = tempdir().unwrap();
     let mut app = pdf_app(d.path());
     app.open_menu(Tab::Contents).unwrap();
-    let have = |app: &mut Mem| app.pages_data().rows.iter().filter(|r| r.image.is_some()).count();
+    let have = |app: &mut Mem| {
+        app.pages_data()
+            .rows
+            .iter()
+            .filter(|r| r.image.is_some())
+            .count()
+    };
     assert_eq!(have(&mut app), 0);
     for _ in 0..3 {
         app.idle(true).unwrap();
     }
     assert_eq!(have(&mut app), 3);
-    press(&mut app, |a| *a == Act::Pdf(crate::screens::pdf::Act::Page(2)));
+    press(&mut app, |a| {
+        *a == Act::Pdf(crate::screens::pdf::Act::Page(2))
+    });
     assert_eq!((page_of(&app), &app.sheet), (2, &None));
     app.on_tap(1200, 900).unwrap();
     assert_eq!(app.bubble.as_ref().unwrap().text, "This is the last page");
@@ -1215,7 +1293,8 @@ fn an_arrival_has_its_title_and_shelf_at_once() {
     assert_eq!(app.lib.face(i).title, "The Real Title");
     assert!(!LibMetaCache::load(d.path()).is_empty(), "saved");
     app.go(Screen::Books).unwrap();
-    app.act(Act::Books(books_screen::Act::Shelf("Hindi/Stories".into()))).unwrap();
+    app.act(Act::Books(books_screen::Act::Shelf("Hindi/Stories".into())))
+        .unwrap();
     assert_eq!(app.books.on_page(), ["Hindi/Stories/n.md"]);
 }
 
@@ -1227,7 +1306,14 @@ fn progress_is_drawn_in_steps_and_once_a_second() {
     script.send(progress(1, 0));
     app.idle(true).unwrap();
     p.check(&mut app, "the first row");
-    let count = |app: &Mem| app.presenter.link.sent.iter().filter(|m| m.ty == PRESENT).count();
+    let count = |app: &Mem| {
+        app.presenter
+            .link
+            .sent
+            .iter()
+            .filter(|m| m.ty == PRESENT)
+            .count()
+    };
     let before = count(&app);
     for i in 1..=50 {
         script.send(progress(1, i));
@@ -1266,7 +1352,9 @@ fn ten_quiet_minutes_close_it_and_try_again_starts_it() {
     app.idle(true).unwrap();
     assert_eq!((script.running(), app.add.card()), (0, &Card::Closed));
     assert_eq!(app.add.rows(), 0, "the cut file goes");
-    press(&mut app, |a| *a == Act::Add(crate::screens::add::Act::Retry));
+    press(&mut app, |a| {
+        *a == Act::Add(crate::screens::add::Act::Retry)
+    });
     app.idle(true).unwrap();
     assert_eq!(script.running(), 1);
     // The server's own reasons.

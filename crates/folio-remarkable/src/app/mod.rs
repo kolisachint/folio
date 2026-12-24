@@ -104,7 +104,10 @@ pub(crate) enum Sheet {
     Move(String),
     Remove(String),
     Clear(String),
-    Trouble { title: String, body: String },
+    Trouble {
+        title: String,
+        body: String,
+    },
     // While writing, by `write`.
     AddPages,
     Done,
@@ -188,14 +191,7 @@ impl<L: Link> App<L> {
         App::with_clock(link, root, w, h, state, Box::new(Instant::now))
     }
 
-    pub fn with_clock(
-        link: L,
-        root: &Path,
-        w: u32,
-        h: u32,
-        state: State,
-        clock: Clock,
-    ) -> Self {
+    pub fn with_clock(link: L, root: &Path, w: u32, h: u32, state: State, clock: Clock) -> Self {
         let now = clock();
         App {
             presenter: Presenter::new(link),

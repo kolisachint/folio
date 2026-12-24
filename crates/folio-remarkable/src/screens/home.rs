@@ -107,7 +107,18 @@ fn table(f: &mut Fonts, c: &mut folio_layout::Canvas, hits: &mut Hits, d: &HomeD
     }
     let (x, w) = (tx as f32, tw as f32);
     let author = &lead.book.author;
-    one(f, c, Face::SerifItalic, 36.0, x, y + 10.0, 56.0, w, author, INK);
+    one(
+        f,
+        c,
+        Face::SerifItalic,
+        36.0,
+        x,
+        y + 10.0,
+        56.0,
+        w,
+        author,
+        INK,
+    );
 
     let y = r.bottom() - 276;
     let (place, share, label) = match &lead.state {
@@ -140,7 +151,19 @@ fn first_run(f: &mut Fonts, c: &mut folio_layout::Canvas, hits: &mut Hits, tod: 
     icon(c, Icon::Plus, 346.0, 1296.0, 154.0, INK);
     let x = 760.0;
     let s = "Your first book goes here";
-    let n = text::block(f, c, Face::SerifBold, 80.0, x, 600.0, 92.0, 590.0, 3, s, INK);
+    let n = text::block(
+        f,
+        c,
+        Face::SerifBold,
+        80.0,
+        x,
+        600.0,
+        92.0,
+        590.0,
+        3,
+        s,
+        INK,
+    );
     let mut y = 600.0 + n as f32 * 92.0 + 30.0;
     let s = "Send it from your phone over Wi-Fi. Folio reads EPUB, PDF, Markdown and text files.";
     let n = text::block(f, c, Face::Serif, 36.0, x, y, 54.0, 590.0, 5, s, INK);
@@ -175,7 +198,11 @@ mod tests {
     fn every_book_on_the_table_can_be_tapped() {
         let mut f = Fonts::new();
         for n in 0..=5 {
-            for state in [State::New, State::Finished, State::Reading("page 3 / 9".into())] {
+            for state in [
+                State::New,
+                State::Finished,
+                State::Reading("page 3 / 9".into()),
+            ] {
                 let d = HomeData {
                     lead: Some(Lead {
                         book: book("Alice’s Adventures in Wonderland"),
@@ -194,7 +221,10 @@ mod tests {
                 };
                 let out = draw(&mut f, &d);
                 assert_hits(&out.hits);
-                assert_eq!(out.hits.0.iter().filter(|h| h.hold.is_some()).count(), n + 1);
+                assert_eq!(
+                    out.hits.0.iter().filter(|h| h.hold.is_some()).count(),
+                    n + 1
+                );
                 let again = Act::Restart("Alice’s Adventures in Wonderland.epub".into());
                 assert_eq!(out.hits.of(&again).is_some(), state == State::Finished);
             }

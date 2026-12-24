@@ -11,8 +11,8 @@ use folio_layout::GrayImage;
 
 use super::App;
 use crate::cover_cache::{self, load_cover};
-use crate::library::{self as folder, LibEntry};
 use crate::libmeta::{fingerprint, LibMetaCache};
+use crate::library::{self as folder, LibEntry};
 use crate::link::Link;
 use crate::screens::covers::BookFace;
 use crate::screens::{home, Screen};

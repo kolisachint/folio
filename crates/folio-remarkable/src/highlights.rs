@@ -16,8 +16,8 @@ use folio_doc::{runs_text, Block, Chapter};
 use folio_layout::{Fonts, PageTextLine, Pos};
 use serde::{Deserialize, Serialize};
 
-use crate::proto::{PHASE_CANCEL, PHASE_DOWN, PHASE_MOVE, PHASE_UP};
 use crate::kit::Rect;
+use crate::proto::{PHASE_CANCEL, PHASE_DOWN, PHASE_MOVE, PHASE_UP};
 
 /// Gray of the highlight band: drawn darken-only, so black text stays
 /// black on top of it.

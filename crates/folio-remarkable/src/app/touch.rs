@@ -141,7 +141,11 @@ impl<L: Link> App<L> {
             return self.act(h.act);
         }
         if self.sheet.is_some() {
-            return if y < self.sheet_top { self.shut() } else { Ok(()) };
+            return if y < self.sheet_top {
+                self.shut()
+            } else {
+                Ok(())
+            };
         }
         match self.screen {
             Screen::Rest => self.wake(),
@@ -227,14 +231,7 @@ impl<L: Link> App<L> {
     // ------------------------------------------------------------------ pen
 
     /// One PEN message.
-    pub fn on_pen(
-        &mut self,
-        phase: i32,
-        x: i32,
-        y: i32,
-        pressure: i32,
-        ms: i32,
-    ) -> io::Result<()> {
+    pub fn on_pen(&mut self, phase: i32, x: i32, y: i32, pressure: i32, ms: i32) -> io::Result<()> {
         let (x, y) = self.on_page(x, y);
         let ms = ms.max(0) as u64;
         if self.reading() && self.write.on {

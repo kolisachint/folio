@@ -258,9 +258,10 @@ impl<L: Link> App<L> {
     /// The number of a place's page; empty while pages are counted.
     fn number_of(&self, spine: usize, pos: Pos) -> String {
         match &self.open {
-            Some(OpenBook::Text(r)) => {
-                r.book_page_of(spine, pos).map(|p| p.to_string()).unwrap_or_default()
-            }
+            Some(OpenBook::Text(r)) => r
+                .book_page_of(spine, pos)
+                .map(|p| p.to_string())
+                .unwrap_or_default(),
             Some(OpenBook::Pdf(_)) => (spine + 1).to_string(),
             None => String::new(),
         }
@@ -289,7 +290,11 @@ impl<L: Link> App<L> {
                 let ticks = r.tick_fractions();
                 let scrub = Scrub {
                     at: at.unwrap_or_else(|| r.progress_fraction()),
-                    ticks: if ticks.len() > MOST_TICKS { Vec::new() } else { ticks },
+                    ticks: if ticks.len() > MOST_TICKS {
+                        Vec::new()
+                    } else {
+                        ticks
+                    },
                     pages: false,
                     bookmarks: marks
                         .iter()
@@ -311,12 +316,21 @@ impl<L: Link> App<L> {
                 };
                 let scrub = Scrub {
                     at: at.unwrap_or_else(|| share(r.page())),
-                    ticks: if all > MOST_TICKS { Vec::new() } else { (0..all).map(share).collect() },
+                    ticks: if all > MOST_TICKS {
+                        Vec::new()
+                    } else {
+                        (0..all).map(share).collect()
+                    },
                     pages: true,
                     bookmarks: marks.iter().map(|m| share(m.spine as usize)).collect(),
                     back: back.as_ref().map(|&(_, s, _)| share(s)),
                 };
-                (here, r.title.clone(), format!("{} of {all}", r.page() + 1), scrub)
+                (
+                    here,
+                    r.title.clone(),
+                    format!("{} of {all}", r.page() + 1),
+                    scrub,
+                )
             }
             None => return ToolsData::default(),
         };
@@ -364,36 +378,43 @@ impl<L: Link> App<L> {
         let now = r.page_numbers().map(|(p, _)| p);
         let all = r.book_pages();
         let per = submenu::chapters_per_page(stops.len());
-        let starts: Vec<Option<usize>> =
-            stops.iter().map(|s| r.book_page_of(s.spine, s.pos)).collect();
-        let rows = stops.iter().enumerate().skip(page * per).take(per).map(|(i, s)| {
-            let next = stops.get(i + 1);
-            let at = |m: &&Bookmark| {
-                let p = (m.spine as usize, (m.block, m.ch));
-                p >= (s.spine, s.pos) && next.is_none_or(|n| p < (n.spine, n.pos))
-            };
-            let end = match next {
-                Some(_) => starts[i + 1],
-                None => all.map(|a| a + 1),
-            };
-            let leaves = match (starts[i], end, now) {
-                (Some(a), Some(b), Some(now)) => {
-                    let pages = b.saturating_sub(a).max(1);
-                    Some((pages, (now + 1).saturating_sub(a).min(pages)))
+        let starts: Vec<Option<usize>> = stops
+            .iter()
+            .map(|s| r.book_page_of(s.spine, s.pos))
+            .collect();
+        let rows = stops
+            .iter()
+            .enumerate()
+            .skip(page * per)
+            .take(per)
+            .map(|(i, s)| {
+                let next = stops.get(i + 1);
+                let at = |m: &&Bookmark| {
+                    let p = (m.spine as usize, (m.block, m.ch));
+                    p >= (s.spine, s.pos) && next.is_none_or(|n| p < (n.spine, n.pos))
+                };
+                let end = match next {
+                    Some(_) => starts[i + 1],
+                    None => all.map(|a| a + 1),
+                };
+                let leaves = match (starts[i], end, now) {
+                    (Some(a), Some(b), Some(now)) => {
+                        let pages = b.saturating_sub(a).max(1);
+                        Some((pages, (now + 1).saturating_sub(a).min(pages)))
+                    }
+                    _ => None,
+                };
+                Chapter {
+                    number: i + 1,
+                    title: s.name.clone(),
+                    here: i == here,
+                    leaves,
+                    bookmarks: marks.iter().filter(at).count(),
+                    page: starts[i],
+                    spine: s.spine,
+                    pos: s.pos,
                 }
-                _ => None,
-            };
-            Chapter {
-                number: i + 1,
-                title: s.name.clone(),
-                here: i == here,
-                leaves,
-                bookmarks: marks.iter().filter(at).count(),
-                page: starts[i],
-                spine: s.spine,
-                pos: s.pos,
-            }
-        });
+            });
         let d = List {
             book: r.book.title.clone(),
             rows: rows.collect(),

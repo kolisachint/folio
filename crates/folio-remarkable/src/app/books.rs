@@ -225,8 +225,13 @@ impl<L: Link> App<L> {
             .collect();
         HeldData {
             book: i.map(|i| self.lib.face(i)).unwrap_or_default(),
-            shelf: rel.rsplit_once('/').map_or("", |(d, _)| d).replace('/', ", "),
-            facts: self.writing_counts(rel).unwrap_or_else(|| facts.join(" · ")),
+            shelf: rel
+                .rsplit_once('/')
+                .map_or("", |(d, _)| d)
+                .replace('/', ", "),
+            facts: self
+                .writing_counts(rel)
+                .unwrap_or_else(|| facts.join(" · ")),
             written: self.has_writing(rel),
         }
     }

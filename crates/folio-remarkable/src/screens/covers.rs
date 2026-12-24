@@ -183,10 +183,16 @@ mod tests {
 
     #[test]
     fn a_pile_stands_on_its_base_and_stays_on_the_page() {
-        let l: Vec<(&str, f32)> = ["Maths Worksheet 4", "ईदगाह", "The Time Machine", "मनू बाबा", "Emma"]
-            .iter()
-            .map(|t| (*t, 9.0))
-            .collect();
+        let l: Vec<(&str, f32)> = [
+            "Maths Worksheet 4",
+            "ईदगाह",
+            "The Time Machine",
+            "मनू बाबा",
+            "Emma",
+        ]
+        .iter()
+        .map(|t| (*t, 9.0))
+        .collect();
         let p = pile(&l, 1736, 540.0);
         assert_eq!(p[4].bottom(), 1736);
         for w in p.windows(2) {

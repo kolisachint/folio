@@ -97,7 +97,10 @@ impl Walk<'_> {
             self.app.shut()?;
             self.app.start_writing()?;
             self.shot(&format!("{kind}-write"))?;
-            self.act(Act::Write(crate::screens::write::Act::More), &format!("{kind}-write-add"))?;
+            self.act(
+                Act::Write(crate::screens::write::Act::More),
+                &format!("{kind}-write-add"),
+            )?;
             self.app.go(Screen::Export)?;
             self.shot(&format!("{kind}-export"))?;
         } else {
@@ -146,7 +149,11 @@ fn walk_screens(root: &Path, out: &Path) -> io::Result<usize> {
     if !books.exists() {
         std::os::unix::fs::symlink(fs::canonicalize(root.join("books"))?, &books)?;
     }
-    for e in fs::read_dir(root.join("state")).into_iter().flatten().flatten() {
+    for e in fs::read_dir(root.join("state"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
         if e.path().is_file() {
             fs::copy(e.path(), copy.join("state").join(e.file_name()))?;
         }
@@ -161,7 +168,12 @@ fn walk_screens(root: &Path, out: &Path) -> io::Result<usize> {
     let pdf = |r: &String| r.to_lowercase().ends_with(".pdf");
     let hindi = |t: &str| folio_layout::fonts::has_devanagari(t);
     let first = |want: &dyn Fn(&crate::library::LibEntry) -> bool| {
-        w.app.lib.entries.iter().find(|e| want(e)).map(|e| e.rel.clone())
+        w.app
+            .lib
+            .entries
+            .iter()
+            .find(|e| want(e))
+            .map(|e| e.rel.clone())
     };
     let english = first(&|e| !pdf(&e.rel) && !hindi(&e.title));
     let in_hindi = first(&|e| !pdf(&e.rel) && hindi(&e.title));
@@ -293,7 +305,8 @@ fn contact_sheet(pages: &[Canvas]) -> image::GrayImage {
     let (w, h) = (W as u32 / 4, H as u32 / 4);
     let across = 6;
     let rows = (pages.len() as u32).div_ceil(across).max(1);
-    let mut out = image::GrayImage::from_pixel(across * (w + 8), rows * (h + 8), image::Luma([160]));
+    let mut out =
+        image::GrayImage::from_pixel(across * (w + 8), rows * (h + 8), image::Luma([160]));
     for (i, p) in pages.iter().enumerate() {
         let small = super::fit(p, w, h);
         let (x, y) = (i as u32 % across * (w + 8), i as u32 / across * (h + 8));

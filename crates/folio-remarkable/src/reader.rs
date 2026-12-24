@@ -275,12 +275,7 @@ impl Reader {
 
     /// Counts more page starts (from the last counted page) for up
     /// to `budget`. Returns true when counting is finished.
-    pub fn count_slice(
-        &mut self,
-        fonts: &mut Fonts,
-        look: &Look,
-        budget: Duration,
-    ) -> bool {
+    pub fn count_slice(&mut self, fonts: &mut Fonts, look: &Look, budget: Duration) -> bool {
         if self.count_done {
             return true;
         }
@@ -325,12 +320,7 @@ impl Reader {
     /// Counts pages of the whole book for up to `budget`: the chapter
     /// on screen first, then the outline, then the other chapters.
     /// Returns true when this call finished the last of it.
-    pub fn count_book_slice(
-        &mut self,
-        fonts: &mut Fonts,
-        look: &Look,
-        budget: Duration,
-    ) -> bool {
+    pub fn count_book_slice(&mut self, fonts: &mut Fonts, look: &Look, budget: Duration) -> bool {
         if self.all_known() {
             return false;
         }
@@ -340,7 +330,11 @@ impl Reader {
             self.outline_slice(budget - started.elapsed());
         }
         while started.elapsed() < budget {
-            let Some(mut o) = self.counting.take().or_else(|| self.next_uncounted(fonts, look)) else {
+            let Some(mut o) = self
+                .counting
+                .take()
+                .or_else(|| self.next_uncounted(fonts, look))
+            else {
                 break;
             };
             let last = o.starts.last().copied().unwrap_or((0, 0));
@@ -821,7 +815,13 @@ impl Reader {
     /// without reading another chapter.
     pub fn at_chapter_edge(&self, forward: bool) -> bool {
         if forward {
-            !self.count_done || self.starts.iter().rev().take(2).any(|&s| s == self.display_pos)
+            !self.count_done
+                || self
+                    .starts
+                    .iter()
+                    .rev()
+                    .take(2)
+                    .any(|&s| s == self.display_pos)
         } else {
             self.display_pos == (0, 0)
         }

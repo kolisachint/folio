@@ -21,8 +21,22 @@ pub fn draw(f: &mut Fonts, d: &EndData) -> Drawn {
     let mut hits = Hits::new();
     sky(&mut c, 702, 550, 396, Tod::Evening);
     cover(f, &mut c, Rect::new(467, 330, 470, 658), &d.book);
-    let s = if d.deva { "समाप्त" } else { "The End" };
-    text_centre(f, &mut c, Face::SerifBold, 120.0, 702.0, 1060.0, 150.0, s, INK);
+    let s = if d.deva {
+        "समाप्त"
+    } else {
+        "The End"
+    };
+    text_centre(
+        f,
+        &mut c,
+        Face::SerifBold,
+        120.0,
+        702.0,
+        1060.0,
+        150.0,
+        s,
+        INK,
+    );
     let s = cut(f, Face::Serif, 44.0, &d.book.title, 1180.0);
     text_centre(f, &mut c, Face::Serif, 44.0, 702.0, 1216.0, 66.0, &s, INK);
     let s = match d.highlights {
@@ -33,7 +47,11 @@ pub fn draw(f: &mut Fonts, d: &EndData) -> Drawn {
     text_centre(f, &mut c, Face::Sans, 30.0, 702.0, 1292.0, 48.0, &s, SECOND);
     let rel = d.book.rel.clone();
     let third = if d.highlights > 0 {
-        (Icon::Highlight, "See highlights", Act::Menu(Tab::Highlights))
+        (
+            Icon::Highlight,
+            "See highlights",
+            Act::Menu(Tab::Highlights),
+        )
     } else {
         (Icon::Books, "All books", Act::Go(Screen::Books))
     };
@@ -49,7 +67,10 @@ pub fn draw(f: &mut Fonts, d: &EndData) -> Drawn {
         if i == 3 {
             b = b.main();
         }
-        hits.add(b.draw(f, &mut c, 252 + i % 2 * 464, 1410 + i / 2 * 132), act);
+        hits.add(
+            b.draw(f, &mut c, 252 + i % 2 * 464, 1410 + i / 2 * 132),
+            act,
+        );
     }
     bottom_bar(f, &mut c, &mut hits, None);
     Drawn { canvas: c, hits }

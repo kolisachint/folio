@@ -33,9 +33,31 @@ pub fn closed(f: &mut Fonts) -> Canvas {
     let p = Path::parse(d, At::new(7.5, 162.0, 560.0));
     stroke(&mut c, &p, Stroke::round(12.0), INK);
     let (x, y) = (162.0, 780.0);
-    text(f, &mut c, Face::SerifBold, 78.0, x, y, 96.0, "Folio is closed", INK);
+    text(
+        f,
+        &mut c,
+        Face::SerifBold,
+        78.0,
+        x,
+        y,
+        96.0,
+        "Folio is closed",
+        INK,
+    );
     let s = "Your place, bookmarks and writing are saved. On the tablet, reMarkable’s own screen is here now. Hold five fingers on the glass to open Folio again.";
-    text::block(f, &mut c, Face::Serif, 38.0, x, y + 120.0, 58.0, 1080.0, 6, s, INK);
+    text::block(
+        f,
+        &mut c,
+        Face::Serif,
+        38.0,
+        x,
+        y + 120.0,
+        58.0,
+        1080.0,
+        6,
+        s,
+        INK,
+    );
     c
 }
 
