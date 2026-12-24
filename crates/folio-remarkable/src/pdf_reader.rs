@@ -1780,7 +1780,9 @@ mod tests {
         let (mut r, _d) = open_fixture(&Place::default());
         let mut fonts = Fonts::new();
         r.set_zoom_at(2.0, (0.0, 0.0), 700, 900);
-        r.next(700, 900); // movement: page map up, overscan state fresh
+        let (mx, my) = r.max_pos(0, 2.0, 700, 900);
+        assert!(mx > 40.0);
+        (r.x, r.y) = (0.0, my - 30.0);
         r.ensure_preview(700, 900);
         assert!(r.preview.is_some(), "overscan rendered");
         // A fractional drag ending inside the overscan.
@@ -1821,7 +1823,10 @@ mod tests {
         r.set_zoom_at(2.0, (0.0, 0.0), 1404, 1872);
         r.next(1404, 1872); // movement: the map is up
         let canvas = r.render(&mut fonts, 1404, 1872);
-        let footprint = minimap::layout(1404, 1872, 612.0 / 792.0).0;
+        let footprint = {
+            let (w, h) = r.box_pt_current();
+            minimap::layout(1404, 1872, w / h).0
+        };
         let thumb = r.map_thumb.expect("map thumb");
         let halo = minimap::halo_px(1404);
         let t = minimap::outline_px(1404);

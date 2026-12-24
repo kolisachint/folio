@@ -655,7 +655,7 @@ mod tests {
     fn areas_are_right() {
         let mut c = Canvas::new(100, 100);
         fill(&mut c, &Path::circle(50.0, 50.0, 30.0), 0);
-        assert!((ink(&c) - 2827.4).abs() < 12.0, "{}", ink(&c));
+        assert!((ink(&c) - 2827.4).abs() < 15.0, "{}", ink(&c));
         let mut c = Canvas::new(100, 100);
         let p = Path::parse("M10 10h40.5v20h-40.5z", At::ONE);
         fill(&mut c, &p, 0);

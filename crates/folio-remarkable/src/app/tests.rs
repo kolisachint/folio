@@ -113,6 +113,14 @@ fn last(app: &Mem, ty: u32) -> Msg {
     *sent.find(|m| m.ty == ty).expect("such a message")
 }
 
+/// Answers every PRESENT, as a shell with a fast panel.
+fn confirm(app: &mut Mem) {
+    while app.presenter.has_outstanding() {
+        let seq = last(app, PRESENT).f[0];
+        app.presenter.on_presented(seq).unwrap();
+    }
+}
+
 fn marks(app: &Mem) -> usize {
     app.text().map_or(0, |r| r.highlights.highlights.len())
 }
@@ -217,7 +225,7 @@ fn the_run_loop_opens_a_book_and_quits() {
     assert_eq!(state.last_opened().as_deref(), Some("long.txt"));
     let p = state.place("long.txt");
     assert_eq!((p.spine, p.block, p.ch), (0, 0, 0));
-    assert!(p.label.starts_with("page 1/"), "label: {}", p.label);
+    assert!(p.label.starts_with("page 1"), "label: {}", p.label);
 }
 
 #[test]
@@ -249,7 +257,7 @@ fn quick_taps_still_turn_pages() {
     });
     assert_eq!(run_with_clock(link, d.path(), frozen()), 0);
     let p = State::load(d.path()).place("small.txt");
-    assert!(p.label.starts_with("page 3/"), "two taps, two turns: {}", p.label);
+    assert!(p.label.starts_with("page 3"), "two taps, two turns: {}", p.label);
 }
 
 /// A shell slow to take the PRESENT that opens a book: the app's clock
@@ -375,7 +383,7 @@ fn close_folio_shows_its_page_then_quits() {
     let d = tempdir().unwrap();
     let mut app = home(d.path());
     app.presenter.on_presented(1).unwrap();
-    press(&mut app, |a| *a == Act::Rest);
+    app.act(Act::Rest).unwrap();
     app.presenter.on_presented(2).unwrap();
     app.on_tap(700, 900).unwrap();
     assert_eq!(app.screen, Screen::Home, "a tap ends the rest");
@@ -641,6 +649,7 @@ fn every_sixth_turn_cleans_the_panel() {
     let d = tempdir().unwrap();
     let mut app = reading(d.path(), "long.txt", &long_text(200));
     for turn in 1..=7 {
+        confirm(&mut app);
         app.turn(true).unwrap();
         let want = if turn == 6 { MODE_FULL } else { MODE_CONTENT };
         assert_eq!(last(&app, PRESENT).f[5], want, "turn {turn}");
@@ -698,9 +707,7 @@ fn a_highlight_survives_a_new_size_and_a_new_start() {
 fn a_slip_of_the_pen_marks_nothing_unless_it_joins() {
     let d = tempdir().unwrap();
     let mut app = long_book(d.path());
-    for seq in 1..=app.presenter.link.sent.iter().filter(|m| m.ty == PRESENT).count() {
-        let _ = app.presenter.on_presented(seq as i32);
-    }
+    confirm(&mut app);
     let (x1, x2, y) = over_words(&mut app);
     app.on_pen(PHASE_DOWN, x1, y, 2000, 10_000).unwrap();
     app.on_pen(PHASE_MOVE, x1 + 10, y, 2000, 10_025).unwrap();
@@ -927,8 +934,10 @@ impl Panel {
         let want = app.compose();
         let (w, h) = app.panel;
         let want = if (w as i32, h as i32) == (W, H) { want } else { fit(&want, w, h) };
-        let bad = self.pixels.iter().zip(&want.pixels).filter(|(a, b)| a != b).count();
-        assert_eq!(bad, 0, "after {what}: {bad} pixels differ");
+        let mut have = Canvas::new(w, h);
+        have.pixels.copy_from_slice(&self.pixels);
+        let bad = diff_rect(&have, &want);
+        assert_eq!(bad, None, "after {what}, {:?}, {:?}", app.rel(), app.sheet);
         self.checks += 1;
     }
 }

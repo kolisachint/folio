@@ -217,8 +217,6 @@ impl<L: Link> App<L> {
     pub(super) fn after_panic(&mut self) -> io::Result<()> {
         // The book that did it is not trusted again.
         self.open = None;
-        self.screen = Screen::Home;
-        self.sheet = None;
         self.go(Screen::Home)?;
         self.open_sheet(Sheet::Trouble {
             title: "Something went wrong".into(),

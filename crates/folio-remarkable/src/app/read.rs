@@ -201,12 +201,17 @@ impl<L: Link> App<L> {
         Some((look.text_box().grow(20), INK_STYLE_HIGHLIGHTER))
     }
 
-    /// Pages are counted between messages, whatever is on screen.
+    /// Pages are counted between messages, whatever is on screen. What can
+    /// be shown changes three times: the chapter is counted, the length of
+    /// the book is known, the book is counted.
     pub(super) fn count_idle(&mut self) {
         if let Some((r, fonts, look)) = self.text_parts() {
-            if r.count_book_slice(fonts, &look, Duration::from_millis(30)) {
-                self.stale = true;
-            }
+            let known = |r: &Reader| {
+                (r.counting_done(), r.known_stops().is_some(), r.all_counted())
+            };
+            let before = known(r);
+            r.count_book_slice(fonts, &look, Duration::from_millis(30));
+            self.stale |= known(r) != before;
         }
     }
 
