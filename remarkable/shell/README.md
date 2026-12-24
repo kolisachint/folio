@@ -16,6 +16,10 @@ first run on the tablet is the test.
 - `page_view.h/.cpp`: the page, a `QQuickPaintedItem` over a `QImage`
   (8-bit gray). PRESENT copies the rectangle, `update(rect)`, PRESENTED.
   Touch, pen contact and live ink.
+- `ink.h`: live ink: areas, tools, and which strokes go back on top of a
+  PRESENT. No Qt, tested on the host.
+- `screen_modes.h/.cpp`: refresh modes through `EPScreenModeItem`. Off unless
+  `--screen-modes` is given (verify).
 - `pen_reader.h/.cpp`: evdev reader on its own thread (`Wacom I2C Digitizer`,
   found by name). Sends one snapshot per SYN_REPORT.
 - `systemd_notify.h`: READY=1 and watchdog pings to `$NOTIFY_SOCKET`.
@@ -24,7 +28,7 @@ first run on the tablet is the test.
 
 ## Options
 
-`folio-shell [--core PATH] [--root DIR] [--pen-down N] [--pen-up N] [--idle-minutes N]`
+`folio-shell [--core PATH] [--root DIR] [--pen-down N] [--pen-up N] [--idle-minutes N] [--screen-modes]`
 
 - `--core`: default `folio-remarkable` next to the shell binary.
 - `--root`: data folder, default `/home/root/folio`.
@@ -32,6 +36,11 @@ first run on the tablet is the test.
   with `pen-up < pen-down`.
 - `--idle-minutes` (30): quit normally after N minutes with no touch or pen
   contact, 0 to 1440, 0 = never. Hover does not count. Other values are refused.
+
+- `--screen-modes`: use the refresh modes of PRESENT (ARCHITECTURE.md). It
+  calls symbols of reMarkable's own library that no header names. If they are
+  missing the shell says so in the log and goes on without. Not seen on the
+  panel yet: try it by hand before it becomes the default (verify).
 
 ## Behaviour
 
@@ -43,16 +52,11 @@ first run on the tablet is the test.
   downs. A touch active when the pen arrives gets TOUCH cancel.
 - Touch: only touch-screen devices are accepted. Pen-made mouse events never
   become taps (no mouse buttons are accepted).
-- Ink: off until the core sends INK enabled. It is drawn only inside the INK
-  rectangle, and a PRESENT replaces it. The INK style sets the look:
-  0 (pen) is black, 4 px; 1 (highlighter) is a 36 px disc, gray 200, and only
-  ever darkens (each pixel becomes min(old, 200)), so text stays black and
-  repeated passes do not get darker. An unknown style is drawn as the pen.
-  Highlighter stamps are at most a quarter of the width apart, so a fast
-  stroke stays solid. Each draw calls `update()` with only the changed box.
-  Ink is drawn on the shell's page copy, never on the shared frame.
-- Refresh mode: logged only. `refreshFor()` in `page_view.cpp` is where
-  `EPScreenModeItem` goes once its use is known.
+- Ink: off until the core sends INK. Areas, tools, widths and what a PRESENT
+  does to it: `../docs/ARCHITECTURE.md`, "Live ink". Highlighter stamps are a
+  quarter of the width apart, so a fast stroke stays solid. Each pen batch
+  updates only the changed box. Ink is drawn on the shell's page copy, never on
+  the shared frame.
 - Way out that never depends on the core: five fingers held for 2 s quits.
 - Watchdog: under systemd (`WatchdogSec=60`) the GUI thread sends WATCHDOG=1
   every 15 s. If it hangs, systemd kills the shell and `ExecStopPost` starts
@@ -87,3 +91,22 @@ the transient unit `folio` (`RuntimeMaxSec=7200`). When the unit ends,
 If the stock UI is left down: `systemctl reset-failed xochitl && systemctl start xochitl`.
 
 Nothing is enabled at boot. Nothing here touches power management.
+
+## Tests on a computer
+
+    sh remarkable/shell/tests/ink-test.sh          # live ink; needs only c++
+    sh remarkable/shell/tests/run-on-tablet-test.sh
+
+The whole shell runs on a computer too, with no window. It needs Qt 6.5 or
+newer (the tablet has 6.10.3) and Pillow:
+
+    cmake -S remarkable/shell -B build -DFOLIO_HOST_TEST=ON -DCMAKE_PREFIX_PATH=<Qt>
+    cmake --build build
+    python3 remarkable/shell/tests/shell_smoke.py build/folio-shell
+    # and with the real core:
+    python3 remarkable/shell/tests/shell_smoke.py build/folio-shell \
+        --core target/release/folio-remarkable --root FOLDER
+
+`FOLIO_HOST_TEST` leaves out the model check and adds `tests/host_driver.cpp`,
+which plays fingers and pen. CI never ships such a build. Nothing here shows
+the panel: refresh, ghosting, pen delay and evdev are for the tablet.

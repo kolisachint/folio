@@ -34,22 +34,78 @@ is ignored. A short read or a wrong version ends the session.
 
 | Type | From | Name | Fields 1.. |
 |---|---|---|---|
-| 1 | core | HELLO | version (1) |
+| 1 | core | HELLO | version (1), flags (1: PRESENT field 7 is used) |
 | 2 | shell | READY | version (1), width, height, ppi (226) |
-| 3 | core | PRESENT | seq, x, y, w, h, mode (0 content, 1 full clean, 2 fast UI) |
+| 3 | core | PRESENT | seq, x, y, w, h, mode (0 content, 1 full clean, 2 fast UI, 3 animation step), pen ups |
 | 4 | shell | PRESENTED | seq |
 | 5 | shell | TOUCH | phase (0 down, 1 move, 2 up, 3 cancel), id, x, y, time ms |
 | 6 | shell | PEN | phase (as TOUCH), x, y, pressure, time ms |
-| 7 | core | INK | enabled (0/1), x, y, w, h: where the shell may draw live ink; style (0 pen: black, 4 px; 1 highlighter: gray 200, 36 px, only ever darkens) |
+| 7 | core | INK | 0 off, 1 this rectangle only, 2 one more rectangle; x, y, w, h; style; width |
 | 8 | core | QUIT | 0 |
 | 9 | shell | STOP | 0: save and exit; the shell waits up to 5 s |
+
+The version stays 1: every later field was 0 before, and 0 means what it meant.
+
+### PRESENT modes
+
+| Mode | Use | With `--screen-modes` (verify) |
+|---|---|---|
+| 0 content | page turns, text, pictures | Content |
+| 1 full clean | first screen, a new book, a screen full of ghosts | Content, then clear ghosting |
+| 2 fast UI | sheets, buttons, highlights, a sweep's changed lines | Ui |
+| 3 animation | a step of movement (a slider, a drag). Always end with 0 or 2 | Animation |
+
+By default the shell only logs the mode and Qt's e-paper plugin chooses the
+refresh. `folio-shell --screen-modes` maps them as above through
+`EPScreenModeItem`, which reMarkable does not document. Nobody has seen it on
+the panel yet, so it stays off (verify).
+
+### Live ink
+
+The shell draws the stroke itself while the pen is down. INK says where and how:
+
+- Areas: up to 4 rectangles. INK 1 sets the first one and the style and width;
+  INK 2 adds one and changes neither. So an open sheet or a bar can lie between
+  two areas. A stroke stays inside the area it starts in. Outside every area
+  the pen is reported but draws nothing.
+- Style 0 pen: black. 1 highlighter: gray 187, only ever darkens. 2 eraser: the
+  pen is reported, nothing is drawn.
+- Width: screen pixels, 1 to 200. 0 is the default (pen 4, highlighter 36).
+  The core sends the tool's width times the zoom, and sends INK again after
+  every zoom.
+
+In Rust: `Msg::ink_tool(&rects, style, width)` makes the messages.
+
+A PRESENT replaces live ink, but the core may have drawn that picture before it
+heard of the newest stroke. So the core counts the PEN ups it has read and puts
+the count in PRESENT field 7 (`Link` does this by itself). The shell draws the
+strokes after that count, and the one being drawn, again on top. A core without
+the HELLO flag gets the old rule: only the stroke being drawn stays.
+
+### Writing mode
+
+While writing, the hand must do nothing except on the bars and with two fingers
+(zoom). The core decides this: it knows which mode is on and where the bars
+are. The shell sends every touch as before, with palm rejection as below, and
+has no writing mode of its own.
+
+## Battery and time
+
+The core reads both itself (`folio-remarkable/src/device.rs`), only when it
+draws them, and never writes:
+
+- `battery_percent()`: `/sys/class/power_supply/max77818_battery/capacity`
+  (docs/FACTS.md). Missing or not a number from 0 to 100: `None`, and the screen
+  leaves it out. `FOLIO_BATTERY_DIR` names another folder, for tests.
+- `local_now()`: the clock and time zone of the system. `FOLIO_NOW` (Unix
+  seconds) sets it, for tests.
 
 ## Frame rule
 
 The core writes the frame, sends PRESENT, and does not touch the frame again
 until the PRESENTED with the same seq. The shell copies the rectangle out of
 the frame before it sends PRESENTED, so PRESENTED means "copied", not "visible
-on the panel". A PRESENT over live ink replaces it. The shell clips every
+on the panel". The shell clips every
 rectangle to the page. A PRESENT that clips to nothing copies nothing but still
 gets its PRESENTED.
 

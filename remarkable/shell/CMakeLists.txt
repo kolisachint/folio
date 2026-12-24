@@ -21,6 +21,9 @@ qt_add_executable(folio-shell
     page_view.cpp
     pen_reader.h
     pen_reader.cpp
+    ink.h
+    screen_modes.h
+    screen_modes.cpp
 )
 
 qt_add_qml_module(folio-shell
@@ -33,3 +36,14 @@ target_link_libraries(folio-shell PRIVATE
     Qt6::Quick
     Qt6::Gui
 )
+
+# Only for tests/shell-smoke.py on a computer: no device check, and touch, pen
+# and screenshots come from standard input. Never set for the tablet.
+option(FOLIO_HOST_TEST "Build the shell for its host test" OFF)
+if(FOLIO_HOST_TEST)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    target_sources(folio-shell PRIVATE tests/host_driver.h tests/host_driver.cpp)
+    target_compile_definitions(folio-shell PRIVATE FOLIO_HOST_TEST)
+    target_link_libraries(folio-shell PRIVATE Qt6::Test)
+endif()
+target_link_libraries(folio-shell PRIVATE ${CMAKE_DL_LIBS})

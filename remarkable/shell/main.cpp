@@ -5,14 +5,18 @@
 // Usage (run-on-tablet.sh passes these):
 //   folio-shell [-platform epaper] [--core PATH] [--root DIR]
 //               [--pen-down N] [--pen-up N] [--dist-down N] [--dist-up N]
-//               [--idle-minutes N]
+//               [--idle-minutes N] [--screen-modes]
 // Defaults: core = folio-remarkable next to this binary, root = /home/root/folio,
 // pen-down 200, pen-up 100 (raw ABS_PRESSURE), dist-down 12, dist-up 20 (raw
-// ABS_DISTANCE), idle-minutes 30 (0 = never quit when idle). Not verified on device yet.
+// ABS_DISTANCE), idle-minutes 30 (0 = never quit when idle). --screen-modes asks the
+// epaper plugin for a refresh mode per change (screen_modes.h); off by default (verify).
 
 #include "core_link.h"
 #include "page_view.h"
 #include "systemd_notify.h"
+#ifdef FOLIO_HOST_TEST
+#include "tests/host_driver.h"
+#endif
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -65,6 +69,9 @@ int parseIdleMinutes(const char *s)
 
 bool isRm2()
 {
+#ifdef FOLIO_HOST_TEST
+    return true;  // the CMake option for tests/shell-smoke.py, never in a release
+#endif
     FILE *f = fopen("/proc/device-tree/model", "rb");
     if (!f)
         return false;
@@ -78,7 +85,8 @@ void usage()
 {
     fprintf(stderr,
             "usage: folio-shell [--core PATH] [--root DIR] [--pen-down N] [--pen-up N]\n"
-            "                   [--dist-down N] [--dist-up N] [--idle-minutes N]\n");
+            "                   [--dist-down N] [--dist-up N] [--idle-minutes N]\n"
+            "                   [--screen-modes]\n");
 }
 
 } // namespace
@@ -99,6 +107,7 @@ int main(int argc, char *argv[])
     int distDown = 12;
     int distUp = 20;
     int idleMinutes = 30;
+    bool screenModes = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         const bool hasNext = i + 1 < argc;
@@ -116,6 +125,8 @@ int main(int argc, char *argv[])
             distUp = atoi(argv[++i]);
         else if (a == "--idle-minutes")
             idleMinutes = hasNext ? parseIdleMinutes(argv[++i]) : -1;
+        else if (a == "--screen-modes")
+            screenModes = true;
         else if (a == "-h" || a == "--help") {
             usage();
             return 0;
@@ -202,6 +213,11 @@ int main(int argc, char *argv[])
     }
     page->setPenThresholds(penDown, penUp, distDown, distUp);
     page->attachCore(&link);
+    if (screenModes)
+        page->useScreenModes();
+#ifdef FOLIO_HOST_TEST
+    HostDriver driver(page);
+#endif
     QObject::connect(page, &PageView::exitRequested, &app, [&link] {
         qInfo() << "shell: five fingers held, quitting";
         link.shutdown(0);
