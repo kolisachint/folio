@@ -1813,7 +1813,7 @@ mod tests {
         let text = fs::read_to_string(&f).unwrap();
         assert_eq!(Survey::from_text(&text), r.pdf.known_survey().cloned());
         // A file that makes no sense is found again.
-        fs::write(&f, "folio-margins 1 9").unwrap();
+        fs::write(&f, "folio-margins 2 9").unwrap();
         let book = Book::open_safe(d.path(), "doc.pdf").unwrap();
         PdfReader::open(book, &Place::default(), d.path()).unwrap();
         assert_eq!(fs::read_to_string(&f).unwrap(), text);

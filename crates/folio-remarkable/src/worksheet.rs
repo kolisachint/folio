@@ -1354,6 +1354,31 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_sheet_is_counted_without_reading_its_ink() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, rel) = (dir.path(), "School/गणित 4.pdf");
+        let path = Worksheet::file_path(root, rel);
+        assert_eq!(stored_counts(root, rel), None);
+        let mut w = sample();
+        w.save(&path).unwrap();
+        let answers = w.pages().iter().filter(|p| p.is_answer()).count();
+        assert!(answers > 0);
+        assert_eq!(stored_counts(root, rel), Some((5, answers)));
+        // Cut in the ink it still counts; junk does not.
+        let all = fs::read(&path).unwrap();
+        fs::write(&path, &all[..all.len() - 10]).unwrap();
+        assert_eq!(stored_counts(root, rel), Some((5, answers)));
+        for n in 0..all.len().min(80) {
+            fs::write(&path, &all[..n]).unwrap();
+            stored_counts(root, rel);
+        }
+        fs::write(&path, "not a worksheet").unwrap();
+        assert_eq!(stored_counts(root, rel), None);
+        assert_eq!(count_text((1, 0)), "1 question page");
+        assert_eq!(count_text((2, 1)), "2 question pages and 1 answer page");
+    }
+
+    #[test]
     fn a_file_gives_everything_back() {
         let dir = tempfile::tempdir().unwrap();
         let path = Worksheet::file_path(dir.path(), "School/गणित 4.pdf");

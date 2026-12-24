@@ -80,6 +80,10 @@ pub(crate) struct PageInk {
     bottom: Option<Edge>,
     /// The page is one picture.
     picture: bool,
+    /// Drawn out to the left and right edges of the paper.
+    bleeds: bool,
+    /// So little text that the page may be out of a picture book.
+    pub(crate) few_words: bool,
 }
 
 fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
@@ -127,6 +131,9 @@ pub(crate) fn read_page(px: &[u8], w: u32, h: u32, size: (f32, f32), scan: bool)
     } else {
         paper.saturating_sub(10)
     } as u8;
+    // Beside at least two fifths of the height there is no paper to be seen.
+    let side = |x: usize| (0..h).filter(|y| px[y * w + x] < limit).count() * 5 >= h * 2;
+    let bleeds = w > 8 && side(2) && side(w - 3);
 
     // Connected patches (8 ways) by flood fill: each pixel is visited once.
     let mut label = vec![0u32; w * h];
@@ -262,7 +269,7 @@ pub(crate) fn read_page(px: &[u8], w: u32, h: u32, size: (f32, f32), scan: bool)
     };
     let n = bands.len();
     let (mut lo, mut hi) = (0, n);
-    let mut out = blank;
+    let mut out = PageInk { bleeds, ..blank };
     if n > 1 {
         out.top = edge(0, bands[1].0 - bands[0].1);
         out.bottom = edge(n - 1, bands[n - 1].0 - bands[n - 2].1);
@@ -414,10 +421,14 @@ impl Survey {
         self.pages == pages && self.bytes == bytes
     }
 
-    /// A picture book: every page is one picture, and most are drawn out to
-    /// the page's edges. A scanned text has white margins and is not one.
+    /// A picture book: every page is one picture or has next to no text, and
+    /// most are drawn out to the page's edges. A scanned text has white
+    /// margins and is not one.
     pub fn is_picture_book(&self) -> bool {
         let full = |p: &PageInk| {
+            if !p.picture {
+                return p.bleeds;
+            }
             let h = p.size.1 * PAGE_UNITS / p.size.0;
             [p.body, p.top.map(|e| e.b), p.bottom.map(|e| e.b)]
                 .into_iter()
@@ -426,7 +437,7 @@ impl Survey {
                 .is_some_and(|b| b[2] - b[0] > PAGE_UNITS * 0.93 && b[3] - b[1] > h * 0.93)
         };
         !self.seen.is_empty()
-            && self.seen.iter().all(|s| s.1.picture)
+            && self.seen.iter().all(|s| s.1.picture || s.1.few_words)
             && self.seen.iter().filter(|s| full(&s.1)).count() * 3 > self.seen.len() * 2
     }
 
@@ -478,7 +489,7 @@ impl Survey {
 
     /// One line per fact, for a file beside the state.
     pub fn to_text(&self) -> String {
-        let mut o = format!("folio-margins 1 {} {}\n", self.pages, self.bytes);
+        let mut o = format!("folio-margins 2 {} {}\n", self.pages, self.bytes);
         for (i, p) in &self.seen {
             o.push_str(&format!("page {i} {} {}", p.size.0, p.size.1));
             if let Some(b) = p.body {
@@ -498,6 +509,12 @@ impl Survey {
             if p.picture {
                 o.push_str(" p");
             }
+            if p.bleeds {
+                o.push_str(" e");
+            }
+            if p.few_words {
+                o.push_str(" w");
+            }
             o.push('\n');
         }
         o
@@ -516,7 +533,7 @@ impl Survey {
         }
         let mut lines = text.lines();
         let mut head = lines.next()?.split_whitespace();
-        if (head.next()?, head.next()?) != ("folio-margins", "1") {
+        if (head.next()?, head.next()?) != ("folio-margins", "2") {
             return None;
         }
         let pages: usize = head.next()?.parse().ok()?;
@@ -536,8 +553,14 @@ impl Survey {
                 return None;
             }
             while let Some(kind) = it.next() {
-                if kind == "p" {
-                    p.picture = true;
+                let flag = match kind {
+                    "p" => Some(&mut p.picture),
+                    "e" => Some(&mut p.bleeds),
+                    "w" => Some(&mut p.few_words),
+                    _ => None,
+                };
+                if let Some(flag) = flag {
+                    *flag = true;
                     continue;
                 }
                 let b = rect(&mut it)?;
@@ -804,6 +827,31 @@ mod tests {
         fn read(&self, scan: bool) -> PageInk {
             read_page(&self.0, W as u32, H as u32, SIZE, scan)
         }
+    }
+
+    #[test]
+    fn a_picture_book_bleeds_to_both_sides_and_says_little() {
+        let page = |sheet: Sheet, few_words: bool| {
+            let mut p = sheet.read(false);
+            p.few_words = few_words;
+            p
+        };
+        let sky = || Sheet::new(255).fill(0, 0, W, H * 3 / 4, 20);
+        assert!(survey(vec![page(sky(), true); 5]).is_picture_book());
+        // One page of text, or a book of text on a dark ground, is not one.
+        let mut l = vec![page(sky(), true); 5];
+        l[3].few_words = false;
+        assert!(!survey(l.clone()).is_picture_book());
+        let plain = page(Sheet::new(255).text(60, 80, W - 120, 40), true);
+        assert!(!survey(vec![plain.clone(); 3]).is_picture_book());
+        // A band across the top of a worksheet is no picture.
+        let band = page(Sheet::new(255).fill(0, 0, W, H / 8, 20), true);
+        assert!(!survey(vec![band; 3]).is_picture_book());
+        // It is remembered.
+        l[3] = plain;
+        let s = survey(l);
+        assert!(s.is_picture_book());
+        assert_eq!(Survey::from_text(&s.to_text()), Some(s));
     }
 
     fn survey(pages: Vec<PageInk>) -> Survey {

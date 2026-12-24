@@ -34,7 +34,7 @@ use std::path::Path;
 use folio_layout::GrayImage;
 use folio_parse::pdf::hayro_syntax::content::ops::TypedInstruction;
 use folio_parse::pdf::hayro_syntax::object::dict::keys::{SUBTYPE, WIDTH};
-use folio_parse::pdf::hayro_syntax::object::Name;
+use folio_parse::pdf::hayro_syntax::object::{Name, Object};
 use folio_parse::pdf::{PdfDoc, PdfError};
 use margins::PageInk;
 
@@ -358,7 +358,9 @@ impl Pdf {
                 .render_page(page, margins::SURVEY_SIDE)
                 .map_err(|_| damaged("page did not render"))?;
             let scan = self.is_picture(page);
-            Ok(margins::read_page(&p.gray, p.w, p.h, size, scan))
+            let mut ink = margins::read_page(&p.gray, p.w, p.h, size, scan);
+            ink.few_words = self.has_few_words(page);
+            Ok(ink)
         })
         .unwrap_or_else(|_| margins::read_page(&[], 0, 0, size, false));
         // Bounded: only the sample plus recent pages are kept.
@@ -366,6 +368,49 @@ impl Pdf {
             self.page_ink.clear();
         }
         self.page_ink.insert(page, found);
+    }
+
+    /// Whether `page` holds no more text than a page of a picture book. Text
+    /// inside a form counts as much.
+    fn has_few_words(&self, page: usize) -> bool {
+        let Some(p) = self.doc.syntax().pages().get(page) else {
+            return false;
+        };
+        let mut bytes = 0;
+        let mut ops = p.typed_operations();
+        for _ in 0..100_000 {
+            let Some(op) = ops.next() else {
+                return true;
+            };
+            bytes += match op {
+                TypedInstruction::ShowText(t) => t.0.len(),
+                TypedInstruction::NextLineAndShowText(t) => t.0.len(),
+                TypedInstruction::ShowTextWithParameters(t) => t.2.len(),
+                TypedInstruction::ShowTexts(t) => {
+                    t.0.iter::<Object>()
+                        .map(|o| match o {
+                            Object::String(s) => s.len(),
+                            _ => 0,
+                        })
+                        .sum()
+                }
+                TypedInstruction::XObject(x)
+                    if p.resources().get_x_object(x.0).is_some_and(|s| {
+                        s.dict()
+                            .get::<Name>(SUBTYPE)
+                            .is_some_and(|n| n.as_ref() == b"Form")
+                    }) =>
+                {
+                    return false
+                }
+                _ => 0,
+            };
+            // One letter takes one or two bytes.
+            if bytes > 800 {
+                return false;
+            }
+        }
+        false
     }
 
     /// Whether `page` is one picture, as a scanned page is.

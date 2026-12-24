@@ -380,15 +380,18 @@ fn a_view_drawn_from_another_corner_is_the_same_but_for_a_gray_level() {
 
 #[test]
 fn bolder_print_is_darker_and_nothing_else_changes() {
-    let mut pdf = Pdf::open(&fixture("three-page.pdf")).unwrap();
+    let page = gen_page(612.0, 792.0, &["Thin print of a school", "worksheet"]);
+    let (mut pdf, path) = open_generated(&[page], None);
     let plain = fit(&mut pdf, 0, Margins::Thin, 700, 900);
     pdf.set_darker(true);
     let bold = fit(&mut pdf, 0, Margins::Thin, 700, 900);
     assert!(plain.pixels.iter().zip(&bold.pixels).all(|(a, b)| b <= a));
     let dark = |i: &GrayImage| i.pixels.iter().map(|&v| 255 - u64::from(v)).sum::<u64>();
-    assert!(dark(&bold) > dark(&plain) * 11 / 10);
+    let (a, b) = (dark(&plain), dark(&bold));
+    assert!(b > a * 11 / 10, "{a} {b}");
     pdf.set_darker(false);
     assert_eq!(fit(&mut pdf, 0, Margins::Thin, 700, 900), plain);
+    let _ = fs::remove_file(&path);
 }
 
 #[test]
