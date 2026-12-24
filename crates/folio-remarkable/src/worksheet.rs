@@ -534,7 +534,14 @@ impl Worksheet {
             );
         }
         w.set_aside = !whole;
-        Ok((w, if whole { Loaded::Whole } else { Loaded::Damaged }))
+        Ok((
+            w,
+            if whole {
+                Loaded::Whole
+            } else {
+                Loaded::Damaged
+            },
+        ))
     }
 
     /// Writes the file if something changed. A damaged old file is renamed
@@ -738,7 +745,12 @@ impl Worksheet {
 
     /// What an export needs, on its own, so that it can run on another
     /// thread while writing goes on. `title` is the PDF's name on the shelf.
-    pub fn export_job(&self, pdf: &Pdf, title: &str, what: ExportWhat) -> Result<ExportJob, folio_pdf::Error> {
+    pub fn export_job(
+        &self,
+        pdf: &Pdf,
+        title: &str,
+        what: ExportWhat,
+    ) -> Result<ExportJob, folio_pdf::Error> {
         let mut answers = 0;
         let pages: Vec<(Page, usize)> = self
             .pages
@@ -858,7 +870,9 @@ fn record(o: &mut Vec<u8>, tag: u8, body: &[u8]) {
 
 fn crc32(tag: u8, body: &[u8]) -> u32 {
     let table: [u32; 16] = std::array::from_fn(|i| {
-        (0..4).fold(i as u32, |c, _| (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg()))
+        (0..4).fold(i as u32, |c, _| {
+            (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg())
+        })
     });
     !std::iter::once(&tag).chain(body).fold(!0u32, |mut c, &b| {
         c ^= u32::from(b);
@@ -1024,7 +1038,9 @@ pub fn draw_paper(
     let gray = f32::from(HEAD_GRAY);
     line(c, view, [0.0, 130.0, PAGE_UNITS, 130.0], 3.0, gray);
     let px = HEAD_SIZE * view.scale;
-    let area = view.area([0.0, 40.0, PAGE_UNITS, 110.0], 0.0).cut(Area::of(c));
+    let area = view
+        .area([0.0, 40.0, PAGE_UNITS, 110.0], 0.0)
+        .cut(Area::of(c));
     if !(3.0..=400.0).contains(&px) || area.is_empty() {
         return;
     }
@@ -1139,7 +1155,13 @@ mod tests {
         assert_eq!((at, w.question_of(at)), (4, 0));
         assert!(w.offers_new(4) && !w.offers_new(2));
         let new = w.add_same(4, &mut marks).unwrap();
-        assert!(matches!(w.pages()[new].kind, Kind::Answer { paper: Paper::Squared, .. }));
+        assert!(matches!(
+            w.pages()[new].kind,
+            Kind::Answer {
+                paper: Paper::Squared,
+                ..
+            }
+        ));
         assert_eq!(w.bar_name(new), "Answer 4");
         assert_eq!(w.add_same(0, &mut marks), None);
     }
@@ -1332,7 +1354,10 @@ mod tests {
         assert_eq!(back.pages[back.place_of(4)].ink, w.pages[w.place_of(4)].ink);
         let (long, _) = Worksheet::from_bytes(&w.to_bytes(), 7);
         assert_eq!(long.counts(), (7, 3));
-        assert_eq!(long.pages.last().unwrap().kind, w.pages.last().unwrap().kind);
+        assert_eq!(
+            long.pages.last().unwrap().kind,
+            w.pages.last().unwrap().kind
+        );
     }
 
     #[test]
@@ -1346,7 +1371,14 @@ mod tests {
             y: 0.0,
             clip: Area::new(0, 0, 1240, 1605),
         };
-        draw_paper(&mut c, &mut fonts, Paper::Lined, Some("Maths, answer page 1"), 1605.0, &view);
+        draw_paper(
+            &mut c,
+            &mut fonts,
+            Paper::Lined,
+            Some("Maths, answer page 1"),
+            1605.0,
+            &view,
+        );
         let at = |c: &Canvas, x: u32, y: u32| c.pixels[(y * 1240 + x) as usize];
         // Rows at 206 + 62 i, two units thick, 22 of them.
         let rows: Vec<u32> = (140..1605).filter(|y| at(&c, 600, *y) == 0x99).collect();
@@ -1355,10 +1387,19 @@ mod tests {
         assert_eq!(at(&c, 112, 1600), 0x99);
         assert_eq!(at(&c, 116, 1600), 255);
         assert_eq!(at(&c, 600, 129), 0x44);
-        assert!((40..90).any(|y| (40..400).any(|x| at(&c, x, y) < 0x60)), "heading");
+        assert!(
+            (40..90).any(|y| (40..400).any(|x| at(&c, x, y) < 0x60)),
+            "heading"
+        );
         draw_paper(&mut c, &mut fonts, Paper::Squared, None, 1605.0, &view);
-        assert_eq!((60..1605).filter(|y| at(&c, 20, *y) == 0xAA).count(), 33 * 2);
-        assert_eq!((0..1240).filter(|x| at(&c, *x, 150) == 0xAA).count(), 26 * 2 + 1);
+        assert_eq!(
+            (60..1605).filter(|y| at(&c, 20, *y) == 0xAA).count(),
+            33 * 2
+        );
+        assert_eq!(
+            (0..1240).filter(|x| at(&c, *x, 150) == 0xAA).count(),
+            26 * 2 + 1
+        );
         draw_paper(&mut c, &mut fonts, Paper::Blank, None, 1605.0, &view);
         assert!(c.pixels.iter().all(|p| *p == 255));
     }
@@ -1366,7 +1407,10 @@ mod tests {
     #[test]
     fn a_long_title_keeps_the_page_number() {
         let mut f = Fonts::new();
-        for t in ["A very long title ".repeat(20), "गणित का बहुत लंबा शीर्षक ".repeat(20)] {
+        for t in [
+            "A very long title ".repeat(20),
+            "गणित का बहुत लंबा शीर्षक ".repeat(20),
+        ] {
             let h = fit_heading(&mut f, &heading(&t, 12), HEAD_SIZE);
             assert!(h.ends_with(", answer page 12"), "{h}");
             assert!(f.measure_text(Face::Sans, HEAD_SIZE, &h) <= 1161.0);

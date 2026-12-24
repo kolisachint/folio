@@ -162,12 +162,7 @@ fn box_of(points: &[(f32, f32)]) -> [f32; 4] {
     points
         .iter()
         .fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, p| {
-            [
-                b[0].min(p.0),
-                b[1].min(p.1),
-                b[2].max(p.0),
-                b[3].max(p.1),
-            ]
+            [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]
         })
 }
 
@@ -549,13 +544,7 @@ fn darken(c: &mut Canvas, clip: Area, a: (f32, f32), b: (f32, f32), half: f32, i
 /// Calls `f(x, y, coverage)` for each pixel of `clip` that a round-ended line
 /// from `a` to `b` with radius `half` touches. The shape is convex, so each
 /// row is one run, and only the pixels near its ends need a distance.
-fn capsule(
-    clip: Area,
-    a: (f32, f32),
-    b: (f32, f32),
-    half: f32,
-    mut f: impl FnMut(i32, i32, f32),
-) {
+fn capsule(clip: Area, a: (f32, f32), b: (f32, f32), half: f32, mut f: impl FnMut(i32, i32, f32)) {
     let ok = |p: (f32, f32)| p.0.abs() < 1.0e7 && p.1.abs() < 1.0e7;
     if !(ok(a) && ok(b) && half.is_finite() && half > 0.0) {
         return;
@@ -856,8 +845,7 @@ mod tests {
                     // Nothing changes outside the area it names.
                     for (i, (x, y)) in before.iter().zip(&live.pixels).enumerate() {
                         let at = ((i % 600) as i32, (i / 600) as i32);
-                        let inside =
-                            at.0 >= a.x0 && at.0 < a.x1 && at.1 >= a.y0 && at.1 < a.y1;
+                        let inside = at.0 >= a.x0 && at.0 < a.x1 && at.1 >= a.y0 && at.1 < a.y1;
                         assert!(inside || x == y);
                     }
                     before = live.pixels.clone();
@@ -941,7 +929,15 @@ mod tests {
         assert_eq!(s.points().len(), 2);
         assert_eq!(s.points()[0].1, s.points()[1].1);
         let mut c = Canvas::new(400, 200);
-        s.draw(&mut c, &InkView { scale: 1.0, x: 0.0, y: 0.0, clip: Area::new(0, 0, 400, 200) });
+        s.draw(
+            &mut c,
+            &InkView {
+                scale: 1.0,
+                x: 0.0,
+                y: 0.0,
+                clip: Area::new(0, 0, 400, 200),
+            },
+        );
         let at = |x: u32, y: u32| c.pixels[(y * 400 + x) as usize];
         assert_eq!(at(101, 100), HIGHLIGHT_GRAY);
         assert_eq!(at(298, 100), HIGHLIGHT_GRAY);
@@ -992,7 +988,10 @@ mod tests {
         assert!(whole);
         assert_eq!(back.len(), 3);
         for (a, z) in strokes.iter().zip(&back) {
-            assert_eq!((a.kind, a.width, a.points.len()), (z.kind, z.width, z.points.len()));
+            assert_eq!(
+                (a.kind, a.width, a.points.len()),
+                (z.kind, z.width, z.points.len())
+            );
             for (p, q) in a.points.iter().zip(&z.points) {
                 assert!(dist(*p, *q) < 0.1);
             }
@@ -1024,9 +1023,16 @@ mod tests {
         let mut c = Canvas::new(50, 50);
         for scale in [0.0, -1.0, f32::NAN, f32::INFINITY, 1.0e-6, 999.0] {
             for at in [0.0, f32::NAN, 1.0e20, -1.0e9] {
-                let v = InkView { scale, x: at, y: 0.0, clip: Area::new(-9, -9, 900, 900) };
+                let v = InkView {
+                    scale,
+                    x: at,
+                    y: 0.0,
+                    clip: Area::new(-9, -9, 900, 900),
+                };
                 s.draw(&mut c, &v);
-                write(Kind::Highlight, 5.0, &scribble(30)).finish().draw(&mut c, &v);
+                write(Kind::Highlight, 5.0, &scribble(30))
+                    .finish()
+                    .draw(&mut c, &v);
                 write(Kind::Pen, 5.0, &scribble(30)).draw_new(&mut c, &v);
             }
         }

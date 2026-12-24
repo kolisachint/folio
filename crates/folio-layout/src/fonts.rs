@@ -645,16 +645,15 @@ mod tests {
         for text in ["Answer page 2", "गणित, पृष्ठ 2"] {
             let o = f.text_outline(Face::Sans, 40.0, 10.0, 60.0, text);
             let w = f.measure_text(Face::Sans, 40.0, text);
-            let ends: Vec<(f32, f32)> = o
-                .iter()
-                .filter_map(|s| match *s {
-                    OutlineStep::Move(x, y) | OutlineStep::Line(x, y) => Some((x, y)),
-                    OutlineStep::Quad([_, _, x, y]) | OutlineStep::Cubic([_, _, _, _, x, y]) => {
-                        Some((x, y))
-                    }
-                    OutlineStep::Close => None,
-                })
-                .collect();
+            let ends: Vec<(f32, f32)> =
+                o.iter()
+                    .filter_map(|s| match *s {
+                        OutlineStep::Move(x, y) | OutlineStep::Line(x, y) => Some((x, y)),
+                        OutlineStep::Quad([_, _, x, y])
+                        | OutlineStep::Cubic([_, _, _, _, x, y]) => Some((x, y)),
+                        OutlineStep::Close => None,
+                    })
+                    .collect();
             assert!(ends.len() > 50, "{text}: outlines found");
             let hi = ends.iter().fold(0.0f32, |m, p| m.max(p.0));
             assert!(hi > w * 0.9 && hi < 10.0 + w + 5.0, "{text}: {hi} of {w}");

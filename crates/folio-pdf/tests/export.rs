@@ -73,7 +73,9 @@ fn stream(entries: &str, s: &str) -> String {
 /// Pages with the given entries, each with a black square near its lower
 /// left corner in page space. The font sits in the page tree.
 fn pages(entries: &[&str]) -> Vec<u8> {
-    let kids: String = (0..entries.len()).map(|i| format!("{} 0 R ", 5 + i)).collect();
+    let kids: String = (0..entries.len())
+        .map(|i| format!("{} 0 R ", 5 + i))
+        .collect();
     let mut o = vec![
         "<</Type/Catalog/Pages 2 0 R>>".into(),
         format!(
@@ -104,9 +106,7 @@ fn line(points: &[(f32, f32)]) -> Shape {
 }
 
 fn whole(pdf: &mut Pdf, page: usize) -> Vec<u8> {
-    let f = pdf
-        .frame(page, Margins::Printed, (620, 2000), &[])
-        .unwrap();
+    let f = pdf.frame(page, Margins::Printed, (620, 2000), &[]).unwrap();
     let mut at = f.place(1.0, 0.5, 0.5, 620.0, 2000.0, false);
     at.x = 0.0;
     at.y = 0.0;
@@ -162,7 +162,10 @@ fn turned_and_cropped_pages_come_out_as_they_are_shown() {
         assert_eq!(src.page_size(i).unwrap(), out.page_size(i).unwrap(), "{e}");
         let (a, b) = (whole(&mut src, i), whole(&mut out, i));
         // Half scale: the stroke runs along y 100 from x 150 to 350.
-        assert!(b[100 * 620 + 250] < 40, "{e}: the stroke is where it was drawn");
+        assert!(
+            b[100 * 620 + 250] < 40,
+            "{e}: the stroke is where it was drawn"
+        );
         assert!(b[170 * 620 + 350] < 40, "{e}");
         let print = a.iter().filter(|v| **v < 128).count();
         assert!(print > 300, "{e}: there is print to compare");
@@ -205,7 +208,9 @@ fn the_highlighter_leaves_print_readable_and_fields_do_not_hide_ink() {
         stream("", "200 200 re f"),
         stream("/Type/XObject/Subtype/Form/BBox[0 0 100 100]", "1 g 0 0 100 100 re f"),
     ];
-    o.push("<</Type/Annot/Subtype/Widget/Rect[400 400 600 500]/AP<</N 6 0 R>>/Parent 3 0 R>>".into());
+    o.push(
+        "<</Type/Annot/Subtype/Widget/Rect[400 400 600 500]/AP<</N 6 0 R>>/Parent 3 0 R>>".into(),
+    );
     o.push("<</Type/Annot/Subtype/Widget/F 2/Rect[0 0 620 620]/AP<</N 6 0 R>>>>".into());
     let src = Pdf::open(&dir.pdf(&file(&o))).unwrap();
     let hi = Shape::Stroke {
@@ -215,7 +220,10 @@ fn the_highlighter_leaves_print_readable_and_fields_do_not_hide_ink() {
         round: false,
         multiply: true,
     };
-    let s = [source(0, vec![hi, line(&[(900.0, 300.0), (1100.0, 300.0)])])];
+    let s = [source(
+        0,
+        vec![hi, line(&[(900.0, 300.0), (1100.0, 300.0)])],
+    )];
     let mut out = Pdf::open(&export(&src, &dir, &Options::default(), &s).unwrap()).unwrap();
     let v = whole(&mut out, 0);
     let at = |x: usize, y: usize| v[y * 620 + x];
@@ -335,7 +343,12 @@ fn locked_and_unreadable_files_are_refused_in_words() {
     let b = pages(&["", "/Contents 77 0 R"]);
     let src = Pdf::open(&dir.pdf(&b)).unwrap();
     let n = dir.files().len();
-    match export(&src, &dir, &Options::default(), &[source(0, vec![]), source(1, vec![])]) {
+    match export(
+        &src,
+        &dir,
+        &Options::default(),
+        &[source(0, vec![]), source(1, vec![])],
+    ) {
         Err(Error::Damaged(d)) => assert!(d.contains("page 2"), "{d}"),
         r => panic!("{r:?}"),
     }
@@ -348,9 +361,14 @@ fn locked_and_unreadable_files_are_refused_in_words() {
 fn broken_files_never_panic_and_never_write_a_broken_export() {
     let dir = Dir::new();
     let good = [
-        pages(&["", "/Rotate 90", "/CropBox[40 50 300 450]/Annots[<</AP<</N 4 0 R>>/Rect[0 0 9 9]>>]"]),
+        pages(&[
+            "",
+            "/Rotate 90",
+            "/CropBox[40 50 300 450]/Annots[<</AP<</N 4 0 R>>/Rect[0 0 9 9]>>]",
+        ]),
         fs::read(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../folio-app/tests/fixtures/three-page.pdf"),
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../folio-app/tests/fixtures/three-page.pdf"),
         )
         .unwrap(),
     ];

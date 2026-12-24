@@ -273,7 +273,8 @@ impl Pdf {
                     draw(&mut c, [k, 0.0, 0.0, -k, 0.0, f64::from(height)], &shapes);
                     let content = w.number();
                     w.stream(content, b"", &c)?;
-                    let mut o = format!("<</Type/Page/Parent {tree} 0 R/MediaBox[0 0 ").into_bytes();
+                    let mut o =
+                        format!("<</Type/Page/Parent {tree} 0 R/MediaBox[0 0 ").into_bytes();
                     real(&mut o, f64::from(width));
                     real(&mut o, f64::from(height));
                     o.extend(
@@ -720,7 +721,9 @@ fn source_page<'a>(
         } else {
             b
         };
-        [b.x0, b.y0, b.x1, b.y1].iter().for_each(|v| real(&mut o, *v));
+        [b.x0, b.y0, b.x1, b.y1]
+            .iter()
+            .for_each(|v| real(&mut o, *v));
         o.push(b']');
     }
     let turn = match p.rotation() {
@@ -786,7 +789,9 @@ fn page_form<'a>(
     }
     let mut o = b"/Type/XObject/Subtype/Form/BBox[".to_vec();
     let b = shown_box(p);
-    [b.x0, b.y0, b.x1, b.y1].iter().for_each(|v| real(&mut o, *v));
+    [b.x0, b.y0, b.x1, b.y1]
+        .iter()
+        .for_each(|v| real(&mut o, *v));
     o.extend(b"]/Resources ");
     match inherited(raw, "Resources") {
         Some(v @ MaybeRef::Ref(_)) => copy.value(w, &mut o, &v, 0)?,
@@ -882,7 +887,9 @@ fn web_link(a: &Dict) -> Option<Vec<u8>> {
     };
     let r = a.get::<Rect>("Rect")?;
     let mut o = b"<</Type/Annot/Subtype/Link/Border[0 0 0]/Rect[".to_vec();
-    [r.x0, r.y0, r.x1, r.y1].iter().for_each(|v| real(&mut o, *v));
+    [r.x0, r.y0, r.x1, r.y1]
+        .iter()
+        .for_each(|v| real(&mut o, *v));
     o.extend(b"]/A<</S/URI/URI ");
     string(&mut o, uri.as_bytes());
     o.extend(b">>>>");
@@ -995,12 +1002,7 @@ fn ok(v: f32) -> bool {
 
 /// PDF has only cubic curves.
 fn quad(o: &mut Vec<u8>, a: (f32, f32), c: (f32, f32), e: (f32, f32)) {
-    let to = |p: (f32, f32)| {
-        (
-            p.0 + (c.0 - p.0) * 2.0 / 3.0,
-            p.1 + (c.1 - p.1) * 2.0 / 3.0,
-        )
-    };
+    let to = |p: (f32, f32)| (p.0 + (c.0 - p.0) * 2.0 / 3.0, p.1 + (c.1 - p.1) * 2.0 / 3.0);
     pair(o, to(a));
     pair(o, to(e));
     pair(o, e);

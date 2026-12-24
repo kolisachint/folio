@@ -365,11 +365,7 @@ impl Pdf {
     /// The same file opened again with its own caches, sharing the file
     /// bytes. For work on another thread: an export, or finding the margins.
     pub fn reopen(&self) -> Result<Pdf, Error> {
-        let doc = guard(|| {
-            self.doc
-                .reopen()
-                .map_err(|_| damaged("not a readable PDF"))
-        })?;
+        let doc = guard(|| self.doc.reopen().map_err(|_| damaged("not a readable PDF")))?;
         Ok(Pdf {
             doc,
             title: self.title.clone(),

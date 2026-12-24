@@ -182,8 +182,7 @@ pub(crate) fn read_page(px: &[u8], w: u32, h: u32, size: (f32, f32), scan: bool)
     let mut near = vec![false; gw * gh];
     // A dark strip along the paper's edge, from the scanner's lid.
     let strip = |p: &Patch| {
-        scan && (p.x0 <= 1 || p.y0 <= 1 || p.x1 + 1 >= w || p.y1 + 1 >= h)
-            && p.deep * 10 <= p.area
+        scan && (p.x0 <= 1 || p.y0 <= 1 || p.x1 + 1 >= w || p.y1 + 1 >= h) && p.deep * 10 <= p.area
     };
     let mut keep: Vec<bool> = patches.iter().map(|p| !strip(p)).collect();
     for (p, &k) in patches.iter().zip(&keep) {
@@ -372,7 +371,11 @@ impl Survey {
             let mut rows: Vec<(f32, f32)> = Vec::new();
             for (i, a) in e.iter().enumerate() {
                 let again = e.iter().enumerate().any(|(j, b)| i != j && same_band(a, b));
-                if again && !rows.iter().any(|r| (r.0 - a.b[1]).abs() < SAME_HEIGHT / 2.0) {
+                if again
+                    && !rows
+                        .iter()
+                        .any(|r| (r.0 - a.b[1]).abs() < SAME_HEIGHT / 2.0)
+                {
                     rows.push((a.b[1], a.b[3]));
                 }
             }
@@ -411,9 +414,8 @@ impl Survey {
     /// The page's ink without its running title and page number.
     fn ink_box(&self, p: &PageInk) -> Option<[f32; 4]> {
         let known = |rows: &[(f32, f32)], e: &Edge| {
-            rows.iter().any(|r| {
-                (r.0 - e.b[1]).abs() < SAME_HEIGHT && (r.1 - e.b[3]).abs() < SAME_HEIGHT
-            })
+            rows.iter()
+                .any(|r| (r.0 - e.b[1]).abs() < SAME_HEIGHT && (r.1 - e.b[3]).abs() < SAME_HEIGHT)
         };
         let top = p.top.filter(|e| !known(&self.heads, e)).map(|e| e.b);
         let bottom = p.bottom.filter(|e| !known(&self.feet, e)).map(|e| e.b);
@@ -465,8 +467,13 @@ impl Survey {
             }
             for (name, e) in [("t", p.top), ("f", p.bottom)] {
                 if let Some(e) = e {
-                    o.push_str(&format!(" {name} {} {} {} {} ", e.b[0], e.b[1], e.b[2], e.b[3]));
-                    e.profile.iter().for_each(|v| o.push_str(&format!("{v:02x}")));
+                    o.push_str(&format!(
+                        " {name} {} {} {} {} ",
+                        e.b[0], e.b[1], e.b[2], e.b[3]
+                    ));
+                    e.profile
+                        .iter()
+                        .for_each(|v| o.push_str(&format!("{v:02x}")));
                 }
             }
             o.push('\n');
@@ -779,7 +786,13 @@ mod tests {
     }
 
     fn frame(s: &Survey, page: usize) -> Frame {
-        s.frame(page, s.seen(page).unwrap(), Margins::Thin, (1404.0, 1872.0), &[])
+        s.frame(
+            page,
+            s.seen(page).unwrap(),
+            Margins::Thin,
+            (1404.0, 1872.0),
+            &[],
+        )
     }
 
     fn near(a: [f32; 4], px: [usize; 4]) {
@@ -845,7 +858,13 @@ mod tests {
     fn specks_and_dark_edges_of_a_scan_are_not_ink() {
         let mut p = Sheet::new(230).text(50, 60, 240, 40);
         for i in 0..60 {
-            p = p.fill((i * 97) % 330, 365 + (i * 31) % 105, 1 + i % 2, 1 + i % 2, 40);
+            p = p.fill(
+                (i * 97) % 330,
+                365 + (i * 31) % 105,
+                1 + i % 2,
+                1 + i % 2,
+                40,
+            );
         }
         for y in 0..H {
             p = p.fill(0, y, 6 + y / 40, 1, 20);
@@ -855,10 +874,18 @@ mod tests {
         near(frame(&s, 0).shown, [50, 60, 288, 336]);
         // On a page that is not a scan, a dark bar at the edge is print.
         let bar = Sheet::new(255).fill(0, 0, W, 30, 60).text(50, 60, 240, 40);
-        near(frame(&survey(vec![bar.read(false)]), 0).shown, [0, 0, 340, 336]);
+        near(
+            frame(&survey(vec![bar.read(false)]), 0).shown,
+            [0, 0, 340, 336],
+        );
         // A full stop far away counts there, too.
-        let dot = Sheet::new(255).text(50, 60, 240, 40).fill(200, 400, 2, 2, 0);
-        near(frame(&survey(vec![dot.read(false)]), 0).shown, [50, 60, 288, 402]);
+        let dot = Sheet::new(255)
+            .text(50, 60, 240, 40)
+            .fill(200, 400, 2, 2, 0);
+        near(
+            frame(&survey(vec![dot.read(false)]), 0).shown,
+            [50, 60, 288, 402],
+        );
     }
 
     #[test]
@@ -935,7 +962,10 @@ mod tests {
             trimmed: true,
         };
         let p = f.place(1.0, 0.5, 0.5, 1404.0, 1872.0, false);
-        assert!((p.x + 151.1).abs() < 0.1 && (p.y + 194.1).abs() < 0.1, "{p:?}");
+        assert!(
+            (p.x + 151.1).abs() < 0.1 && (p.y + 194.1).abs() < 0.1,
+            "{p:?}"
+        );
         let p = f.place(1.0, 0.5, 0.5, 1404.0, 1748.0, true);
         assert!((p.y + 124.0 - -116.1).abs() < 0.1, "{p:?}");
         // Enlarged: never past the box's edge by more than the pad.
