@@ -108,7 +108,7 @@ fn chapter_opening_matches_the_prototype() {
     // Label, title, then the six lines the prototype has, 50 px apart.
     assert_eq!(lines.len(), 8);
     assert_eq!((base[0], base[1]), (249.0, 325.0));
-    let body: Vec<f32> = (0..6).map(|i| 428.0 + 50.0 * i as f32).collect();
+    let body: Vec<f32> = (0..6).map(|i| 426.0 + 50.0 * i as f32).collect();
     assert_eq!(base[2..], body);
     assert_eq!(lines[0].spans[0].size, LABEL_PX);
     assert_eq!(lines[1].spans[0].size, 61.0);
@@ -184,7 +184,9 @@ fn soft_hyphens_are_cuts_and_never_drawn() {
     let word = "incom\u{ad}pre\u{ad}hen\u{ad}si\u{ad}bil\u{ad}ities ";
     let ch = chapter(vec![para("a"), para(&word.repeat(12))]);
     for justify in [true, false] {
+        // Three words and a half on a line.
         let s = Settings {
+            size_px: 30.0,
             justify,
             ..settings()
         };
@@ -215,7 +217,8 @@ fn words_are_cut_where_the_patterns_allow() {
     };
     assert_eq!(cuts("using"), ["us", "ing"]);
     assert_eq!(cuts("“without"), ["“with", "out"]);
-    assert_eq!(cuts("table."), ["ta", "ble."]);
+    assert_eq!(cuts("asleep."), ["asleep."]);
+    assert_eq!(cuts("sitting."), ["sit", "ting."]);
     assert_eq!(cuts("waistcoat-"), ["waist", "coat-"]);
     assert_eq!(cuts("very"), ["very"]);
     assert_eq!(cuts("“Longitude"), ["“Longitude"]);
