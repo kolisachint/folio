@@ -1260,13 +1260,12 @@ mod tests {
         let good = w.to_bytes();
         // Break the ink of the first page: everything else is there.
         let mut bad = good.clone();
-        let at = good.iter().position(|b| *b == b'I').unwrap();
-        let first = good[at..]
-            .windows(1)
-            .position(|b| b[0] == b'I')
-            .map(|i| i + at)
-            .unwrap();
-        bad[first + 40] ^= 0x55;
+        let mut first = MAGIC.len() + 2;
+        while good[first] != b'I' {
+            let len: [u8; 4] = good[first + 1..first + 5].try_into().unwrap();
+            first += 9 + u32::from_le_bytes(len) as usize;
+        }
+        bad[first + 14] ^= 0x55;
         fs::write(&path, &bad).unwrap();
         let (mut back, how) = Worksheet::load(&path, 5).unwrap();
         assert_eq!(how, Loaded::Damaged);

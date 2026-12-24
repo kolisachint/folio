@@ -296,20 +296,32 @@ impl Stroke {
         // One mask for the whole stroke, so that it never darkens itself.
         let w = (area.x1 - area.x0) as usize;
         let mut mask = vec![0u8; w * (area.y1 - area.y0) as usize];
-        let last = line.len().saturating_sub(2);
-        for (i, s) in line.windows(2).enumerate() {
-            let len = dist(s[0], s[1]).max(1.0e-6);
-            let dir = ((s[1].0 - s[0].0) / len, (s[1].1 - s[0].1) / len);
+        // Cut ends: near an end nothing lies beyond the line across it. Round
+        // joints further in may reach that far, so every piece within reach
+        // of the end is cut, and a loop that comes back later is not.
+        let dir = |a: (f32, f32), b: (f32, f32)| {
+            let len = dist(a, b).max(1.0e-6);
+            ((b.0 - a.0) / len, (b.1 - a.1) / len)
+        };
+        let n = line.len();
+        let (start, end) = match line[..] {
+            [a, b, ..] => ((a, dir(a, b)), (line[n - 1], dir(line[n - 1], line[n - 2]))),
+            _ => return,
+        };
+        let long: f32 = line.windows(2).map(|s| dist(s[0], s[1])).sum();
+        let mut way = 0.0;
+        for s in line.windows(2) {
+            let next = way + dist(s[0], s[1]);
+            let cuts = [
+                (way <= half + 1.0).then_some(start),
+                (long - next <= half + 1.0).then_some(end),
+            ];
+            way = next;
             capsule(area, s[0], s[1], half, |x, y, a| {
-                // Cut ends: nothing before the start or past the end.
-                let t = (x as f32 + 0.5 - s[0].0) * dir.0 + (y as f32 + 0.5 - s[0].1) * dir.1;
-                let mut a = a;
-                if i == 0 {
-                    a = a.min((t + 0.5).clamp(0.0, 1.0));
-                }
-                if i == last {
-                    a = a.min((len - t + 0.5).clamp(0.0, 1.0));
-                }
+                let a = cuts.iter().flatten().fold(a, |a, (p, d)| {
+                    let t = (x as f32 + 0.5 - p.0) * d.0 + (y as f32 + 0.5 - p.1) * d.1;
+                    a.min((t + 0.5).clamp(0.0, 1.0))
+                });
                 let m = &mut mask[(y - area.y0) as usize * w + (x - area.x0) as usize];
                 *m = (*m).max((a * 255.0) as u8);
             });
@@ -482,6 +494,9 @@ fn flatten(
     e: (f32, f32),
     mut f: impl FnMut((f32, f32), (f32, f32)),
 ) {
+    if q == e {
+        return f(view.px(a), view.px(e));
+    }
     let (a, q, e) = (view.px(a), view.px(q), view.px(e));
     // A chord of 1/n of the curve strays |a - 2q + e| / 4n² from it.
     let bend = (a.0 - 2.0 * q.0 + e.0).hypot(a.1 - 2.0 * q.1 + e.1);

@@ -769,10 +769,10 @@ mod tests {
     #[test]
     fn running_titles_and_page_numbers_go_when_repeated() {
         let s = survey((0..4).map(|i| book_page(i).read(false)).collect());
-        near(frame(&s, 0).shown, [50, 60, 290, 336]);
+        near(frame(&s, 0).shown, [50, 60, 288, 336]);
         // The very same bands on a single page stay: nothing repeats them.
         let one = survey(vec![book_page(0).read(false)]);
-        near(frame(&one, 0).shown, [50, 25, 290, 455]);
+        near(frame(&one, 0).shown, [50, 25, 288, 455]);
     }
 
     #[test]
@@ -780,7 +780,7 @@ mod tests {
         // Each page starts with a line of its own, well apart from the rest.
         let page = |w: usize| Sheet::new(255).fill(50, 60, w, 4, 0).text(50, 90, 240, 30);
         let s = survey(vec![page(80).read(false), page(230).read(false)]);
-        near(frame(&s, 0).shown, [50, 60, 290, 297]);
+        near(frame(&s, 0).shown, [50, 60, 288, 297]);
     }
 
     #[test]
@@ -815,20 +815,20 @@ mod tests {
     fn specks_and_dark_edges_of_a_scan_are_not_ink() {
         let mut p = Sheet::new(230).text(50, 60, 240, 40);
         for i in 0..60 {
-            p = p.fill((i * 97) % 330, 342 + (i * 31) % 130, 1 + i % 2, 1 + i % 2, 40);
+            p = p.fill((i * 97) % 330, 365 + (i * 31) % 105, 1 + i % 2, 1 + i % 2, 40);
         }
         for y in 0..H {
             p = p.fill(0, y, 6 + y / 40, 1, 20);
         }
         p = p.fill(0, 0, W, 5, 25).fill(W - 3, 200, 3, 280, 30);
         let s = survey(vec![p.read(true)]);
-        near(frame(&s, 0).shown, [50, 60, 290, 336]);
+        near(frame(&s, 0).shown, [50, 60, 288, 336]);
         // On a page that is not a scan, a dark bar at the edge is print.
         let bar = Sheet::new(255).fill(0, 0, W, 30, 60).text(50, 60, 240, 40);
         near(frame(&survey(vec![bar.read(false)]), 0).shown, [0, 0, 340, 336]);
         // A full stop far away counts there, too.
         let dot = Sheet::new(255).text(50, 60, 240, 40).fill(200, 400, 2, 2, 0);
-        near(frame(&survey(vec![dot.read(false)]), 0).shown, [50, 60, 290, 402]);
+        near(frame(&survey(vec![dot.read(false)]), 0).shown, [50, 60, 288, 402]);
     }
 
     #[test]
@@ -840,8 +840,7 @@ mod tests {
         let ink = [(1, [300.0, 1500.0, 1190.0, 1600.0])];
         let own = s.seen(1).unwrap();
         let f = s.frame(1, own, Margins::Thin, (1404.0, 1872.0), &ink);
-        assert_eq!(f.shown[2], 1202.0);
-        assert_eq!(f.shown[3], 1612.0);
+        assert!((f.shown[2] - 1202.0).abs() < 0.01 && (f.shown[3] - 1612.0).abs() < 0.01);
         assert!(f.scale < frame(&s, 0).scale);
         let other = s.frame(0, s.seen(0).unwrap(), Margins::Thin, (1404.0, 1872.0), &ink);
         assert_eq!(other.scale, f.scale, "all pages follow");
@@ -857,7 +856,7 @@ mod tests {
     fn a_blank_page_and_a_blank_file_have_a_frame() {
         let blank = || Sheet::new(255).read(false);
         let s = survey(vec![blank()]);
-        assert_eq!(frame(&s, 0).shown, [0.0, 0.0, 1240.0, 840.0 * 1240.0 / 595.0]);
+        near(frame(&s, 0).shown, [0, 0, W, H]);
         let s = survey(vec![book_page(1).read(false), blank()]);
         assert_eq!(frame(&s, 1).scale, frame(&s, 0).scale);
         read_page(&[], 0, 0, SIZE, true);

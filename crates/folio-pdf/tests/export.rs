@@ -147,10 +147,13 @@ fn turned_and_cropped_pages_come_out_as_they_are_shown() {
         "/Rotate -90/CropBox[40 50 900 450]",
     ];
     let mut src = Pdf::open(&dir.pdf(&pages(&entries))).unwrap();
-    // One stroke at the same place of every page as it is shown.
-    let mark = line(&[(300.0, 200.0), (700.0, 200.0), (700.0, 400.0)]);
+    // A corner at the same place of every page as it is shown.
+    let mark = vec![
+        line(&[(300.0, 200.0), (700.0, 200.0)]),
+        line(&[(700.0, 200.0), (700.0, 400.0)]),
+    ];
     let sheets: Vec<Sheet> = (0..entries.len())
-        .map(|i| source(i, vec![mark.clone()]))
+        .map(|i| source(i, mark.clone()))
         .collect();
     let path = export(&src, &dir, &Options::default(), &sheets).unwrap();
     let mut out = Pdf::open(&path).unwrap();
