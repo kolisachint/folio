@@ -68,6 +68,10 @@ impl<L: Link> App<L> {
         if phase == PHASE_DOWN {
             let first = !self.touch.is_active();
             self.touch.press = first.then(|| (x, y, self.now()));
+            match first {
+                true => self.press_down(x, y)?,
+                false => self.unpress()?,
+            }
         } else if phase == PHASE_CANCEL {
             self.touch.press = None;
         } else {
@@ -102,6 +106,9 @@ impl<L: Link> App<L> {
         if phase == PHASE_UP {
             self.touch.press = None;
         }
+        if matches!(phase, PHASE_UP | PHASE_CANCEL) {
+            self.unpress()?;
+        }
         Ok(())
     }
 
@@ -123,7 +130,7 @@ impl<L: Link> App<L> {
     }
 
     /// The touch area under a point: of the sheet when there is one.
-    fn hit(&self, x: i32, y: i32) -> Option<Hit> {
+    pub(super) fn hit(&self, x: i32, y: i32) -> Option<Hit> {
         let hits = match self.sheet {
             Some(_) => &self.sheet_hits,
             None => &self.base_hits,
@@ -134,6 +141,7 @@ impl<L: Link> App<L> {
     /// A tap at a place on the page.
     pub fn on_tap(&mut self, x: i32, y: i32) -> io::Result<()> {
         if let Some(h) = self.hit(x, y) {
+            self.motion.from = (h.hold.is_some() && self.sheet.is_none()).then_some(h.rect);
             if h.act == Act::Menus(submenu::Act::Scrub) {
                 self.scrub_to(scrub_share(x))?;
                 return self.end_float(true);
@@ -159,6 +167,7 @@ impl<L: Link> App<L> {
     }
 
     fn on_drag(&mut self, from: (i32, i32), by: (i32, i32), phase: PhaseKind) -> io::Result<()> {
+        self.unpress()?;
         self.touch.press = None;
         let (x, y) = (from.0 + by.0, from.1 + by.1);
         let what = *self.touch.drag.get_or_insert_with(|| {
@@ -256,15 +265,20 @@ impl<L: Link> App<L> {
             PHASE_DOWN => {
                 self.pen.reset();
                 self.touch.pen_down = Some((x, y));
+                self.press_down(x, y)?;
             }
             PHASE_UP => {
                 if let Some((x0, y0)) = self.touch.pen_down.take() {
                     if (x - x0).abs() <= PEN_TAP && (y - y0).abs() <= PEN_TAP {
-                        return self.on_tap(x0, y0);
+                        self.on_tap(x0, y0)?;
                     }
                 }
+                self.unpress()?;
             }
-            PHASE_CANCEL => self.touch.pen_down = None,
+            PHASE_CANCEL => {
+                self.touch.pen_down = None;
+                self.unpress()?;
+            }
             _ => {}
         }
         Ok(())

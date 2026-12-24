@@ -251,7 +251,8 @@ def build(html, tmp, root):
         chapter, block, char = b["place"]
         total = len(b["chapters"]) or b["pages"]
         state[b["file"]] = {
-            "opened": len(books) - n,
+            # One not begun has arrived, and was never opened.
+            "opened" if b["share"] else "came": len(books) - n,
             "bookmarks": [{"spine": m["chapter"], "block": m["at"][0], "char": m["at"][1],
                            "made_ms": 1790000000000 + 1000 * i}
                           for i, m in enumerate(b["bookmarks"])],

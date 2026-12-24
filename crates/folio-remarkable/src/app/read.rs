@@ -87,6 +87,11 @@ impl<L: Link> App<L> {
 
     /// Opens a book, at its first page when `again`.
     pub(super) fn open_book(&mut self, rel: &str, again: bool) -> io::Result<()> {
+        let mut lifting = match self.rel().as_deref() == Some(rel) {
+            // It is there already: nothing to wait for.
+            true => None,
+            false => self.cover_lifts(rel)?,
+        };
         self.save_before_slow();
         // The server stops before a book is read.
         if self.screen == Screen::Add {
@@ -96,6 +101,9 @@ impl<L: Link> App<L> {
             if let Err(e) = self.load_book(rel) {
                 return self.trouble(rel, &e);
             }
+        }
+        if let Some(l) = &mut lifting {
+            self.lift(l)?;
         }
         self.state.record_opened(rel);
         if again {

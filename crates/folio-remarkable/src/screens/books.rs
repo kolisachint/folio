@@ -196,7 +196,15 @@ pub fn draw(f: &mut Fonts, d: &BooksData) -> Drawn {
     }
     if d.pages > 1 {
         // Previous and Next stand together in the middle.
-        let (p, n) = pager(f, c, 306, 1098, H - 148 - 104, d.page, d.pages);
+        let (x0, x1) = (LEFT, LEFT + WIDE);
+        let mut probe = Canvas::new(1, 1);
+        let (p, n) = (
+            Button::new("Previous").icon(Icon::Left),
+            Button::new("Next").after(Icon::Right),
+        );
+        let (p, n) = (p.draw(f, &mut probe, 0, 0).w, n.draw(f, &mut probe, 0, 0).w);
+        let x = (x0 + x1 - p - n - 210) / 2;
+        let (p, n) = pager(f, c, x, x + p + n + 210, H - 148 - 104, d.page, d.pages);
         hits.opt(p, All::Books(Act::Turn(-1)));
         hits.opt(n, All::Books(Act::Turn(1)));
     }
@@ -212,7 +220,7 @@ fn board(f: &mut Fonts, c: &mut Canvas, y: i32, b: &Board) {
     kit::block(c, Rect::new(LEFT, base, WIDE, 9), INK);
     let x = LEFT as f32 + 4.0;
     let two = !b.inside.is_empty();
-    let top = (base - 5 - if two { 98 } else { 58 }) as f32;
+    let top = (base - 14 - if two { 98 } else { 58 }) as f32;
     one(
         f,
         c,
@@ -252,7 +260,7 @@ fn board(f: &mut Fonts, c: &mut Canvas, y: i32, b: &Board) {
         Face::Sans,
         28.0,
         (LEFT + WIDE - 4) as f32,
-        base as f32 - 49.0,
+        base as f32 - 58.0,
         40.0,
         &s,
         INK,
@@ -360,7 +368,7 @@ pub fn held(f: &mut Fonts, c: &mut Canvas, d: &HeldData) -> Hits {
     ));
     items.push((Icon::Bin, "Remove", All::Books(Act::AskRemove(rel.clone()))));
     let labels: Vec<(Icon, &str)> = items.iter().map(|(i, s, _)| (*i, *s)).collect();
-    let cells = bars::cells(f, c, H - bars::BAR_H, &labels, None, true);
+    let cells = bars::cells(f, c, H - bars::BAR_H, &labels, None, false);
     for (r, (_, _, act)) in cells.into_iter().zip(items) {
         hits.add(r, act);
     }

@@ -69,6 +69,17 @@ pub struct AddData {
     pub items: Vec<Item>,
 }
 
+impl AddData {
+    fn pile(&self) -> Vec<Arrival<'_>> {
+        self.items.iter().take(SHOWN).map(Item::arrival).collect()
+    }
+
+    /// Where the newest one lies.
+    pub fn top(&self) -> Option<Rect> {
+        lay_arrivals(&self.pile()).first().copied()
+    }
+}
+
 /// Books that fit on the table.
 pub const SHOWN: usize = 5;
 /// The QR code's square: 33 modules of 14 px, with the 4 white modules a
@@ -137,7 +148,7 @@ pub fn draw(f: &mut Fonts, d: &AddData) -> Drawn {
             INK,
         );
     }
-    let shown: Vec<Arrival> = d.items.iter().take(SHOWN).map(Item::arrival).collect();
+    let shown = d.pile();
     for ((a, r), it) in shown.iter().zip(lay_arrivals(&shown)).zip(&d.items) {
         draw_arrival(c, f, a, r);
         if let What::Arrived(b) = &it.what {

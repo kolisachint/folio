@@ -11,6 +11,7 @@ use crate::link::Link;
 use crate::proto::{MODE_CONTENT, MODE_UI};
 use crate::receiver::{Config, Event, Session, StartError, PORT};
 use crate::screens::add::{self, Act, AddData, Card, Item, What};
+use crate::screens::covers::BookFace;
 use crate::screens::{Drawn, Screen};
 
 /// Without a page load or an upload byte for this long, the server stops.
@@ -20,6 +21,8 @@ pub(super) const QUIET_LIMIT: Duration = Duration::from_secs(600);
 /// than [`PROGRESS_EVERY`].
 const PROGRESS_STEP: u8 = 20;
 const PROGRESS_EVERY: Duration = Duration::from_secs(1);
+/// A book lies down once its title is known, or after this long without it.
+const LANDING: Duration = Duration::from_secs(2);
 
 pub(super) struct Add {
     card: Card,
@@ -39,6 +42,8 @@ struct Row {
 enum Kind {
     /// Percent received, and percent on the screen.
     Receiving(u8, u8),
+    /// It is all here, and is being read for its title, since then.
+    Landing(String, Instant),
     /// Its path.
     Arrived(String),
     Refused(String),
@@ -93,14 +98,20 @@ impl<L: Link> App<L> {
     }
 
     pub(super) fn draw_add(&mut self) -> Drawn {
+        let d = self.add_data();
+        add::draw(&mut self.fonts, &d)
+    }
+
+    fn add_data(&self) -> AddData {
         let items = self.add.rows.iter().map(|r| Item {
             name: r.name.clone(),
             what: match &r.kind {
                 Kind::Receiving(_, shown) => What::Receiving(*shown),
+                Kind::Landing(..) => What::Receiving(100),
                 Kind::Refused(why) => What::Refused(why.clone()),
                 Kind::Arrived(rel) => What::Arrived(match self.lib.index(rel) {
                     Some(i) => self.lib.face(i, None),
-                    None => crate::screens::covers::BookFace {
+                    None => BookFace {
                         rel: rel.clone(),
                         title: r.name.clone(),
                         ..Default::default()
@@ -108,11 +119,10 @@ impl<L: Link> App<L> {
                 }),
             },
         });
-        let d = AddData {
+        AddData {
             card: self.add.card.clone(),
             items: items.collect(),
-        };
-        add::draw(&mut self.fonts, &d)
+        }
     }
 
     /// One slice between messages: start, take events, watch the clock.
@@ -151,7 +161,7 @@ impl<L: Link> App<L> {
         };
         let events = session.poll();
         let mut changed = false;
-        let mut arrived = Vec::new();
+        let mut arrived = false;
         for e in events {
             a.last_active = now;
             match e {
@@ -166,6 +176,7 @@ impl<L: Link> App<L> {
                         }
                         None => {
                             let kind = Kind::Receiving(percent, percent);
+                            let name = library::file_title(&name);
                             a.rows.insert(0, Row { id, name, kind });
                             changed = true;
                         }
@@ -174,9 +185,9 @@ impl<L: Link> App<L> {
                 Event::Arrived { id, rel, .. } => {
                     let name = library::file_title(&rel);
                     a.rows.retain(|r| r.id != id);
-                    let kind = Kind::Arrived(rel.clone());
+                    let kind = Kind::Landing(rel, now);
                     a.rows.insert(0, Row { id, name, kind });
-                    arrived.push(rel);
+                    arrived = true;
                     changed = true;
                 }
                 Event::Refused { id, name, reason } => {
@@ -211,6 +222,26 @@ impl<L: Link> App<L> {
             a.session = None;
             a.rows.retain(|r| !matches!(r.kind, Kind::Receiving(..)));
         }
+        if arrived {
+            // A new book is in the folder; its title comes from the
+            // librarian.
+            self.rescan();
+            self.lib.want(&self.root, Vec::new());
+        }
+        // The newest is on top, and that one is seen to land.
+        let mut lands = false;
+        for (i, r) in self.add.rows.iter_mut().enumerate() {
+            let Kind::Landing(rel, since) = &r.kind else {
+                continue;
+            };
+            let waited = now.saturating_duration_since(*since);
+            if self.lib.knows(rel) || waited >= LANDING {
+                r.kind = Kind::Arrived(rel.clone());
+                changed = true;
+                lands |= i == 0;
+            }
+        }
+        let a = &mut self.add;
         if !changed {
             // Progress alone: its row, now and then, in the fast mode.
             let due = now.saturating_duration_since(a.last_drawn) >= PROGRESS_EVERY;
@@ -228,10 +259,9 @@ impl<L: Link> App<L> {
             }
         }
         a.last_drawn = now;
-        // A new book is in the folder; its title comes from the librarian.
-        if !arrived.is_empty() {
-            self.rescan();
-            self.lib.want(&self.root, Vec::new());
+        self.drop_motion();
+        if let Some(place) = self.add_data().top().filter(|_| lands) {
+            return self.drop_book(place);
         }
         self.draw_base();
         let c = self.compose();

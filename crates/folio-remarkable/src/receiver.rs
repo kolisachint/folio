@@ -79,6 +79,11 @@ struct Real;
 
 impl Receiver for Real {
     fn wifi_address(&self) -> Option<Ipv4Addr> {
+        // host_run.py: there is no Wi-Fi to find on a computer.
+        #[cfg(debug_assertions)]
+        if let Ok(a) = std::env::var("FOLIO_WIFI") {
+            return a.parse().ok();
+        }
         crate::receive::wifi_address()
     }
     fn start(&self, config: Config) -> Result<Box<dyn Session>, StartError> {
@@ -91,6 +96,10 @@ impl Receiver for Real {
             crate::receive::StartError::NoWifi => StartError::NoWifi,
             crate::receive::StartError::Busy(why) => StartError::Busy(why),
         })?;
+        #[cfg(debug_assertions)]
+        if std::env::var_os("FOLIO_WIFI").is_some() {
+            eprintln!("folio-remarkable: {} code {}", session.url(), session.code());
+        }
         Ok(Box::new(RealSession(session)))
     }
 }

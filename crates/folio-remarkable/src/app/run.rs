@@ -33,7 +33,12 @@ pub fn run_with_link<L: Link>(link: L, root: &Path) -> i32 {
 }
 
 /// [`run_with_link`] with another clock, for tests.
-pub fn run_with_clock<L: Link>(mut link: L, root: &Path, clock: Clock) -> i32 {
+pub fn run_with_clock<L: Link>(link: L, root: &Path, clock: Clock) -> i32 {
+    run(link, root, clock, false)
+}
+
+/// `lively`: with pressed buttons and the small movements.
+fn run<L: Link>(mut link: L, root: &Path, clock: Clock, lively: bool) -> i32 {
     let (w, h) = match handshake(&mut link) {
         Ok(size) => size,
         Err(code) => return code,
@@ -46,6 +51,7 @@ pub fn run_with_clock<L: Link>(mut link: L, root: &Path, clock: Clock) -> i32 {
     let _ = link.send_msg(&Msg::ink_off());
     let state = State::load(root);
     let mut app = App::with_clock(link, root, w, h, state, clock);
+    app.motion.on = lively;
     if let Err(e) = app.start() {
         eprintln!("folio-remarkable: cannot present the first screen: {e}");
         app.save_now();
@@ -135,6 +141,9 @@ impl<L: Link> App<L> {
     pub(super) fn step(&mut self) -> Option<i32> {
         if stopped_by_signal() || self.closed() {
             return self.leave(0, true);
+        }
+        if let Some(m) = self.motion.later.pop_front() {
+            return self.message(&m);
         }
         match self.presenter.link.recv_msg_timeout(RECV_SLICE) {
             Err(e) => self.fail("socket error", e),
@@ -227,6 +236,14 @@ impl<L: Link> App<L> {
     /// Reads every message already waiting, dropping touches and strokes
     /// and doing the rest in order.
     pub(super) fn drain(&mut self) -> Option<i32> {
+        // STOP is all that counts of what came while a book was opened.
+        for m in std::mem::take(&mut self.motion.later) {
+            if !matches!(m.ty, TOUCH | PEN) {
+                if let Some(code) = self.message(&m) {
+                    return Some(code);
+                }
+            }
+        }
         while self.presenter.link.poll_ready() {
             match self.presenter.link.recv_msg_timeout(Duration::ZERO) {
                 Ok(Recv::Msg(m)) => match m.ty {
@@ -281,5 +298,5 @@ pub fn run_real() -> i32 {
     };
     let _ = fs::create_dir_all(root.join("books"));
     let _ = fs::create_dir_all(root.join("state"));
-    run_with_link(link, &root)
+    run(link, &root, Box::new(Instant::now), true)
 }

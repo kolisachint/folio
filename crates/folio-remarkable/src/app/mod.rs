@@ -49,6 +49,7 @@ mod books;
 mod export;
 mod home;
 mod library;
+mod motion;
 mod pdf;
 mod read;
 mod rest;
@@ -149,6 +150,7 @@ pub struct App<L: Link> {
     stale: bool,
 
     touch: touch::Touch,
+    motion: motion::Motion,
     pen: PenTracker,
     pen_since: Option<u64>,
 
@@ -213,6 +215,7 @@ impl<L: Link> App<L> {
             ink_box: None,
             stale: false,
             touch: touch::Touch::default(),
+            motion: motion::Motion::default(),
             pen: PenTracker::new(),
             pen_since: None,
             lib: library::Library::load(root, now),
@@ -419,6 +422,7 @@ impl<L: Link> App<L> {
             self.ink_box = None;
         }
         self.shown = Some(canvas.clone());
+        self.pressed_is_gone();
         let (w, h) = self.panel;
         let same = (w as i32, h as i32) == (W, H);
         let canvas = if same { canvas } else { fit(&canvas, w, h) };
@@ -506,6 +510,7 @@ impl<L: Link> App<L> {
         self.pen.reset();
         self.pen_since = None;
         self.touch.reset();
+        self.drop_motion();
         // Read needs a book.
         self.screen = match to {
             Screen::Read if self.open.is_none() => Screen::Home,
@@ -557,7 +562,10 @@ impl<L: Link> App<L> {
                 self.save_now();
                 self.show(MODE_FULL)
             }
-            _ => self.go(Screen::Home),
+            _ => {
+                self.start_sky();
+                self.go(Screen::Home)
+            }
         }
     }
 
@@ -566,6 +574,7 @@ impl<L: Link> App<L> {
     /// down.
     pub(crate) fn idle(&mut self, quiet: bool) -> io::Result<()> {
         self.poll_hold()?;
+        self.motion_idle()?;
         self.add_idle()?;
         self.count_idle();
         if quiet {
@@ -573,7 +582,7 @@ impl<L: Link> App<L> {
             self.thumbs_idle()?;
         }
         self.library_idle();
-        if self.pen.is_active() || self.touch.is_active() {
+        if self.pen.is_active() || self.touch.is_active() || self.is_moving() {
             return Ok(());
         }
         if self.bubble.as_ref().is_some_and(|b| self.now() >= b.until) {

@@ -19,6 +19,7 @@ impl<L: Link> App<L> {
             date,
             battery: crate::device::battery_percent(),
             tod,
+            sky: self.motion.sky(),
             lead: self.lib.lead(&self.state).map(|i| self.lead(i)),
             others: self
                 .lib
@@ -30,6 +31,7 @@ impl<L: Link> App<L> {
                 })
                 .collect(),
         };
+        self.sky_drawn(home::sky_of(&d));
         home::draw(&mut self.fonts, &d)
     }
 
