@@ -25,7 +25,11 @@
 //! There is no wall-clock timeout: hayro renders synchronously, and
 //! the pixel caps are what bound the work one call can do.
 
+pub mod export;
+pub mod margins;
 mod trim;
+
+pub use margins::{Frame, Margins, Placement, Survey, PAGE_UNITS, ZOOMS};
 
 use std::collections::HashMap;
 use std::fmt;
@@ -35,7 +39,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
 use folio_layout::GrayImage;
+use folio_parse::pdf::hayro_syntax::content::ops::TypedInstruction;
+use folio_parse::pdf::hayro_syntax::object::dict::keys::{SUBTYPE, WIDTH};
+use folio_parse::pdf::hayro_syntax::object::Name;
 use folio_parse::pdf::{PdfDoc, PdfError};
+use margins::PageInk;
 
 /// Screen width in pixels (reMarkable 2).
 pub const SCREEN_W: u32 = 1404;
@@ -79,6 +87,8 @@ pub enum Error {
     TooLarge(String),
     /// Page out of range, a zero/oversized canvas, a bad zoom.
     InvalidArgument(String),
+    /// An export was stopped by its caller.
+    Cancelled,
 }
 
 impl fmt::Display for Error {
@@ -90,6 +100,7 @@ impl fmt::Display for Error {
             Error::Password => write!(f, "the file needs a password"),
             Error::TooLarge(d) => write!(f, "the file is too large ({d})"),
             Error::InvalidArgument(d) => write!(f, "bad request: {d}"),
+            Error::Cancelled => write!(f, "stopped"),
         }
     }
 }
@@ -255,6 +266,14 @@ enum CacheKey {
         h: u32,
         trim: bool,
     },
+    Placed {
+        page: usize,
+        scale_bits: u32,
+        x: i64,
+        y: i64,
+        w: u32,
+        h: u32,
+    },
 }
 
 struct CacheEntry {
@@ -272,6 +291,9 @@ pub struct Pdf {
     author: Option<String>,
     /// Content boxes by page, found once each (low-res renders).
     boxes: HashMap<usize, Option<[f32; 4]>>,
+    /// Ink of pages looked at for the margins, and what it adds up to.
+    page_ink: HashMap<usize, PageInk>,
+    survey: Option<Survey>,
     /// Newest first; the front entry is what's on screen.
     cache: Vec<CacheEntry>,
     cache_cap: usize,
@@ -333,9 +355,32 @@ impl Pdf {
             title,
             author,
             boxes: HashMap::new(),
+            page_ink: HashMap::new(),
+            survey: None,
             cache: Vec::new(),
             cache_cap: cache_bytes,
         })
+    }
+
+    /// The same file opened again with its own caches, sharing the file
+    /// bytes. For work on another thread: an export, or finding the margins.
+    pub fn reopen(&self) -> Result<Pdf, Error> {
+        let doc = guard(|| self.doc.reopen().map_err(|_| damaged("not a readable PDF")))?;
+        Ok(Pdf {
+            doc,
+            title: self.title.clone(),
+            author: self.author.clone(),
+            boxes: HashMap::new(),
+            page_ink: HashMap::new(),
+            survey: self.survey.clone(),
+            cache: Vec::new(),
+            cache_cap: self.cache_cap,
+        })
+    }
+
+    /// Size of the file in bytes.
+    pub fn file_bytes(&self) -> u64 {
+        self.doc.syntax().data().as_ref().len() as u64
     }
 
     /// Number of pages.
@@ -394,6 +439,219 @@ impl Pdf {
         } else {
             PageBox::WHOLE
         })
+    }
+
+    /// Looks at one more page to find the margins, and returns whether that
+    /// was the last one. At most [`margins::SURVEY_PAGES`] calls render
+    /// anything, so an idle moment can carry the work. A page that does not
+    /// render counts as blank.
+    pub fn survey_step(&mut self) -> bool {
+        if self.survey.is_some() {
+            return true;
+        }
+        let pages = self.doc.page_count();
+        let wanted = margins::sample(pages);
+        if let Some(&next) = wanted.iter().find(|p| !self.page_ink.contains_key(p)) {
+            self.look_at(next);
+        }
+        if wanted.iter().any(|p| !self.page_ink.contains_key(p)) {
+            return false;
+        }
+        let seen = wanted
+            .iter()
+            .map(|p| (*p, self.page_ink[p].clone()))
+            .collect();
+        self.survey = Some(Survey::new(pages, self.file_bytes(), seen));
+        true
+    }
+
+    /// The margins of this file; finishes [`Pdf::survey_step`] if needed.
+    pub fn survey(&mut self) -> &Survey {
+        while !self.survey_step() {}
+        self.survey.as_ref().expect("survey_step finished")
+    }
+
+    /// The margins if they are known already.
+    pub fn known_survey(&self) -> Option<&Survey> {
+        self.survey.as_ref()
+    }
+
+    /// Hands over a stored survey. Refused (`false`) when it was made from
+    /// another file.
+    pub fn set_survey(&mut self, survey: Survey) -> bool {
+        let fits = survey.fits(self.doc.page_count(), self.file_bytes());
+        if fits {
+            self.survey = Some(survey);
+        }
+        fits
+    }
+
+    fn look_at(&mut self, page: usize) {
+        let size = self.doc_page_size(page).unwrap_or((595.0, 842.0));
+        let found = guard(|| {
+            let p = self
+                .doc
+                .render_page(page, margins::SURVEY_SIDE)
+                .map_err(|_| damaged("page did not render"))?;
+            let scan = self.is_picture(page);
+            Ok(margins::read_page(&p.gray, p.w, p.h, size, scan))
+        })
+        .unwrap_or_else(|_| margins::read_page(&[], 0, 0, size, false));
+        // Bounded: only the sample plus recent pages are kept.
+        if self.page_ink.len() > 256 {
+            self.page_ink.clear();
+        }
+        self.page_ink.insert(page, found);
+    }
+
+    /// Whether `page` is one picture, as a scanned page is.
+    fn is_picture(&self, page: usize) -> bool {
+        let pages = self.doc.syntax().pages();
+        let Some(p) = pages.get(page) else {
+            return false;
+        };
+        let mul = |a: [f64; 6], b: [f64; 6]| {
+            [
+                a[0] * b[0] + a[1] * b[2],
+                a[0] * b[1] + a[1] * b[3],
+                a[2] * b[0] + a[3] * b[2],
+                a[2] * b[1] + a[3] * b[3],
+                a[4] * b[0] + a[5] * b[2] + b[4],
+                a[4] * b[1] + a[5] * b[3] + b[5],
+            ]
+        };
+        let whole = p.intersected_crop_box();
+        let mut m = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let mut stack = Vec::new();
+        let mut ops = p.typed_operations();
+        // A scan's page is a handful of operators; one with more is not one.
+        for _ in 0..4000 {
+            let Some(op) = ops.next() else {
+                return false;
+            };
+            match op {
+                TypedInstruction::SaveState(_) if stack.len() < 64 => stack.push(m),
+                TypedInstruction::RestoreState(_) => m = stack.pop().unwrap_or(m),
+                TypedInstruction::Transform(t) => {
+                    let t = [t.0, t.1, t.2, t.3, t.4, t.5].map(|v| v.as_f64());
+                    m = mul(t, m);
+                }
+                TypedInstruction::XObject(x) => {
+                    let image = p.resources().get_x_object(x.0).is_some_and(|s| {
+                        s.dict().contains_key(WIDTH)
+                            && s.dict()
+                                .get::<Name>(SUBTYPE)
+                                .is_some_and(|n| n.as_ref() == b"Image")
+                    });
+                    let (w, h) = (m[0].abs() + m[2].abs(), m[1].abs() + m[3].abs());
+                    if image && w >= whole.width() * 0.9 && h >= whole.height() * 0.9 {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Height of `page` in page units ([`PAGE_UNITS`] wide).
+    pub fn page_units_height(&self, page: usize) -> Result<f32, Error> {
+        let (w, h) = self.doc_page_size(page)?;
+        Ok(h * PAGE_UNITS / w)
+    }
+
+    /// What of `page` a `vw` x `vh` view shows at zoom 1, and how large.
+    /// `ink` holds, for every page written on, its index and the box of the
+    /// ink in page units: ink outside a box makes the box larger, and all
+    /// pages share the smaller scale. Finishes the survey if it is not done.
+    pub fn frame(
+        &mut self,
+        page: usize,
+        margins: Margins,
+        (vw, vh): (u32, u32),
+        ink: &[(usize, [f32; 4])],
+    ) -> Result<Frame, Error> {
+        validate_dims(vw, vh)?;
+        let page_h = self.page_units_height(page)?;
+        let (vw, vh) = (vw as f32, vh as f32);
+        if margins == Margins::Printed || vw < 200.0 || vh < 200.0 {
+            return Ok(Frame::whole(page_h, vw, vh));
+        }
+        self.survey();
+        let known = self.survey.as_ref().is_some_and(|s| s.seen(page).is_some());
+        if !known && !self.page_ink.contains_key(&page) {
+            self.look_at(page);
+        }
+        let survey = self.survey.as_ref().expect("made above");
+        let own = survey.seen(page).unwrap_or_else(|| &self.page_ink[&page]);
+        let f = survey.frame(page, own, margins, (vw, vh), ink);
+        if !(f.scale.is_finite() && f.scale > 0.0 && f.shown.iter().all(|v| v.is_finite())) {
+            return Ok(Frame::whole(page_h, vw, vh));
+        }
+        Ok(f)
+    }
+
+    /// Renders the `w` x `h` view that `at` places `page` in: white outside
+    /// the page, 16 grays, cached like [`Pdf::render_fit`]. The page's place
+    /// is rounded to whole pixels; use [`Placement::snapped`] for the ink.
+    pub fn render_placed(
+        &mut self,
+        page: usize,
+        at: &Placement,
+        w: u32,
+        h: u32,
+    ) -> Result<&View, Error> {
+        validate_dims(w, h)?;
+        let (pw, ph) = self.doc_page_size(page)?;
+        let scale = at.scale * PAGE_UNITS / pw;
+        if !(scale.is_finite() && scale > 0.0 && scale * pw.max(ph) < 1.0e6) {
+            return Err(invalid("bad scale"));
+        }
+        let (x, y) = validate_offset(-at.x, -at.y)?;
+        let key = CacheKey::Placed {
+            page,
+            scale_bits: scale.to_bits(),
+            x,
+            y,
+            w,
+            h,
+        };
+        if let Some(i) = self.cache_touch(key) {
+            return Ok(&self.cache[i].view);
+        }
+        let gray = guard(|| {
+            self.doc
+                .render_region(page, scale, (x as f32, y as f32), (w, h))
+                .map_err(|_| damaged("page did not render"))
+        })?;
+        let mut pixels = gray.gray;
+        trim::tone_map(&mut pixels);
+        // Nothing outside the page belongs to it.
+        let (x0, x1) = (-x, (-x + (pw * scale).ceil() as i64));
+        let (y0, y1) = (-y, (-y + (ph * scale).ceil() as i64));
+        for (row, line) in pixels.chunks_exact_mut(w as usize).enumerate() {
+            let row = row as i64;
+            if row < y0 || row >= y1 {
+                line.fill(255);
+                continue;
+            }
+            let a = x0.clamp(0, i64::from(w)) as usize;
+            let z = x1.clamp(a as i64, i64::from(w)) as usize;
+            line[..a].fill(255);
+            line[z..].fill(255);
+        }
+        let view = View {
+            image: GrayImage { w, h, pixels },
+            transform: Transform {
+                scale,
+                offset_x: -x as f32,
+                offset_y: -y as f32,
+                page_width: pw,
+                page_height: ph,
+            },
+        };
+        let i = self.cache_insert(key, view);
+        Ok(&self.cache[i].view)
     }
 
     /// Total bytes held by the raster cache. Test/parent diagnostics.

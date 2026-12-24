@@ -24,6 +24,10 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 
+/// The PDF object layer, for callers that read more than pages (the
+/// reMarkable export copies page objects through it).
+pub use hayro::hayro_syntax;
+
 /// Most outline entries [`PdfDoc::outline`] reads. A longer outline is cut.
 pub const MAX_OUTLINE_ITEMS: usize = 2000;
 /// Deepest outline level followed, and deepest name-tree node read.
@@ -72,6 +76,21 @@ impl PdfDoc {
 
     pub fn page_count(&self) -> usize {
         self.pdf.pages().len()
+    }
+
+    /// The parsed file itself. Read only.
+    pub fn syntax(&self) -> &Pdf {
+        &self.pdf
+    }
+
+    /// A second, independent document over the same file bytes (which are
+    /// shared, not copied), for work on another thread.
+    pub fn reopen(&self) -> Result<PdfDoc, PdfError> {
+        let pdf = Pdf::new(self.pdf.data().clone()).map_err(|_| PdfError::Invalid)?;
+        if pdf.pages().is_empty() {
+            return Err(PdfError::Invalid);
+        }
+        Ok(PdfDoc { pdf })
     }
 
     /// Document title and author from the Info dict, if present.

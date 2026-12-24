@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 folio-layout = { workspace = true }
 folio-parse = { workspace = true }
+# Compresses the content of exported pages. Already in the tree through flate2.
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif"] }

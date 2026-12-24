@@ -19,7 +19,7 @@ use std::rc::Rc;
 use harfrust::{Direction, Language, Script};
 use swash::scale::{image::Image, Render, ScaleContext, Source};
 use swash::shape::ShapeContext;
-use swash::zeno::{Angle, Format, Stroke, Transform};
+use swash::zeno::{Angle, Command, Format, PathData, Stroke, Transform};
 use swash::FontRef;
 
 use crate::canvas::Canvas;
@@ -323,6 +323,19 @@ struct Glyph {
     mask: Vec<u8>,
 }
 
+/// One step of a glyph outline from [`Fonts::text_outline`], in pixels with
+/// y down.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OutlineStep {
+    Move(f32, f32),
+    Line(f32, f32),
+    /// Control point, then end point.
+    Quad([f32; 4]),
+    /// Two control points, then the end point.
+    Cubic([f32; 6]),
+    Close,
+}
+
 /// Shaping and raster state. One per app; not thread-safe.
 pub struct Fonts {
     shape: ShapeContext,
@@ -591,6 +604,55 @@ impl Fonts {
         pen - x
     }
 
+    /// The outlines of `text` with its baseline starting at `(x, baseline_y)`:
+    /// the shapes [`Fonts::draw_text`] fills, unhinted, for vector output
+    /// (non-zero fill). Shaping is the same, so Hindi and Marathi join.
+    pub fn text_outline(
+        &mut self,
+        face: Face,
+        size_px: f32,
+        x: f32,
+        baseline_y: f32,
+        text: &str,
+    ) -> Vec<OutlineStep> {
+        let glyphs = self.shaped(face, size_px, text);
+        let slant = Transform::skew(Angle::from_degrees(SLANT_DEG), Angle::from_degrees(0.0));
+        let mut out = Vec::new();
+        let mut pen = x;
+        for g in glyphs {
+            let mut scaler = self
+                .scale
+                .builder(g.font.font_ref())
+                .size(size_px)
+                .hint(false)
+                .build();
+            if let Some(mut o) = scaler.scale_outline(g.id) {
+                if g.skew {
+                    o.transform(&slant);
+                }
+                let (ox, oy) = (pen + g.x, baseline_y - g.y);
+                out.extend(o.path().commands().map(|c| match c {
+                    Command::MoveTo(p) => OutlineStep::Move(ox + p.x, oy - p.y),
+                    Command::LineTo(p) => OutlineStep::Line(ox + p.x, oy - p.y),
+                    Command::QuadTo(a, p) => {
+                        OutlineStep::Quad([ox + a.x, oy - a.y, ox + p.x, oy - p.y])
+                    }
+                    Command::CurveTo(a, b, p) => OutlineStep::Cubic([
+                        ox + a.x,
+                        oy - a.y,
+                        ox + b.x,
+                        oy - b.y,
+                        ox + p.x,
+                        oy - p.y,
+                    ]),
+                    Command::Close => OutlineStep::Close,
+                }));
+            }
+            pen += g.advance;
+        }
+        out
+    }
+
     fn glyph(
         &mut self,
         font: Font,
@@ -691,6 +753,28 @@ mod tests {
         assert!(c.pixels.iter().any(|&p| p < 64), "some ink drawn");
         let m = f.line_metrics(Face::Serif, px);
         assert!(m.ascent > 0.0 && m.descent > 0.0);
+    }
+
+    #[test]
+    fn text_outline_covers_the_same_place_as_the_drawn_text() {
+        let mut f = Fonts::new();
+        for text in ["Answer page 2", "गणित, पृष्ठ 2"] {
+            let o = f.text_outline(Face::Sans, 40.0, 10.0, 60.0, text);
+            let w = f.measure_text(Face::Sans, 40.0, text);
+            let ends: Vec<(f32, f32)> =
+                o.iter()
+                    .filter_map(|s| match *s {
+                        OutlineStep::Move(x, y) | OutlineStep::Line(x, y) => Some((x, y)),
+                        OutlineStep::Quad([_, _, x, y])
+                        | OutlineStep::Cubic([_, _, _, _, x, y]) => Some((x, y)),
+                        OutlineStep::Close => None,
+                    })
+                    .collect();
+            assert!(ends.len() > 50, "{text}: outlines found");
+            let hi = ends.iter().fold(0.0f32, |m, p| m.max(p.0));
+            assert!(hi > w * 0.9 && hi < 10.0 + w + 5.0, "{text}: {hi} of {w}");
+            assert!(ends.iter().all(|p| p.1 > 5.0 && p.1 < 80.0), "{text}");
+        }
     }
 
     #[test]

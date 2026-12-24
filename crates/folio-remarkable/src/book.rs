@@ -304,6 +304,7 @@ fn open_pdf(path: &Path, rel: &str, name: &str) -> Result<Book, String> {
         folio_pdf::Error::Empty => format!("Can't open {name}: the file is empty."),
         folio_pdf::Error::TooLarge(_) => format!("Can't open {name}: the file is too large."),
         folio_pdf::Error::Io(e) => format!("Can't read {name}: {e}."),
+        folio_pdf::Error::Cancelled => format!("Can't open {name}: stopped."),
         folio_pdf::Error::Damaged(d) => {
             format!("Can't open {name} ({d}): the file is damaged.")
         }
