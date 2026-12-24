@@ -26,6 +26,8 @@ pub struct LibEntry {
     pub place_label: String,
     /// Pen highlights stored for this book (0 when none).
     pub highlights: usize,
+    /// Bytes of its file.
+    pub size: u64,
 }
 
 /// Scans `books_dir`, annotates with state, and sorts most-recently
@@ -43,6 +45,7 @@ pub fn scan(books_dir: &Path, state: &State) -> Vec<LibEntry> {
                 place_label: state.place(&rel).label,
                 highlights: crate::highlights::HighlightStore::count_for(root, &rel),
                 opened: state.opened_seq(&rel),
+                size: crate::libmeta::fingerprint(books_dir, &rel).0,
                 title,
                 author,
                 rel,
@@ -91,6 +94,7 @@ pub fn scan_cached(
                     &rel,
                 ),
                 opened: state.opened_seq(&rel),
+                size: crate::libmeta::fingerprint(books_dir, &rel).0,
                 title,
                 author,
                 rel,

@@ -1,21 +1,26 @@
-//! Add books (SPEC "Add books"): the postcard with the QR code and the
-//! address, and the books that just arrived.
+//! Add books: the postcard with the QR code and the address, and the books
+//! that just arrived, lying on the table.
 
 use folio_layout::{Canvas, Face, Fonts};
-use qrcode::bits::Bits;
-use qrcode::{Color, EcLevel, QrCode, Version};
 
-use super::{
-    bottom_strip, fit_line, fit_title, hit, measure, new_page, text, text_mid, Action, Hit, Icon,
-    StripItem, INK, PAPER, RULE, SECOND,
-};
-use crate::draw::{self, P};
+use super::covers::{seed, spine, BookFace};
+use super::home::BASE;
+use super::{bottom_bar, Act as All, Drawn, Hits, Rect, Screen};
+use crate::kit::path::{fill, stroke, At, Path, Stroke};
+use crate::kit::shapes::{dashed, outline};
+use crate::kit::text::{self, cut, measure, one, text, text_mid, text_right};
+use crate::kit::{self, block, qr, Button, Icon, INK, PAPER, SECOND, W};
 
-pub const ROWS_PER_PAGE: usize = 5;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Act {
+    /// "Try again", "Open again".
+    Retry,
+}
 
 /// What the card shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Card {
+    #[default]
     Starting,
     Open {
         url: String,
@@ -30,613 +35,321 @@ pub enum Card {
     Failed(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum What {
+    /// Percent received.
     Receiving(u8),
-    Arrived {
-        author: String,
-        /// "Hindi, Stories"; empty for no shelf.
-        shelf: String,
-    },
+    Arrived(BookFace),
     Refused(String),
 }
 
-/// One file. `index` goes back in [`Action::OpenArrived`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArrivedRow {
-    pub index: usize,
-    pub title: String,
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    /// The file's name, as sent.
+    pub name: String,
     pub what: What,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AddData {
     pub card: Card,
-    /// The rows of this page, newest first.
-    pub rows: Vec<ArrivedRow>,
-    pub page: usize,
-    pub pages: usize,
+    /// Newest first; at most [`SHOWN`] are drawn.
+    pub items: Vec<Item>,
 }
 
-const LEFT: f32 = 112.0;
-const WIDTH: f32 = 1180.0;
-const LIST_Y: f32 = 1050.0;
-const ROW_H: f32 = 128.0;
-/// The QR code's square, and the white kept around it, in modules.
-/// SPEC says x 176, but the card's inner line would be 50 px away then;
-/// the code needs 4 modules, 64 px.
+/// Books that fit on the table.
+pub const SHOWN: usize = 5;
+/// The QR code's square: 33 modules of 14 px, with the 4 white modules a
+/// phone needs around it inside the card.
 pub const QR_X: i32 = 190;
-pub const QR_Y: i32 = 328;
-pub const QR_PX: i32 = 464;
-const DIVIDER_X: f32 = 720.0;
+pub const QR_Y: i32 = 313;
+pub const QR_PX: i32 = 462;
 
-/// The modules of a QR code (true is black), row by row, and its width.
-/// Version 4, level M, bytes, as SPEC says: the real address (the longest
-/// one plus the key) needs version 4, which is 33 modules and fits the
-/// 464 px square at 14 px a module. A text too long for version 4 gets
-/// the smallest larger version it needs. `None` for text no code can hold.
-pub fn qr_modules(text: &str) -> Option<(Vec<bool>, usize)> {
-    let exact = || {
-        let mut bits = Bits::new(Version::Normal(4));
-        bits.push_byte_data(text.as_bytes()).ok()?;
-        bits.push_terminator(EcLevel::M).ok()?;
-        QrCode::with_bits(bits, EcLevel::M).ok()
-    };
-    let code = exact().or_else(|| QrCode::with_error_correction_level(text, EcLevel::M).ok())?;
-    let dark = code.to_colors().iter().map(|&c| c == Color::Dark).collect();
-    Some((dark, code.width()))
-}
-
-fn draw_qr(c: &mut Canvas, url: &str) {
-    let Some((dark, n)) = qr_modules(url) else {
-        return;
-    };
-    // Whole pixels only; what is left over goes around the code.
-    let m = (QR_PX / n as i32).max(1);
-    let off = (QR_PX - m * n as i32) / 2;
-    for (i, _) in dark.iter().enumerate().filter(|(_, d)| **d) {
-        let (x, y) = ((i % n) as i32, (i / n) as i32);
-        c.fill_rect(
-            QR_X + off + x * m,
-            QR_Y + off + y * m,
-            m as u32,
-            m as u32,
-            INK,
-        );
-    }
-}
-
-pub fn draw(fonts: &mut Fonts, data: &AddData) -> (Canvas, Vec<Hit>) {
-    let mut c = new_page();
-    let mut hits = Vec::new();
-    let serif = Face::Serif;
+pub fn draw(f: &mut Fonts, d: &AddData) -> Drawn {
+    let mut canvas = kit::page();
+    let c = &mut canvas;
+    let mut hits = Hits::new();
     text(
-        fonts,
-        &mut c,
+        f,
+        c,
         Face::SerifBold,
         74.0,
-        LEFT,
-        64.0,
+        112.0,
+        56.0,
         88.0,
         "Send books here",
         INK,
     );
-    draw::rect_outline(&mut c, 114.0, 252.0, 1176.0, 616.0, 4.0, INK);
-    draw::rect_outline(&mut c, 125.0, 263.0, 1154.0, 594.0, 2.0, INK);
-    stamp(&mut c, 1016.0, 292.0);
-    card(fonts, &mut c, &mut hits, &data.card);
-    text(
-        fonts,
-        &mut c,
-        serif,
-        28.0,
-        LEFT,
-        882.0,
-        42.0,
-        "Books can be sent only while this page is open.",
-        SECOND,
-    );
-    draw::rect_fill(&mut c, LEFT, 950.0, WIDTH, 3.0, INK);
-    text(
-        fonts,
-        &mut c,
-        Face::SerifBold,
-        52.0,
-        LEFT,
-        966.0,
-        70.0,
-        "Just arrived",
-        INK,
-    );
-    if data.rows.is_empty() {
-        let help = match data.card {
-            Card::Open { .. } | Card::Starting => {
-                "Nothing yet. Each book you send will appear here. Tap it to start reading."
-            }
-            _ => "Nothing yet.",
-        };
-        super::block(
-            fonts,
-            &mut c,
-            serif,
+    if matches!(d.card, Card::Open { .. }) {
+        let s = "Scan with your phone. It must be on the same Wi-Fi.";
+        text(f, c, Face::SerifItalic, 36.0, 112.0, 152.0, 52.0, s, INK);
+    }
+    outline(c, Rect::new(112, 234, 1180, 620), 5, INK);
+    outline(c, Rect::new(126, 248, 1152, 592), 2, INK);
+    stamp(c, 1016.0, 278.0);
+    card(f, c, &mut hits, &d.card);
+    let s = "Books can be sent only while this page is open.";
+    text(f, c, Face::Sans, 27.0, 112.0, 872.0, 40.0, s, SECOND);
+
+    let got = d
+        .items
+        .iter()
+        .filter(|i| matches!(i.what, What::Arrived(_)))
+        .count();
+    let coming = d.items.iter().any(|i| matches!(i.what, What::Receiving(_)));
+    let head = match (got, coming) {
+        (1.., _) => "Just arrived",
+        (0, true) => "Arriving",
+        _ => "Nothing yet",
+    };
+    text(f, c, Face::SerifBold, 52.0, 112.0, 950.0, 70.0, head, INK);
+    let right = match (d.items.len().saturating_sub(SHOWN), got) {
+        (0, 0) => String::new(),
+        (0, 1) => "1 book".to_string(),
+        (0, n) => format!("{n} books"),
+        (more, _) => format!("and {more} more in All books"),
+    };
+    text_right(f, c, Face::Sans, 29.0, 1292.0, 958.0, 60.0, &right, INK);
+    if d.items.is_empty() {
+        let s = "Each book you send lands on the table below. Tap it to start reading.";
+        text::block(
+            f,
+            c,
+            Face::Serif,
             36.0,
-            LEFT,
-            LIST_Y + 10.0,
+            112.0,
+            1036.0,
             54.0,
             900.0,
             3,
-            help,
+            s,
             INK,
         );
     }
-    for (i, r) in data.rows.iter().take(ROWS_PER_PAGE).enumerate() {
-        row(fonts, &mut c, &mut hits, r, LIST_Y + ROW_H * i as f32);
+    let shown = &d.items[..d.items.len().min(SHOWN)];
+    let mut y = BASE - shown.len() as i32 * 108;
+    for it in shown {
+        let title = match &it.what {
+            What::Arrived(b) => &b.title,
+            _ => &it.name,
+        };
+        let k = seed(title);
+        let w = 1040 + (k % 5) as i32 * 38;
+        let r = Rect::new(702 - w / 2 + ((k % 7) as i32 - 3) * 8, y, w, 108);
+        y += 108;
+        match &it.what {
+            What::Arrived(b) => {
+                spine(f, c, r, b, "Tap to read");
+                hits.add(r, All::Open(b.rel.clone()));
+            }
+            What::Refused(why) => {
+                block(c, r, PAPER);
+                dashed(c, r, 5.0, 18.0, 12.0, INK);
+                label(f, c, r, &it.name, why, INK);
+            }
+            What::Receiving(p) => receiving(f, c, r, &it.name, *p),
+        }
     }
-    // Home far left, then Done (back), then tools, then the pager.
-    let mut items = vec![
-        StripItem::tool(Icon::Home, "Home", Some(Action::Home)),
-        StripItem::tool(Icon::Check, "Done", Some(Action::AddDone)),
-        StripItem::tool(Icon::Shelf, "All books", Some(Action::AllBooks)).with_short("Books"),
-    ];
-    if data.pages > 1 {
-        let prev = (data.page > 0).then_some(Action::PrevPage);
-        let next = (data.page + 1 < data.pages).then_some(Action::NextPage);
-        items.push(StripItem::tool(Icon::ChevronLeft, "Previous", prev).with_short("Prev"));
-        items.push(StripItem::Label(format!(
-            "{} of {}",
-            data.page + 1,
-            data.pages
-        )));
-        items.push(StripItem::tool(Icon::ChevronRight, "Next", next).with_icon_after());
-    }
-    hits.extend(bottom_strip(fonts, &mut c, &items));
-    (c, hits)
+    bottom_bar(f, c, &mut hits, Some(Screen::Add));
+    Drawn { canvas, hits }
 }
 
-fn card(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, card: &Card) {
-    let serif = Face::Serif;
-    let (head, body, button) = match card {
+/// A book on its way: black as far as it has come.
+fn receiving(f: &mut Fonts, c: &mut Canvas, r: Rect, name: &str, p: u8) {
+    let s = format!("{p}%");
+    let mut dark = Canvas::new(c.width, r.h as u32);
+    let own = Rect::new(r.x, 0, r.w, r.h);
+    block(&mut dark, own, INK);
+    label(f, &mut dark, own, name, &s, PAPER);
+    block(c, r, PAPER);
+    label(f, c, r, name, &s, INK);
+    let done = r.w * i32::from(p.min(100)) / 100;
+    let w = c.width as usize;
+    let (x0, x1) = (r.x as usize, (r.x + done) as usize);
+    for row in 0..r.h as usize {
+        let to = (r.y as usize + row) * w;
+        c.pixels[to + x0..to + x1].copy_from_slice(&dark.pixels[row * w + x0..row * w + x1]);
+    }
+    let (x, y) = (r.x as f32 + 2.5, r.y as f32 + 2.5);
+    let p = Path::rounded(x, y, r.w as f32 - 5.0, r.h as f32 - 5.0, 7.0);
+    stroke(c, &p, Stroke::round(5.0), INK);
+}
+
+fn label(f: &mut Fonts, c: &mut Canvas, r: Rect, name: &str, right: &str, ink: u8) {
+    let cy = r.y as f32 + r.h as f32 / 2.0;
+    let right = cut(f, Face::Sans, 29.0, right, 560.0);
+    let end = r.right() as f32 - 60.0;
+    text_right(f, c, Face::Sans, 29.0, end, cy - 30.0, 60.0, &right, ink);
+    let w = r.w as f32 - 164.0 - measure(f, Face::Sans, 29.0, &right);
+    let name = cut(f, Face::SerifBold, 38.0, name, w);
+    text_mid(
+        f,
+        c,
+        Face::SerifBold,
+        38.0,
+        r.x as f32 + 74.0,
+        cy,
+        &name,
+        ink,
+    );
+}
+
+fn card(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, card: &Card) {
+    let (head, body, again) = match card {
         Card::Open { url, address, code } => {
-            text(
-                fonts,
-                c,
-                Face::SerifItalic,
-                36.0,
-                LEFT,
-                164.0,
-                52.0,
-                "Scan with your phone. It must be on the same Wi-Fi.",
-                INK,
-            );
-            draw_qr(c, url);
-            draw::rect_fill(c, DIVIDER_X, 296.0, 2.0, 528.0, INK);
-            let lines = [
-                ("On your phone, open".to_string(), 34.0, 520.0),
-                (address.clone(), 43.0, 622.0),
-                (format!("Code {code}"), 43.0, 724.0),
+            qr::draw(c, url, QR_X, QR_Y, QR_PX);
+            block(c, Rect::new(706, 282, 2, 526), INK);
+            let code = format!("Code {code}");
+            let rows = [
+                ("On your phone, open", 34.0, 500.0),
+                (address.as_str(), 44.0, 602.0),
+                (code.as_str(), 44.0, 704.0),
             ];
-            for (s, px, y) in lines {
-                let s = fit_line(fonts, serif, px, &s, 500.0);
-                text(fonts, c, serif, px, 750.0, y, 80.0, &s, INK);
-                draw::rect_fill(c, 750.0, y + 82.0, 500.0, 2.0, RULE);
+            for (s, px, y) in rows {
+                one(f, c, Face::Serif, px, 750.0, y, 82.0, 500.0, s, INK);
+                block(c, Rect::new(750, y as i32 + 84, 500, 2), 0x55);
             }
             return;
         }
-        Card::Starting => ("Getting ready…", "This takes a few seconds.", None),
+        Card::Starting => ("Getting ready…", "This takes a few seconds.", ""),
         Card::NoWifi => (
             "No Wi-Fi",
             "Turn it on in reMarkable’s own settings, then come back.",
-            Some("Try again"),
+            "Try again",
         ),
         Card::NoSpace => (
             "No space left",
             "Remove something from the tablet, then try again. Books that arrived are safe.",
-            Some("Try again"),
+            "Try again",
         ),
         Card::Closed => (
-            "This page is closed",
+            "This page went to sleep",
             "Nothing came for 10 minutes, so Folio stopped listening. Books that arrived are safe.",
-            Some("Open again"),
+            "Open again",
         ),
-        Card::Failed(why) => (
-            "Folio cannot receive books",
-            why.as_str(),
-            Some("Try again"),
-        ),
+        Card::Failed(why) => ("Something went wrong", why.as_str(), "Try again"),
     };
-    let top = if button.is_some() { 380.0 } else { 470.0 };
-    text(fonts, c, Face::SerifBold, 52.0, 176.0, top, 70.0, head, INK);
-    let n = super::block(
-        fonts,
+    let y = if again.is_empty() { 440.0 } else { 350.0 };
+    text(f, c, Face::SerifBold, 56.0, 176.0, y, 74.0, head, INK);
+    let n = text::block(
+        f,
         c,
-        serif,
-        36.0,
+        Face::Serif,
+        37.0,
         176.0,
-        top + 82.0,
-        54.0,
-        800.0,
+        y + 86.0,
+        56.0,
+        780.0,
         4,
         body,
         INK,
     );
-    if let Some(label) = button {
-        let y = top + 82.0 + n as f32 * 54.0 + 40.0;
-        let r = black_button(fonts, c, 176.0, y, label);
-        hits.push(hit(176, y as i32, r as i32, 100, Action::Retry));
+    if !again.is_empty() {
+        let y = y as i32 + 126 + n as i32 * 56;
+        let b = Button::new(again).icon(Icon::Again).main();
+        hits.add(b.draw(f, c, 176, y), All::Add(Act::Retry));
     }
 }
 
-/// The shared main-action button (solid black), 100 high. Returns
-/// its width: the label at the button size plus padding each side.
-pub fn black_button(fonts: &mut Fonts, c: &mut Canvas, x: f32, y: f32, label: &str) -> f32 {
-    let spec = crate::ui::ButtonSpec::new(None, label, crate::ui::ButtonStyle::Main);
-    let w = crate::ui::button_desired_width(fonts, &spec, 100, label).ceil();
-    crate::ui::button(
-        fonts,
-        c,
-        crate::ui::Rect::new(x.round() as i32, y.round() as i32, w as i32, 100),
-        &spec,
-    );
-    w
-}
-
-fn row(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, r: &ArrivedRow, top: f32) {
-    let status = match &r.what {
-        What::Receiving(p) => format!("{p}%"),
-        What::Arrived { .. } => "New".to_string(),
-        What::Refused(_) => "Not added".to_string(),
+/// The postage stamp with the open book.
+fn stamp(c: &mut Canvas, x: f32, y: f32) {
+    let teeth = |n: usize, a: i32, b: i32| {
+        format!("l{} {}a6 6 0 0 0 {} {}", 4 * a, 4 * b, 12 * a, 12 * b).repeat(n)
+            + &format!("l{} {}", 4 * a, 4 * b)
     };
-    let sw = measure(fonts, Face::Serif, 29.0, &status);
-    let room = WIDTH - sw - 40.0;
-    let title = fit_title(fonts, Face::Serif, 40.0, &r.title, room);
-    let y = top + 14.0;
-    text(fonts, c, Face::Serif, 40.0, LEFT, y, 56.0, &title, INK);
-    text_mid(
-        fonts,
-        c,
-        Face::Serif,
-        29.0,
-        LEFT + WIDTH - sw,
-        top + 63.0,
-        &status,
-        INK,
+    let edge = format!(
+        "M3 3{}{}{}{}z",
+        teeth(14, 1, 0),
+        teeth(11, 0, 1),
+        teeth(14, -1, 0),
+        teeth(11, 0, -1)
     );
-    let mut parts: Vec<(&str, Face)> = Vec::new();
-    match &r.what {
-        What::Receiving(p) => {
-            draw::rect_fill(c, LEFT, top + 88.0, WIDTH, 2.0, RULE);
-            let w = WIDTH * f32::from((*p).min(100)) / 100.0;
-            draw::rect_fill(c, LEFT, top + 85.0, w, 8.0, INK);
+    let at = At::new(1.0, x, y);
+    let mut shape = |d: &str, ink: Option<u8>, line: f32| {
+        let p = Path::parse(d, at);
+        if let Some(v) = ink {
+            fill(c, &p, v);
         }
-        What::Refused(why) => parts.push((why, Face::SerifItalic)),
-        What::Arrived { author, shelf } => {
-            if !author.is_empty() {
-                parts.push((author, Face::SerifItalic));
-            }
-            if !shelf.is_empty() {
-                let on = if author.is_empty() {
-                    "on shelf "
-                } else {
-                    ", on shelf "
-                };
-                parts.push((on, Face::Serif));
-                parts.push((shelf, Face::SerifItalic));
-            }
+        if line > 0.0 {
+            stroke(c, &p, Stroke::round(line), INK);
         }
-    }
-    let mut x = LEFT;
-    for (s, face) in parts {
-        let left = LEFT + room - x;
-        if left < 60.0 {
-            break;
-        }
-        let full = measure(fonts, face, 29.0, s);
-        let cut;
-        let s = if full > left {
-            cut = fit_line(fonts, face, 29.0, s, left);
-            &cut
-        } else {
-            s
-        };
-        x += text(fonts, c, face, 29.0, x, y + 56.0, 44.0, s, SECOND);
-    }
-    draw::rect_fill(c, LEFT, top + ROW_H - 2.0, WIDTH, 2.0, RULE);
-    if matches!(r.what, What::Arrived { .. }) {
-        hits.push(hit(
-            LEFT as i32,
-            top as i32,
-            WIDTH as i32,
-            ROW_H as i32,
-            Action::OpenArrived(r.index),
-        ));
-    }
-}
-
-/// The stamp, 234x186: an edge with half-round bites, and a small open
-/// book on gray.
-fn stamp(c: &mut Canvas, ox: f32, oy: f32) {
-    let p = |x: f32, y: f32| (ox + x, oy + y);
-    // Bites go inward: 6 px in radius, 4 px apart.
-    let mut edge: Vec<P> = vec![(3.0, 3.0)];
-    for (n, dx, dy) in [
-        (14, 1.0, 0.0),
-        (11, 0.0, 1.0),
-        (14, -1.0, 0.0),
-        (11, 0.0, -1.0),
-    ] {
-        for _ in 0..n {
-            let (x, y) = edge[edge.len() - 1];
-            let (mx, my) = (x + 10.0 * dx, y + 10.0 * dy);
-            for k in 0..=8 {
-                let a = std::f32::consts::PI * k as f32 / 8.0;
-                let (along, inward) = (-6.0 * a.cos(), 6.0 * a.sin());
-                edge.push((mx + along * dx - inward * dy, my + along * dy + inward * dx));
-            }
-        }
-        let (x, y) = edge[edge.len() - 1];
-        edge.push((x + 4.0 * dx, y + 4.0 * dy));
-    }
-    let edge: Vec<P> = edge.into_iter().map(|(x, y)| p(x, y)).collect();
-    draw::polyline(c, &edge, 3.0, INK);
-    draw::rect_fill(c, ox + 22.0, oy + 22.0, 190.0, 142.0, 221);
-    draw::rect_outline(c, ox + 22.0, oy + 22.0, 190.0, 142.0, 2.0, INK);
-    let mut shape = |pts: &[P], fill: u8, width: f32| {
-        let mut v: Vec<P> = pts.iter().map(|&(x, y)| p(x, y)).collect();
-        draw::polygon_fill(c, &v, fill);
-        v.push(v[0]);
-        draw::polyline(c, &v, width, INK);
     };
-    shape(
-        &[
-            (36.0, 58.0),
-            (198.0, 58.0),
-            (198.0, 146.0),
-            (126.0, 146.0),
-            (117.0, 150.0),
-            (108.0, 146.0),
-            (36.0, 146.0),
-        ],
-        34,
-        3.0,
-    );
-    shape(
-        &[
-            (42.0, 54.0),
-            (192.0, 54.0),
-            (192.0, 140.0),
-            (126.0, 140.0),
-            (117.0, 145.0),
-            (108.0, 140.0),
-            (42.0, 140.0),
-        ],
-        PAPER,
-        2.0,
-    );
-    let mut pages: Vec<P> = Vec::new();
-    for seg in [
-        [(50.0, 44.0), (74.0, 38.0), (102.0, 38.0), (117.0, 50.0)],
-        [(117.0, 50.0), (132.0, 38.0), (160.0, 38.0), (184.0, 44.0)],
-        [
-            (184.0, 130.0),
-            (160.0, 125.0),
-            (132.0, 126.0),
-            (117.0, 138.0),
-        ],
-        [(117.0, 138.0), (102.0, 126.0), (74.0, 125.0), (50.0, 130.0)],
-    ] {
-        pages.extend(draw::cubic_part(seg, 0.0, 1.0));
-    }
-    pages.dedup();
-    shape(&pages, PAPER, 3.0);
-    draw::line(c, p(117.0, 50.0), p(117.0, 138.0), 3.0, INK);
-    for (i, y) in [62.0, 74.0, 86.0, 98.0, 110.0].into_iter().enumerate() {
-        let end = if i == 4 { 92.0 } else { 104.0 };
-        draw::line(c, p(62.0, y), p(end, y), 2.0, RULE);
-        if i < 4 {
-            let end = if i == 3 { 160.0 } else { 172.0 };
-            draw::line(c, p(130.0, y), p(end, y), 2.0, RULE);
-        }
-    }
-    let ribbon = [
-        p(123.0, 134.0),
-        p(123.0, 160.0),
-        p(129.0, 154.0),
-        p(135.0, 160.0),
-        p(135.0, 130.0),
-    ];
-    draw::polygon_fill(c, &ribbon, RULE);
-    let mut line = ribbon.to_vec();
-    line.push(ribbon[0]);
-    draw::polyline(c, &line, 2.0, INK);
+    shape(&edge, Some(PAPER), 3.0);
+    shape("M22 22H212V164H22Z", Some(0xdd), 2.0);
+    shape("M36 58H198V146H126Q117 151 108 146H36Z", Some(0x22), 3.0);
+    shape("M42 54H192V140H126L117 145 108 140H42Z", Some(PAPER), 3.0);
+    let leaves = "M117 62Q86 44 50 52V132Q86 124 117 138Q148 124 184 132V52Q148 44 117 62Z";
+    shape(leaves, Some(PAPER), 3.0);
+    shape("M117 62V138", None, 3.0);
+    let text = "M62 72h40M62 86h40M62 100h40M132 72h40M132 86h40M132 100h40";
+    shape(text, None, 4.0);
+    debug_assert!(x + 234.0 < W as f32);
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::assert_hits;
     use super::*;
-    use crate::screens::{assert_hits, PAGE_W};
 
-    /// Reads a version 4-M byte-mode code from its modules: format bits,
-    /// mask, the zigzag, then the bytes. No error correction: the drawing
-    /// must be perfect.
-    fn decode(dark: &dyn Fn(usize, usize) -> bool) -> String {
-        const N: usize = 33;
-        let mut format = 0u32;
-        for i in 0..5 {
-            format = format << 1 | u32::from(dark(8, i));
-        }
-        format ^= 0b10101;
-        assert_eq!(format >> 3, 0b00, "level M");
-        let mask = format & 7;
-        let flip = |r: usize, c: usize| match mask {
-            0 => (r + c).is_multiple_of(2),
-            1 => r.is_multiple_of(2),
-            2 => c.is_multiple_of(3),
-            3 => (r + c).is_multiple_of(3),
-            4 => (r / 2 + c / 3).is_multiple_of(2),
-            5 => (r * c) % 2 + (r * c) % 3 == 0,
-            6 => ((r * c) % 2 + (r * c) % 3).is_multiple_of(2),
-            _ => ((r + c) % 2 + (r * c) % 3).is_multiple_of(2),
-        };
-        let reserved = |r: usize, c: usize| {
-            (r < 9 && c < 9)
-                || (r < 9 && c >= N - 8)
-                || (r >= N - 8 && c < 9)
-                || r == 6
-                || c == 6
-                // The one alignment pattern away from the finders, at
-                // (26, 26); the corner ones would sit on a finder.
-                || ((24..29).contains(&r) && (24..29).contains(&c))
-        };
-        let mut bits = Vec::new();
-        let mut up = true;
-        let mut col = N as i32 - 1;
-        while col > 0 {
-            if col == 6 {
-                col = 5;
-            }
-            for i in 0..N {
-                let r = if up { N - 1 - i } else { i };
-                for c in [col as usize, col as usize - 1] {
-                    if !reserved(r, c) {
-                        bits.push(dark(r, c) ^ flip(r, c));
-                    }
-                }
-            }
-            up = !up;
-            col -= 2;
-        }
-        // Version 4-M carries its 64 data codewords in two interleaved
-        // blocks of 32; unshuffle them before reading.
-        let words: Vec<u8> = bits
-            .chunks(8)
-            .take(64)
-            .map(|w| w.iter().fold(0u8, |v, &b| v << 1 | u8::from(b)))
-            .collect();
-        let data: Vec<bool> = words
-            .iter()
-            .step_by(2)
-            .chain(words.iter().skip(1).step_by(2))
-            .flat_map(|w| (0..8).rev().map(move |i| (w >> i) & 1 == 1))
-            .collect();
-        let take = |at: usize, n: usize| {
-            data[at..at + n]
-                .iter()
-                .fold(0usize, |v, &b| v << 1 | usize::from(b))
-        };
-        assert_eq!(take(0, 4), 0b0100, "byte mode");
-        let len = take(4, 8);
-        let bytes = (0..len).map(|i| take(12 + 8 * i, 8) as u8).collect();
-        String::from_utf8(bytes).unwrap()
-    }
-
-    fn open(address: &str) -> Card {
+    fn open() -> Card {
         Card::Open {
-            // The real address: the key is 22 letters.
-            url: format!("http://{address}/?k=1234567890abcdefghijkl"),
-            address: address.into(),
+            url: "http://192.0.2.24:8080/#4821".into(),
+            address: "192.0.2.24:8080".into(),
             code: "4821".into(),
         }
     }
 
-    fn data(card: Card, rows: Vec<ArrivedRow>) -> AddData {
-        AddData {
-            card,
-            rows,
-            page: 0,
-            pages: 1,
-        }
-    }
-
-    #[test]
-    fn the_drawn_code_decodes_to_the_url_with_white_around_it() {
-        for address in ["192.0.2.24:8080", "255.255.255.255:65535", "10.0.0.1:80"] {
-            let (c, _) = draw(&mut Fonts::new(), &data(open(address), vec![]));
-            let at = |x: i32, y: i32| c.pixels[(y * PAGE_W as i32 + x) as usize];
-            // 33 modules at 14 px fill 462 of the 464 px square; the
-            // spare pixel goes on each side.
-            let dark = |r: usize, col: usize| {
-                let (x, y) = (QR_X + 1 + col as i32 * 14, QR_Y + 1 + r as i32 * 14);
-                let v = at(x, y);
-                assert!(v == 0 || v == 255);
-                for (dx, dy) in [(13, 0), (0, 13), (13, 13), (7, 7)] {
-                    assert_eq!(at(x + dx, y + dy), v, "whole pixels");
-                }
-                v == 0
-            };
-            assert_eq!(
-                decode(&dark),
-                format!("http://{address}/?k=1234567890abcdefghijkl")
-            );
-            for y in QR_Y - 64..QR_Y + QR_PX + 64 {
-                for x in QR_X - 64..QR_X + QR_PX + 64 {
-                    let inside =
-                        (QR_X..QR_X + QR_PX).contains(&x) && (QR_Y..QR_Y + QR_PX).contains(&y);
-                    assert!(inside || at(x, y) == 255, "quiet zone at {x},{y}");
-                }
-            }
-        }
-        // Text too long for version 4 still gets a code.
-        assert!(qr_modules(&"x".repeat(200)).is_some_and(|(d, n)| d.len() == n * n && n > 33));
-        // The version is chosen by length: a short text is version 4 too
-        // (33 modules), never a smaller code at a bigger module size.
-        assert_eq!(
-            qr_modules("http://10.0.0.1:80/?k=abc").map(|(_, n)| n),
-            Some(33)
-        );
-        assert!(qr_modules(&"x".repeat(9000)).is_none());
-    }
-
-    #[test]
-    fn the_longest_address_fits_its_line() {
-        let mut f = Fonts::new();
-        assert!(measure(&mut f, Face::Serif, 43.0, "255.255.255.255:65535") <= 500.0);
-    }
-
-    #[test]
-    fn every_state_has_valid_touch_areas() {
-        let mut f = Fonts::new();
-        let rows: Vec<ArrivedRow> = [
-            What::Receiving(60),
-            What::Refused("This file is damaged or locked".into()),
-            What::Arrived {
-                author: "प्रेमचंद".into(),
-                shelf: "Hindi, Stories".into(),
-            },
-            What::Arrived {
-                author: "A very long name ".repeat(12),
-                shelf: "मराठी, गोष्टी".into(),
-            },
-            What::Arrived {
+    fn arrived(i: usize) -> Item {
+        Item {
+            name: format!("{i}.epub"),
+            what: What::Arrived(BookFace {
+                rel: format!("{i}.epub"),
+                title: ["Heidi", "ईदगाह"][i % 2].into(),
                 author: String::new(),
-                shelf: String::new(),
-            },
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(index, what)| ArrivedRow {
-            index,
-            title: "श्यामची आई ".repeat(1 + index * 8),
-            what,
-        })
-        .collect();
-        for (card, retry) in [
-            (Card::Starting, false),
-            (open("192.0.2.24:8080"), false),
-            (Card::NoWifi, true),
-            (Card::NoSpace, true),
-            (Card::Closed, true),
-            (Card::Failed("The port is in use. ".repeat(20)), true),
-        ] {
-            let mut d = data(card, rows.clone());
-            (d.page, d.pages) = (1, 3);
-            let (_, hits) = draw(&mut f, &d);
-            assert_hits(&hits);
-            let has = |a: &Action| hits.iter().any(|h| h.action == *a);
-            assert_eq!(has(&Action::Retry), retry);
-            assert!(has(&Action::AddDone) && has(&Action::AllBooks));
-            assert!(has(&Action::NextPage) && has(&Action::PrevPage));
-            assert!(!has(&Action::OpenArrived(0)) && !has(&Action::OpenArrived(1)));
-            assert!(has(&Action::OpenArrived(2)) && has(&Action::OpenArrived(4)));
+                image: None,
+            }),
         }
+    }
+
+    #[test]
+    fn only_arrived_books_can_be_tapped() {
+        let mut f = Fonts::new();
+        let mut items: Vec<Item> = (0..2).map(arrived).collect();
+        items.push(Item {
+            name: "damaged.epub".into(),
+            what: What::Refused("This file is damaged or locked".into()),
+        });
+        items.push(Item {
+            name: "Heidi.epub".into(),
+            what: What::Receiving(60),
+        });
+        let out = draw(
+            &mut f,
+            &AddData {
+                card: open(),
+                items,
+            },
+        );
+        assert_hits(&out.hits);
+        // Two books and the bar.
+        assert_eq!(out.hits.0.len(), 5);
+    }
+
+    #[test]
+    fn a_card_that_stopped_offers_to_open_again() {
+        let mut f = Fonts::new();
+        for card in [
+            Card::NoWifi,
+            Card::NoSpace,
+            Card::Closed,
+            Card::Failed("The port is in use".into()),
+        ] {
+            let items = (0..7).map(arrived).collect();
+            let out = draw(&mut f, &AddData { card, items });
+            assert_hits(&out.hits);
+            assert!(out.hits.of(&All::Add(Act::Retry)).is_some());
+        }
+        let out = draw(&mut f, &AddData::default());
+        assert!(out.hits.of(&All::Add(Act::Retry)).is_none());
     }
 }

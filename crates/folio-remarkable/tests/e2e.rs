@@ -1,256 +1,227 @@
 //! End-to-end: a fake shell on a socketpair drives the real core
-//! (`run_with_link` over a unix socket + a shared frame file). It
-//! opens the Hindi EPUB fixture, turns pages, opens the bar, changes
-//! the font size and quits with STOP; the saved state is checked.
+//! (`run_with_link` over a unix socket and a shared frame file), at the
+//! size of the real panel. It opens books, turns pages, uses the tools and
+//! the pen, and quits; the frame and the saved state are checked.
 
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use folio_layout::Fonts;
 use folio_remarkable::app::run_with_link;
-use folio_remarkable::app::Reader;
 use folio_remarkable::book::Book;
 use folio_remarkable::highlights::HighlightStore;
+use folio_remarkable::kit::{self, Rect, H, W};
 use folio_remarkable::link::UnixLink;
 use folio_remarkable::proto::{
-    decode, encode, Msg, HELLO, INK, INK_STYLE_HIGHLIGHTER, MODE_FULL, MODE_UI, PEN, PHASE_DOWN,
-    PHASE_MOVE, PHASE_UP, PRESENT, PRESENTED, QUIT, READY, STOP, TOUCH,
+    decode, encode, Msg, HELLO, INK, INK_STYLE_HIGHLIGHTER, MODE_CONTENT, MODE_FULL, MODE_UI, PEN,
+    PHASE_DOWN, PHASE_MOVE, PHASE_UP, PRESENT, PRESENTED, QUIT, READY, STOP, TOUCH,
 };
+use folio_remarkable::reader::{Look, Reader};
+use folio_remarkable::screens::{home, submenu, Act};
 use folio_remarkable::state::State;
-use folio_remarkable::ui;
 use tempfile::tempdir;
 
-const W: u32 = 700;
-const H: u32 = 900;
-
-fn read_msg(s: &mut UnixStream) -> Msg {
-    let mut b = [0u8; 32];
-    s.read_exact(&mut b).expect("read message");
-    decode(&b)
+/// The display program's side of the socket.
+struct Shell {
+    s: UnixStream,
+    frame: PathBuf,
+    core: Option<JoinHandle<i32>>,
 }
 
-fn send(s: &mut UnixStream, m: &Msg) {
-    s.write_all(&encode(m)).expect("send message");
-}
+impl Shell {
+    /// Starts the core on `root` and shakes hands.
+    fn start(root: &Path) -> Shell {
+        let frame = root.join("frame.bin");
+        fs::write(&frame, vec![255u8; (W * H) as usize]).unwrap();
+        let (core_end, s) = UnixStream::pair().unwrap();
+        let link = UnixLink::from_stream(core_end, frame.clone());
+        let root = root.to_path_buf();
+        let core = std::thread::spawn(move || run_with_link(link, &root));
+        let mut shell = Shell {
+            s,
+            frame,
+            core: Some(core),
+        };
+        shell.wait_at_most(20_000);
+        let hello = shell.read();
+        assert_eq!((hello.ty, hello.f[0]), (HELLO, 1));
+        shell.send(READY, [1, W, H, 226, 0, 0, 0]);
+        assert_eq!(shell.ink().f[0], 0, "no live ink before a page is open");
+        shell
+    }
 
-/// Reads the next PRESENT, skipping any INK message queued with it.
-fn read_present(s: &mut UnixStream) -> Msg {
-    loop {
-        let m = read_msg(s);
-        if m.ty != INK {
-            return m;
+    fn wait_at_most(&mut self, ms: u64) {
+        let t = Some(Duration::from_millis(ms));
+        self.s.set_read_timeout(t).unwrap();
+    }
+
+    fn send(&mut self, ty: u32, f: [i32; 7]) {
+        self.s.write_all(&encode(&Msg { ty, f })).unwrap();
+    }
+
+    fn read(&mut self) -> Msg {
+        let mut b = [0u8; 32];
+        self.s.read_exact(&mut b).expect("a message from the core");
+        decode(&b)
+    }
+
+    /// The next PRESENT, answered. INK before it is passed over.
+    fn present(&mut self) -> Msg {
+        loop {
+            let m = self.read();
+            if m.ty == PRESENT {
+                self.send(PRESENTED, [m.f[0], 0, 0, 0, 0, 0, 0]);
+                return m;
+            }
+            assert_eq!(m.ty, INK, "{m:?}");
         }
+    }
+
+    fn ink(&mut self) -> Msg {
+        let m = self.read();
+        assert_eq!(m.ty, INK, "{m:?}");
+        m
+    }
+
+    /// Reads until the core is quiet. Returns the last INK.
+    fn settle(&mut self) -> Option<Msg> {
+        self.wait_at_most(1000);
+        let mut ink = None;
+        let mut b = [0u8; 32];
+        while self.s.read_exact(&mut b).is_ok() {
+            let m = decode(&b);
+            match m.ty {
+                INK => ink = Some(m),
+                PRESENT => self.send(PRESENTED, [m.f[0], 0, 0, 0, 0, 0, 0]),
+                _ => panic!("unexpected {m:?}"),
+            }
+        }
+        self.wait_at_most(20_000);
+        ink
+    }
+
+    fn tap(&mut self, (x, y): (i32, i32), t: i32) {
+        self.send(TOUCH, [PHASE_DOWN, 1, x, y, t, 0, 0]);
+        self.send(TOUCH, [PHASE_UP, 1, x, y, t + 120, 0, 0]);
+    }
+
+    fn frame(&self) -> Vec<u8> {
+        fs::read(&self.frame).unwrap()
+    }
+
+    /// STOP: the core saves, says QUIT and ends with 0.
+    fn stop(mut self) {
+        self.send(STOP, [0; 7]);
+        while self.read().ty != QUIT {}
+        assert_eq!(self.core.take().unwrap().join().unwrap(), 0);
     }
 }
 
-fn read_ink(s: &mut UnixStream) -> Msg {
-    let m = read_msg(s);
-    assert_eq!(m.ty, INK, "expected INK, got {m:?}");
-    m
+/// A library with one book; the first-book page was seen.
+fn library(root: &Path) -> PathBuf {
+    let books = root.join("books");
+    fs::create_dir_all(&books).unwrap();
+    let mut state = State::default();
+    state.set.tip_seen = true;
+    state.save(root).unwrap();
+    books
 }
 
-/// Answers every PRESENT until nothing arrives for a while. Returns the
-/// last INK message.
-fn settle(s: &mut UnixStream) -> Option<Msg> {
-    s.set_read_timeout(Some(Duration::from_millis(500)))
-        .unwrap();
-    let mut ink = None;
-    let mut b = [0u8; 32];
-    while s.read_exact(&mut b).is_ok() {
-        let m = decode(&b);
-        match m.ty {
-            INK => ink = Some(m),
-            PRESENT => send(
-                s,
-                &Msg {
-                    ty: PRESENTED,
-                    f: [m.f[0], 0, 0, 0, 0, 0, 0],
-                },
-            ),
-            _ => panic!("unexpected {m:?}"),
-        }
-    }
-    ink
+/// Where the lead book on Home is.
+fn lead() -> (i32, i32) {
+    let d = home::HomeData {
+        lead: Some(home::Lead {
+            book: Default::default(),
+            state: home::State::New,
+            share: 0.0,
+            written: false,
+        }),
+        ..Default::default()
+    };
+    let h = home::draw(&mut Fonts::new(), &d).hits;
+    let book = h.iter().find(|h| matches!(h.act, Act::Open(_)));
+    book.expect("the lead book").rect.centre()
 }
 
-fn tap(s: &mut UnixStream, x: i32, y: i32, t: i32) {
-    send(
-        s,
-        &Msg {
-            ty: TOUCH,
-            f: [PHASE_DOWN, 1, x, y, t, 0, 0],
-        },
-    );
-    send(
-        s,
-        &Msg {
-            ty: TOUCH,
-            f: [PHASE_UP, 1, x, y, t + 120, 0, 0],
-        },
-    );
+/// Where a button of a sheet is.
+fn button(hits: &folio_remarkable::screens::Hits, act: submenu::Act) -> (i32, i32) {
+    let r: Rect = hits.of(&Act::Menus(act)).expect("the button");
+    r.centre()
+}
+
+fn fixture(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    dir.join("../folio-app/tests/fixtures").join(name)
 }
 
 #[test]
-fn fake_shell_opens_hindi_book_turns_pages_and_quits() {
+fn a_hindi_book_opens_turns_and_changes_its_size() {
     let d = tempdir().unwrap();
-    let root = d.path();
-    let books = root.join("books");
-    fs::create_dir_all(&books).unwrap();
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../folio-app/tests/fixtures/hindi-epub3.epub");
-    fs::copy(&fixture, books.join("hindi.epub")).expect("copy fixture");
+    let books = library(d.path());
+    fs::copy(fixture("hindi-epub3.epub"), books.join("hindi.epub")).unwrap();
+    let mut shell = Shell::start(d.path());
 
-    let frame_path = root.join("frame.bin");
-    fs::write(&frame_path, vec![255u8; (W * H) as usize]).unwrap();
+    let p = shell.present();
+    assert_eq!(p.f[5], MODE_FULL, "the first picture is a full clean");
+    assert_eq!(shell.ink().f[0], 0);
+    assert!(shell.frame().iter().any(|&v| v < 128), "Home has ink");
+    // Its cover lands in a moment.
+    shell.settle();
 
-    let (core_end, mut shell) = UnixStream::pair().unwrap();
-    shell
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
-    let core_link = UnixLink::from_stream(core_end, frame_path.clone());
-    let root2 = root.to_path_buf();
-    let core = std::thread::spawn(move || run_with_link(core_link, &root2));
-
-    // Handshake.
-    let hello = read_msg(&mut shell);
-    assert_eq!(hello.ty, HELLO);
-    assert_eq!(hello.f[0], 1);
-    send(
-        &mut shell,
-        &Msg {
-            ty: READY,
-            f: [1, W as i32, H as i32, 226, 0, 0, 0],
-        },
-    );
-    let ink = read_msg(&mut shell);
-    assert_eq!(ink.ty, INK);
-    assert_eq!(ink.f[0], 0, "live ink disabled before a book is open");
-
-    // Library screen.
-    let p = read_present(&mut shell);
-    assert_eq!(p.ty, PRESENT);
-    assert_eq!(p.f[5], MODE_FULL, "first presentation is a full clean");
-    let frame = fs::read(&frame_path).unwrap();
-    assert_eq!(frame.len(), (W * H) as usize);
-    assert!(frame.iter().any(|&v| v < 128), "library has ink");
-    send(
-        &mut shell,
-        &Msg {
-            ty: PRESENTED,
-            f: [p.f[0], 0, 0, 0, 0, 0, 0],
-        },
-    );
-
-    // Tap the only book row -> reader, full clean on opening.
-    // The open book on Home.
-    let (cx, cy) = (235, 377);
-    tap(&mut shell, cx, cy, 1000);
-    let p = read_present(&mut shell);
-    assert_eq!(p.ty, PRESENT);
+    shell.tap(lead(), 1000);
+    let p = shell.present();
     assert_eq!(p.f[5], MODE_FULL, "opening a book is a full clean");
-    let frame1 = fs::read(&frame_path).unwrap();
-    assert!(frame1.iter().any(|&v| v < 128), "Hindi page has ink");
-    send(
-        &mut shell,
-        &Msg {
-            ty: PRESENTED,
-            f: [p.f[0], 0, 0, 0, 0, 0, 0],
-        },
-    );
+    let first = shell.frame();
+    assert!(first.iter().any(|&v| v < 128), "a Hindi page has ink");
+    shell.settle();
 
-    // Right-hand tap: next page (content mode, frame changes).
-    tap(&mut shell, 550, 450, 2000);
-    let p = read_present(&mut shell);
-    assert_eq!(p.ty, PRESENT);
-    assert_eq!(p.f[5], 0, "ordinary page turn is content mode");
-    let frame2 = fs::read(&frame_path).unwrap();
-    assert_ne!(frame1, frame2, "next page differs");
-    send(
-        &mut shell,
-        &Msg {
-            ty: PRESENTED,
-            f: [p.f[0], 0, 0, 0, 0, 0, 0],
-        },
-    );
+    // Right: the next page. Left: back.
+    shell.tap((1100, 900), 2000);
+    assert_eq!(shell.present().f[5], MODE_CONTENT);
+    assert_ne!(first, shell.frame());
+    shell.tap((160, 900), 3000);
+    shell.present();
+    shell.settle();
 
-    // Left-hand tap: previous page.
-    tap(&mut shell, 80, 450, 3000);
-    let p = read_present(&mut shell);
-    assert_eq!(p.ty, PRESENT);
-    send(
-        &mut shell,
-        &Msg {
-            ty: PRESENTED,
-            f: [p.f[0], 0, 0, 0, 0, 0, 0],
-        },
-    );
+    // Top: the tools, in the fast mode, with no live ink under them.
+    shell.tap((700, 60), 4000);
+    assert_eq!(shell.present().f[5], MODE_UI);
+    assert_eq!(shell.settle().expect("INK").f[0], 0);
+    let mut fonts = Fonts::new();
+    let mut c = kit::page();
+    let tools = submenu::tools(&mut fonts, &mut c, &Default::default());
+    let text = tools.of(&Act::Menu(folio_remarkable::screens::Tab::Text));
+    shell.tap(text.expect("Text").centre(), 5000);
+    assert_eq!(shell.present().f[5], MODE_UI);
+    let data = submenu::TextData {
+        kind: submenu::Kind::Text,
+        set: Default::default(),
+        tab: 0,
+        zoom: 1.0,
+        zoom_name: String::new(),
+    };
+    let menu = submenu::text_menu(&mut fonts, &mut c, &data);
+    let bigger = button(&menu, submenu::Act::Set(submenu::Set::Size(1)));
+    let small = shell.frame();
+    shell.tap(bigger, 6000);
+    assert_eq!(shell.present().f[5], MODE_CONTENT);
+    assert_ne!(small, shell.frame(), "the page is set anew under the sheet");
 
-    // Top strip: the bar, fast UI mode.
-    tap(&mut shell, 350, 40, 4000);
-    let p = read_present(&mut shell);
-    assert_eq!(p.ty, PRESENT);
-    assert_eq!(p.f[5], MODE_UI, "the bar is mode 2");
-    send(
-        &mut shell,
-        &Msg {
-            ty: PRESENTED,
-            f: [p.f[0], 0, 0, 0, 0, 0, 0],
-        },
-    );
+    // A pen that comes down on the sheet says nothing back.
+    shell.settle();
+    shell.send(PEN, [PHASE_DOWN, 100, 100, 500, 7000, 0, 0]);
+    shell.wait_at_most(300);
+    assert!(shell.s.read(&mut [0u8; 32]).is_err());
+    shell.wait_at_most(20_000);
+    shell.stop();
 
-    // A+ in the tools strip: bigger text, still mode 2.
-    let (px, py) = ((W * 614 / 700) as i32, (H - 27) as i32);
-    tap(&mut shell, px, py, 5000);
-    let p = read_present(&mut shell);
-    assert_eq!(p.ty, PRESENT);
-    assert_eq!(p.f[5], MODE_UI);
-    send(
-        &mut shell,
-        &Msg {
-            ty: PRESENTED,
-            f: [p.f[0], 0, 0, 0, 0, 0, 0],
-        },
-    );
-
-    // Let the core go quiet: the INK-off queued with the strip, and the
-    // page number once the book is counted at the new size. Then a lone
-    // PEN down (the strip is open) produces nothing back.
-    let ink = settle(&mut shell).expect("ink state sent");
-    assert_eq!(ink.f[0], 0, "ink off while the strip is open");
-    send(
-        &mut shell,
-        &Msg {
-            ty: PEN,
-            f: [PHASE_DOWN, 100, 100, 500, 6000, 0, 0],
-        },
-    );
-    shell
-        .set_read_timeout(Some(Duration::from_millis(300)))
-        .unwrap();
-    let mut one = [0u8; 32];
-    assert!(
-        shell.read(&mut one).is_err(),
-        "PEN produced no message back"
-    );
-    shell
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
-
-    // STOP: the core saves and exits 0 (sending QUIT first).
-    send(&mut shell, &Msg::new(STOP));
-    let q = read_msg(&mut shell);
-    assert_eq!(q.ty, QUIT);
-    let code = core.join().expect("core thread");
-    assert_eq!(code, 0);
-
-    // The place and the font size were saved.
-    let state = State::load(root);
-    assert_eq!(state.font_pt, 12, "A+ bumped 11 -> 12");
+    let state = State::load(d.path());
+    assert_eq!(state.set.size, 3, "one step up from 2");
     assert_eq!(state.last_opened().as_deref(), Some("hindi.epub"));
-    assert!(root.join("state/state.json").exists());
 }
 
 #[test]
@@ -275,87 +246,37 @@ fn cargo_toml_has_no_kindle_crates() {
     assert!(deps.contains("folio-doc"));
     assert!(deps.contains("folio-parse"));
     assert!(deps.contains("folio-layout"));
-    let _ = PRESENTED;
-    let _ = PRESENT;
 }
 
 #[test]
-fn socket_eof_saves_and_exits_zero() {
+fn the_end_of_the_socket_saves_and_ends_with_zero() {
     let d = tempdir().unwrap();
-    let root = d.path().to_path_buf();
-    fs::create_dir_all(root.join("books")).unwrap();
-    let frame_path = root.join("frame.bin");
-    fs::write(&frame_path, vec![255u8; (W * H) as usize]).unwrap();
-    let (core_end, mut shell) = UnixStream::pair().unwrap();
-    shell
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
-    let core_link = UnixLink::from_stream(core_end, frame_path.clone());
-    let root2 = root.clone();
-    let core = std::thread::spawn(move || run_with_link(core_link, &root2));
-    assert_eq!(read_msg(&mut shell).ty, HELLO);
-    send(
-        &mut shell,
-        &Msg {
-            ty: READY,
-            f: [1, W as i32, H as i32, 226, 0, 0, 0],
-        },
-    );
-    assert_eq!(read_msg(&mut shell).ty, INK);
-    let p = read_present(&mut shell);
-    assert_eq!(p.ty, PRESENT);
-    send(
-        &mut shell,
-        &Msg {
-            ty: PRESENTED,
-            f: [p.f[0], 0, 0, 0, 0, 0, 0],
-        },
-    );
-    drop(shell); // EOF
-    let code = core.join().expect("core thread");
-    assert_eq!(code, 0);
-    assert!(root.join("state/state.json").exists(), "EOF still saved");
+    fs::create_dir_all(d.path().join("books")).unwrap();
+    let mut shell = Shell::start(d.path());
+    shell.present();
+    let core = shell.core.take().unwrap();
+    drop(shell);
+    assert_eq!(core.join().unwrap(), 0);
+    assert!(d.path().join("state/state.json").exists());
 }
 
-/// Pixel points for a stroke over words 2-4 of the first line of
-/// `long.txt`, computed from the same layout the core will use.
-fn stroke_points(books: &Path) -> (i32, i32, i32) {
+/// A stroke over the second to fourth words of the first line, from the
+/// layout the core will use.
+fn over_words(books: &Path) -> (i32, i32, i32) {
     let mut fonts = Fonts::new();
-    let settings = ui::reader_settings(W, H, 11);
+    let look = Look::new(&Default::default());
     let book = Book::open_safe(books, "long.txt").unwrap();
-    let mut reader = Reader::open(book, &mut fonts, &settings, &Default::default()).unwrap();
-    let page = reader.page(&mut fonts, &settings);
-    let lines = page.text_lines();
-    let line = &lines[0];
-    let x_for_char = |fonts: &mut Fonts, ci: u32| -> i32 {
-        for span in &line.spans {
-            let n = span.text.chars().count() as u32;
-            if ci >= span.char && ci <= span.char + n {
-                let adv = fonts.byte_advances(span.face, span.size, &span.text);
-                let byte = span
-                    .text
-                    .char_indices()
-                    .nth((ci - span.char) as usize)
-                    .map(|(b, _)| b)
-                    .unwrap_or(span.text.len());
-                return (span.x + adv[..byte].iter().sum::<f32>()) as i32;
-            }
-        }
-        line.spans.last().unwrap().end_x as i32
-    };
-    // Inside "quick" (chars 4..9) to inside "fox" (16..19).
-    let x1 = (x_for_char(&mut fonts, 5) + x_for_char(&mut fonts, 8)) / 2;
-    let x2 = (x_for_char(&mut fonts, 17) + x_for_char(&mut fonts, 18)) / 2;
-    let y = (line.y_top + line.height / 2.0) as i32;
-    (x1, x2, y)
+    let mut r = Reader::open(book, &mut fonts, &look, &Default::default()).unwrap();
+    let lines = r.page(&mut fonts, &look).text_lines();
+    let l = &lines[0];
+    let x = l.spans[0].x as i32;
+    (x + 120, x + 420, (l.y_top + l.height / 2.0) as i32)
 }
 
 #[test]
-fn fake_shell_highlights_reopens_and_removes() {
+fn a_highlight_is_kept_and_removed_again() {
     let d = tempdir().unwrap();
-    let root = d.path();
-    let books = root.join("books");
-    fs::create_dir_all(&books).unwrap();
+    let books = library(d.path());
     let mut text = String::new();
     for i in 0..20 {
         text.push_str(&format!(
@@ -365,196 +286,52 @@ fn fake_shell_highlights_reopens_and_removes() {
         text.push_str("\n\n");
     }
     fs::write(books.join("long.txt"), text).unwrap();
-    let (x1, x2, y) = stroke_points(&books);
-    let frame_path = root.join("frame.bin");
-    fs::write(&frame_path, vec![255u8; (W * H) as usize]).unwrap();
+    let (x1, x2, y) = over_words(&books);
+    // Glyph edges are of the same gray as a band here and there; a band is
+    // thousands of pixels.
+    let gray = |f: &[u8]| f.iter().filter(|&&v| v == 204).count();
 
-    // ---- first run: open, stroke a highlight, stop.
-    {
-        let (core_end, mut shell) = UnixStream::pair().unwrap();
-        shell
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        let core_link = UnixLink::from_stream(core_end, frame_path.clone());
-        let root2 = root.to_path_buf();
-        let core = std::thread::spawn(move || run_with_link(core_link, &root2));
-        assert_eq!(read_msg(&mut shell).ty, HELLO);
-        send(
-            &mut shell,
-            &Msg {
-                ty: READY,
-                f: [1, W as i32, H as i32, 226, 0, 0, 0],
-            },
-        );
-        assert_eq!(read_ink(&mut shell).f[0], 0);
-        let p = read_present(&mut shell);
-        assert_eq!(p.f[5], MODE_FULL);
-        // INK off in the library (skipped by read_present only if
-        // queued before it; here it follows the PRESENT).
-        let ink = read_ink(&mut shell);
-        assert_eq!(ink.f[0], 0, "ink off in library");
-        send(
-            &mut shell,
-            &Msg {
-                ty: PRESENTED,
-                f: [p.f[0], 0, 0, 0, 0, 0, 0],
-            },
-        );
-
-        // The open book on Home.
-        let (cx, cy) = (235, 377);
-        tap(&mut shell, cx, cy, 1000);
-        let p = read_present(&mut shell);
-        assert_eq!(p.f[5], MODE_FULL, "opening is a full clean");
-        let ink = read_ink(&mut shell);
-        assert_eq!(ink.f[0], 1, "ink on while reading");
-        assert_eq!(ink.f[5], INK_STYLE_HIGHLIGHTER, "highlighter style");
-        assert_eq!(ink.f[1..5], [81, 60, 538, 788], "text-area rect");
-        send(
-            &mut shell,
-            &Msg {
-                ty: PRESENTED,
-                f: [p.f[0], 0, 0, 0, 0, 0, 0],
-            },
-        );
-
-        // Pen stroke over "quick brown fox".
-        for (phase, x, t) in [
-            (PHASE_DOWN, x1, 10_000),
-            (PHASE_MOVE, (x1 + x2) / 2, 10_100),
-            (PHASE_UP, x2, 10_200),
-        ] {
-            send(
-                &mut shell,
-                &Msg {
-                    ty: PEN,
-                    f: [phase, x, y, 900, t, 0, 0],
-                },
-            );
-        }
-        let p = read_present(&mut shell);
-        assert_eq!(p.ty, PRESENT);
-        assert_eq!(p.f[5], 0, "highlight present is content mode");
-        assert!(
-            p.f[3] > 0 && p.f[1] >= 0 && p.f[1] + p.f[3] <= W as i32,
-            "partial rect {p:?}"
-        );
-        assert!(
-            p.f[3] < W as i32 || p.f[1] > 0,
-            "not a full-width present: {p:?}"
-        );
-        let frame = fs::read(&frame_path).unwrap();
-        assert!(frame.contains(&204), "gray 200 band in the frame");
-        assert!(frame.contains(&0), "text still black");
-        let ink = read_ink(&mut shell);
-        assert_eq!(ink.f[0], 1, "ink stays on after a stroke");
-        send(
-            &mut shell,
-            &Msg {
-                ty: PRESENTED,
-                f: [p.f[0], 0, 0, 0, 0, 0, 0],
-            },
-        );
-
-        send(&mut shell, &Msg::new(STOP));
-        assert_eq!(read_msg(&mut shell).ty, QUIT);
-        assert_eq!(core.join().unwrap(), 0);
+    let mut shell = Shell::start(d.path());
+    shell.present();
+    assert_eq!(shell.ink().f[0], 0, "no ink on Home");
+    shell.settle();
+    shell.tap(lead(), 1000);
+    shell.present();
+    let ink = shell.settle().expect("INK");
+    assert_eq!((ink.f[0], ink.f[5]), (1, INK_STYLE_HIGHLIGHTER));
+    let before = gray(&shell.frame());
+    for (phase, x, t) in [
+        (PHASE_DOWN, x1, 10_000),
+        (PHASE_MOVE, (x1 + x2) / 2, 10_100),
+        (PHASE_UP, x2, 10_200),
+    ] {
+        shell.send(PEN, [phase, x, y, 900, t, 0, 0]);
     }
-    assert_eq!(
-        HighlightStore::count_for(root, "long.txt"),
-        1,
-        "one highlight saved"
-    );
+    let p = shell.present();
+    assert_eq!(p.f[5], MODE_CONTENT);
+    assert!(p.f[4] < H, "only a part of the page: {p:?}");
+    assert_eq!(shell.ink().f[0], 1, "ink stays on after a stroke");
+    assert!(gray(&shell.frame()) > before + 3000, "the band is drawn");
+    shell.stop();
+    assert_eq!(HighlightStore::count_for(d.path(), "long.txt"), 1);
 
-    // ---- second run: reopen (highlight redrawn), tap it, Remove.
-    {
-        let (core_end, mut shell) = UnixStream::pair().unwrap();
-        shell
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        let core_link = UnixLink::from_stream(core_end, frame_path.clone());
-        let root2 = root.to_path_buf();
-        let core = std::thread::spawn(move || run_with_link(core_link, &root2));
-        assert_eq!(read_msg(&mut shell).ty, HELLO);
-        send(
-            &mut shell,
-            &Msg {
-                ty: READY,
-                f: [1, W as i32, H as i32, 226, 0, 0, 0],
-            },
-        );
-        assert_eq!(read_ink(&mut shell).f[0], 0);
-        // Start goes straight at the last book's current page.
-        let p = read_present(&mut shell);
-        assert_eq!(p.f[5], MODE_FULL, "last book opens full-clean at start");
-        let ink = read_ink(&mut shell);
-        assert_eq!(ink.f[0], 1);
-        let frame = fs::read(&frame_path).unwrap();
-        assert!(frame.contains(&204), "highlight redrawn on reopen");
-        let band_before = frame.iter().filter(|&&v| v == 204).count();
-        send(
-            &mut shell,
-            &Msg {
-                ty: PRESENTED,
-                f: [p.f[0], 0, 0, 0, 0, 0, 0],
-            },
-        );
-
-        // Finger tap on the highlight (right side: would turn the page).
-        tap(&mut shell, x1 + 30, y, 21_000);
-        let p = read_present(&mut shell);
-        assert_eq!(p.f[5], MODE_UI, "remove bar is a UI presentation");
-        let ink = read_ink(&mut shell);
-        assert_eq!(ink.f[0], 0, "ink off while the remove bar is open");
-        send(
-            &mut shell,
-            &Msg {
-                ty: PRESENTED,
-                f: [p.f[0], 0, 0, 0, 0, 0, 0],
-            },
-        );
-
-        // Remove button on the quote panel.
-        let mut fonts = folio_layout::Fonts::new();
-        let mut dummy = folio_layout::Canvas::new(W, H);
-        let hits = folio_remarkable::reader_view::draw_quote_panel(
-            &mut fonts,
-            &mut dummy,
-            W,
-            H,
-            "quick brown fox",
-            "page 1",
-        );
-        let (rx, ry) = hits.remove.centre();
-        tap(&mut shell, rx, ry, 22_000);
-        let p = read_present(&mut shell);
-        assert_eq!(p.f[5], 0, "removal re-presents partially, mode 0");
-        let ink = read_ink(&mut shell);
-        assert_eq!(ink.f[0], 1, "ink back on after removal");
-        let frame = fs::read(&frame_path).unwrap();
-        // Glyph anti-aliasing leaves a few hundred stray pixels at
-        // the band gray (204 is a common AA level); the band itself
-        // (thousands of pixels) must be gone.
-        let band_after = frame.iter().filter(|&&v| v == 204).count();
-        assert!(
-            band_after < 500 && band_after * 10 < band_before,
-            "band gone from the frame: {band_before} -> {band_after}"
-        );
-        send(
-            &mut shell,
-            &Msg {
-                ty: PRESENTED,
-                f: [p.f[0], 0, 0, 0, 0, 0, 0],
-            },
-        );
-
-        send(&mut shell, &Msg::new(STOP));
-        assert_eq!(read_msg(&mut shell).ty, QUIT);
-        assert_eq!(core.join().unwrap(), 0);
-    }
-    assert_eq!(
-        HighlightStore::count_for(root, "long.txt"),
-        0,
-        "highlight removed"
-    );
+    // A new start goes to the page, with the band. A tap on it, Remove.
+    let mut shell = Shell::start(d.path());
+    assert_eq!(shell.present().f[5], MODE_FULL);
+    assert_eq!(shell.settle().expect("INK").f[0], 1);
+    assert!(gray(&shell.frame()) > before + 3000);
+    shell.tap((x1 + 60, y), 21_000);
+    assert_eq!(shell.present().f[5], MODE_UI);
+    assert_eq!(shell.ink().f[0], 0, "no ink under the sheet");
+    let mut c = kit::page();
+    let quote = HighlightStore::load(d.path(), "long.txt").highlights[0]
+        .quote
+        .clone();
+    let hits = submenu::highlight(&mut Fonts::new(), &mut c, 0, &quote);
+    shell.tap(button(&hits, submenu::Act::RemoveHighlight(0)), 22_000);
+    assert_eq!(shell.present().f[5], MODE_CONTENT);
+    assert_eq!(shell.ink().f[0], 1);
+    assert!(gray(&shell.frame()) < before + 3000, "the band is gone");
+    shell.stop();
+    assert_eq!(HighlightStore::count_for(d.path(), "long.txt"), 0);
 }

@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::draw;
 use crate::highlights::{block_text, highlight_rects, HIGHLIGHT_GRAY};
-use crate::ui::Rect;
+use crate::kit::Rect;
 
 pub const W: u32 = 1404;
 pub const H: u32 = 1872;

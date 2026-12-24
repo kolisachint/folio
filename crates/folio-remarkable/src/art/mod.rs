@@ -15,7 +15,7 @@ pub mod scene;
 pub mod spine;
 pub mod store;
 
-pub use crate::ui::Rect;
+pub use crate::kit::Rect;
 pub use cover::draw_cover;
 pub use scene::{
     card_frame, end_scene, first_book_card, home_geo, home_scene, rest_scene, sky, sleeping_cat,

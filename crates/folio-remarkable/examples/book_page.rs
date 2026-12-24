@@ -356,17 +356,6 @@ fn time(fonts: &mut Fonts) {
             let ms = at.elapsed().as_secs_f64() * 1000.0;
             println!("{id}: {n} pages, {what}: {ms:.1} ms");
         }
-        // The reader before version 6, for the same chapter.
-        let s = folio_remarkable::ui::reader_settings(1404, 1872, 11);
-        let mut old = Paper {
-            style: folio_remarkable::app::style_for(&s, false, false),
-            settings: s,
-            cache: PageCache::new(),
-        };
-        let at = Instant::now();
-        let n = old.starts(fonts, &ch).len();
-        let ms = at.elapsed().as_secs_f64() * 1000.0;
-        println!("{id}: {n} pages, layout before version 6: {ms:.1} ms");
     }
 }
 

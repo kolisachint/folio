@@ -16,8 +16,8 @@ use folio_doc::{runs_text, Block, Chapter};
 use folio_layout::{Fonts, PageTextLine, Pos};
 use serde::{Deserialize, Serialize};
 
+use crate::kit::Rect;
 use crate::proto::{PHASE_CANCEL, PHASE_DOWN, PHASE_MOVE, PHASE_UP};
-use crate::ui::Rect;
 
 /// Gray of the highlight band: drawn darken-only, so black text stays
 /// black on top of it.
@@ -812,7 +812,17 @@ mod tests {
 
     fn setup(ch: &Chapter) -> (Fonts, Vec<PageTextLine>) {
         let mut fonts = Fonts::new();
-        let settings = crate::ui::reader_settings(700, 900, 11);
+        let settings = folio_layout::Settings {
+            size_px: 17.0,
+            margin_px: 80,
+            top_px: 60,
+            bottom_px: 86,
+            width: 700,
+            height: 900,
+            family: folio_layout::Family::Book,
+            roomy: false,
+            justify: true,
+        };
         let page = paginate_from(&mut fonts, &settings, ch, (0, 0), &mut NoImages);
         (fonts, page.text_lines())
     }

@@ -9,9 +9,10 @@ Afterwards:
   OUTDIR/books/            the same titles, authors and shelves as prototype
                            v6: EPUBs with its texts, and its PDFs (tide table,
                            worksheet, picture book) printed page for page
-  OUTDIR/state/            the order on Home, reading places and highlights
-                           of the prototype's start. Bookmarks and answers are
-                           only in prototype.json until the core stores them
+  OUTDIR/state/            the order on Home, reading places, highlights,
+                           bookmarks and settings of the prototype's start.
+                           Answers are only in prototype.json until the core
+                           stores them
   OUTDIR/prototype.json    the same facts for test scripts: per book its file,
                            place, highlights, bookmarks, and the strokes of the
                            answered worksheet in page units (1240 wide)
@@ -251,6 +252,9 @@ def build(html, tmp, root):
         total = len(b["chapters"]) or b["pages"]
         state[b["file"]] = {
             "opened": len(books) - n,
+            "bookmarks": [{"spine": m["chapter"], "block": m["at"][0], "char": m["at"][1],
+                           "made_ms": 1790000000000 + 1000 * i}
+                          for i, m in enumerate(b["bookmarks"])],
             "place": {"spine": chapter, "block": block, "char": char,
                       "read": round(1000 * b["share"]),
                       "label": "%s %d/%d" % ("Chapter" if b["chapters"] else "Page",
@@ -264,7 +268,9 @@ def build(html, tmp, root):
                            for i, h in enumerate(b["highlights"])]})
         del b["chapters"]
     write_json(os.path.join(root, "state", "state.json"),
-               {"v": 1, "seq": len(books), "books": state})
+               {"v": 1, "seq": len(books), "sort": "recent", "books": state,
+                # What is left out has the prototype's own default.
+                "set": {"size": 2, "tip_seen": True}})
     write_json(os.path.join(root, MARKER), data)
     return books
 
