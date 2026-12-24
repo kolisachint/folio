@@ -268,6 +268,13 @@ impl<L: Link> App<L> {
         let Some(from) = self.motion.from.take().filter(|_| self.motion.on) else {
             return Ok(None);
         };
+        let Some(i) = self.lib.index(rel) else {
+            return Ok(None);
+        };
+        if self.lib.knows(rel) && self.lib.entries[i].thick() == 0.0 {
+            // Empty, damaged or locked: it will not open.
+            return Ok(None);
+        }
         let (w, h) = (TILE.0 as i32, TILE.1 as i32);
         let mut src = Canvas::new(TILE.0, TILE.1);
         let whole = Rect::new(0, 0, w, h);
@@ -277,9 +284,6 @@ impl<L: Link> App<L> {
             scale(&mut src, whole, &self.base, from);
             from
         } else {
-            let Some(i) = self.lib.index(rel) else {
-                return Ok(None);
-            };
             let face = self.lib.face(i, Some(TILE));
             covers::cover(&mut self.fonts, &mut src, whole, &face);
             Rect::new(from.centre().0 - w / 2, from.centre().1 - h / 2, w, h)

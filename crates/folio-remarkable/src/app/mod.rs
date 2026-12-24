@@ -297,7 +297,12 @@ impl<L: Link> App<L> {
     /// Notes the place of the open book. It is written now and then.
     fn note_place(&mut self) {
         if let Some(b) = &self.open {
-            self.state.set_place(b.rel(), b.place());
+            let mut place = b.place();
+            // Home shows it when the book is not open any more.
+            if let Some(s) = self.text().and_then(home::where_in) {
+                place.label = s;
+            }
+            self.state.set_place(b.rel(), place);
             self.dirty = true;
         }
     }

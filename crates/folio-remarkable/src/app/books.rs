@@ -254,7 +254,15 @@ impl<L: Link> App<L> {
             Some(i) => self.lib.entries[i].title.clone(),
             None => crate::library::file_title(rel),
         };
-        let locked = why.to_lowercase().contains("password");
+        // What the parsers say is for the log; this is for the reader.
+        let has = |s: &str| why.contains(s);
+        let body = match why {
+            _ if has("damaged") => format!("“{name}” is damaged. Try to send it again."),
+            _ if has("is empty") => format!("“{name}” is empty."),
+            _ if has("too large") => format!("“{name}” is too big for Folio."),
+            _ => why.to_string(),
+        };
+        let locked = has("password");
         self.open_sheet(if locked {
             Sheet::Trouble {
                 title: "This file is locked".into(),
@@ -263,7 +271,7 @@ impl<L: Link> App<L> {
         } else {
             Sheet::Trouble {
                 title: "This file cannot be opened".into(),
-                body: why.to_string(),
+                body,
             }
         })
     }

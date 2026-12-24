@@ -268,7 +268,10 @@ impl<L: Link> App<L> {
     }
 
     pub(super) fn rescan(&mut self) {
-        self.dirty |= self.lib.scan(&self.root, &mut self.state);
+        if self.lib.scan(&self.root, &mut self.state) {
+            // Files of notes moved with it: the state must not lag behind.
+            self.save_now();
+        }
     }
 
     /// The Home menu lies over a page.
