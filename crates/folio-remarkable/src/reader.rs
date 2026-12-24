@@ -1,79 +1,121 @@
 //! One open book of text: its chapter on screen, page breaks, the outline
-//! and the place in the book. Drawing is in `screens::read`; what touches
-//! do is in `app::read`.
+//! and the place in the book. Drawing is in `book_page`; what touches do is
+//! in `app::read`.
 //!
 //! Nothing here reads the whole book on a tap: pages and chapters are
 //! counted in slices between messages ([`Reader::count_book_slice`]), and
 //! what is not known yet is `None`.
+//!
+//! Two places. The *anchor* is the stored one: the first word of the page
+//! the reader turned or jumped to. It moves only then, so changing a text
+//! setting back and forth always comes back to the same page. The *page on
+//! screen* is the page that holds the anchor at the settings of now. In a
+//! very long chapter whose pages are not counted that far, it is laid out
+//! from the anchor itself and falls in line at the next turn.
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use folio_doc::{Anchor, Chapter};
+use folio_doc::{Block, Chapter};
 use folio_layout::layout::{paginate_cached_styled, PageCache};
-use folio_layout::PageStyle;
-use folio_layout::{page_index_for, Face, Family, Fonts, PageTextLine, Pos, Settings};
+use folio_layout::{opening_title, Fonts, Page, Pos};
+use folio_parse::epub::TocItem;
+use serde::{Deserialize, Serialize};
 
 use crate::book::Book;
-use crate::highlights::{ChapterText, HighlightStore};
-use crate::kit::{Rect, H, W};
-use crate::state::Place;
+use crate::book_page::{bookmark_words, first_word, page_of, ChapterWords, Lang};
+use crate::counts::{Counted, Known, LAYOUTS};
+use crate::highlights::{block_text, ChapterText, HighlightStore};
+use crate::state::{Bookmark, Place, Settings};
+
+/// How long a chapter load counts pages before showing the page; the rest
+/// is counted between messages.
+const COUNT_BUDGET: Duration = Duration::from_millis(25);
+/// How long the page of a place is looked for before the page is laid out
+/// from the place itself, and the letters that can be counted in that time.
+const SEAT_BUDGET: Duration = Duration::from_millis(300);
+const SEAT_LETTERS: u64 = 60_000;
 
 pub struct Reader {
     pub book: Book,
     pub rel: String,
-    spine: usize,
-    chapter: Chapter,
-    /// Page starts counted so far, from `(0, 0)`. While counting is
-    /// unfinished this is a prefix of the chapter's pages.
-    starts: Vec<Pos>,
-    /// Index of `display_pos` in `starts` when known, else
-    /// `usize::MAX` (the displayed page is ahead of the counted
-    /// prefix, e.g. the saved page of a big chapter).
-    page_idx: usize,
-    /// Start of the page on screen.
-    display_pos: Pos,
-    count_done: bool,
-    cache: PageCache,
-    turns: u64,
-    /// This book's pen highlights (resolved per loaded spine).
+    pub lang: Lang,
+    /// This book's pen highlights (resolved per loaded chapter).
     pub highlights: HighlightStore,
-    /// Start of the page after the one on screen (from the last render).
-    display_end: Pos,
-    /// Page starts of every chapter counted at this text size.
-    counted: Vec<Option<Vec<Pos>>>,
+    /// The chapter on screen.
+    text: Text,
+    words: ChapterWords,
+    /// The chapters of Contents that start in it.
+    here: Vec<Stop>,
+    /// See the head of this file.
+    anchor: Pos,
+    /// Start of the page on screen.
+    from: Pos,
+    /// The page last laid out, with the settings it is for.
+    laid: Option<(Pos, Settings, Rc<Page>)>,
+    /// Page starts counted so far, from `(0, 0)`: a prefix of the
+    /// chapter's pages until `count_done`.
+    starts: Vec<Pos>,
+    count_done: bool,
+    turns: u64,
+    /// Page starts of every chapter counted at this text setting.
+    counted: Counted,
+    /// The same for settings used before, newest last.
+    before: Vec<(Settings, Counted)>,
     /// Another chapter being counted between messages.
-    counting: Option<OtherChapter>,
+    counting: Option<(Text, Vec<Pos>)>,
     /// The chapter [`Reader::peek`] last read.
-    peeked: Option<OtherChapter>,
+    peeked: Option<Text>,
+    toc: Vec<TocItem>,
     /// Chapter lengths and the table of contents: complete once every
     /// chapter was read, which happens between messages.
     outline: Option<Outline>,
-    outlining: OutlineBuild,
-    /// Rough chapter lengths, for the progress line until then.
+    outlining: Outline,
+    /// Rough chapter lengths, for the place in the book until then.
     sizes: Vec<u64>,
-    opening: Opening,
 }
 
-/// What the page style needs to know about a chapter's first page.
-#[derive(Debug, Clone, Default, PartialEq)]
-struct Opening {
-    /// Name above the chapter title when only the TOC has it.
-    name: String,
-    /// The initial of the first paragraph and the room it takes.
-    initial: Option<char>,
-    indent: f32,
-}
-
-struct OtherChapter {
+/// A chapter that pages are laid out from.
+struct Text {
     spine: usize,
-    chapter: Chapter,
-    opening: Opening,
-    starts: Vec<Pos>,
+    chapter: Rc<Chapter>,
+    /// Name above the chapter title when only the table of contents has it.
+    name: String,
     cache: PageCache,
 }
 
-/// One chapter in Contents. `start` and `len` are chars in the book.
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl Text {
+    fn load(book: &mut Book, spine: usize) -> Result<Text, String> {
+        let chapter = book.chapter_safe(spine)?;
+        Ok(Text {
+            spine,
+            name: opening_name_for(book.chapter_title(spine), &chapter),
+            chapter,
+            cache: PageCache::new(),
+        })
+    }
+
+    fn page(
+        &mut self,
+        book: &mut Book,
+        fonts: &mut Fonts,
+        set: &Settings,
+        lang: Lang,
+        start: Pos,
+    ) -> Page {
+        let (s, style) = set.layout(lang, !self.name.is_empty());
+        let (ch, cache) = (&self.chapter, &mut self.cache);
+        paginate_cached_styled(fonts, &s, ch, start, &mut book.images(), cache, style)
+    }
+
+    /// The page after `page`; `None` when it is the chapter's last.
+    fn next(page: &Page) -> Option<Pos> {
+        (!page.at_chapter_end && page.end > page.start).then_some(page.end)
+    }
+}
+
+/// One chapter in Contents. `start` and `len` are letters in the book.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stop {
     pub name: String,
     pub spine: usize,
@@ -82,24 +124,130 @@ pub struct Stop {
     pub len: u64,
 }
 
-#[derive(Debug, Clone, Default)]
-struct Outline {
-    /// Chars before each spine item, and the whole book's at the end.
+/// The chapters of a book and how long everything is, in letters. While it
+/// is made it holds the first `blocks.len()` files.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Outline {
+    /// Letters before each file of the book, and the whole book's at the
+    /// end.
     before: Vec<u64>,
-    /// Per spine item, chars before each block and at the end.
+    /// Per file, letters before each block and at the end.
     blocks: Vec<Vec<u64>>,
     stops: Vec<Stop>,
 }
 
-/// An [`Outline`] with the first `before.len() - 1` chapters read.
-#[derive(Default)]
-struct OutlineBuild {
-    toc: Option<Vec<folio_parse::epub::TocItem>>,
-    before: Vec<u64>,
-    blocks: Vec<Vec<u64>>,
-    from_toc: Vec<Stop>,
-    from_spine: Vec<Stop>,
-    from_headings: Vec<Stop>,
+impl Outline {
+    /// A stored one can be used.
+    pub fn is_sound(&self) -> bool {
+        !self.stops.is_empty()
+            && self.before.len() == self.blocks.len() + 1
+            && self.blocks.iter().all(|b| !b.is_empty())
+            && self.stops.iter().all(|s| s.spine < self.blocks.len())
+    }
+
+    #[cfg(test)]
+    pub fn of_one_chapter(blocks: &[u64]) -> Outline {
+        Outline {
+            before: vec![0, blocks[blocks.len() - 1]],
+            blocks: vec![blocks.to_vec()],
+            stops: vec![Stop::default()],
+        }
+    }
+
+    fn total(&self) -> u64 {
+        self.before.last().copied().unwrap_or(0)
+    }
+
+    /// Letters before a place.
+    fn offset(&self, spine: usize, pos: Pos) -> Option<u64> {
+        let (base, end) = (*self.before.get(spine)?, *self.before.get(spine + 1)?);
+        let blocks = self.blocks.get(spine)?;
+        let block = blocks.get(pos.0 as usize).or(blocks.last())?;
+        Some((base + block + u64::from(pos.1)).min(end))
+    }
+
+    /// The last stop at or before a place.
+    fn stop_at(&self, spine: usize, pos: Pos) -> usize {
+        self.stops
+            .partition_point(|s| (s.spine, s.pos) <= (spine, pos))
+            .saturating_sub(1)
+    }
+
+    fn add(&mut self, title: &str, files: usize, ch: &Chapter, toc: &[TocItem]) {
+        if self.before.is_empty() {
+            self.before.push(0);
+        }
+        let i = self.blocks.len();
+        let base = self.total();
+        let mut at_block = Vec::with_capacity(ch.blocks.len() + 1);
+        let mut n = 0u64;
+        for b in &ch.blocks {
+            at_block.push(n);
+            n += b.text_len() as u64;
+        }
+        at_block.push(n);
+        for mut s in stops_of(i, files, ch, toc) {
+            s.start = base + at_block[(s.pos.0 as usize).min(ch.blocks.len())];
+            self.stops.push(s);
+        }
+        self.blocks.push(at_block);
+        self.before.push(base + n);
+        if self.blocks.len() < files {
+            return;
+        }
+        if self.stops.is_empty() {
+            self.stops.push(Stop {
+                name: title.to_string(),
+                ..Stop::default()
+            });
+        }
+        self.stops.sort_by_key(|s| (s.spine, s.pos));
+        self.stops.dedup_by_key(|s| (s.spine, s.pos));
+        for i in 0..self.stops.len() {
+            let end = self.stops.get(i + 1).map_or(self.total(), |s| s.start);
+            self.stops[i].len = end.saturating_sub(self.stops[i].start);
+        }
+    }
+}
+
+/// The chapters that start in file `i` of a book of `files`: what the table
+/// of contents says; without one, one for each file; in a book of one file
+/// its headings.
+fn stops_of(i: usize, files: usize, ch: &Chapter, toc: &[TocItem]) -> Vec<Stop> {
+    let stop = |name: String, pos: Pos| Stop {
+        name,
+        spine: i,
+        pos,
+        ..Stop::default()
+    };
+    let mut out = Vec::new();
+    if !toc.is_empty() {
+        for t in toc.iter().filter(|t| t.spine == i) {
+            let block = t
+                .fragment
+                .as_ref()
+                .and_then(|f| ch.anchors.iter().find(|(id, _)| id == f))
+                .map_or(0, |&(_, b)| b.min(ch.blocks.len()) as u32);
+            out.push(stop(t.title.trim().to_string(), (block, 0)));
+        }
+    } else {
+        let heads = ch.blocks.iter().enumerate().filter_map(|(b, x)| match x {
+            Block::Heading { level, .. } if *level <= 2 => Some((b as u32, one_line(x))),
+            _ => None,
+        });
+        if files == 1 {
+            out.extend(heads.map(|(b, name)| stop(name, (b, 0))));
+        } else if ch.blocks.iter().any(|b| b.text_len() > 0) {
+            let first = heads.map(|h| h.1).find(|h| !h.is_empty());
+            let name = opening_title(ch).map(|t| t.1).filter(|t| !t.is_empty());
+            let name = name.or(first).unwrap_or_else(|| format!("Part {}", i + 1));
+            out.push(stop(name, (0, 0)));
+        }
+    }
+    out.retain(|s| !s.name.is_empty());
+    out.sort_by_key(|s| s.pos);
+    out.dedup_by_key(|s| s.pos);
+    out
 }
 
 /// Whether a chapter title already says its number ("I. Down the
@@ -119,13 +267,16 @@ fn carries_number(title: &str) -> bool {
 }
 
 /// The chapter name to draw above the title: only when the text has one
-/// title without a number and the TOC knows more than that title.
+/// title without a number and the table of contents knows more than that
+/// title.
 fn opening_name_for(toc: Option<String>, ch: &Chapter) -> String {
     if folio_layout::opening_headings(ch) != 1 {
         return String::new();
     }
-    let title = heading_text(&ch.blocks[0]);
-    let Some(toc) = toc.filter(|_| !carries_number(&title)) else {
+    let Some((label, title)) = opening_title(ch) else {
+        return String::new();
+    };
+    let Some(toc) = toc.filter(|_| label.is_empty() && !carries_number(&title)) else {
         return String::new();
     };
     let (tl, hl) = (toc.trim().to_lowercase(), title.trim().to_lowercase());
@@ -139,247 +290,294 @@ fn opening_name_for(toc: Option<String>, ch: &Chapter) -> String {
     }
 }
 
-fn heading_text(b: &folio_doc::Block) -> String {
-    match b {
-        folio_doc::Block::Heading { text, .. } => text.iter().map(|r| r.text.as_str()).collect(),
-        _ => String::new(),
-    }
+fn one_line(b: &Block) -> String {
+    let text = block_text(b);
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Chars of `ch` before `pos`.
-fn chars_before(ch: &Chapter, pos: Pos) -> u64 {
+/// Letters of `ch` before `pos`.
+fn letters_before(ch: &Chapter, pos: Pos) -> u64 {
     let blocks = ch.blocks.iter().take(pos.0 as usize);
     blocks.map(|b| b.text_len() as u64).sum::<u64>() + u64::from(pos.1)
 }
 
-fn first_para_text(ch: &Chapter) -> Option<(u32, String)> {
-    for (i, b) in ch.blocks.iter().enumerate() {
-        match b {
-            folio_doc::Block::Heading { .. } => {}
-            folio_doc::Block::Paragraph(_) if folio_layout::repeats_title(ch, i) => {}
-            folio_doc::Block::Paragraph(runs) => {
-                let text = runs.iter().map(|r| r.text.as_str()).collect();
-                return Some((i as u32, text));
-            }
-            _ => return None,
-        }
-    }
-    None
+/// The place `at` letters into a chapter whose blocks start at `before`.
+fn place_in(before: &[u64], at: u64) -> Pos {
+    let block = before.partition_point(|&b| b <= at).saturating_sub(1);
+    (block as u32, (at - before[block]) as u32)
 }
 
-/// Images up to this size on both sides (px) are logos, not pictures.
-pub const SMALL_IMAGE: f32 = 480.0;
-
-/// How long a chapter load counts pages before showing the first
-/// (or saved) page; the rest is counted between messages.
-const COUNT_BUDGET: Duration = Duration::from_millis(25);
+/// The place about `letters` before `pos`, at the start of a paragraph or
+/// inside a long one.
+fn back_by(ch: &Chapter, pos: Pos, letters: u64) -> Pos {
+    let mut left = letters.saturating_sub(u64::from(pos.1));
+    if left == 0 {
+        return (pos.0, pos.1 - letters as u32);
+    }
+    for b in (0..(pos.0 as usize).min(ch.blocks.len())).rev() {
+        let len = ch.blocks[b].text_len() as u64;
+        if len >= left {
+            // Not worth cutting a short paragraph.
+            let at = if len > 1500 { (len - left) as u32 } else { 0 };
+            return (b as u32, at);
+        }
+        left -= len;
+    }
+    (0, 0)
+}
 
 impl Reader {
     pub fn open(
         book: Book,
         fonts: &mut Fonts,
-        look: &Look,
+        set: &Settings,
         place: &Place,
     ) -> Result<Reader, String> {
-        let rel = book.rel.clone();
-        let spine_len = book.spine_len().max(1);
-        let spine = (place.spine as usize).min(spine_len - 1);
+        Reader::open_known(book, fonts, set, place, None)
+    }
+
+    /// Opens a book at its saved place. `known`: what was kept of the last
+    /// time.
+    pub fn open_known(
+        mut book: Book,
+        fonts: &mut Fonts,
+        set: &Settings,
+        place: &Place,
+        known: Option<Known>,
+    ) -> Result<Reader, String> {
+        let files = book.spine_len().max(1);
+        let spine = (place.spine as usize).min(files - 1);
+        let text = Text::load(&mut book, spine)?;
+        let known = known.filter(|k| k.outline.blocks.len() == files);
+        let lang = match &known {
+            Some(k) => k.lang,
+            None => guess_lang(&mut book, &text.chapter),
+        };
         let mut r = Reader {
-            book,
-            rel,
-            spine: 0,
-            chapter: Chapter::default(),
-            starts: vec![(0, 0)],
-            page_idx: usize::MAX,
-            display_pos: (0, 0),
-            count_done: false,
-            cache: PageCache::new(),
-            turns: 0,
+            rel: book.rel.clone(),
+            lang,
             highlights: HighlightStore::default(),
-            display_end: (0, 0),
-            counted: vec![None; spine_len],
+            words: ChapterWords::default(),
+            here: Vec::new(),
+            anchor: (0, 0),
+            from: (0, 0),
+            laid: None,
+            starts: vec![(0, 0)],
+            count_done: false,
+            turns: 0,
+            counted: vec![None; files],
+            before: Vec::new(),
             counting: None,
             peeked: None,
+            toc: book.toc(),
             outline: None,
-            outlining: OutlineBuild::default(),
-            sizes: Vec::new(),
-            opening: Opening::default(),
+            outlining: Outline::default(),
+            sizes: book.spine_sizes(),
+            text,
+            book,
         };
-        // Seat at the saved anchor. The saved page is laid out
-        // directly, so its first showing does not wait for the
-        // whole chapter to be counted.
-        r.load_spine(fonts, look, spine, false, Some((place.block, place.ch)))?;
-        r.sizes = r.book.spine_sizes();
+        if let Some(k) = known {
+            r.outline = Some(k.outline);
+            r.before = k.layouts;
+            r.take_counts(set);
+        }
+        r.enter_chapter();
+        // A saved place past the end of the chapter (another file by the
+        // same name) shows the chapter from its start.
+        let at = (place.block, place.ch);
+        r.anchor = if at.0 as usize <= r.text.chapter.blocks.len() {
+            at
+        } else {
+            (0, 0)
+        };
+        r.seat(fonts, set);
         // A small book is known whole before its first showing.
         r.outline_slice(COUNT_BUDGET);
         Ok(r)
     }
 
-    fn load_spine(
-        &mut self,
-        fonts: &mut Fonts,
-        look: &Look,
-        idx: usize,
-        from_end: bool,
-        display: Option<Pos>,
-    ) -> Result<(), String> {
-        let idx = idx.min(self.book.spine_len().max(1) - 1);
-        let ch = self.book.chapter_safe(idx)?;
-        let known = self.counted.get(idx).cloned().flatten();
+    /// The parts of the state that belong to the chapter just loaded.
+    fn enter_chapter(&mut self) {
+        let i = self.text.spine;
+        let known = self.counted.get(i).cloned().flatten();
         self.count_done = known.is_some();
         self.starts = known.unwrap_or_else(|| vec![(0, 0)]);
-        self.cache.clear();
-        self.opening = opening_of(fonts, look, self.book.chapter_title(idx), &ch);
-        self.chapter = ch;
-        self.spine = idx;
+        self.laid = None;
+        self.words = ChapterWords::new(&self.text.chapter);
+        self.here = stops_of(i, self.counted.len(), &self.text.chapter, &self.toc);
         self.resolve_current_spine();
-        // A saved position past the chapter end (corrupt state, or a
-        // font change since) shows the chapter from its start.
-        let mut display = display.unwrap_or((0, 0));
-        if display.0 as usize > self.chapter.blocks.len() {
-            display = (0, 0);
-        }
-        if from_end {
-            // The last page of the previous chapter is only known
-            // once the chapter is counted; this is the one load
-            // that still counts in full.
-            self.count_all(fonts, look);
-            display = self.starts.last().copied().unwrap_or((0, 0));
-        }
-        self.display_pos = display;
-        self.count_slice(fonts, look, COUNT_BUDGET);
-        self.sync_page_idx();
+    }
+
+    /// Shows chapter `spine`; the caller seats the page.
+    fn load_spine(&mut self, spine: usize) -> Result<(), String> {
+        let spine = spine.min(self.counted.len() - 1);
+        self.text = match self.peeked.take().filter(|t| t.spine == spine) {
+            Some(t) => t,
+            None => Text::load(&mut self.book, spine)?,
+        };
+        self.enter_chapter();
         Ok(())
     }
 
-    /// Lays out one page of the chapter on screen.
-    fn lay(&mut self, fonts: &mut Fonts, look: &Look, start: Pos) -> folio_layout::Page {
-        let style = look.style(&self.opening);
-        paginate_cached_styled(
-            fonts,
-            &look.settings,
-            &self.chapter,
-            start,
-            &mut self.book.images(),
-            &mut self.cache,
-            style,
-        )
+    // ------------------------------------------------------------- pages
+
+    /// The page that starts at `start`.
+    fn lay(&mut self, fonts: &mut Fonts, set: &Settings, start: Pos) -> Rc<Page> {
+        let same = |(at, s, _): &&(Pos, Settings, Rc<Page>)| {
+            *at == start && s.same_pages(set) && s.weight == set.weight
+        };
+        if let Some((_, _, p)) = self.laid.as_ref().filter(same) {
+            return p.clone();
+        }
+        let p = Rc::new(self.text.page(&mut self.book, fonts, set, self.lang, start));
+        self.laid = Some((start, *set, p.clone()));
+        p
     }
 
-    /// Counts until the page that holds `pos` is known.
-    fn count_past(&mut self, fonts: &mut Fonts, look: &Look, pos: Pos) {
-        while !self.count_done && self.starts.last().is_some_and(|&last| last <= pos) {
-            self.count_one_page(fonts, look);
-        }
+    /// The page on screen.
+    pub fn page(&mut self, fonts: &mut Fonts, set: &Settings) -> Rc<Page> {
+        self.lay(fonts, set, self.from)
     }
 
-    /// Counts more page starts (from the last counted page) for up
-    /// to `budget`. Returns true when counting is finished.
-    pub fn count_slice(&mut self, fonts: &mut Fonts, look: &Look, budget: Duration) -> bool {
-        if self.count_done {
-            return true;
-        }
+    /// Starts of the page on screen and of the one after it. The second is
+    /// known once the page was laid out.
+    pub fn page_range(&self) -> (Pos, Pos) {
+        let end = self.laid.as_ref().filter(|l| l.0 == self.from);
+        (self.from, end.map_or(self.from, |l| l.2.end))
+    }
+
+    /// Finds the page that holds the anchor. Pages are counted up to it,
+    /// but not for long.
+    fn seat(&mut self, fonts: &mut Fonts, set: &Settings) {
         let started = Instant::now();
-        loop {
-            if self.count_one_page(fonts, look) {
-                break;
-            }
-            if started.elapsed() >= budget {
-                break;
+        let last = |r: &Reader| r.starts[r.starts.len() - 1];
+        let far = letters_before(&self.text.chapter, self.anchor)
+            .saturating_sub(letters_before(&self.text.chapter, last(self)));
+        if far < SEAT_LETTERS {
+            while !self.count_done && last(self) < self.anchor && started.elapsed() < SEAT_BUDGET {
+                self.count_one_page(fonts, set);
             }
         }
-        self.sync_page_idx();
-        self.count_done
+        self.from = if self.count_done || last(self) >= self.anchor {
+            self.starts[page_of(&self.starts, self.anchor)]
+        } else {
+            self.anchor
+        };
     }
 
-    /// Counts to the end of the chapter.
-    pub fn count_all(&mut self, fonts: &mut Fonts, look: &Look) {
-        while !self.count_one_page(fonts, look) {}
-        self.sync_page_idx();
+    /// The reader has gone to the page at `from`: this is the place now.
+    fn arrive(&mut self, from: Pos) {
+        self.from = from;
+        self.anchor = match from.1 {
+            0 => from,
+            // Not inside a word that was cut in two.
+            _ => first_word(&self.text.chapter, from, (from.0, u32::MAX)),
+        };
     }
 
     /// Lays out the last counted page to learn the next start.
     /// Returns true when that page was the chapter's last.
-    fn count_one_page(&mut self, fonts: &mut Fonts, look: &Look) -> bool {
+    fn count_one_page(&mut self, fonts: &mut Fonts, set: &Settings) -> bool {
         if self.count_done {
             return true;
         }
-        let last = self.starts.last().copied().unwrap_or((0, 0));
-        let p = self.lay(fonts, look, last);
-        if p.at_chapter_end || p.end <= p.start {
-            self.count_done = true;
-            if let Some(c) = self.counted.get_mut(self.spine) {
-                *c = Some(self.starts.clone());
+        let last = self.starts[self.starts.len() - 1];
+        let p = match last == self.from {
+            true => self.lay(fonts, set, last),
+            false => Rc::new(self.text.page(&mut self.book, fonts, set, self.lang, last)),
+        };
+        match Text::next(&p) {
+            Some(end) => self.starts.push(end),
+            None => {
+                self.count_done = true;
+                self.counted[self.text.spine] = Some(self.starts.clone());
             }
-            return true;
         }
-        self.starts.push(p.end);
-        false
+        self.count_done
+    }
+
+    /// Counts more pages of the chapter on screen for up to `budget`.
+    /// Returns true when it is counted.
+    pub fn count_slice(&mut self, fonts: &mut Fonts, set: &Settings, budget: Duration) -> bool {
+        let started = Instant::now();
+        while !self.count_one_page(fonts, set) && started.elapsed() < budget {}
+        self.count_done
+    }
+
+    /// Counts to the end of the chapter.
+    pub fn count_all(&mut self, fonts: &mut Fonts, set: &Settings) {
+        while !self.count_one_page(fonts, set) {}
     }
 
     /// Counts pages of the whole book for up to `budget`: the chapter
     /// on screen first, then the outline, then the other chapters.
     /// Returns true when this call finished the last of it.
-    pub fn count_book_slice(&mut self, fonts: &mut Fonts, look: &Look, budget: Duration) -> bool {
+    pub fn count_book_slice(
+        &mut self,
+        fonts: &mut Fonts,
+        set: &Settings,
+        budget: Duration,
+    ) -> bool {
         if self.all_known() {
             return false;
         }
         let started = Instant::now();
-        self.count_slice(fonts, look, budget);
+        self.count_slice(fonts, set, budget);
         if started.elapsed() < budget {
             self.outline_slice(budget - started.elapsed());
         }
         while started.elapsed() < budget {
-            let Some(mut o) = self
-                .counting
-                .take()
-                .or_else(|| self.next_uncounted(fonts, look))
-            else {
+            let next = self.counting.take().or_else(|| self.next_uncounted());
+            let Some((mut t, mut starts)) = next else {
                 break;
             };
-            let last = o.starts.last().copied().unwrap_or((0, 0));
-            let style = look.style(&o.opening);
-            let p = paginate_cached_styled(
-                fonts,
-                &look.settings,
-                &o.chapter,
-                last,
-                &mut self.book.images(),
-                &mut o.cache,
-                style,
-            );
-            if p.at_chapter_end || p.end <= p.start {
-                self.counted[o.spine] = Some(o.starts);
-            } else {
-                o.starts.push(p.end);
-                self.counting = Some(o);
+            let last = starts[starts.len() - 1];
+            let p = t.page(&mut self.book, fonts, set, self.lang, last);
+            match Text::next(&p) {
+                Some(end) => {
+                    starts.push(end);
+                    self.counting = Some((t, starts));
+                }
+                None => self.counted[t.spine] = Some(starts),
             }
         }
         self.all_known()
     }
 
-    /// Every chapter is counted and the outline is complete.
-    pub fn all_known(&self) -> bool {
-        self.all_counted() && self.outline.is_some()
-    }
-
     /// Loads the next chapter to count. An unreadable one is one page,
     /// as it is when shown.
-    fn next_uncounted(&mut self, fonts: &mut Fonts, look: &Look) -> Option<OtherChapter> {
-        let spine =
-            (0..self.counted.len()).find(|&i| i != self.spine && self.counted[i].is_none())?;
-        let chapter = self.book.chapter_safe(spine).unwrap_or_default();
-        Some(OtherChapter {
+    fn next_uncounted(&mut self) -> Option<(Text, Vec<Pos>)> {
+        let here = self.text.spine;
+        let spine = (0..self.counted.len()).find(|&i| i != here && self.counted[i].is_none())?;
+        let t = Text::load(&mut self.book, spine).unwrap_or_else(|_| Text {
             spine,
-            opening: opening_of(fonts, look, self.book.chapter_title(spine), &chapter),
-            chapter,
-            starts: vec![(0, 0)],
+            chapter: Rc::default(),
+            name: String::new(),
             cache: PageCache::new(),
-        })
+        });
+        Some((t, vec![(0, 0)]))
+    }
+
+    /// Every chapter is counted and the outline is complete.
+    pub fn all_known(&self) -> bool {
+        self.outline.is_some() && self.all_counted()
     }
 
     pub fn all_counted(&self) -> bool {
         self.counted.iter().all(|c| c.is_some())
+    }
+
+    pub fn counting_done(&self) -> bool {
+        self.count_done
+    }
+
+    /// What is worth keeping for the next time, once all is known.
+    pub fn to_keep(&self, set: &Settings) -> Option<(&Outline, Vec<(Settings, Counted)>)> {
+        let outline = self.outline.as_ref().filter(|_| self.all_counted())?;
+        let mut l = self.before.clone();
+        l.retain(|(_, c)| c.iter().all(|c| c.is_some()));
+        l.push((*set, self.counted.clone()));
+        Some((outline, l))
     }
 
     /// Pages in the book, once every chapter is counted.
@@ -394,473 +592,166 @@ impl Reader {
     /// chapter is counted.
     pub fn book_page_of(&self, spine: usize, pos: Pos) -> Option<usize> {
         self.book_pages()?;
-        let before: usize = self.counted[..spine.min(self.counted.len())]
+        let starts = self.counted.get(spine)?.as_ref()?;
+        let before: usize = self.counted[..spine]
             .iter()
             .flatten()
             .map(|s| s.len())
             .sum();
-        let starts = self.counted.get(spine)?.as_ref()?;
-        Some(before + page_index_for(starts, pos) + 1)
+        Some(before + page_of(starts, pos) + 1)
+    }
+
+    /// Number of the page on screen and of all pages, once every chapter
+    /// is counted at this text setting.
+    pub fn page_numbers(&self) -> Option<(usize, usize)> {
+        Some((
+            self.book_page_of(self.text.spine, self.from)?,
+            self.book_pages()?,
+        ))
+    }
+
+    // ------------------------------------------------------------- moving
+
+    /// The text settings are now `set`; `old` are those before. The anchor
+    /// stays, and the page that holds it is shown.
+    pub fn relayout(&mut self, fonts: &mut Fonts, old: &Settings, set: &Settings) {
+        if old.same_pages(set) {
+            return;
+        }
+        let files = self.counted.len();
+        let done = std::mem::replace(&mut self.counted, vec![None; files]);
+        if done.iter().any(|c| c.is_some()) {
+            self.before.push((*old, done));
+        }
+        self.take_counts(set);
+        self.counting = None;
+        self.laid = None;
+        let known = self.counted[self.text.spine].clone();
+        self.count_done = known.is_some();
+        self.starts = known.unwrap_or_else(|| vec![(0, 0)]);
+        self.seat(fonts, set);
+    }
+
+    /// Takes the page starts of settings used before.
+    fn take_counts(&mut self, set: &Settings) {
+        if let Some(i) = self.before.iter().rposition(|(s, _)| s.same_pages(set)) {
+            let (_, c) = self.before.remove(i);
+            if c.len() == self.counted.len() {
+                self.counted = c;
+            }
+        }
+        while self.before.len() >= LAYOUTS {
+            self.before.remove(0);
+        }
+    }
+
+    /// To the next page. False at the end of the book.
+    pub fn next_page(&mut self, fonts: &mut Fonts, set: &Settings) -> Result<bool, String> {
+        let p = self.page(fonts, set);
+        let Some(end) = Text::next(&p) else {
+            if self.text.spine + 1 >= self.counted.len() {
+                return Ok(false);
+            }
+            self.load_spine(self.text.spine + 1)?;
+            self.arrive((0, 0));
+            self.turns += 1;
+            return Ok(true);
+        };
+        if self.starts.last() == Some(&self.from) && !self.count_done {
+            self.starts.push(end);
+        }
+        // A page laid out from the anchor falls in line again as soon as
+        // the counted pages reach it: a few lines may show twice, none is
+        // left out.
+        let counted = self.starts[page_of(&self.starts, end)];
+        let known = self.count_done || self.starts[self.starts.len() - 1] >= end;
+        self.arrive(if known && counted > self.from {
+            counted
+        } else {
+            end
+        });
+        self.turns += 1;
+        Ok(true)
+    }
+
+    /// To the page before. False at the start of the book.
+    pub fn prev_page(&mut self, fonts: &mut Fonts, set: &Settings) -> Result<bool, String> {
+        if self.from == (0, 0) {
+            if self.text.spine == 0 {
+                return Ok(false);
+            }
+            self.load_spine(self.text.spine - 1)?;
+            self.count_slice(fonts, set, SEAT_BUDGET);
+            let end = (self.text.chapter.blocks.len() as u32, 0);
+            let at = match self.count_done {
+                true => self.starts[self.starts.len() - 1],
+                false => self.page_before(fonts, set, end),
+            };
+            self.arrive(at);
+        } else {
+            let known = self.count_done || self.starts[self.starts.len() - 1] >= self.from;
+            let i = page_of(&self.starts, self.from);
+            let at = match known {
+                // It was laid out from inside this page.
+                true if self.starts[i] < self.from => self.starts[i],
+                true => self.starts[i.saturating_sub(1)],
+                false => self.page_before(fonts, set, self.from),
+            };
+            self.arrive(at);
+        }
+        self.turns += 1;
+        Ok(true)
+    }
+
+    /// The start of a page that ends at `end` or a little after it, in a
+    /// chapter whose pages are not counted that far.
+    fn page_before(&mut self, fonts: &mut Fonts, set: &Settings, end: Pos) -> Pos {
+        let per_page = {
+            let g = set.geometry(self.lang);
+            let lines = g.text.h as f32 / g.line_h;
+            (lines * g.text.w as f32 / (g.size * 0.42)) as u64
+        };
+        let mut at = back_by(&self.text.chapter, end, per_page * 3 / 2);
+        loop {
+            let p = self.text.page(&mut self.book, fonts, set, self.lang, at);
+            match Text::next(&p) {
+                Some(next) if next < end => at = next,
+                _ => return at,
+            }
+        }
     }
 
     /// Shows the page that holds `pos` of chapter `spine`.
     pub fn go_to(
         &mut self,
         fonts: &mut Fonts,
-        look: &Look,
+        set: &Settings,
         spine: usize,
         pos: Pos,
     ) -> Result<(), String> {
-        if spine != self.spine {
-            self.load_spine(fonts, look, spine, false, Some((0, 0)))?;
+        if spine != self.text.spine {
+            self.load_spine(spine)?;
         }
-        self.count_past(fonts, look, pos);
-        self.display_pos = self.starts[page_index_for(&self.starts, pos)];
-        self.sync_page_idx();
+        self.anchor = pos;
+        self.seat(fonts, set);
         Ok(())
     }
 
-    /// Counts until the displayed page is in the known prefix, the
-    /// next start after it is known, or counting finishes.
-    fn count_until_display(&mut self, fonts: &mut Fonts, look: &Look) {
-        while !self.count_done
-            && !self.starts.contains(&self.display_pos)
-            && self
-                .starts
-                .last()
-                .is_some_and(|&last| last < self.display_pos)
-        {
-            self.count_one_page(fonts, look);
-        }
-        self.sync_page_idx();
-    }
-
-    fn sync_page_idx(&mut self) {
-        self.page_idx = match self.starts.iter().position(|&s| s == self.display_pos) {
-            Some(i) => i,
-            None if self.count_done => page_index_for(&self.starts, self.display_pos),
-            None => usize::MAX,
-        };
-    }
-
-    pub fn counting_done(&self) -> bool {
-        self.count_done
-    }
-
-    /// Page index when it is known: an exact counted start, or the
-    /// containing page once counting has finished.
-    pub fn known_page_idx(&self) -> Option<usize> {
-        if self.page_idx == usize::MAX {
-            None
-        } else {
-            Some(self.page_idx)
-        }
-    }
-
-    /// Re-lays out the current chapter at `settings`, keeping the
-    /// reader at the same text. The page starting at the current
-    /// position is shown at once and counting restarts from the
-    /// chapter start in slices.
-    pub fn relayout(&mut self, fonts: &mut Fonts, look: &Look) {
-        self.opening = opening_of(
-            fonts,
-            look,
-            self.book.chapter_title(self.spine),
-            &self.chapter,
-        );
-        self.cache.clear();
-        self.counted = vec![None; self.counted.len()];
-        self.counting = None;
-        self.peeked = None;
-        self.starts = vec![(0, 0)];
-        self.count_done = false;
-        self.count_slice(fonts, look, COUNT_BUDGET);
-        self.sync_page_idx();
-    }
-
-    pub fn next_page(&mut self, fonts: &mut Fonts, look: &Look) -> Result<bool, String> {
-        // Laying out the displayed page gives the next start whether
-        // or not counting has reached it yet.
-        let was_last_counted = self.starts.last() == Some(&self.display_pos);
-        let p = self.lay(fonts, look, self.display_pos);
-        if p.at_chapter_end || p.end <= p.start {
-            if self.spine + 1 < self.book.spine_len() {
-                self.load_spine(fonts, look, self.spine + 1, false, Some((0, 0)))?;
-                self.turns += 1;
-                return Ok(true);
-            }
-            return Ok(false);
-        }
-        self.display_pos = p.end;
-        if was_last_counted && !self.count_done {
-            self.starts.push(p.end);
-        }
-        self.turns += 1;
-        self.sync_page_idx();
-        Ok(true)
-    }
-
-    pub fn prev_page(&mut self, fonts: &mut Fonts, look: &Look) -> Result<bool, String> {
-        if !self.count_done && self.page_idx == usize::MAX {
-            // The page before the displayed one is not counted yet;
-            // count up to it (the run loop's slices normally beat
-            // the user's finger to it).
-            self.count_until_display(fonts, look);
-        }
-        // The displayed page is `starts[idx]` (exact), or the page
-        // containing it when counting passed it / finished.
-        let idx = match self.starts.iter().position(|&s| s == self.display_pos) {
-            Some(i) => i,
-            None => page_index_for(&self.starts, self.display_pos),
-        };
-        if idx > 0 {
-            self.display_pos = self.starts[idx - 1];
-            self.sync_page_idx();
-            return Ok(true);
-        }
-        if self.spine > 0 {
-            self.load_spine(fonts, look, self.spine - 1, true, None)?;
-            self.turns += 1;
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
-    pub fn current_pos(&self) -> Pos {
-        self.display_pos
-    }
-
-    pub fn anchor(&self) -> Anchor {
-        let (block, ch) = self.display_pos;
-        Anchor {
-            spine: self.spine as u32,
-            block,
-            char: ch,
-        }
-    }
-
-    pub fn place_label(&self) -> String {
-        match (self.known_page_idx(), self.count_done) {
-            (Some(idx), true) => {
-                if self.book.spine_len() > 1 {
-                    format!(
-                        "Chapter {}/{} · page {}/{}",
-                        self.spine + 1,
-                        self.book.spine_len(),
-                        idx + 1,
-                        self.starts.len().max(1)
-                    )
-                } else {
-                    format!("page {}/{}", idx + 1, self.starts.len().max(1))
-                }
-            }
-            (Some(idx), false) => {
-                if self.book.spine_len() > 1 {
-                    format!(
-                        "Chapter {}/{} · page {}",
-                        self.spine + 1,
-                        self.book.spine_len(),
-                        idx + 1
-                    )
-                } else {
-                    format!("page {}", idx + 1)
-                }
-            }
-            // Counting has not reached the displayed page yet: the
-            // chapter is all the label can honestly say.
-            (None, _) => self.chapter_label(),
-        }
-    }
-
-    pub fn chapter_label(&self) -> String {
-        if let Some(t) = self.book.chapter_title(self.spine) {
-            return t;
-        }
-        let (block, _) = self.current_pos();
-        if let Some(h) = self.chapter.heading_at_or_before(block as usize) {
-            return h;
-        }
-        if self.book.spine_len() > 1 {
-            format!("Chapter {}", self.spine + 1)
-        } else {
-            self.book.title.clone()
-        }
-    }
-
-    /// The whole outline; reads the chapters not read yet.
-    fn outline(&mut self) -> &Outline {
-        while !self.outline_slice(Duration::MAX) {}
-        self.outline.get_or_insert_with(Outline::default)
-    }
-
-    /// Reads chapters for the outline for up to `budget`, at least one.
-    /// Returns true when it is complete.
-    fn outline_slice(&mut self, budget: Duration) -> bool {
-        let started = Instant::now();
-        while self.outline.is_none() {
-            self.outline_chapter();
-            if started.elapsed() >= budget {
-                break;
-            }
-        }
-        self.outline.is_some()
-    }
-
-    fn outline_chapter(&mut self) {
-        let n = self.book.spine_len().max(1);
-        let mut o = std::mem::take(&mut self.outlining);
-        let toc = o.toc.take().unwrap_or_else(|| self.book.toc());
-        if o.before.is_empty() {
-            o.before.push(0);
-        }
-        let i = o.before.len() - 1;
-        let base = o.before[i];
-        let stop = |name: String, pos: Pos, start: u64| Stop {
-            name: name.trim().to_string(),
-            spine: i,
-            pos,
-            start,
-            len: 0,
-        };
-        let ch = self.book.chapter_safe(i).unwrap_or_default();
-        let mut at_block = vec![0u64];
-        for b in &ch.blocks {
-            at_block.push(at_block[at_block.len() - 1] + b.text_len() as u64);
-        }
-        let len = at_block[at_block.len() - 1];
-        for t in toc.iter().filter(|t| t.spine == i) {
-            let block = t
-                .fragment
-                .as_ref()
-                .and_then(|f| ch.anchors.iter().find(|(id, _)| id == f))
-                .map_or(0, |&(_, b)| b.min(ch.blocks.len()) as u32);
-            let at = base + at_block[block as usize];
-            o.from_toc.push(stop(t.title.clone(), (block, 0), at));
-        }
-        let mut first = None;
-        for (b, block) in ch.blocks.iter().enumerate() {
-            if matches!(block, folio_doc::Block::Heading { level, .. } if *level <= 2) {
-                let name = heading_text(block);
-                first.get_or_insert_with(|| name.clone());
-                o.from_headings
-                    .push(stop(name, (b as u32, 0), base + at_block[b]));
-            }
-        }
-        if len > 0 {
-            let name = first.unwrap_or_else(|| format!("Part {}", i + 1));
-            o.from_spine.push(stop(name, (0, 0), base));
-        }
-        o.blocks.push(at_block);
-        o.before.push(base + len);
-        if i + 1 < n {
-            o.toc = Some(toc);
-            self.outlining = o;
-            return;
-        }
-        // The TOC comes first, then one stop per spine item, then
-        // (one-file books) the headings.
-        let mut stops = if !o.from_toc.is_empty() {
-            o.from_toc
-        } else if n > 1 {
-            o.from_spine
-        } else {
-            o.from_headings
-        };
-        stops.retain(|s| !s.name.is_empty());
-        if stops.is_empty() {
-            stops.push(Stop {
-                name: self.book.title.clone(),
-                spine: 0,
-                pos: (0, 0),
-                start: 0,
-                len: 0,
-            });
-        }
-        stops.sort_by_key(|s| s.start);
-        stops.dedup_by_key(|s| (s.spine, s.start));
-        let total = o.before[n];
-        for i in 0..stops.len() {
-            let end = stops.get(i + 1).map_or(total, |s| s.start);
-            stops[i].len = end.saturating_sub(stops[i].start);
-        }
-        self.outline = Some(Outline {
-            before: o.before,
-            blocks: o.blocks,
-            stops,
-        });
-    }
-
-    /// Chapters for Contents, in order.
-    pub fn stops(&mut self) -> Vec<Stop> {
-        self.outline().stops.clone()
-    }
-
-    /// Chars of the book before a position in the chapter on screen.
-    fn offset_of(&mut self, pos: Pos) -> u64 {
-        let spine = self.spine;
-        let within = chars_before(&self.chapter, pos);
-        self.outline().before[spine] + within
-    }
-
-    /// Chars of the book before a position in any chapter. Exact in the
-    /// chapter on screen; elsewhere from the block lengths.
-    fn offset_in(&mut self, spine: usize, pos: Pos) -> Option<u64> {
-        let o = self.outline();
-        let base = *o.before.get(spine)?;
-        let end = *o.before.get(spine + 1)?;
-        let block = o.blocks.get(spine)?.get(pos.0 as usize).copied();
-        Some((base + block? + u64::from(pos.1)).min(end))
-    }
-
-    /// Chars of the book before the page on screen.
-    pub fn book_offset(&mut self) -> u64 {
-        self.offset_of(self.display_pos)
-    }
-
-    /// The part being read: the last stop at or before this page. A
-    /// chapter that starts lower on the page is not reached yet.
-    pub fn current_stop(&mut self) -> usize {
-        let at = self.book_offset();
-        let stops = &self.outline().stops;
-        stops
-            .partition_point(|s| s.start <= at)
-            .saturating_sub(1)
-            .min(stops.len().saturating_sub(1))
-    }
-
-    /// Fraction read at the end of the displayed page: by pages when
-    /// every chapter is counted, else by the share of chars. Never reads
-    /// a chapter.
-    pub fn progress_fraction(&self) -> f32 {
-        if let (Some(total), Some(page)) = (
-            self.book_pages(),
-            self.book_page_of(self.spine, self.display_pos),
-        ) {
-            return (page as f32 / total.max(1) as f32).clamp(0.0, 1.0);
-        }
-        let end = self.display_end.max(self.display_pos);
-        let within = chars_before(&self.chapter, end);
-        if let Some(o) = &self.outline {
-            let total = o.before[o.before.len() - 1];
-            if total == 0 {
-                return 1.0;
-            }
-            return ((o.before[self.spine] + within) as f32 / total as f32).clamp(0.0, 1.0);
-        }
-        // Not every chapter was read yet: go by the file sizes.
-        let len = chars_before(&self.chapter, (self.chapter.blocks.len() as u32, 0));
-        let share = within as f32 / len.max(1) as f32;
-        let size = |v: &[u64]| v.iter().sum::<u64>() as f32;
-        let here = self.sizes.get(self.spine).copied().unwrap_or(0) as f32;
-        let before = size(&self.sizes[..self.spine.min(self.sizes.len())]);
-        ((before + here * share) / size(&self.sizes).max(1.0)).clamp(0.0, 1.0)
-    }
-
-    /// Chapter-start tick fractions for the progress line (empty
-    /// when there are more than 60 chapters, or not all are read yet),
-    /// on the same scale as [`Reader::progress_fraction`].
-    pub fn tick_fractions(&self) -> Vec<f32> {
-        let Some(o) = self.outline.as_ref().filter(|o| o.stops.len() <= 60) else {
-            return Vec::new();
-        };
-        let pages = self.book_pages();
-        let total = o.before[o.before.len() - 1].max(1);
-        o.stops
-            .iter()
-            .map(|s| match (pages, self.book_page_of(s.spine, s.pos)) {
-                (Some(n), Some(p)) => (p - 1) as f32 / n.max(1) as f32,
-                _ => s.start as f32 / total as f32,
-            })
-            .collect()
-    }
-
-    /// The chapter on screen as the tools name it: "Chapter Seven: A Mad
-    /// Tea-Party".
-    pub fn where_text(&self) -> String {
-        let heads: Vec<String> = self.chapter.blocks
-            [..folio_layout::opening_headings(&self.chapter)]
-            .iter()
-            .map(heading_text)
-            .collect();
-        match &heads[..] {
-            [] => self.chapter_label(),
-            [title] if self.opening.name.is_empty() => title.clone(),
-            [title] => format!("{}: {title}", self.opening.name),
-            [name, rest @ ..] => format!("{name}: {}", rest.join(" ")),
-        }
-    }
-
-    /// Number of the page on screen and of all pages, once every chapter
-    /// is counted at this text size.
-    pub fn page_numbers(&self) -> Option<(usize, usize)> {
-        let page = self.book_page_of(self.spine, self.display_pos)?;
-        Some((page, self.book_pages()?))
-    }
-
-    /// The chapter on screen.
-    pub fn spine(&self) -> usize {
-        self.spine
-    }
-
-    pub fn chapter(&self) -> &Chapter {
-        &self.chapter
-    }
-
-    /// Starts of the page on screen and of the one after it.
-    pub fn page_range(&self) -> (Pos, Pos) {
-        (self.display_pos, self.display_end.max(self.display_pos))
-    }
-
-    /// Nothing comes before this page, or after it, as far as is known
-    /// without reading another chapter.
-    pub fn at_chapter_edge(&self, forward: bool) -> bool {
-        if forward {
-            !self.count_done
-                || self
-                    .starts
-                    .iter()
-                    .rev()
-                    .take(2)
-                    .any(|&s| s == self.display_pos)
-        } else {
-            self.display_pos == (0, 0)
-        }
-    }
-
     /// Back to the first page of the book.
-    pub fn restart(&mut self, fonts: &mut Fonts, look: &Look) -> Result<(), String> {
-        self.go_to(fonts, look, 0, (0, 0))
+    pub fn restart(&mut self, fonts: &mut Fonts, set: &Settings) -> Result<(), String> {
+        self.go_to(fonts, set, 0, (0, 0))
     }
 
-    pub fn is_chapter_start_page(&self) -> bool {
-        self.display_pos == (0, 0)
-    }
-
-    /// (block, text) of the chapter's first body paragraph, when only
-    /// headings (and paragraphs repeating them) come before it: the
-    /// paragraph the layout gives an initial.
-    pub fn first_para_text(&self) -> Option<(u32, String)> {
-        first_para_text(&self.chapter)
-    }
-
-    /// Resolves stored highlights against the loaded chapter's text.
-    pub fn resolve_current_spine(&mut self) {
-        if self
-            .highlights
-            .highlights
-            .iter()
-            .any(|h| h.spine == self.spine as u32)
-        {
-            let ct = ChapterText::build(&self.chapter);
-            self.highlights.resolve_spine_text(self.spine as u32, &ct);
+    /// The next turn that way goes into another chapter, as far as is known
+    /// without laying out a page.
+    pub fn at_chapter_edge(&self, forward: bool) -> bool {
+        if !forward {
+            return self.from == (0, 0);
         }
-    }
-
-    /// Lays out the page on screen for drawing.
-    pub fn page(&mut self, fonts: &mut Fonts, look: &Look) -> folio_layout::Page {
-        let page = self.lay(fonts, look, self.display_pos);
-        self.display_end = page.end;
-        page
+        match self.laid.as_ref().filter(|l| l.0 == self.from) {
+            Some((_, _, p)) => Text::next(p).is_none(),
+            None => true,
+        }
     }
 
     /// Page turns so far, for the full clean every few pages.
@@ -868,52 +759,217 @@ impl Reader {
         self.turns
     }
 
-    /// The initial and the chapter name this page has, if it is the first
-    /// of its chapter: `(letter, room it takes)` and the name.
-    pub fn opening(&self) -> Option<(Option<(char, f32)>, &str)> {
-        self.is_chapter_start_page().then(|| {
-            let o = &self.opening;
-            (o.initial.map(|c| (c, o.indent)), o.name.as_str())
-        })
+    /// The page that holds a place anywhere in the book, laid out for a
+    /// look at it: the reader stays where it is. One other chapter is kept,
+    /// so a finger can move over its pages. Also the name above its title.
+    pub fn peek(
+        &mut self,
+        fonts: &mut Fonts,
+        set: &Settings,
+        spine: usize,
+        pos: Pos,
+    ) -> Result<(Page, String), String> {
+        // The start of its page when the pages are counted.
+        let starts = match spine == self.text.spine {
+            true if self.count_done => Some(&self.starts),
+            true => None,
+            false => self.counted.get(spine).and_then(|s| s.as_ref()),
+        };
+        let start = starts.map_or((pos.0, 0), |s| s[page_of(s, pos)]);
+        let t = if spine == self.text.spine {
+            &mut self.text
+        } else {
+            if self.peeked.as_ref().is_none_or(|p| p.spine != spine) {
+                self.peeked = Some(Text::load(&mut self.book, spine)?);
+            }
+            match &mut self.peeked {
+                Some(t) => t,
+                None => return Err("no such chapter".into()),
+            }
+        };
+        let page = t.page(&mut self.book, fonts, set, self.lang, start);
+        Ok((page, t.name.clone()))
     }
 
-    /// The first words from `pos` in the chapter on screen, at most
-    /// `chars` letters.
-    pub fn words_from(&self, pos: Pos, chars: usize) -> String {
-        words_from(&self.chapter, pos, chars)
+    // -------------------------------------------------- the place in words
+
+    /// The chapter on screen: its place in the book's files.
+    pub fn spine(&self) -> usize {
+        self.text.spine
     }
 
-    /// Letters from the end of this page to the end of the chapter.
-    pub fn letters_left(&self) -> u64 {
-        let all = chars_before(&self.chapter, (self.chapter.blocks.len() as u32, 0));
-        all.saturating_sub(chars_before(&self.chapter, self.page_range().1))
+    pub fn chapter(&self) -> &Chapter {
+        &self.text.chapter
     }
 
-    /// Share of the book before a position in any chapter, once the
-    /// outline is known.
-    pub fn share_of(&mut self, spine: usize, pos: Pos) -> Option<f32> {
-        self.outline.as_ref()?;
-        let total = self.total_chars()?;
-        Some(self.offset_in(spine, pos)? as f32 / total as f32)
+    /// The stored place in the chapter.
+    pub fn current_pos(&self) -> Pos {
+        self.anchor
     }
 
-    /// The place at a share of the book, once the outline is known.
-    pub fn place_at(&self, share: f32) -> Option<(usize, Pos)> {
-        let o = self.outline.as_ref()?;
-        let total = self.total_chars()?;
-        let at = ((total as f64) * f64::from(share.clamp(0.0, 1.0))) as u64;
-        let at = at.min(total - 1);
-        let spine = o.before.partition_point(|&b| b <= at).saturating_sub(1);
-        let within = at - o.before.get(spine)?;
-        let blocks = o.blocks.get(spine)?;
-        let block = blocks.partition_point(|&b| b <= within).saturating_sub(1);
-        Some((spine, (block as u32, (within - blocks[block]) as u32)))
+    /// Name above the chapter title when only the table of contents has it.
+    pub fn opening_name(&self) -> &str {
+        &self.text.name
     }
 
-    /// Letters in the whole book, once the outline is known; never 0.
-    fn total_chars(&self) -> Option<u64> {
-        let o = self.outline.as_ref()?;
-        o.before.last().copied().filter(|&n| n > 0)
+    /// The first place on the page that is not a heading: a chapter whose
+    /// title opens the page has begun, one that starts lower has not.
+    fn label_pos(&self) -> Pos {
+        let (from, end) = self.page_range();
+        let heading = |b: u32| {
+            matches!(
+                self.text.chapter.blocks.get(b as usize),
+                Some(Block::Heading { .. })
+            )
+        };
+        let mut at = from;
+        while at.1 == 0 && heading(at.0) {
+            at.0 += 1;
+        }
+        if at < end {
+            at
+        } else {
+            from
+        }
+    }
+
+    /// The chapter of Contents on screen that starts in this file.
+    fn stop_here(&self) -> Option<&Stop> {
+        let at = self.label_pos();
+        self.here.iter().rfind(|s| s.pos <= at)
+    }
+
+    /// The chapter on screen, for the bottom line.
+    pub fn chapter_label(&self) -> String {
+        if let Some(s) = self.stop_here() {
+            return s.name.clone();
+        }
+        // It goes on from an earlier file.
+        let spine = self.text.spine;
+        if let Some(t) = self.toc.iter().rfind(|t| t.spine < spine) {
+            return t.title.trim().to_string();
+        }
+        let heading = self.text.chapter.heading_at_or_before(self.from.0 as usize);
+        match heading {
+            Some(h) => h.split_whitespace().collect::<Vec<_>>().join(" "),
+            None if self.counted.len() > 1 && self.toc.is_empty() => format!("Part {}", spine + 1),
+            None => self.book.title.clone(),
+        }
+    }
+
+    /// The chapter's number and title apart: "Chapter Seven" and "A Mad
+    /// Tea-Party". The number is empty when the book has none.
+    fn chapter_parts(&self) -> (String, String) {
+        let label = self.chapter_label();
+        let opens = self.stop_here().is_none_or(|s| s.pos.0 == 0);
+        if !opens || self.here.len() > 1 {
+            return (String::new(), label);
+        }
+        match opening_title(&self.text.chapter) {
+            Some((n, t)) if !n.is_empty() && !t.is_empty() => (n, t),
+            Some((_, t)) if !self.text.name.is_empty() => (self.text.name.clone(), t),
+            _ => (String::new(), label),
+        }
+    }
+
+    /// The chapter on screen as the tools name it: "Chapter Seven: A Mad
+    /// Tea-Party".
+    pub fn where_text(&self) -> String {
+        match self.chapter_parts() {
+            (n, t) if n.is_empty() => t,
+            (n, t) => format!("{n}: {t}"),
+        }
+    }
+
+    /// The place as Home names it: "Chapter Seven · page 41 / 84".
+    pub fn place_label(&self) -> String {
+        let (n, t) = self.chapter_parts();
+        let name = if n.is_empty() { t } else { n };
+        // The word the prototype has; Hindi says पृष्ठ, Marathi पान.
+        let page = match self.lang {
+            Lang::Indic if self.is_marathi() => "पान",
+            Lang::Indic => "पृष्ठ",
+            _ => "page",
+        };
+        let num = |n| self.lang.digits(n);
+        match self.page_numbers() {
+            Some((p, all)) => format!("{name} · {page} {} / {}", num(p), num(all)),
+            None => name,
+        }
+    }
+
+    /// Told from words that are common in one of the two and not used in
+    /// the other.
+    fn is_marathi(&self) -> bool {
+        let mut n = 0i32;
+        for b in self.text.chapter.blocks.iter().take(40) {
+            for w in block_text(b).split_whitespace() {
+                match w.trim_matches(|c: char| !c.is_alphanumeric() && c != 'ं') {
+                    "आहे" | "होते" | "होती" | "होता" | "आणि" | "नाही" | "मी" | "ते" | "ती" => {
+                        n += 1
+                    }
+                    "है" | "हैं" | "था" | "थी" | "थे" | "और" | "नहीं" | "मैं" | "वह" | "का" | "की" => {
+                        n -= 1
+                    }
+                    _ => {}
+                }
+            }
+        }
+        n > 0
+    }
+
+    /// Minutes of reading from this page to the end of the chapter; `None`
+    /// when the chapter ends here.
+    pub fn minutes_left(&self) -> Option<u32> {
+        let ch = &self.text.chapter;
+        let end = self.page_range().1;
+        let at = self.label_pos();
+        let last = (ch.blocks.len() as u32, 0);
+        let to = self.here.iter().map(|s| s.pos).find(|p| *p > at);
+        let to = to.unwrap_or(last);
+        (end < to).then(|| self.words.minutes(ch, end, to))
+    }
+
+    /// Share of the book read at the end of the page on screen. By letters,
+    /// so it is the same at every text setting; by the sizes of the files
+    /// until every chapter was read once. Never reads a chapter.
+    pub fn progress_fraction(&self) -> f32 {
+        let end = self.page_range().1.max(self.from);
+        let spine = self.text.spine;
+        if let Some(o) = &self.outline {
+            let at = o.offset(spine, end).unwrap_or(0);
+            return (at as f64 / o.total().max(1) as f64) as f32;
+        }
+        let ch = &self.text.chapter;
+        let len = letters_before(ch, (ch.blocks.len() as u32, 0));
+        let part = letters_before(ch, end) as f64 / len.max(1) as f64;
+        let all: u64 = self.sizes.iter().sum();
+        let before: u64 = self.sizes.iter().take(spine).sum();
+        let own = self.sizes.get(spine).copied().unwrap_or(0);
+        ((before as f64 + own as f64 * part.min(1.0)) / all.max(1) as f64) as f32
+    }
+
+    // ------------------------------------------------------------ outline
+
+    /// Reads chapters for the outline for up to `budget`, at least one.
+    /// Returns true when it is complete.
+    pub fn outline_slice(&mut self, budget: Duration) -> bool {
+        let started = Instant::now();
+        while self.outline.is_none() {
+            let (i, files) = (self.outlining.blocks.len(), self.counted.len());
+            let ch = match i == self.text.spine {
+                true => self.text.chapter.clone(),
+                false => self.book.chapter_safe(i).unwrap_or_default(),
+            };
+            self.outlining.add(&self.book.title, files, &ch, &self.toc);
+            if i + 1 == files {
+                self.outline = Some(std::mem::take(&mut self.outlining));
+            }
+            if started.elapsed() >= budget {
+                break;
+            }
+        }
+        self.outline.is_some()
     }
 
     /// The outline when it is known; never reads a chapter.
@@ -921,255 +977,205 @@ impl Reader {
         self.outline.as_ref().map(|o| o.stops.as_slice())
     }
 
-    /// The name of the chapter a place is in, once the outline is known.
-    pub fn stop_name(&self, spine: usize, pos: Pos) -> Option<String> {
-        let l = self.known_stops()?;
-        let i = l.partition_point(|s| (s.spine, s.pos) <= (spine, pos));
-        l.get(i.saturating_sub(1)).map(|s| s.name.clone())
-    }
-
-    /// The page that holds a place anywhere in the book, laid out for a
-    /// look at it: the reader stays where it is. One other chapter is kept,
-    /// so a finger can move over its pages.
-    pub fn peek(
-        &mut self,
-        fonts: &mut Fonts,
-        look: &Look,
-        spine: usize,
-        pos: Pos,
-    ) -> Result<folio_layout::Page, String> {
-        // The start of its page when the pages are counted.
-        let starts = match spine == self.spine {
-            true => Some(&self.starts),
-            false => self.counted.get(spine).and_then(|s| s.as_ref()),
-        };
-        let start = starts
-            .and_then(|s| s.get(s.partition_point(|&p| p <= pos).saturating_sub(1)))
-            .copied()
-            .unwrap_or((pos.0, 0));
-        if spine == self.spine {
-            return Ok(self.lay(fonts, look, start));
+    /// Chapters for Contents, in order, and whether their places are exact.
+    /// Before every chapter was read they are the table of contents as it
+    /// stands, and `pos.1` counts the rows of one file:
+    /// [`Reader::find_stop`] then finds the place.
+    pub fn stops(&self) -> (Vec<Stop>, bool) {
+        if let Some(l) = self.known_stops() {
+            return (l.to_vec(), true);
         }
-        if self.peeked.as_ref().is_none_or(|p| p.spine != spine) {
-            let chapter = self.book.chapter_safe(spine)?;
-            self.peeked = Some(OtherChapter {
-                spine,
-                opening: opening_of(fonts, look, self.book.chapter_title(spine), &chapter),
-                chapter,
-                starts: Vec::new(),
-                cache: PageCache::new(),
+        let mut l: Vec<Stop> = Vec::new();
+        for t in self.toc.iter().filter(|t| !t.title.trim().is_empty()) {
+            l.push(Stop {
+                name: t.title.trim().to_string(),
+                spine: t.spine,
+                ..Stop::default()
             });
         }
-        let Some(o) = &mut self.peeked else {
-            return Err("no such chapter".into());
-        };
-        let style = look.style(&o.opening);
-        Ok(paginate_cached_styled(
-            fonts,
-            &look.settings,
-            &o.chapter,
-            start,
-            &mut self.book.images(),
-            &mut o.cache,
-            style,
-        ))
+        l.sort_by_key(|s| s.spine);
+        if l.is_empty() {
+            l = self.outlining.stops.clone();
+        }
+        for i in 1..l.len() {
+            if l[i].spine == l[i - 1].spine {
+                l[i].pos = (0, l[i - 1].pos.1 + 1);
+            } else {
+                l[i].pos = (0, 0);
+            }
+        }
+        if l.is_empty() {
+            l.push(Stop {
+                name: self.book.title.clone(),
+                ..Stop::default()
+            });
+        }
+        (l, false)
     }
 
-    /// Places of the highlights on `lines`, by their index in the store.
-    pub fn highlight_rects(&self, f: &mut Fonts, lines: &[PageTextLine]) -> Vec<(usize, Rect)> {
-        let l = self.highlights.highlights.iter().enumerate();
-        let tagged: Vec<_> = l.filter_map(|(i, h)| h.resolved.map(|r| (i, r))).collect();
-        let ranges: Vec<(Pos, Pos)> = tagged.iter().map(|&(_, r)| r).collect();
-        crate::highlights::highlight_rects(f, lines, &ranges)
-            .into_iter()
-            .map(|(i, r)| (tagged[i].0, r))
+    /// The place of the `nth` row of a file. Reads the file.
+    pub fn find_stop(&mut self, spine: usize, nth: usize) -> Pos {
+        let files = self.counted.len();
+        let row = self.toc.iter().filter(|t| t.spine == spine);
+        let row = row.filter(|t| !t.title.trim().is_empty()).nth(nth).cloned();
+        let Some(ch) = self.chapter_of(spine) else {
+            return (0, 0);
+        };
+        let l = stops_of(spine, files, &ch, row.as_slice());
+        let l = match row {
+            Some(_) => l.first(),
+            None => l.get(nth),
+        };
+        l.map_or((0, 0), |s| s.pos)
+    }
+
+    /// The chapter on screen, by its place in [`Reader::stops`].
+    pub fn current_stop(&self) -> usize {
+        if let Some(o) = &self.outline {
+            return o.stop_at(self.text.spine, self.label_pos());
+        }
+        let (l, _) = self.stops();
+        let here = self.stop_here().map(|s| s.name.as_str());
+        l.iter()
+            .position(|s| s.spine == self.text.spine && Some(s.name.as_str()) == here)
+            .unwrap_or_else(|| {
+                l.partition_point(|s| s.spine < self.text.spine)
+                    .saturating_sub(1)
+            })
+    }
+
+    /// The name of the chapter a place is in, once the outline is known.
+    pub fn stop_name(&self, spine: usize, pos: Pos) -> Option<String> {
+        let o = self.outline.as_ref()?;
+        // A place on the heading itself belongs to the chapter below it.
+        o.stops.get(o.stop_at(spine, pos)).map(|s| s.name.clone())
+    }
+
+    /// Where the chapters start, as shares of the book, without the first.
+    /// Empty until the outline is known.
+    pub fn tick_fractions(&self) -> Vec<f32> {
+        let Some(o) = &self.outline else {
+            return Vec::new();
+        };
+        let all = o.total().max(1) as f64;
+        o.stops
+            .iter()
+            .skip(1)
+            .map(|s| (s.start as f64 / all) as f32)
             .collect()
+    }
+
+    /// Share of the book before a place in any chapter, once the outline is
+    /// known.
+    pub fn share_of(&self, spine: usize, pos: Pos) -> Option<f32> {
+        let o = self.outline.as_ref()?;
+        Some((o.offset(spine, pos)? as f64 / o.total().max(1) as f64) as f32)
+    }
+
+    /// The place at a share of the book. Until the outline is known it
+    /// goes by the sizes of the files and reads one chapter.
+    pub fn place_at(&mut self, share: f32) -> Option<(usize, Pos)> {
+        let share = f64::from(share.clamp(0.0, 1.0));
+        if let Some(o) = &self.outline {
+            let at = ((o.total() as f64 * share) as u64).min(o.total().checked_sub(1)?);
+            let spine = o.before.partition_point(|&b| b <= at).saturating_sub(1);
+            return Some((spine, place_in(o.blocks.get(spine)?, at - o.before[spine])));
+        }
+        let all: u64 = self.sizes.iter().sum();
+        let mut left = ((all as f64 * share) as u64).min(all.checked_sub(1)?);
+        let mut spine = 0;
+        while left >= self.sizes[spine] {
+            left -= self.sizes[spine];
+            spine += 1;
+        }
+        let part = left as f64 / self.sizes[spine] as f64;
+        let ch = self.chapter_of(spine)?;
+        let mut before = Vec::with_capacity(ch.blocks.len() + 1);
+        let mut n = 0;
+        for b in &ch.blocks {
+            before.push(n);
+            n += b.text_len() as u64;
+        }
+        before.push(n);
+        Some((spine, place_in(&before, (n as f64 * part) as u64)))
+    }
+
+    /// A chapter of the book, from the ones at hand if it is there.
+    fn chapter_of(&mut self, spine: usize) -> Option<Rc<Chapter>> {
+        if spine == self.text.spine {
+            return Some(self.text.chapter.clone());
+        }
+        if self.peeked.as_ref().is_none_or(|p| p.spine != spine) {
+            self.peeked = Some(Text::load(&mut self.book, spine).ok()?);
+        }
+        self.peeked.as_ref().map(|t| t.chapter.clone())
+    }
+
+    /// A bookmark with its words, at the place where they are now.
+    pub fn find_mark(&mut self, m: &Bookmark) -> Bookmark {
+        let Some(ch) = self.chapter_of(m.spine as usize) else {
+            return m.clone();
+        };
+        let (block, at) = m.find(&ch);
+        let mut m = Bookmark {
+            block,
+            ch: at,
+            ..m.clone()
+        };
+        if m.words.is_empty() {
+            m.words = bookmark_words(&ch, (block, at));
+        }
+        m
+    }
+
+    // --------------------------------------------------------- highlights
+
+    /// Resolves stored highlights against the loaded chapter's text.
+    pub fn resolve_current_spine(&mut self) {
+        let spine = self.text.spine as u32;
+        if self.highlights.highlights.iter().any(|h| h.spine == spine) {
+            let ct = ChapterText::build(&self.text.chapter);
+            self.highlights.resolve_spine_text(spine, &ct);
+        }
+    }
+
+    /// The highlights in the chapter on screen, by their index in the
+    /// store.
+    pub fn highlight_ranges(&self) -> Vec<(usize, (Pos, Pos))> {
+        let l = self.highlights.highlights.iter().enumerate();
+        l.filter_map(|(i, h)| Some((i, h.resolved?))).collect()
     }
 
     /// The body of the book is in Hindi or Marathi.
     pub fn devanagari(&self) -> bool {
-        let first = |b: &folio_doc::Block| match b {
-            folio_doc::Block::Paragraph(runs) => {
-                let s: String = runs.iter().map(|r| r.text.as_str()).collect();
-                s.chars().any(char::is_alphabetic).then_some(s)
-            }
-            _ => None,
-        };
-        let text = self.chapter.blocks.iter().find_map(first);
-        text.is_some_and(|s| folio_layout::fonts::has_devanagari(&s))
-    }
-}
-
-/// The first words of `ch` from `pos`, at most `chars` letters.
-pub fn words_from(ch: &Chapter, pos: Pos, chars: usize) -> String {
-    let mut out = String::new();
-    let mut skip = pos.1 as usize;
-    for b in ch.blocks.iter().skip(pos.0 as usize) {
-        let runs = match b {
-            folio_doc::Block::Paragraph(r) => r,
-            folio_doc::Block::Heading { text, .. } => text,
-            _ => continue,
-        };
-        let text: String = runs.iter().map(|r| r.text.as_str()).collect();
-        out.extend(text.chars().skip(skip));
-        out.push(' ');
-        skip = 0;
-        if out.chars().count() > chars {
-            break;
-        }
-    }
-    let cut: String = out.chars().take(chars).collect();
-    cut.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn opening_of(fonts: &mut Fonts, look: &Look, toc: Option<String>, ch: &Chapter) -> Opening {
-    let initial = first_para_text(ch)
-        .and_then(|(_, t)| folio_layout::drop_initial(&t).map(|(letter, _)| letter));
-    let indent = initial.map_or(0.0, |letter| {
-        let w = fonts.measure_text(look.bold(), look.initial_px(), &letter.to_string());
-        w.ceil() + 16.0
-    });
-    Opening {
-        name: opening_name_for(toc, ch),
-        initial,
-        indent,
-    }
-}
-
-/// How the text of a book is set: the box on the page, the letters and
-/// the lines. Made from the settings by [`Look::new`], and by nothing else.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Look {
-    pub settings: Settings,
-    /// Height of a line, and of a line in Devanagari.
-    pub line: f32,
-    pub deva_line: f32,
-    /// Top of the bottom line.
-    pub foot_y: i32,
-    pub ragged: bool,
-    /// Space between paragraphs instead of an indent.
-    pub spaced: bool,
-    /// Darker letters.
-    pub dark: bool,
-}
-
-/// Letter sizes, smallest first.
-pub const SIZES: [f32; 8] = [28.0, 31.0, 34.0, 38.0, 42.0, 47.0, 53.0, 60.0];
-
-impl Look {
-    pub fn new(s: &crate::state::Settings) -> Look {
-        use crate::state::{Face as F, Lines, Margin, Para, Sides, Weight};
-        let px = SIZES[usize::from(s.size).min(SIZES.len() - 1)];
-        let k = match s.lines {
-            Lines::Tight => 1.2,
-            Lines::Compact => 1.33,
-            Lines::Normal => 1.47,
-            Lines::Relaxed => 1.65,
-            Lines::Wide => 1.86,
-        };
-        let (line, deva_line) = ((px * k).round(), (px * (k + 0.16)).round());
-        let thin = s.margin == Margin::Thin;
-        let (top, bottom) = match (thin, s.foot) {
-            (true, true) => (84, 1794),
-            (true, false) => (84, 1838),
-            (false, true) => (124, 1754),
-            (false, false) => (124, 1800),
-        };
-        Look {
-            settings: Settings {
-                size_px: px,
-                margin_px: match s.margin {
-                    Margin::Thin => 44,
-                    Margin::Normal => 104,
-                    Margin::Wide => 202,
-                },
-                top_px: top,
-                bottom_px: H as u32 - bottom,
-                width: W as u32,
-                height: H as u32,
-                family: match s.face {
-                    F::Book => Family::Book,
-                    F::Clear => Family::Clear,
-                    F::Kids => Family::Kids,
-                },
-                roomy: false,
-                justify: s.sides == Sides::Even,
-            },
-            line,
-            deva_line,
-            foot_y: if thin { 1808 } else { 1776 },
-            ragged: s.sides == Sides::Ragged,
-            spaced: s.para == Para::Space,
-            dark: s.weight == Weight::Dark,
-        }
+        self.lang == Lang::Indic
     }
 
-    /// The text column on the page.
-    pub fn text_box(&self) -> Rect {
-        let s = &self.settings;
-        let (x, y) = (s.margin_px as i32, s.top_px as i32);
-        Rect::new(x, y, W - 2 * x, H - s.bottom_px as i32 - y)
-    }
-
-    /// The bold face of the letters, for initials.
-    pub fn bold(&self) -> Face {
-        match self.settings.family {
-            Family::Book => Face::SerifBold,
-            Family::Clear => Face::SansBold,
-            Family::Kids => Face::AndikaBold,
-        }
-    }
-
-    /// Size of an initial over three lines.
-    pub fn initial_px(&self) -> f32 {
-        (2.0 * self.line + 0.714 * self.settings.size_px) / 0.714
-    }
-
-    /// The page style of one chapter.
-    ///
-    /// CALL SITE for the text options of `folio-layout`: `dark`, `spaced`
-    /// (0.6 of a line between paragraphs) and the room above the chapter
-    /// title have no option there yet, so `spaced` only drops the indent.
-    fn style(&self, o: &Opening) -> PageStyle {
-        let px = self.settings.size_px;
-        PageStyle {
-            justify_all_sizes: true,
-            no_gap_after_title: true,
-            // 0 would mean the default.
-            indent_em: if self.spaced { 0.001 } else { 1.35 },
-            line_factor: self.line / px,
-            deva_line_factor: self.deva_line / px,
-            drop_indent_px: o.indent,
-            drop_indent_lines: 3,
-            hindi_first_word_scale: 1.6,
-            opening_title_scale: 1.78,
-            initial_min_lines: 3,
-            big_word_min_lines: 2,
-            small_image_px: SMALL_IMAGE as u32,
-            picture_left_px: 28.0,
-            picture_w_px: 1348.0,
-            opening_name_px: if o.name.is_empty() {
-                0.0
-            } else {
-                (self.line * folio_layout::OPENING_NAME_EM).round()
-            },
-            ..PageStyle::default()
-        }
-    }
-}
-
-impl Reader {
     /// The place to save.
     pub fn place(&self) -> Place {
-        let a = self.anchor();
         Place {
-            spine: a.spine,
-            block: a.block,
-            ch: a.char,
+            spine: self.text.spine as u32,
+            block: self.anchor.0,
+            ch: self.anchor.1,
             label: self.place_label(),
             read: Some((self.progress_fraction() * 1000.0).round() as u32),
             ..Default::default()
         }
+    }
+}
+
+/// The language of the book, from the chapter it opens at, or from its
+/// longest file when that has hardly any text (a title page).
+fn guess_lang(book: &mut Book, ch: &Chapter) -> Lang {
+    let letters: usize = ch.blocks.iter().take(50).map(|b| b.text_len()).sum();
+    if letters >= 400 || book.spine_len() < 2 {
+        return Lang::of_chapter(ch);
+    }
+    let sizes = book.spine_sizes();
+    let longest = (0..sizes.len()).max_by_key(|&i| sizes[i].min(60_000));
+    match longest.map(|i| book.chapter_safe(i)) {
+        Some(Ok(long)) => Lang::of_chapter(&long),
+        _ => Lang::of_chapter(ch),
     }
 }
 
@@ -1183,17 +1189,37 @@ mod tests {
 
     use super::*;
 
-    fn look(size: u8) -> Look {
-        Look::new(&crate::state::Settings {
+    fn look(size: u8) -> Settings {
+        Settings {
             size,
             ..Default::default()
-        })
+        }
     }
 
-    fn draw(r: &mut Reader, f: &mut Fonts, look: &Look) -> Canvas {
-        let mut c = crate::kit::page();
-        crate::screens::read::page(f, &mut c, r, look, &Default::default());
-        c
+    fn draw(r: &mut Reader, f: &mut Fonts, set: &Settings) -> Canvas {
+        let page = r.page(f, set);
+        let info = crate::book_page::PageInfo {
+            set: *set,
+            lang: r.lang,
+            ..Default::default()
+        };
+        crate::book_page::draw(f, &page, &info).canvas
+    }
+
+    impl Reader {
+        /// The page on screen, counted in its chapter.
+        fn idx(&self) -> usize {
+            page_of(&self.starts, self.from)
+        }
+        fn read_all(&mut self) {
+            while !self.outline_slice(Duration::from_secs(9)) {}
+        }
+    }
+
+    fn know_all(r: &mut Reader, fonts: &mut Fonts, set: &Settings) {
+        while !r.all_known() {
+            r.count_book_slice(fonts, set, Duration::from_millis(30));
+        }
     }
 
     fn fixture(rel: &str) -> std::path::PathBuf {
@@ -1216,7 +1242,7 @@ mod tests {
         s
     }
 
-    fn open_reader(dir: &Path, rel: &str, place: &Place) -> (Reader, Fonts, Look) {
+    fn open_reader(dir: &Path, rel: &str, place: &Place) -> (Reader, Fonts, Settings) {
         let book = Book::open_safe(dir, rel).unwrap();
         let mut fonts = Fonts::new();
         let settings = look(7);
@@ -1231,20 +1257,20 @@ mod tests {
         let (mut r, mut fonts, settings) = open_reader(d.path(), "long.txt", &Place::default());
         r.count_all(&mut fonts, &settings);
         assert!(r.starts.len() > 2, "pages: {}", r.starts.len());
-        assert_eq!(r.page_idx, 0);
+        assert_eq!(r.idx(), 0);
         assert!(r.next_page(&mut fonts, &settings).unwrap());
-        assert_eq!(r.page_idx, 1);
+        assert_eq!(r.idx(), 1);
         assert!(r.next_page(&mut fonts, &settings).unwrap());
-        assert_eq!(r.page_idx, 2);
+        assert_eq!(r.idx(), 2);
         assert!(r.prev_page(&mut fonts, &settings).unwrap());
-        assert_eq!(r.page_idx, 1);
+        assert_eq!(r.idx(), 1);
         assert!(r.prev_page(&mut fonts, &settings).unwrap());
-        assert_eq!(r.page_idx, 0);
+        assert_eq!(r.idx(), 0);
         assert!(!r.prev_page(&mut fonts, &settings).unwrap(), "at the start");
         // Settings page chain: pages advance monotonically.
         let mut last = (0u32, 0u32);
         for _ in 0..r.starts.len() {
-            let pos = r.current_pos();
+            let pos = r.from;
             assert!(pos >= last);
             last = pos;
             r.next_page(&mut fonts, &settings).unwrap();
@@ -1259,48 +1285,104 @@ mod tests {
         let (mut r, mut fonts, settings) = open_reader(d.path(), "alice.epub", &Place::default());
         assert!(r.book.spine_len() > 1, "spine {}", r.book.spine_len());
         // Walk to the end of chapter 0.
-        while r.spine == 0 {
+        while r.spine() == 0 {
             assert!(r.next_page(&mut fonts, &settings).unwrap());
         }
-        assert_eq!(r.spine, 1);
-        assert_eq!(r.page_idx, 0);
-        assert_eq!(r.anchor().spine, 1);
+        assert_eq!(r.spine(), 1);
+        assert_eq!(r.idx(), 0);
         // Back across the boundary lands on chapter 0's last page.
         assert!(r.prev_page(&mut fonts, &settings).unwrap());
-        assert_eq!(r.spine, 0);
-        assert_eq!(r.page_idx, r.starts.len() - 1);
+        assert_eq!(r.spine(), 0);
+        assert_eq!(r.idx(), r.starts.len() - 1);
         // And forward again.
         assert!(r.next_page(&mut fonts, &settings).unwrap());
-        assert_eq!(r.spine, 1);
+        assert_eq!(r.spine(), 1);
+    }
+
+    fn settings_to_try() -> Vec<Settings> {
+        use crate::state::{Face, Lines, Margin, Para, Quick, Sides};
+        let t = Settings::default();
+        let mut l = vec![look(0), look(4), look(7)];
+        l.extend(Quick::ALL.map(|q| q.with(t)));
+        l.push(Settings {
+            face: Face::Kids,
+            ..t
+        });
+        l.push(Settings {
+            lines: Lines::Wide,
+            ..t
+        });
+        l.push(Settings {
+            margin: Margin::Thin,
+            ..t
+        });
+        l.push(Settings {
+            para: Para::Space,
+            ..t
+        });
+        l.push(Settings {
+            sides: Sides::Ragged,
+            ..t
+        });
+        l.push(Settings { foot: false, ..t });
+        l
     }
 
     #[test]
-    fn font_change_keeps_the_same_text() {
+    fn settings_back_and_forth_do_not_move_the_place() {
         let d = tempdir().unwrap();
-        fs::write(d.path().join("long.txt"), long_text(30)).unwrap();
-        let (mut r, mut fonts, settings11) = open_reader(d.path(), "long.txt", &Place::default());
-        r.next_page(&mut fonts, &settings11).unwrap();
-        r.next_page(&mut fonts, &settings11).unwrap();
-        let spine_before = r.anchor().spine;
-        for pt in [0, 4, 7] {
-            let anchor = r.current_pos();
-            let s = look(pt);
-            r.relayout(&mut fonts, &s);
-            r.count_all(&mut fonts, &s);
-            assert_eq!(r.anchor().spine, spine_before);
-            // The anchor text is still on the current page: page start
-            // is at or before it, and the next page starts after it.
-            let start = r.current_pos();
-            assert!(
-                start <= anchor,
-                "pt {pt}: start {start:?} after anchor {anchor:?}"
-            );
-            let idx = page_index_for(&r.starts, anchor);
-            assert_eq!(idx, r.page_idx);
-            if idx + 1 < r.starts.len() {
-                assert!(r.starts[idx + 1] > anchor);
-            }
+        fs::write(d.path().join("long.txt"), long_text(60)).unwrap();
+        let (mut r, mut fonts, mut now) = open_reader(d.path(), "long.txt", &Place::default());
+        for _ in 0..5 {
+            r.next_page(&mut fonts, &now).unwrap();
         }
+        let (at, page) = (r.current_pos(), r.from);
+        let first = now;
+        for s in settings_to_try() {
+            r.relayout(&mut fonts, &now, &s);
+            assert_eq!(r.current_pos(), at, "{s:?}");
+            let p = r.page(&mut fonts, &s);
+            assert!(p.start <= at && at < p.end, "{s:?}: the place is shown");
+            r.count_all(&mut fonts, &s);
+            assert_eq!(r.from, r.starts[page_of(&r.starts, at)], "{s:?}");
+            now = s;
+        }
+        r.relayout(&mut fonts, &now, &first);
+        assert_eq!((r.from, r.current_pos()), (page, at));
+        assert_eq!(r.place().block, at.0);
+    }
+
+    #[test]
+    fn pages_counted_before_are_taken_again() {
+        let d = tempdir().unwrap();
+        fs::copy(fixture("alice-epub2.epub"), d.path().join("alice.epub")).unwrap();
+        let (mut r, mut fonts, s) = open_reader(d.path(), "alice.epub", &Place::default());
+        know_all(&mut r, &mut fonts, &s);
+        let pages = r.book_pages();
+        let big = look(2);
+        r.relayout(&mut fonts, &s, &big);
+        assert_eq!(r.book_pages(), None);
+        r.relayout(&mut fonts, &big, &s);
+        assert_eq!(r.book_pages(), pages, "at once");
+        // Darkness breaks no page.
+        let dark = Settings {
+            weight: crate::state::Weight::Dark,
+            ..s
+        };
+        r.relayout(&mut fonts, &s, &dark);
+        assert_eq!(r.book_pages(), pages);
+        // The next time the book opens they are there too.
+        let books = d.path();
+        let (outline, layouts) = r.to_keep(&s).unwrap();
+        crate::counts::save(d.path(), books, "alice.epub", r.lang, outline, layouts).unwrap();
+        let known = crate::counts::load(d.path(), books, "alice.epub");
+        assert!(known.is_some());
+        let book = Book::open_safe(books, "alice.epub").unwrap();
+        let r2 = Reader::open_known(book, &mut fonts, &s, &r.place(), known).unwrap();
+        assert!(r2.all_known());
+        assert_eq!(r2.page_numbers(), r.page_numbers());
+        assert_eq!(r2.stops(), r.stops());
+        assert_eq!(r2.book.chapters_read(), 1);
     }
 
     #[test]
@@ -1310,17 +1392,17 @@ mod tests {
         let (mut r, mut fonts, settings) = open_reader(d.path(), "long.txt", &Place::default());
         r.next_page(&mut fonts, &settings).unwrap();
         r.next_page(&mut fonts, &settings).unwrap();
-        let place = Place {
-            spine: r.anchor().spine,
-            block: r.anchor().block,
-            ch: r.anchor().char,
-            label: r.place_label(),
+        let (mut r2, mut fonts2, settings2) = open_reader(d.path(), "long.txt", &r.place());
+        r2.count_all(&mut fonts2, &settings2);
+        assert_eq!((r2.idx(), r2.from), (2, r.from));
+        assert_eq!(r2.current_pos(), r.from);
+        // A place that the file does not have is its start.
+        let gone = Place {
+            block: 9000,
             ..Default::default()
         };
-        let (mut r2, mut fonts2, settings2) = open_reader(d.path(), "long.txt", &place);
-        r2.count_all(&mut fonts2, &settings2);
-        assert_eq!(r2.page_idx, 2);
-        assert_eq!(r2.anchor(), r.anchor());
+        let (r3, ..) = open_reader(d.path(), "long.txt", &gone);
+        assert_eq!(r3.from, (0, 0));
     }
 
     #[test]
@@ -1357,7 +1439,7 @@ mod tests {
         assert!(decoded >= 1, "image decoded on first layout");
         for pt in [6, 0, 3] {
             let s = look(pt);
-            r.relayout(&mut fonts, &s);
+            r.relayout(&mut fonts, &settings, &s);
             draw(&mut r, &mut fonts, &s);
             assert_eq!(
                 r.book.decode_count(),
@@ -1383,22 +1465,22 @@ mod tests {
         let first_page_elapsed = t.elapsed();
         eprintln!("1MB chapter: first page ready in {first_page_elapsed:?}");
         assert!(!r.counting_done(), "1 MB cannot count in one budget");
-        assert_eq!(r.current_pos(), (0, 0));
+        assert_eq!(r.from, (0, 0));
         // The first page renders (has ink) before counting finishes.
         let canvas = draw(&mut r, &mut fonts, &settings);
         assert!(canvas.pixels.iter().any(|&v| v < 128), "first page ink");
         // Forward and back are correct while counting is unfinished.
-        let p0 = r.current_pos();
+        let p0 = r.from;
         assert!(r.next_page(&mut fonts, &settings).unwrap());
-        let p1 = r.current_pos();
+        let p1 = r.from;
         assert!(p1 > p0);
         assert!(r.next_page(&mut fonts, &settings).unwrap());
-        let p2 = r.current_pos();
+        let p2 = r.from;
         assert!(p2 > p1);
         assert!(r.prev_page(&mut fonts, &settings).unwrap());
-        assert_eq!(r.current_pos(), p1);
+        assert_eq!(r.from, p1);
         assert!(r.prev_page(&mut fonts, &settings).unwrap());
-        assert_eq!(r.current_pos(), p0);
+        assert_eq!(r.from, p0);
         assert!(!r.counting_done());
         // Slices make progress and eventually finish; the page
         // sequence is monotone and matches three pages in.
@@ -1414,8 +1496,8 @@ mod tests {
         );
         assert!(r.counting_done());
         assert!(r.starts.len() > 100, "pages: {}", r.starts.len());
-        assert_eq!(r.current_pos(), p0, "counting does not move the page");
-        assert_eq!(r.known_page_idx(), Some(0));
+        assert_eq!(r.from, p0, "counting does not move the page");
+        assert_eq!(r.idx(), 0);
     }
 
     #[test]
@@ -1446,19 +1528,19 @@ mod tests {
             ..Default::default()
         };
         let (mut r, mut fonts, _) = open_reader(d.path(), "big.txt", &place);
-        assert_eq!(r.current_pos(), pos, "saved page shown at once");
+        assert_eq!(r.from, pos, "saved page shown at once");
         assert!(!r.counting_done(), "counting lags behind the saved page");
         let canvas = draw(&mut r, &mut fonts, &big);
         assert!(canvas.pixels.iter().any(|&v| v < 128));
         // Next uses the displayed page's own end: correct before
         // counting finishes.
         assert!(r.next_page(&mut fonts, &big).unwrap());
-        assert_eq!(r.current_pos(), reference_starts[deep + 1]);
+        assert_eq!(r.from, reference_starts[deep + 1]);
         // Back twice returns through the saved page to its predecessor.
         assert!(r.prev_page(&mut fonts, &big).unwrap());
-        assert_eq!(r.current_pos(), pos);
+        assert_eq!(r.from, pos);
         assert!(r.prev_page(&mut fonts, &big).unwrap());
-        assert_eq!(r.current_pos(), reference_starts[deep - 1]);
+        assert_eq!(r.from, reference_starts[deep - 1]);
     }
 
     #[test]
@@ -1477,7 +1559,7 @@ mod tests {
         let first: String = lines[0].spans.iter().map(|sp| sp.text.as_str()).collect();
         assert!(first.starts_with("ello"), "initial left out: {first}");
         assert_eq!(lines[0].spans[0].char, 1, "skipped letter still counted");
-        let left = settings.text_box().x;
+        let left = settings.geometry(Lang::English).text.x;
         assert!(
             lines[0].spans[0].x > (left + 40) as f32,
             "first line indented by the drop: {} vs left {left}",
@@ -1518,10 +1600,10 @@ mod tests {
             first.text
         );
         assert!(
-            first.size > settings.settings.size_px * 1.4,
+            first.size > settings.size_px() * 1.4,
             "first word enlarged: {} vs body {}",
             first.size,
-            settings.settings.size_px
+            settings.size_px()
         );
     }
 
@@ -1535,13 +1617,11 @@ mod tests {
             None,
             "none until all are counted"
         );
-        while !r.all_counted() {
-            r.count_book_slice(&mut fonts, &s, Duration::from_millis(30));
-        }
+        know_all(&mut r, &mut fonts, &s);
         // Walking the book meets the same page numbers.
         let mut page = 1;
         loop {
-            let at = (r.spine, r.display_pos);
+            let at = (r.spine(), r.from);
             assert_eq!(r.book_page_of(at.0, at.1), Some(page));
             if !r.next_page(&mut fonts, &s).unwrap() {
                 break;
@@ -1550,11 +1630,11 @@ mod tests {
         }
         assert_eq!(r.book_pages(), Some(page));
         r.go_to(&mut fonts, &s, 0, (2, 0)).unwrap();
-        assert_eq!(r.spine, 0);
-        let (start, p) = (r.display_pos, r.page(&mut fonts, &s));
+        assert_eq!(r.spine(), 0);
+        let (start, p) = (r.from, r.page(&mut fonts, &s));
         assert!(start <= (2, 0) && p.end > (2, 0));
         // A new size counts again.
-        r.relayout(&mut fonts, &look(5));
+        r.relayout(&mut fonts, &s, &look(5));
         assert!(!r.all_counted());
     }
 
@@ -1605,15 +1685,21 @@ mod tests {
         fs::create_dir_all(d.path().join("books")).unwrap();
         big_epub(&d.path().join("books/big.epub"), 200);
         let t = Instant::now();
-        let (mut r, _, _) = open_reader(&d.path().join("books"), "big.epub", &Place::default());
+        let (mut r, mut f, s) = open_reader(&d.path().join("books"), "big.epub", &Place::default());
         eprintln!("200 chapters: first page after {:?}", t.elapsed());
         let read = r.book.chapters_read();
         assert!(read < 150, "read {read} chapters for the first page");
         assert!(r.outline.is_none() && r.tick_fractions().is_empty());
         // The rough line is close to the exact one.
-        r.spine = 100;
+        r.go_to(&mut f, &s, 100, (0, 0)).unwrap();
         let rough = r.progress_fraction();
-        r.outline();
+        let (spine, _) = r.place_at(0.25).unwrap();
+        assert!((49..=51).contains(&spine), "{spine}");
+        // Contents opens before the book was read through.
+        let (l, exact) = r.stops();
+        assert_eq!((l.len(), exact, r.current_stop()), (200, false, 100));
+        assert_eq!(r.find_stop(7, 0), (0, 0));
+        r.read_all();
         let exact = r.progress_fraction();
         assert!((rough - exact).abs() < 0.01, "{rough} {exact}");
     }
@@ -1639,19 +1725,135 @@ mod tests {
         let d = tempdir().unwrap();
         fs::copy(fixture("alice-epub2.epub"), d.path().join("alice.epub")).unwrap();
         let (mut r, mut fonts, s) = open_reader(d.path(), "alice.epub", &Place::default());
-        while !r.all_known() {
-            r.count_book_slice(&mut fonts, &s, Duration::from_millis(30));
-        }
+        know_all(&mut r, &mut fonts, &s);
         let (spine, pos) = r.place_at(0.9).unwrap();
         assert!(spine > 0);
-        let p = r.peek(&mut fonts, &s, spine, pos).unwrap();
+        let (p, _) = r.peek(&mut fonts, &s, spine, pos).unwrap();
         assert!(p.end > pos);
-        assert_eq!((r.spine(), r.current_pos()), (0, (0, 0)));
+        assert_eq!((r.spine(), r.from), (0, (0, 0)));
         // The small page is the page the jump goes to.
         r.go_to(&mut fonts, &s, spine, pos).unwrap();
         assert_eq!(r.page(&mut fonts, &s).end, p.end);
         assert!(!r.stop_name(spine, pos).unwrap().is_empty());
         let share = r.share_of(spine, pos).unwrap();
         assert!((share - 0.9).abs() < 0.01, "{share}");
+    }
+
+    fn epub_of(path: &Path, chapters: &[(&str, &str)]) {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        let mut put = |name: &str, text: String| {
+            let o = zip::write::SimpleFileOptions::default();
+            z.start_file(name, o).unwrap();
+            z.write_all(text.as_bytes()).unwrap();
+        };
+        put(
+            "META-INF/container.xml",
+            r#"<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>"#.into(),
+        );
+        let (mut items, mut refs, mut links) = (String::new(), String::new(), String::new());
+        for (i, (toc, body)) in chapters.iter().enumerate() {
+            items += &format!(
+                r#"<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>"#
+            );
+            refs += &format!(r#"<itemref idref="c{i}"/>"#);
+            for (k, name) in toc.split('|').filter(|n| !n.is_empty()).enumerate() {
+                links += &format!(r##"<li><a href="c{i}.xhtml#s{k}">{name}</a></li>"##);
+            }
+            put(
+                &format!("c{i}.xhtml"),
+                format!("<html><body>{body}</body></html>"),
+            );
+        }
+        put(
+            "c.opf",
+            format!(
+                r#"<package version="3.0"><metadata><title>Some Book</title></metadata><manifest><item id="n" href="n.xhtml" properties="nav" media-type="application/xhtml+xml"/>{items}</manifest><spine>{refs}</spine></package>"#
+            ),
+        );
+        put(
+            "n.xhtml",
+            format!(r#"<html><body><nav epub:type="toc"><ol>{links}</ol></nav></body></html>"#),
+        );
+        z.finish().unwrap();
+    }
+
+    #[test]
+    fn a_chapter_is_named_from_the_books_own_words() {
+        let d = tempdir().unwrap();
+        let p = "<p>There was a table set out under a tree in front of the house.</p>";
+        let long = p.repeat(60);
+        let two = format!("<h2 id='s0'>Loomings</h2>{long}<h2 id='s1'>The Bag</h2>{long}");
+        let l = [
+            (
+                "A Mad Tea-Party",
+                format!("<h2 id='s0'>Chapter Seven<br/>A Mad Tea-Party</h2>{p}"),
+            ),
+            (
+                "Chapter Two: The Pool",
+                format!("<h2 id='s0'>The Pool</h2>{p}"),
+            ),
+            (
+                "III. The Race",
+                format!("<h2 id='s0'>III. The Race</h2>{p}"),
+            ),
+            ("Loomings|The Bag", two),
+            ("", p.to_string()),
+        ];
+        let l: Vec<(&str, &str)> = l.iter().map(|(a, b)| (*a, b.as_str())).collect();
+        epub_of(&d.path().join("a.epub"), &l);
+        let (mut r, mut f, s) = open_reader(d.path(), "a.epub", &Place::default());
+        r.read_all();
+        let mut at = |spine, pos| {
+            r.go_to(&mut f, &s, spine, pos).unwrap();
+            r.page(&mut f, &s);
+            let left = r.minutes_left().is_some();
+            (r.chapter_label(), r.where_text(), r.place_label(), left)
+        };
+        let it = |a: &str, b: &str, c: &str, left| (a.into(), b.into(), c.into(), left);
+        let (tea, pool) = ("A Mad Tea-Party", "Chapter Two: The Pool");
+        assert_eq!(
+            at(0, (0, 0)),
+            it(
+                tea,
+                "Chapter Seven: A Mad Tea-Party",
+                "Chapter Seven",
+                false
+            )
+        );
+        assert_eq!(at(1, (0, 0)), it(pool, pool, "Chapter Two", false));
+        let race = at(2, (0, 0));
+        assert_eq!(race.0, "III. The Race");
+        // Two chapters in one file: each ends where the next begins.
+        assert_eq!(at(3, (0, 0)), it("Loomings", "Loomings", "Loomings", true));
+        assert_eq!(at(3, (70, 0)).0, "The Bag");
+        // No name of its own: the chapter goes on.
+        assert_eq!(at(4, (0, 0)).0, "The Bag");
+        let names: Vec<String> = r.stops().0.into_iter().map(|s| s.name).collect();
+        assert_eq!(names, [tea, pool, "III. The Race", "Loomings", "The Bag"]);
+        assert_eq!(r.find_stop(3, 1).0, 61);
+    }
+
+    #[test]
+    fn going_back_into_a_very_long_chapter_does_not_count_it() {
+        let d = tempdir().unwrap();
+        fs::write(d.path().join("big.txt"), long_text(3000)).unwrap();
+        let (mut r, mut fonts, s) = open_reader(d.path(), "big.txt", &Place::default());
+        r.go_to(&mut fonts, &s, 0, (2000, 40)).unwrap();
+        assert_eq!(r.from, (2000, 40), "shown from the place itself");
+        for _ in 0..4 {
+            let (from, end) = (r.from, r.page(&mut fonts, &s).start);
+            assert_eq!(from, end);
+            assert!(r.prev_page(&mut fonts, &s).unwrap());
+            let p = r.page(&mut fonts, &s);
+            assert!(r.from < from && p.end >= from, "nothing is left out");
+        }
+        assert!(!r.counting_done());
+        // Counted, the pages are the ones from the start of the chapter.
+        r.count_all(&mut fonts, &s);
+        r.next_page(&mut fonts, &s).unwrap();
+        assert!(r.starts.contains(&r.from));
+        r.prev_page(&mut fonts, &s).unwrap();
+        assert!(r.starts.contains(&r.from));
     }
 }

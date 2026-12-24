@@ -9,7 +9,7 @@ pub mod layout;
 pub mod linebreak;
 
 pub use layout::{
-    draw_footer, drop_initial, fit, opening_headings, page_index_for, page_starts,
+    draw_footer, drop_initial, fit, opening_headings, opening_title, page_index_for, page_starts,
     page_starts_from, paginate_from, paginate_from_styled, render, render_clipped, repeats_title,
     smooth_image, title_size, wrap_lines, Fine, GrayImage, ImageSource, NoImages, Page, PageStyle,
     PageTextLine, Pos, Settings, TextSpan, FOOTER_PX, LABEL_PX, OPENING_NAME_EM,

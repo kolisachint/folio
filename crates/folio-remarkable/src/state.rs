@@ -76,8 +76,9 @@ choice!(
     /// Order of All books.
     Sort { Recent = "recent", Title = "title", Author = "author" } default Recent);
 
-/// Everything the owner can choose.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Everything the owner can choose. What the settings of a book mean on the
+/// page is in `book_page`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// 0 to [`SIZE_MAX`].
@@ -151,6 +152,12 @@ impl Quick {
         (s.para, s.weight) = (para, weight);
     }
 
+    /// `s` with this set.
+    pub fn with(self, mut s: Settings) -> Settings {
+        self.apply(&mut s);
+        s
+    }
+
     /// Sets the settings of a PDF. Returns the zoom that goes with them.
     pub fn apply_pdf(self, s: &mut Settings) -> f32 {
         let (margin, weight, zoom) = match self {
@@ -164,17 +171,13 @@ impl Quick {
 
     /// The set the settings are at now, if any.
     pub fn of(s: &Settings) -> Option<Quick> {
-        Quick::ALL.into_iter().find(|q| {
-            let mut t = s.clone();
-            q.apply(&mut t);
-            t == *s
-        })
+        Quick::ALL.into_iter().find(|q| q.with(*s) == *s)
     }
 
     /// [`Quick::of`] for a PDF at `zoom`.
     pub fn of_pdf(s: &Settings, zoom: f32) -> Option<Quick> {
         Quick::ALL.into_iter().find(|q| {
-            let mut t = s.clone();
+            let mut t = *s;
             let z = q.apply_pdf(&mut t);
             t == *s && (z - zoom).abs() < 0.01
         })
@@ -183,7 +186,7 @@ impl Quick {
 
 /// A kept page: the place of its first word, so it survives a change of
 /// text size. In a PDF `spine` is the page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bookmark {
     pub spine: u32,
     #[serde(default)]
@@ -192,9 +195,19 @@ pub struct Bookmark {
     pub ch: u32,
     #[serde(default)]
     pub made_ms: u64,
+    /// The first words from there, in a book: shown in the list, and used
+    /// to find the place again when the file has changed. Empty in older
+    /// files.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub words: String,
 }
 
 impl Bookmark {
+    /// Its place in the chapter.
+    pub fn pos(&self) -> (u32, u32) {
+        (self.block, self.ch)
+    }
+
     /// Its place in the book, for ordering.
     pub fn at(&self) -> (u32, u32, u32) {
         (self.spine, self.block, self.ch)
@@ -320,7 +333,7 @@ impl State {
             font_pt: Some(FONT_MIN_PT + u32::from(self.set.size)),
             seq: self.seq,
             sort: self.sort,
-            set: Some(self.set.clone()),
+            set: Some(self.set),
             books: self.books.clone(),
         };
         let data = serde_json::to_vec_pretty(&file)
@@ -366,6 +379,13 @@ impl State {
         if !l.iter().any(|x| x.at() == m.at()) {
             l.push(m);
         }
+    }
+
+    /// Puts a bookmark that was found at another place, or got its words,
+    /// in place of the old one.
+    pub fn update_bookmark(&mut self, rel: &str, old: &Bookmark, new: Bookmark) {
+        self.remove_bookmark(rel, old);
+        self.add_bookmark(rel, new);
     }
 
     pub fn remove_bookmark(&mut self, rel: &str, m: &Bookmark) {
@@ -613,6 +633,7 @@ mod tests {
             block,
             ch: 0,
             made_ms: 5,
+            ..Default::default()
         };
         for x in [m(4, 0), m(1, 7), m(1, 7), m(1, 2)] {
             s.add_bookmark("a.epub", x);

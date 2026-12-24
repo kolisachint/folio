@@ -812,6 +812,37 @@ fn split_segs(segs: Vec<Seg>, n: usize) -> (Vec<Seg>, Vec<Seg>) {
     (a, b)
 }
 
+/// The label ("Chapter Seven") and the title ("A Mad Tea-Party") that the
+/// opening of a chapter shows, each on one line. The label is empty when
+/// there is only a title. `None` without a heading at the start.
+pub fn opening_title(ch: &Chapter) -> Option<(String, String)> {
+    let n = opening_headings(ch);
+    let heads: Vec<String> = ch.blocks[..n]
+        .iter()
+        .map(|b| match b {
+            Block::Heading { text, .. } => text.iter().map(|r| r.text.as_str()).collect(),
+            _ => String::new(),
+        })
+        .collect();
+    let line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    match &heads[..] {
+        [] => None,
+        [one] => {
+            let k = label_len(one);
+            let head: String = one.chars().take(k).collect();
+            let rest: String = one.chars().skip(k).collect();
+            let label = line(&head);
+            Some((
+                label
+                    .trim_end_matches(['.', ':', '—', '–', '-', ' '])
+                    .into(),
+                line(&rest),
+            ))
+        }
+        [label, rest @ ..] => Some((line(label), line(&rest.join(" ")))),
+    }
+}
+
 /// How many chars of a one-heading opening are its label: a first line of
 /// its own, or "Chapter" and a number before the title. 0 = no label.
 fn label_len(text: &str) -> usize {

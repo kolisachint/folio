@@ -737,7 +737,7 @@ fn a_highlight_survives_a_new_size_and_a_new_start() {
     let mut app = long_book(d.path());
     let ink = last(&app, INK);
     assert_eq!((ink.f[0], ink.f[5]), (1, INK_STYLE_HIGHLIGHTER));
-    let b = Look::new(&app.state.set).text_box();
+    let b = app.state.set.geometry(app.text().unwrap().lang).text;
     assert!(ink.f[1] <= b.x && ink.f[2] <= b.y && ink.f[3] >= b.w && ink.f[4] >= b.h);
     let (x1, x2, y) = over_words(&mut app);
     stroke(&mut app, x1, x2, y, 10_000);
@@ -821,8 +821,8 @@ fn a_highlight_made_while_pages_are_counted_stays() {
     let (x1, x2, y) = over_words(&mut app);
     stroke(&mut app, x1, x2, y, 10_000);
     assert_eq!(marks(&app), 1);
-    let (r, fonts, look) = app.text_parts().unwrap();
-    r.count_all(fonts, &look);
+    let (r, fonts, set) = app.text_parts().unwrap();
+    r.count_all(fonts, &set);
     app.update().unwrap();
     assert_eq!(marks(&app), 1);
     assert!(!app.read.bands.is_empty());
@@ -863,19 +863,21 @@ fn the_ribbon_keeps_a_page_through_a_new_size() {
     finger(&mut app, 1340, 70, 0);
     assert_eq!(app.bubble.as_ref().unwrap().text, "Page bookmarked");
     let mark: Bookmark = app.bookmark_here().unwrap();
-    assert_eq!(State::load(d.path()).bookmarks("long.txt"), [mark]);
+    assert_eq!(State::load(d.path()).bookmarks("long.txt"), [mark.clone()]);
+    assert!(mark.words.split(' ').count() == 14, "{}", mark.words);
     for size in [7, 0, 2] {
         let now = app.state.set.size;
         app.menu_act(menus::Act::Set(menus::Set::Size(size - i32::from(now))))
             .unwrap();
-        assert_eq!(app.bookmark_here(), Some(mark), "size {size}");
+        assert_eq!(app.bookmark_here().as_ref(), Some(&mark), "size {size}");
     }
     app.turn(false).unwrap();
     assert_eq!(app.bookmark_here(), None);
     // From the list and back.
     let away = place(&app);
     app.open_menu(Tab::Bookmarks).unwrap();
-    press(&mut app, |a| *a == Act::Menus(menus::Act::ToBookmark(mark)));
+    let to = Act::Menus(menus::Act::ToBookmark(mark.clone()));
+    press(&mut app, |a| *a == to);
     assert_eq!((app.bookmark_here(), &app.sheet), (Some(mark), &None));
     app.open_tools().unwrap();
     press(&mut app, |a| *a == Act::Menus(menus::Act::Back));

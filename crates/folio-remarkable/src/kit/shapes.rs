@@ -146,6 +146,7 @@ pub fn page_ribbon(c: &mut Canvas, thin: bool, kept: bool) {
 
 /// The short bar at the bottom of a reading page: tap here for tools.
 pub fn handle(c: &mut Canvas) {
+    fill(c, &Path::rounded(627.0, 1843.0, 150.0, 18.0, 9.0), PAPER);
     fill(c, &Path::rounded(632.0, 1848.0, 140.0, 8.0, 4.0), INK);
 }
 

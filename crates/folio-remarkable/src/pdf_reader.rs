@@ -501,6 +501,13 @@ impl PdfReader {
         Some(v.image.clone())
     }
 
+    /// Any page with its margins, `w` wide: what was written on it lies at
+    /// `w / PAGE_UNITS`.
+    pub fn whole_page(&mut self, page: usize, w: u32) -> Option<GrayImage> {
+        let v = self.pdf.render_fit(page, w, w * 4, false).ok()?;
+        Some(v.image.clone())
+    }
+
     // ------------------------------------------------------------ touch
 
     /// One raw TOUCH message. `base` is the canvas currently on the

@@ -195,7 +195,7 @@ pub fn tools(f: &mut Fonts, c: &mut Canvas, d: &ToolsData) -> Hits {
                 .icon(Icon::MarkOn)
                 .chip()
                 .draw_right(f, c, right, y);
-            hits.add(r, go(Act::ToBookmark(*m)));
+            hits.add(r, go(Act::ToBookmark(m.clone())));
             right = r.x - 16;
         }
     }
@@ -281,6 +281,8 @@ pub const ROWS: usize = 6;
 /// Width of a page in Pages, and in a list of bookmarks.
 pub const THUMB_W: i32 = 262;
 pub const MARK_W: i32 = 124;
+/// A strip of a PDF page round a highlight.
+pub const STRIP: (i32, i32) = (1076, 140);
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Chapter {
@@ -460,7 +462,13 @@ fn thumb(c: &mut Canvas, r: Rect, img: Option<&GrayImage>, here: bool) {
     };
     let t = if here { 10 } else { 3 };
     outline(c, r.grow(t), t, INK);
-    let Some(img) = img else { return };
+    if let Some(img) = img {
+        paste(c, r, img);
+    }
+}
+
+/// Copies the top left part of a picture that fills `r`.
+fn paste(c: &mut Canvas, r: Rect, img: &GrayImage) {
     for y in 0..r.h as usize {
         let from = y * img.w as usize;
         let to = (r.y as usize + y) * c.width as usize + r.x as usize;
@@ -601,9 +609,12 @@ pub fn bookmarks(f: &mut Fonts, c: &mut Canvas, kind: Kind, kept: bool, d: &List
             );
         }
         block(c, Rect::new(at.x, top + h - 2, at.w, 2), kit::LIGHT);
-        hits.add(Rect::new(64, top, 1160, h), go(Act::ToBookmark(m.mark)));
+        hits.add(
+            Rect::new(64, top, 1160, h),
+            go(Act::ToBookmark(m.mark.clone())),
+        );
         let r = Button::sign(Icon::Close).draw(f, c, 1236, mid as i32 - 52);
-        hits.add(r, go(Act::DropBookmark(m.mark)));
+        hits.add(r, go(Act::DropBookmark(m.mark.clone())));
     }
     hits
 }
@@ -620,7 +631,7 @@ pub enum Mine {
         spine: usize,
         pos: (u32, u32),
     },
-    /// A strip of a PDF page, 1080 x 140.
+    /// A strip of a PDF page, [`STRIP`] large.
     Strip {
         image: Option<GrayImage>,
         name: String,
@@ -649,8 +660,9 @@ pub fn highlights(f: &mut Fonts, c: &mut Canvas, kind: Kind, d: &List<Mine>) -> 
         return hits;
     }
     for (i, m) in d.rows.iter().enumerate() {
-        let row = Rect::new(at.x, at.y + i as i32 * 190, at.w, 190);
-        let mid = row.y as f32 + 95.0;
+        let h = if kind == Kind::Text { 190 } else { 186 };
+        let row = Rect::new(at.x, at.y + i as i32 * h, at.w, h);
+        let mid = (row.y + h / 2) as f32;
         let act = match m {
             Mine::Quote {
                 chapter,
@@ -672,12 +684,9 @@ pub fn highlights(f: &mut Fonts, c: &mut Canvas, kind: Kind, d: &List<Mine>) -> 
             }
             Mine::Strip { image, name, page } => {
                 text_right(f, c, Face::Sans, 30.0, 1340.0, mid - 30.0, 60.0, name, INK);
-                thumb(
-                    c,
-                    Rect::new(64, row.y + 25, 1076, 140),
-                    image.as_ref(),
-                    false,
-                );
+                if let Some(i) = image {
+                    paste(c, Rect::new(64, row.y + 22, STRIP.0, STRIP.1), i);
+                }
                 All::Pdf(super::pdf::Act::Page(*page))
             }
         };
@@ -936,9 +945,7 @@ mod tests {
     fn m(spine: u32) -> Bookmark {
         Bookmark {
             spine,
-            block: 0,
-            ch: 0,
-            made_ms: 0,
+            ..Bookmark::default()
         }
     }
 
