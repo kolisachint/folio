@@ -201,9 +201,7 @@ impl Book {
                 // First page through folio-pdf, panic-safe: a damaged
                 // or encrypted PDF has already failed to open, and a
                 // render failure is just "no cover".
-                let rendered = catch_unwind(AssertUnwindSafe(|| {
-                    pdf.small(0, w, h)
-                }));
+                let rendered = catch_unwind(AssertUnwindSafe(|| pdf.small(0, w, h)));
                 match rendered {
                     Ok(Ok(img)) if img.w > 0 && img.h > 0 => Some(img),
                     _ => None,

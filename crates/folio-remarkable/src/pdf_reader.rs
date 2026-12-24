@@ -69,7 +69,10 @@ pub enum TouchEffect {
     /// The page moves under a finger: show it, quickly.
     Moving,
     /// Show the page. `moved`: at another place, which is to be saved.
-    Show { mode: i32, moved: bool },
+    Show {
+        mode: i32,
+        moved: bool,
+    },
     /// Two fingers are at this zoom.
     Zooming(f32),
     /// A tap on a button of the app.
@@ -202,7 +205,10 @@ impl PdfReader {
                 w
             }
             Err(e) => {
-                eprintln!("folio-remarkable: reading {} failed: {e}", ink_file.display());
+                eprintln!(
+                    "folio-remarkable: reading {} failed: {e}",
+                    ink_file.display()
+                );
                 let mut w = Worksheet::new(pdf.page_count());
                 w.keep_old_file();
                 w
@@ -276,7 +282,10 @@ impl PdfReader {
             fs::rename(&tmp, &self.survey_file).ok()
         };
         if write().is_none() {
-            eprintln!("folio-remarkable: the margins of {} were not kept", self.rel);
+            eprintln!(
+                "folio-remarkable: the margins of {} were not kept",
+                self.rel
+            );
         }
     }
 
@@ -453,7 +462,11 @@ impl PdfReader {
                 // Until the margins are known the page is whole: finding them
                 // here would hold up the page.
                 let known = self.pdf.known_survey().is_some() && !self.is_picture_book();
-                let m = if known { self.margins } else { Margins::Printed };
+                let m = if known {
+                    self.margins
+                } else {
+                    Margins::Printed
+                };
                 let ink = self.sheet.ink_boxes();
                 self.pdf
                     .frame(s, m, (W as u32, vh as u32), &ink)
@@ -601,10 +614,7 @@ impl PdfReader {
     /// Where a step on the same page leads. None: to the next page.
     fn step(&mut self, forward: bool) -> Option<f32> {
         let (f, at) = self.view();
-        let (vh, bh) = (
-            self.window().h as f32,
-            (f.shown[3] - f.shown[1]) * at.scale,
-        );
+        let (vh, bh) = (self.window().h as f32, (f.shown[3] - f.shown[1]) * at.scale);
         if self.zoom <= 1.0 || bh + 68.0 <= vh {
             return None;
         }
@@ -981,7 +991,8 @@ impl PdfReader {
         match self.pdf.print(page, &at, w, h) {
             Ok(p) => {
                 for row in y0..y1 {
-                    let from = &p.row((row - y) as u32, w)[(k.x0 - x) as usize..(k.x1 - x) as usize];
+                    let from =
+                        &p.row((row - y) as u32, w)[(k.x0 - x) as usize..(k.x1 - x) as usize];
                     let to = row as usize * c.width as usize + k.x0 as usize;
                     let to = &mut c.pixels[to..to + from.len()];
                     to.copy_from_slice(from);
@@ -1006,7 +1017,12 @@ impl PdfReader {
             self.map = self.small(pane.page, r.w as u32).map(|i| (pane.page, i));
         }
         let small = self.map.as_ref().map(|(_, i)| i);
-        minimap::draw(c, r, small, minimap::frame(r, &pane.at, pane.area, pane.height));
+        minimap::draw(
+            c,
+            r,
+            small,
+            minimap::frame(r, &pane.at, pane.area, pane.height),
+        );
         self.map_at = Some(r);
     }
 
@@ -1306,4 +1322,526 @@ pub fn on_a_page(image: &GrayImage) -> Canvas {
         c.pixels[at..at + n].copy_from_slice(&line[..n]);
     }
     c
+}
+
+/// A Letter PDF whose pages are full of lines, for tests.
+#[cfg(test)]
+pub(crate) fn full_pdf(pages: usize) -> Vec<u8> {
+    let mut objects = vec![
+        "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+        format!(
+            "<</Type/Pages/Count {pages}/Kids[{}]>>",
+            (0..pages)
+                .map(|i| format!("{} 0 R ", 3 + 2 * i))
+                .collect::<String>()
+        ),
+    ];
+    for i in 0..pages {
+        let bars: String = (0..45)
+            .map(|k| {
+                format!(
+                    "72 {} {} 7 re f ",
+                    60 + k * 15,
+                    300 + (k * 37 + i * 11) % 160
+                )
+            })
+            .collect();
+        objects.push(format!(
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents {} 0 R>>",
+            4 + 2 * i
+        ));
+        objects.push(format!(
+            "<</Length {}>>stream\n{bars}\nendstream",
+            bars.len() + 1
+        ));
+    }
+    let mut out = String::from("%PDF-1.4\n");
+    let mut at = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        at.push(out.len());
+        out += &format!("{} 0 obj\n{o}\nendobj\n", i + 1);
+    }
+    let xref = out.len();
+    out += &format!("xref\n0 {}\n0000000000 65535 f \n", at.len() + 1);
+    for a in &at {
+        out += &format!("{a:010} 00000 n \n");
+    }
+    out += &format!(
+        "trailer<</Size {}/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n",
+        at.len() + 1
+    );
+    out.into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::{PHASE_CANCEL as C, PHASE_DOWN as D, PHASE_MOVE as M, PHASE_UP as U};
+    use tempfile::{tempdir, TempDir};
+
+    fn open_at(place: &Place) -> (PdfReader, TempDir) {
+        let d = tempdir().unwrap();
+        fs::write(d.path().join("doc.pdf"), full_pdf(3)).unwrap();
+        let book = Book::open_safe(d.path(), "doc.pdf").unwrap();
+        (PdfReader::open(book, place, d.path()).unwrap(), d)
+    }
+
+    fn open() -> (PdfReader, TempDir) {
+        open_at(&Place::default())
+    }
+
+    fn picture(r: &mut PdfReader) -> Canvas {
+        let mut c = kit::page();
+        r.draw(&mut Fonts::new(), &mut c);
+        c
+    }
+
+    fn shown(e: TouchEffect) -> bool {
+        matches!(
+            e,
+            TouchEffect::Show {
+                mode: MODE_CONTENT,
+                moved: true
+            }
+        )
+    }
+
+    /// Messages `(phase, finger, x, y, ms)`; what the last one did.
+    fn touches(r: &mut PdfReader, l: &[(i32, i32, i32, i32, i64)]) -> TouchEffect {
+        l.iter().fold(TouchEffect::None, |_, &(p, id, x, y, t)| {
+            r.on_touch(p, id, x, y, t, false)
+        })
+    }
+
+    fn tap(r: &mut PdfReader, x: i32, y: i32, t: i64) -> TouchEffect {
+        touches(r, &[(D, 1, x, y, t), (U, 1, x, y, t + 80)])
+    }
+
+    fn later() -> Instant {
+        Instant::now() + Duration::from_millis(400)
+    }
+
+    #[test]
+    fn opens_whole_turns_pages_and_names_them() {
+        let (mut r, _d) = open();
+        assert_eq!((r.page_count(), r.zoom()), (3, 1.0));
+        assert_eq!(r.title, "doc");
+        assert_eq!(r.place_label(), "Page 1 of 3");
+        assert_eq!(r.turn(false), TouchEffect::AtEnd(false));
+        assert!(shown(r.turn(true)) && shown(r.turn(true)));
+        assert_eq!(r.place().label, "Page 3 of 3");
+        assert_eq!(r.place().read, Some(1000));
+        assert_eq!(r.turn(true), TouchEffect::AtEnd(true));
+        r.go_to_page(99);
+        assert_eq!(r.page(), 2);
+    }
+
+    #[test]
+    fn every_sixth_turn_is_clean() {
+        let (mut r, _d) = open();
+        let modes: Vec<i32> = (0..6)
+            .map(|i| match r.turn(i % 2 == 0) {
+                TouchEffect::Show { mode, .. } => mode,
+                e => panic!("{e:?}"),
+            })
+            .collect();
+        assert_eq!(modes[..5], [MODE_CONTENT; 5]);
+        assert_eq!(modes[5], MODE_FULL);
+    }
+
+    #[test]
+    fn steps_over_an_enlarged_page_and_back_the_same_way() {
+        let (mut r, _d) = open();
+        r.set_zoom_at(2.0, (700.0, 0.0));
+        let walk = |r: &mut PdfReader, forward| {
+            let mut l = vec![(r.page(), (r.cy * 1000.0).round())];
+            while !matches!(r.turn(forward), TouchEffect::AtEnd(_)) {
+                l.push((r.page(), (r.cy * 1000.0).round()));
+            }
+            l
+        };
+        let on = walk(&mut r, true);
+        assert!(on.len() >= 6, "{on:?}");
+        assert!(on.windows(2).all(|w| w[0].0 < w[1].0 || w[0].1 < w[1].1));
+        let mut back = walk(&mut r, false);
+        back.reverse();
+        assert_eq!(on.len(), back.len(), "{on:?} {back:?}");
+        assert_eq!(on.first(), back.first());
+        assert_eq!(on.last(), back.last());
+    }
+
+    #[test]
+    fn a_place_comes_back_and_a_wild_one_is_brought_in() {
+        let (mut r, _d) = open();
+        r.set_zoom_at(1.8, (900.0, 1200.0));
+        r.turn(true);
+        let p = r.place();
+        assert_eq!((p.pdf_zoom, p.pdf_x, p.pdf_y), (180, 0, 0));
+        let (mut r2, _d2) = open_at(&p);
+        let (a, b) = (r.panes()[0], r2.panes()[0]);
+        assert_eq!((a.page, r2.zoom()), (b.page, 1.8));
+        assert!((a.at.x - b.at.x).abs() <= 1.0 && (a.at.y - b.at.y).abs() <= 1.0);
+
+        let (mut r, _d) = open_at(&Place {
+            spine: 9999,
+            pdf_zoom: 9999,
+            pdf_centre: Some((4_000_000, 4_000_000)),
+            ..Place::default()
+        });
+        assert_eq!((r.page(), r.zoom()), (2, MAX_ZOOM));
+        r.panes();
+        assert!(r.cx < 1.0 && r.cy < 1.0);
+    }
+
+    #[test]
+    fn a_place_of_an_older_folio_shows_the_same_part() {
+        // Saved as pixels of the enlarged page, from the top left corner.
+        let old = Place {
+            pdf_zoom: 300,
+            pdf_x: 1400,
+            pdf_y: 1900,
+            ..Place::default()
+        };
+        let (mut r, _d) = open_at(&old);
+        let (f, at) = r.view();
+        let left = -(at.x + f.shown[0] * at.scale);
+        let top = -(at.y + f.shown[1] * at.scale);
+        assert!((left - 1400.0).abs() < 2.0, "{left}");
+        assert!((top - 1900.0).abs() < 2.0, "{top}");
+    }
+
+    #[test]
+    fn the_point_under_a_pinch_stays_there() {
+        let (mut r, _d) = open();
+        r.set_zoom_at(2.0, (700.0, 900.0));
+        let here = (500.0, 700.0);
+        let before = r.panes()[0].at.to_page(here);
+        // Fingers 200 px apart go to 300 px.
+        let e = touches(
+            &mut r,
+            &[
+                (D, 1, 400, 700, 0),
+                (D, 2, 600, 700, 10),
+                (M, 2, 650, 700, 100),
+                (M, 1, 350, 700, 110),
+                (U, 2, 650, 700, 200),
+            ],
+        );
+        assert!(shown(e), "{e:?}");
+        assert!((r.zoom() - 3.0).abs() < 0.02, "{}", r.zoom());
+        let after = r.panes()[0].at.to_page(here);
+        assert!((before.0 - after.0).abs() < 1.0 && (before.1 - after.1).abs() < 1.0);
+        // Nearly whole is whole, and there is an end to it.
+        r.set_zoom_at(1.04, here);
+        assert_eq!(r.zoom(), 1.0);
+        r.set_zoom_at(40.0, here);
+        assert_eq!(r.zoom(), MAX_ZOOM);
+    }
+
+    #[test]
+    fn a_pinch_names_the_zoom_four_times_a_second() {
+        let (mut r, _d) = open();
+        touches(&mut r, &[(D, 1, 250, 400, 0), (D, 2, 450, 400, 10)]);
+        let named: Vec<i64> = [(60, 500), (160, 550), (300, 600), (420, 650), (700, 700)]
+            .into_iter()
+            .filter(|&(t, x)| matches!(r.on_touch(M, 2, x, 400, t, false), TouchEffect::Zooming(_)))
+            .map(|(t, _)| t)
+            .collect();
+        assert!((2..=3).contains(&named.len()), "{named:?}");
+        assert!(named.windows(2).all(|w| w[1] - w[0] >= NAMED_EVERY_MS));
+        assert!(shown(r.on_touch(U, 2, 700, 400, 800, false)));
+    }
+
+    #[test]
+    fn a_lost_finger_leaves_the_view_as_it_was() {
+        let (mut r, _d) = open();
+        r.set_zoom_at(2.0, (700.0, 900.0));
+        let before = r.panes();
+        let e = touches(
+            &mut r,
+            &[
+                (D, 1, 250, 400, 0),
+                (D, 2, 450, 400, 10),
+                (M, 2, 550, 400, 100),
+                (C, 2, 550, 400, 200),
+            ],
+        );
+        assert_eq!(
+            e,
+            TouchEffect::Show {
+                mode: MODE_CONTENT,
+                moved: false
+            }
+        );
+        assert_eq!(r.panes(), before);
+        // A drag that the pen ends goes back too.
+        touches(&mut r, &[(D, 1, 500, 500, 1000), (M, 1, 300, 400, 1100)]);
+        touches(&mut r, &[(C, 1, 300, 400, 1200)]);
+        assert_eq!(r.panes(), before);
+        tap(&mut r, 1200, 900, 10_000);
+        assert!(shown(r.poll(later())), "and a tap works again");
+    }
+
+    #[test]
+    fn a_drag_follows_the_finger_and_stops_at_the_edges() {
+        let (mut r, _d) = open();
+        r.set_zoom_at(2.0, (700.0, 900.0));
+        let at = r.panes()[0].at;
+        touches(&mut r, &[(D, 1, 800, 900, 0), (M, 1, 700, 850, 100)]);
+        // The place where it lifts counts, however fast it was.
+        assert!(shown(r.on_touch(U, 1, 650, 840, 130, false)));
+        let to = r.panes()[0].at;
+        assert!((to.x - at.x + 150.0).abs() <= 1.0, "{at:?} {to:?}");
+        assert!((to.y - at.y + 60.0).abs() <= 1.0);
+        touches(&mut r, &[(D, 1, 10, 10, 1000), (M, 1, 700, 700, 1100)]);
+        for i in 0..6 {
+            let t = 2000 + i * 1000;
+            touches(
+                &mut r,
+                &[
+                    (D, 1, 10, 10, t),
+                    (M, 1, 700, 900, t + 100),
+                    (U, 1, 1400, 1800, t + 500),
+                ],
+            );
+        }
+        let (f, at) = r.view();
+        assert!((at.x + f.shown[0] * at.scale - 14.0).abs() < 1.0, "{at:?}");
+        assert_eq!(r.page(), 0, "an edge does not turn the page");
+    }
+
+    #[test]
+    fn a_moving_page_is_shown_six_times_a_second() {
+        let (mut r, _d) = open();
+        r.set_zoom_at(2.0, (700.0, 900.0));
+        r.on_touch(D, 1, 900, 900, 0, false);
+        let n = (1..=120i64)
+            .filter(|i| {
+                let e = r.on_touch(M, 1, 900 - *i as i32 * 4, 900, i * 16, false);
+                e == TouchEffect::Moving
+            })
+            .count() as i64;
+        assert!((6..=1 + 1920 / MOVING_EVERY_MS).contains(&n), "{n}");
+    }
+
+    /// The print never changes with how it was reached: while a finger moves
+    /// the page, when it lifts, and when the page is drawn again later.
+    #[test]
+    fn a_moved_page_is_the_same_pixel_for_pixel() {
+        let (mut r, _d) = open();
+        r.set_zoom_at(2.0, (300.0, 1500.0));
+        picture(&mut r);
+        assert!(!r.work_ahead(), "the surroundings");
+        let n = r.cache_len();
+        touches(&mut r, &[(D, 1, 700, 900, 0), (M, 1, 671, 877, 400)]);
+        let moving = picture(&mut r);
+        r.on_touch(U, 1, 671, 877, 900, false);
+        let lifted = picture(&mut r);
+        assert_eq!(moving.pixels, lifted.pixels);
+        assert_eq!(r.cache_len(), n, "cut out of what was there");
+        assert_eq!(picture(&mut r).pixels, lifted.pixels);
+    }
+
+    #[test]
+    fn a_tap_waits_for_a_second_one() {
+        let (mut r, _d) = open();
+        assert_eq!(tap(&mut r, 1200, 900, 0), TouchEffect::None);
+        assert_eq!(r.poll(Instant::now()), TouchEffect::None);
+        assert!(shown(r.poll(later())));
+        assert_eq!(r.page(), 1);
+        tap(&mut r, 1200, 900, 10_000);
+        assert!(shown(tap(&mut r, 1210, 905, 10_150)));
+        assert_eq!((r.page(), r.zoom()), (1, 2.0));
+        tap(&mut r, 600, 700, 20_000);
+        assert!(shown(tap(&mut r, 600, 700, 20_150)));
+        assert_eq!(r.zoom(), 1.0);
+        // The tools, the ribbon and a button do not wait.
+        assert_eq!(tap(&mut r, 700, 40, 30_000), TouchEffect::Tools);
+        assert_eq!(tap(&mut r, 1360, 40, 31_000), TouchEffect::Mark);
+        r.on_touch(D, 1, 700, 900, 32_000, true);
+        let e = r.on_touch(U, 1, 700, 900, 32_050, true);
+        assert_eq!(e, TouchEffect::Button(700, 900));
+    }
+
+    #[test]
+    fn moves_over_a_whole_page() {
+        let (mut r, _d) = open();
+        let mut swipe = |a: (i32, i32), b: (i32, i32), t: i64| {
+            let half = ((a.0 + b.0) / 2, (a.1 + b.1) / 2);
+            touches(
+                &mut r,
+                &[
+                    (D, 1, a.0, a.1, t),
+                    (M, 1, half.0, half.1, t + 100),
+                    (U, 1, b.0, b.1, t + 900),
+                ],
+            )
+        };
+        assert!(shown(swipe((1200, 800), (700, 810), 0)));
+        assert_eq!(swipe((700, 600), (710, 1300), 2000), TouchEffect::None);
+        assert_eq!(swipe((700, 100), (710, 600), 4000), TouchEffect::GoHome);
+        assert_eq!(swipe((700, 1800), (710, 1300), 6000), TouchEffect::Tools);
+        assert!(shown(swipe((300, 800), (900, 810), 8000)));
+        assert_eq!(
+            swipe((300, 800), (900, 810), 9900),
+            TouchEffect::AtEnd(false)
+        );
+    }
+
+    #[test]
+    fn the_map_moves_the_view_and_is_not_there_on_a_whole_page() {
+        let (mut r, _d) = open();
+        picture(&mut r);
+        assert_eq!(r.map_area(), None);
+        r.set_zoom_at(3.0, (0.0, 0.0));
+        picture(&mut r);
+        let m = r.map_area().unwrap();
+        // Also while writing: it is a button, not the page.
+        for writing in [false, true] {
+            if writing {
+                r.set_writing(true);
+                r.set_zoom_at(3.0, (0.0, 200.0));
+                picture(&mut r);
+            }
+            let (x, y) = (m.x + m.w / 2, m.y + m.h / 2);
+            let e = touches(
+                &mut r,
+                &[
+                    (D, 1, m.x + 5, m.y + 5, 0),
+                    (M, 1, x, y, 200),
+                    (U, 1, x, y, 900),
+                ],
+            );
+            assert!(shown(e), "{e:?}");
+            let p = r.panes()[0];
+            let (cx, cy) = p.area.centre();
+            let mid = p.at.to_page((cx as f32, cy as f32));
+            assert!((mid.0 - 620.0).abs() < 8.0, "{mid:?}");
+            assert!((mid.1 - p.height / 2.0).abs() < 8.0, "{mid:?}");
+        }
+    }
+
+    #[test]
+    fn margins_and_the_glass() {
+        let (mut r, _d) = open();
+        let mut at = |m| {
+            r.set_look(m, false, false);
+            let (f, at) = r.view();
+            // The side on which the box is the tighter fit.
+            let left = at.x + f.shown[0] * at.scale;
+            (left.min(at.y + f.shown[1] * at.scale), at.scale)
+        };
+        let (thin, k) = at(Margins::Thin);
+        let (normal, k1) = at(Margins::Normal);
+        let (_, k2) = at(Margins::Printed);
+        assert!((13.0..=15.0).contains(&thin), "{thin}");
+        assert!((55.0..=57.0).contains(&normal), "{normal}");
+        assert!(k > k1 && k1 > k2);
+    }
+
+    #[test]
+    fn a_hand_does_nothing_on_the_paper_while_writing() {
+        let (mut r, _d) = open();
+        r.set_writing(true);
+        assert_eq!(tap(&mut r, 1200, 900, 0), TouchEffect::None);
+        assert_eq!(r.poll(later()), TouchEffect::None);
+        let e = touches(
+            &mut r,
+            &[
+                (D, 1, 1200, 900, 1000),
+                (M, 1, 700, 900, 1100),
+                (U, 1, 500, 900, 1200),
+            ],
+        );
+        assert_eq!((e, r.page()), (TouchEffect::None, 0));
+        assert!(r.panes()[0].area.y == BAR);
+    }
+
+    #[test]
+    fn question_and_answer_share_the_glass() {
+        let (mut r, _d) = open();
+        r.set_writing(true);
+        let mut marks = vec![(2, 7)];
+        r.go_to_page(1);
+        let (p, w) = (worksheet::Paper::Lined, worksheet::Place::AfterThis);
+        assert!(r.add_answers(p, 1, w, &mut marks));
+        assert_eq!((r.page(), r.page_count()), (2, 4));
+        assert_eq!(marks, [(3, 7)], "the bookmark went along");
+        assert_eq!(r.page_name(2), "Answer 1");
+        r.set_split(true);
+        let l = r.panes();
+        assert_eq!((l[0].page, l[1].page), (1, 2));
+        assert_eq!(l[0].area.bottom() + BETWEEN, l[1].area.y);
+        assert_eq!(r.pane_at(700, 300).map(|p| p.page), Some(1));
+        assert_eq!(r.pane_at(700, 1500).map(|p| p.page), Some(2));
+        assert_eq!(r.pane_at(700, BAR + QUESTION + 20), None);
+        r.set_half(1);
+        let low = r.panes()[1];
+        assert!((low.at.y + low.height * low.at.scale - H as f32).abs() <= 1.0);
+        // Up from the top does not move it, down does.
+        r.move_question(-1);
+        assert_eq!(r.panes()[0], l[0]);
+        r.move_question(1);
+        assert!(r.panes()[0].at.y < l[0].at.y);
+        // Another page: no question any more.
+        r.next_page(true);
+        assert_eq!(r.panes().len(), 1);
+    }
+
+    #[test]
+    fn drawing_a_part_again_changes_nothing() {
+        let (mut r, _d) = open();
+        r.set_writing(true);
+        r.set_look(Margins::Thin, false, true);
+        for (kind, y) in [(ink::Kind::Pen, 500.0), (ink::Kind::Highlight, 520.0)] {
+            let pts = vec![(200.0, y), (500.0, y + 60.0), (900.0, y - 30.0)];
+            r.add_stroke(0, Stroke::new(kind, 8.0, pts).unwrap());
+        }
+        let whole = picture(&mut r);
+        let mut c = whole.clone();
+        let part = Rect::new(300, 400, 500, 400);
+        kit::block(&mut c, part, 90);
+        let pane = r.panes()[0];
+        r.draw_part(&mut Fonts::new(), &mut c, &pane, part);
+        assert_eq!(c.pixels, whole.pixels);
+    }
+
+    #[test]
+    fn the_margins_are_found_once() {
+        let (r, d) = open();
+        let f = PdfReader::survey_path(d.path(), "doc.pdf");
+        let text = fs::read_to_string(&f).unwrap();
+        assert_eq!(Survey::from_text(&text), r.pdf.known_survey().cloned());
+        // A file that makes no sense is found again.
+        fs::write(&f, "folio-margins 1 9").unwrap();
+        let book = Book::open_safe(d.path(), "doc.pdf").unwrap();
+        PdfReader::open(book, &Place::default(), d.path()).unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), text);
+    }
+
+    #[test]
+    fn zoom_names() {
+        for (z, s) in [
+            (1.0, "Whole page"),
+            (1.25, "1.25×"),
+            (1.5, "1.5×"),
+            (2.0, "2×"),
+        ] {
+            assert_eq!(zoom_label(z), s);
+        }
+    }
+
+    #[test]
+    fn a_strip_shows_the_highlight() {
+        let (mut r, _d) = open();
+        let line = vec![(200.0, 700.0), (900.0, 700.0)];
+        r.add_stroke(
+            1,
+            Stroke::new(ink::Kind::Highlight, ink::HIGHLIGHT_WIDTH, line).unwrap(),
+        );
+        assert_eq!(r.highlights(), [(1, 700.0)]);
+        let i = r.strip(&mut Fonts::new(), (1, 700.0), (1076, 140)).unwrap();
+        assert_eq!((i.w, i.h), (1076, 140));
+        assert!(i.pixels[70 * 1076 + 500] <= ink::HIGHLIGHT_GRAY);
+    }
 }

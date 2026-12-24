@@ -585,7 +585,12 @@ impl Pdf {
         let scale = f32::from_bits(key.scale_bits);
         let gray = guard(|| {
             self.doc
-                .render_region(key.page, scale, (key.x as f32, key.y as f32), (key.w, key.h))
+                .render_region(
+                    key.page,
+                    scale,
+                    (key.x as f32, key.y as f32),
+                    (key.w, key.h),
+                )
                 .map_err(|_| damaged("page did not render"))
         })?;
         let mut pixels = gray.gray;

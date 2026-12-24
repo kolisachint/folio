@@ -32,17 +32,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let picture = pdf.survey().is_picture_book();
     println!("margins {:?}, picture book: {picture}", t.elapsed());
     let (w, h) = (SCREEN_W as f32, SCREEN_H as f32);
-    let mut save = |page: usize, zoom: f32, name: String| -> Result<(), Box<dyn std::error::Error>> {
-        let f = pdf.frame(page, Margins::Thin, (SCREEN_W, SCREEN_H), &[])?;
-        let at = f.place(zoom, 0.5, 0.0, w, h, false);
-        let t = Instant::now();
-        let v = pdf.render_placed(page, &at, SCREEN_W, SCREEN_H)?;
-        println!("{name}: {:?}", t.elapsed());
-        image::GrayImage::from_raw(v.w, v.h, v.pixels)
-            .ok_or("size")?
-            .save(out.join(name))?;
-        Ok(())
-    };
+    let mut save =
+        |page: usize, zoom: f32, name: String| -> Result<(), Box<dyn std::error::Error>> {
+            let f = pdf.frame(page, Margins::Thin, (SCREEN_W, SCREEN_H), &[])?;
+            let at = f.place(zoom, 0.5, 0.0, w, h, false);
+            let t = Instant::now();
+            let v = pdf.render_placed(page, &at, SCREEN_W, SCREEN_H)?;
+            println!("{name}: {:?}", t.elapsed());
+            image::GrayImage::from_raw(v.w, v.h, v.pixels)
+                .ok_or("size")?
+                .save(out.join(name))?;
+            Ok(())
+        };
     let pages = Pdf::open(Path::new(&args[1]))?.page_count();
     for page in 0..pages {
         save(page, 1.0, format!("page-{:03}.png", page + 1))?;

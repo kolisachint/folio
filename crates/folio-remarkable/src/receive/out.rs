@@ -146,7 +146,10 @@ mod tests {
         assert!(hindi.ends_with("%2C%20answered.pdf") && hindi.is_ascii());
         // Nothing in a name can end the header or the quotes.
         let bad = named("a\"\r\nSet-Cookie: x.pdf");
-        assert!(!bad.contains(['\r', '\n']) && bad.matches('"').count() == 2, "{bad}");
+        assert!(
+            !bad.contains(['\r', '\n']) && bad.matches('"').count() == 2,
+            "{bad}"
+        );
     }
 
     #[test]

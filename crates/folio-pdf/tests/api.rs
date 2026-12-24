@@ -154,10 +154,7 @@ fn three_page_fixture_opens_with_meta_and_size() {
     let view = fit(&mut pdf, 0, Margins::Thin, SCREEN_W, SCREEN_H);
     assert_eq!((view.w, view.h), (SCREEN_W, SCREEN_H));
     assert!(ink_count(&view) > 1000, "page 0 has text ink");
-    assert!(
-        view.pixels.iter().all(|&v| v % 17 == 0),
-        "16 levels only"
-    );
+    assert!(view.pixels.iter().all(|&v| v % 17 == 0), "16 levels only");
     assert_eq!(view.pixels[0], 255, "canvas corner is white");
 }
 
@@ -302,7 +299,11 @@ fn landscape_page_is_centred_in_a_portrait_canvas() {
     // The width fits; the page stands in the middle of the height.
     assert!((at.scale - 400.0 / PAGE_UNITS).abs() < 1e-4 && at.x.abs() < 1.0);
     let bottom = 600.0 - (at.y + f.page_h * at.scale);
-    assert!(at.y > 100.0 && (at.y - bottom).abs() < 1.5, "{} {bottom}", at.y);
+    assert!(
+        at.y > 100.0 && (at.y - bottom).abs() < 1.5,
+        "{} {bottom}",
+        at.y
+    );
     let view = pdf.render_placed(0, &at, 400, 600).unwrap();
     assert!(ink_count(&view) > 100, "landscape text rendered");
     let _ = fs::remove_file(&path);
@@ -399,7 +400,12 @@ fn bad_requests_are_invalid_arguments_not_panics() {
     assert!(bad(pdf.render_placed(9, &at, 100, 100)));
     assert!(bad(pdf.render_placed(0, &at, 0, 100)));
     assert!(bad(pdf.small(9, 10, 10)) && bad(pdf.small(0, 10, 0)));
-    for (scale, x) in [(0.0, 0.0), (f32::NAN, 0.0), (1.0, f32::INFINITY), (1.0, 1e9)] {
+    for (scale, x) in [
+        (0.0, 0.0),
+        (f32::NAN, 0.0),
+        (1.0, f32::INFINITY),
+        (1.0, 1e9),
+    ] {
         let at = Placement { scale, x, ..at };
         assert!(bad(pdf.render_placed(0, &at, 10, 10)), "{scale} {x}");
     }

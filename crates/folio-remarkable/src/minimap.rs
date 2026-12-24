@@ -109,14 +109,22 @@ mod tests {
         c.pixels.fill(120);
         let map = place(1754.0);
         draw(&mut c, map, None, Rect::new(map.x, map.y, 60, 80));
-        let px = |x: i32, y: i32| c.pixels[(y * W + x) as usize];
-        assert_eq!(px(map.x - HALO - 1, map.y), 120);
-        assert_eq!(px(map.x - HALO, map.y), 255);
-        assert_eq!(px(map.x - LINE, map.y), 0);
-        assert_eq!((px(map.x + 3, map.y + 3), px(map.x + 8, map.y + 40)), (0, 255));
-        assert_eq!(px(map.x + 30, map.y + 40), 255);
+        let px = |c: &Canvas, x: i32, y: i32| c.pixels[(y * W + x) as usize];
+        assert_eq!(px(&c, map.x - HALO - 1, map.y), 120);
+        assert_eq!(px(&c, map.x - HALO, map.y), 255);
+        assert_eq!(px(&c, map.x - LINE, map.y), 0);
+        assert_eq!(
+            (px(&c, map.x + 3, map.y + 3), px(&c, map.x + 8, map.y + 40)),
+            (0, 255)
+        );
+        assert_eq!(px(&c, map.x + 30, map.y + 40), 255);
         // A frame smaller than its own lines does not leave the map.
-        draw(&mut c, map, None, Rect::new(map.right() - 1, map.bottom() - 1, 1, 1));
-        assert_eq!(px(map.right() + LINE, map.bottom()), 255);
+        draw(
+            &mut c,
+            map,
+            None,
+            Rect::new(map.right() - 1, map.bottom() - 1, 1, 1),
+        );
+        assert_eq!(px(&c, map.right() + LINE, map.bottom()), 255);
     }
 }

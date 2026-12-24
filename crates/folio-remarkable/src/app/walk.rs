@@ -98,7 +98,7 @@ impl Walk<'_> {
             self.app.start_writing()?;
             self.shot(&format!("{kind}-write"))?;
             self.act(
-                Act::Write(crate::screens::write::Act::More),
+                Act::Write(crate::screens::write::Act::AddPage),
                 &format!("{kind}-write-add"),
             )?;
             self.app.go(Screen::Export)?;
@@ -117,7 +117,8 @@ fn settle(app: &mut App<MemoryLink>) -> io::Result<()> {
         confirm(app)?;
         app.idle(true)?;
         let counting = app.text().is_some_and(|r| !r.all_known());
-        if !app.lib.busy() && !app.stale && !counting && !app.thumbs_wanted() {
+        if !app.lib.busy() && !app.stale && !counting && !app.thumbs_wanted() && !app.export_busy()
+        {
             break;
         }
     }

@@ -1239,7 +1239,11 @@ mod tests {
             names(&w),
             ["Question 1", "Answer 1", "Answer 2", "Question 2"]
         );
-        assert_eq!(places(&marks), [0, 3], "the bookmark went along with page 2");
+        assert_eq!(
+            places(&marks),
+            [0, 3],
+            "the bookmark went along with page 2"
+        );
         assert_eq!(marks[1].1, 101, "and stays as old as it was");
         assert_eq!(w.count_text(), "2 question pages and 2 answer pages");
         assert_eq!(w.question_of(2), 0);

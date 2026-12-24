@@ -98,6 +98,7 @@ fn phone_to_shelf_to_port_closed() {
     let receiver = server();
     let mut session = receiver
         .start(Config {
+            out: None,
             root: root.to_path_buf(),
             addr: Ipv4Addr::LOCALHOST,
             port: 0,
@@ -187,6 +188,7 @@ fn phone_to_shelf_to_port_closed() {
     // the arrived books untouched.
     let again = receiver
         .start(Config {
+            out: None,
             root: root.to_path_buf(),
             addr: Ipv4Addr::LOCALHOST,
             port: 0,

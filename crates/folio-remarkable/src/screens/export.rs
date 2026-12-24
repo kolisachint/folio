@@ -6,7 +6,7 @@ use folio_layout::{Canvas, Face, Fonts, GrayImage};
 use super::add::Card;
 use super::{bottom_bar, Act as All, Drawn, Hits, Rect};
 use crate::kit::shapes::{dashed, outline};
-use crate::kit::text::{self, one, text, text_centre};
+use crate::kit::text::{self, measure, one, text, text_centre};
 use crate::kit::{self, block, icon, qr, seg, Button, Icon, INK, RULE, SECOND};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,19 +135,7 @@ pub fn draw(f: &mut Fonts, d: &ExportData) -> Drawn {
     outline(c, Rect::new(94, 894, 1216, 592), 2, INK);
     phone(f, c, &mut hits, d);
     let s = "The PDF is also in the exported folder, for a USB cable. The worksheet you were sent stays as it was, so it can be used again.";
-    text::block(
-        f,
-        c,
-        Face::Serif,
-        33.0,
-        80.0,
-        1530.0,
-        52.0,
-        1244.0,
-        3,
-        s,
-        INK,
-    );
+    note(f, c, s, "exported");
     bottom_bar(f, c, &mut hits, None);
     Drawn { canvas, hits }
 }
@@ -248,6 +236,24 @@ fn phone(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, d: &ExportData) {
     text::block(f, c, Face::Sans, 27.0, x, y + 20.0, 42.0, w, 2, s, SECOND);
 }
 
+/// The note under the card, with one word of it in bold.
+fn note(f: &mut Fonts, c: &mut Canvas, s: &str, bold: &str) {
+    let (mut x, mut y) = (80.0, 1530.0);
+    let space = measure(f, Face::Serif, 33.0, " ");
+    for word in s.split(' ') {
+        let face = match word == bold {
+            true => Face::SerifBold,
+            false => Face::Serif,
+        };
+        let w = measure(f, face, 33.0, word);
+        if x > 80.0 && x + w > 1324.0 {
+            (x, y) = (80.0, y + 52.0);
+        }
+        text(f, c, face, 33.0, x, y, 52.0, word, INK);
+        x += w + space;
+    }
+}
+
 fn paste(c: &mut Canvas, r: Rect, img: &GrayImage) {
     let n = img.w.min(r.w as u32) as usize;
     let r = Rect::new(r.x + (r.w - n as i32) / 2, r.y, r.w, r.h);
@@ -279,7 +285,7 @@ mod tests {
         for (card, sent) in [(open.clone(), false), (open, true), (Card::NoWifi, false)] {
             let retry = card == Card::NoWifi;
             let d = ExportData {
-                pages: vec![(img.clone(), "Question 1".into()); 4],
+                pages: vec![(Some(img.clone()), "Question 1".into()); 4],
                 more: 3,
                 card,
                 sent,

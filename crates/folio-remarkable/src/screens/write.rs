@@ -86,7 +86,7 @@ pub fn bar(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, d: &Bar) {
     block(c, Rect::new(0, BAR - 5, W, 5), INK);
     let mut x = 0;
     let line = |c: &mut Canvas, x: &mut i32| {
-        block(c, Rect::new(*x, 0, 3, BAR - 5), LIGHT);
+        block(c, Rect::new(*x, 0, 3, BAR - 5), INK);
         *x += 3;
     };
     let mut place = |f: &mut Fonts,
@@ -111,7 +111,7 @@ pub fn bar(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, d: &Bar) {
         if let Some(kind) = what.0 {
             icon(c, kind, cx - 22.0, top, 44.0, ink);
         }
-        text_centre(f, c, Face::SansBold, 24.0, cx, 72.0, 30.0, what.1, ink);
+        text_centre(f, c, Face::Sans, 24.0, cx, 72.0, 30.0, what.1, ink);
         if let Some(a) = act {
             hits.add(r, All::Write(a));
         }
@@ -303,7 +303,7 @@ pub fn between(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, question: usize, 
     let w = text(f, c, Face::SansBold, 28.0, 20.0, y as f32, 92.0, &s, INK);
     let mut x = 20 + w.round() as i32 + 14;
     for (kind, by) in [(Icon::Up, -1), (Icon::Down, 1)] {
-        let r = Button::sign(kind).small().draw(f, c, x, y + 10);
+        let r = Button::new("").icon(kind).small().draw(f, c, x, y + 10);
         hits.add(r, All::Write(Act::Question(by)));
         x = r.right() + 14;
     }

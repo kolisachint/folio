@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light">
-<title>{title}</title>
+<title>From your reMarkable</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0 auto;max-width:34rem;background:#fff;color:#111;font:18px/1.45 system-ui,sans-serif;padding:28px 22px}
@@ -25,7 +25,7 @@ input{display:block;width:11rem;font:inherit;font-size:2rem;letter-spacing:.35em
  <p>It is on the Export page, under the address.</p>
 </form>
 <!--known--><section id="file">
-<div class="c"><b>{title}</b><p>PDF, {pages}</p></div>
+<div class="c"><b id="name">{title}</b><p>PDF, {pages}</p></div>
 <a class="k" id="share" href="/out/file" target="_blank">Share</a>
 <a id="print" href="/out/file" target="_blank">Print</a>
 <a id="save" href="/out/file?save=1" download>Save to files</a>
@@ -43,7 +43,7 @@ history.replaceState(null,'','/out'); /* takes the key out of the address bar */
 if($('file')){const say=t=>{$('m').textContent=t};
  /* Browsers give the share list to secure pages only. Elsewhere the PDF opens, and the browser's own buttons share and print it. */
  $('share').onclick=async e=>{if(!navigator.canShare||!isSecureContext)return say('The PDF opens. Share it from there.');
-  e.preventDefault();try{const b=await(await fetch('/out/file')).blob(),f=new File([b],document.title+'.pdf',{type:'application/pdf'});await navigator.share({files:[f]})}catch(e){if(e.name!=='AbortError')location.href='/out/file'}};
+  e.preventDefault();try{const b=await(await fetch('/out/file')).blob(),f=new File([b],$('name').textContent+'.pdf',{type:'application/pdf'});await navigator.share({files:[f]})}catch(e){if(e.name!=='AbortError')location.href='/out/file'}};
  $('print').onclick=()=>say('The PDF opens. Print it from there.');
  $('save').onclick=()=>say('Saved.')}
 </script></body></html>

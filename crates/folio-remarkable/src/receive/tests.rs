@@ -748,3 +748,125 @@ fn start_empties_tmp_and_checks_the_address() {
     std::os::unix::fs::symlink(e.path(), f.path().join("tmp")).unwrap();
     assert!(matches!(start(cfg(f.path())), Err(StartError::Busy(_))));
 }
+
+/// A session that gives out one file.
+fn out_fx() -> (Fx, Vec<u8>) {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    let path = dir.path().join("गणित, answered.pdf");
+    fs::write(&path, &pdf).unwrap();
+    let mut c = cfg(dir.path());
+    c.out = Some(OutFile {
+        path,
+        title: "गणित, answered".into(),
+        pages: 4,
+    });
+    let s = start_with(c, plenty, http::Times::default()).unwrap();
+    let right: u32 = s.code().parse().unwrap();
+    let f = Fx {
+        web: Web {
+            addr: s.shared.addr.to_string(),
+            cookie: format!("Cookie: folio={}\r\n", s.shared.secrets.pass),
+            wrong: format!("{:04}", (right + 1) % 10_000),
+        },
+        s: Some(s),
+        dir,
+        seen: Vec::new(),
+    };
+    (f, pdf)
+}
+
+#[test]
+fn the_exported_file_goes_to_a_phone_with_the_key_only() {
+    let (mut f, pdf) = out_fx();
+    let s = f.s.as_ref().unwrap();
+    let url = s.url();
+    assert!(s.address().ends_with("/out") && url.contains("/out?k="));
+    // A stranger sees the code form, and not what is given out.
+    let page = f.ask("GET /out", "", b"");
+    assert_eq!(status(&page), 200);
+    assert!(!page.contains("गणित") && !page.contains("/out/file\""));
+    assert_eq!(status(&f.ask("GET /out/file", "", b"")), 403);
+    let key = url.rsplit_once('=').unwrap().1;
+    let page = f.ask(&format!("GET /out?k={key}"), "", b"");
+    assert!(page.contains("Set-Cookie: folio=") && page.contains("गणित, answered"));
+    assert!(page.contains("PDF, 4 pages"));
+    let mut c = f.connect();
+    let head = format!(
+        "GET /out/file?save=1 HTTP/1.1\r\nHost: {}\r\n{}\r\n",
+        f.addr, f.cookie
+    );
+    c.write_all(head.as_bytes()).unwrap();
+    let mut got = Vec::new();
+    c.read_to_end(&mut got).unwrap();
+    drop(c);
+    let at = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8(got[..at].to_vec()).unwrap();
+    assert_eq!(got[at + 4..], pdf[..]);
+    assert!(head.contains("Content-Disposition: attachment; filename=\"Folio.pdf\""));
+    assert!(head.contains("filename*=UTF-8''%E0%A4%97"));
+    f.until(|e| *e == Event::Sent);
+}
+
+#[test]
+fn a_session_that_gives_takes_nothing() {
+    let (mut f, _) = out_fx();
+    assert_eq!(status(&f.put("a.txt", "", b"hello")), 404);
+    let cookie = f.cookie.clone();
+    for path in [
+        "/api/shelves",
+        "/api/alive",
+        "/out/../state.json",
+        "/out/",
+        "/x",
+    ] {
+        let a = f.ask(&format!("GET {path}"), &cookie, b"");
+        assert_eq!(status(&a), 404, "{path}");
+    }
+    assert_eq!(status(&f.ask("PUT /out/file", &cookie, b"x")), 405);
+    // Another web page in the phone's browser cannot fetch it.
+    let foreign = format!("{cookie}Origin: http://evil.example\r\n");
+    assert_eq!(status(&f.ask("GET /out/file", &foreign, b"")), 403);
+    // HEAD tells the size and is no download.
+    let a = f.ask("HEAD /out/file", &cookie, b"");
+    assert!(a.contains("Content-Length: 300000") && a.ends_with("\r\n\r\n"));
+    assert!(f
+        .s
+        .as_mut()
+        .unwrap()
+        .poll()
+        .iter()
+        .all(|e| *e != Event::Sent));
+    assert!(f.files().is_empty());
+    for _ in 0..MAX_WRONG_CODES {
+        assert_eq!(status(&f.wrong_code()), 403);
+    }
+    f.until(|e| matches!(e, Event::Closed { .. }));
+}
+
+#[test]
+fn a_file_cut_short_was_not_sent() {
+    let (mut f, _) = out_fx();
+    let big = f.dir.path().join("गणित, answered.pdf");
+    fs::write(&big, vec![7u8; 40 << 20]).unwrap();
+    let mut c = f.connect();
+    let head = format!(
+        "GET /out/file HTTP/1.1\r\nHost: {}\r\n{}\r\n",
+        f.addr, f.cookie
+    );
+    c.write_all(head.as_bytes()).unwrap();
+    c.read_exact(&mut [0u8; 1000]).unwrap();
+    drop(c);
+    thread::sleep(Duration::from_millis(300));
+    assert!(f
+        .s
+        .as_mut()
+        .unwrap()
+        .poll()
+        .iter()
+        .all(|e| *e != Event::Sent));
+    // The next phone gets it.
+    let a = f.ask("GET /out/file", &f.cookie.clone(), b"");
+    assert_eq!(status(&a), 200);
+    f.until(|e| *e == Event::Sent);
+}

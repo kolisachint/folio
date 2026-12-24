@@ -12,6 +12,7 @@ fn main() {
         std::fs::create_dir_all(dir.path().join("books").join(shelf)).expect("shelf");
     }
     let mut session = start(Config {
+        out: None,
         root: dir.path().to_path_buf(),
         addr: Ipv4Addr::LOCALHOST,
         port: 8080,

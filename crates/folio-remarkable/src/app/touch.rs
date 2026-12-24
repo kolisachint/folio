@@ -231,7 +231,14 @@ impl<L: Link> App<L> {
     // ------------------------------------------------------------------ pen
 
     /// One PEN message.
-    pub fn on_pen(&mut self, phase: i32, x: i32, y: i32, _pressure: i32, ms: i32) -> io::Result<()> {
+    pub fn on_pen(
+        &mut self,
+        phase: i32,
+        x: i32,
+        y: i32,
+        _pressure: i32,
+        ms: i32,
+    ) -> io::Result<()> {
         let (x, y) = self.on_page(x, y);
         let ms = ms.max(0) as u64;
         let on_page = self.reading() && self.pdf().is_some_and(|r| !r.is_picture_book());

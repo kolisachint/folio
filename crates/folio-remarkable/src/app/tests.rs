@@ -12,6 +12,7 @@ use super::*;
 use crate::highlights::{Highlight, HighlightStore};
 use crate::libmeta::LibMetaCache;
 use crate::link::{MemoryLink, Recv};
+use crate::pdf_reader::full_pdf;
 use crate::proto::{
     INK, INK_STYLE_HIGHLIGHTER, INK_STYLE_PEN, PEN, PHASE_DOWN, PHASE_MOVE, PHASE_UP, PRESENT,
     PRESENTED, QUIT, READY, STOP, TOUCH,
@@ -1118,24 +1119,36 @@ fn the_panel_always_shows_what_the_app_last_drew() {
 
 // --------------------------------------------------------------------- PDFs
 
+fn strokes(app: &Mem, page: usize) -> usize {
+    let r = app.pdf().expect("a PDF");
+    r.worksheet().pages()[page].ink.len()
+}
+
 fn page_of(app: &Mem) -> usize {
     app.pdf().expect("a PDF").page()
 }
 
 #[test]
-fn a_pdf_opens_whole_and_takes_no_ink_until_write() {
+fn a_pdf_opens_whole_and_the_pen_writes_on_it() {
     let d = tempdir().unwrap();
     let mut app = pdf_app(d.path());
     let r = app.pdf().unwrap();
     assert_eq!((r.page(), r.place_label().as_str()), (0, "Page 1 of 3"));
     assert_eq!(r.title, "Folio PDF fixture");
-    assert_eq!(last(&app, INK).f[0], 0);
+    assert_eq!(
+        (last(&app, INK).f[0], last(&app, INK).f[5]),
+        (1, INK_STYLE_PEN)
+    );
     assert_eq!(last(&app, PRESENT).f[5], MODE_FULL);
+    let tools = Act::Read(crate::screens::read::Act::Write);
+    assert!(!has(&app, &tools));
     stroke(&mut app, 200, 900, 800, 1000);
-    assert_eq!(page_of(&app), 0);
-    assert!(HighlightStore::load(d.path(), "doc.pdf")
-        .highlights
-        .is_empty());
+    assert_eq!((page_of(&app), strokes(&app, 0)), (0, 1));
+    assert!(has(&app, &tools), "Writing tools comes up");
+    press(&mut app, |a| {
+        *a == Act::Read(crate::screens::read::Act::Undo)
+    });
+    assert_eq!((strokes(&app, 0), has(&app, &tools)), (0, false));
     app.open_tools().unwrap();
     press(&mut app, |a| {
         *a == Act::Read(crate::screens::read::Act::Write)
@@ -1144,13 +1157,17 @@ fn a_pdf_opens_whole_and_takes_no_ink_until_write() {
     assert_eq!((ink.f[0], ink.f[5]), (1, INK_STYLE_PEN));
     assert!(ink.f[2] >= write_screen::BAR, "not over the bar");
     app.act(Act::Write(write_screen::Act::Close)).unwrap();
-    assert_eq!((last(&app, INK).f[0], app.screen), (0, Screen::Read));
+    let ink = last(&app, INK);
+    assert_eq!((ink.f[2], app.screen), (0, Screen::Read), "the whole glass");
 }
 
 #[test]
 fn a_pdf_turns_zooms_and_comes_back_as_it_was() {
     let d = tempdir().unwrap();
-    let mut app = pdf_app(d.path());
+    fs::create_dir_all(d.path().join("books")).unwrap();
+    fs::write(d.path().join("books/doc.pdf"), full_pdf(3)).unwrap();
+    let mut app = home(d.path());
+    app.act(Act::Open("doc.pdf".into())).unwrap();
     app.on_tap(1200, 900).unwrap();
     assert_eq!(page_of(&app), 1);
     app.open_menu(Tab::Text).unwrap();
@@ -1160,9 +1177,13 @@ fn a_pdf_turns_zooms_and_comes_back_as_it_was() {
     }
     app.shut().unwrap();
     assert_eq!(app.pdf().unwrap().zoom(), 2.0);
-    let before = app.pdf().unwrap().pos();
+    let before = app.pdf().unwrap().centre();
     app.on_tap(1200, 900).unwrap();
-    assert_ne!(app.pdf().unwrap().pos(), before, "it steps over the page");
+    assert_ne!(
+        app.pdf().unwrap().centre(),
+        before,
+        "it steps over the page"
+    );
     app.save_now();
     let p = State::load(d.path()).place("doc.pdf");
     assert_eq!((p.pdf_zoom, p.spine), (200, 1));
@@ -1236,6 +1257,272 @@ fn pages_of_a_pdf_are_drawn_small_between_messages() {
     app.open_tools().unwrap();
     press(&mut app, |a| *a == Act::Menus(menus::Act::Back));
     assert_eq!(page_of(&app), 0);
+}
+
+// ----------------------------------------------------------------- writing
+
+fn write(a: write_screen::Act) -> Act {
+    Act::Write(a)
+}
+
+/// An app with the writing bar up, on a clock moved by hand.
+fn writing(d: &Path) -> (Mem, Rc<Cell<u64>>) {
+    let mut app = pdf_app(d);
+    let ms = hand_clock(&mut app);
+    app.act(Act::Read(crate::screens::read::Act::Write))
+        .unwrap();
+    assert!(app.write.on);
+    confirm(&mut app);
+    (app, ms)
+}
+
+fn draw(app: &mut Mem, l: &[(i32, i32)], t: i32) {
+    let (a, b) = (l[0], l[l.len() - 1]);
+    app.on_pen(PHASE_DOWN, a.0, a.1, 2000, t).unwrap();
+    for p in &l[1..] {
+        app.on_pen(PHASE_MOVE, p.0, p.1, 2000, t + 10).unwrap();
+    }
+    app.on_pen(PHASE_UP, b.0, b.1, 0, t + 20).unwrap();
+    confirm(app);
+}
+
+/// What was presented is what a drawing from nothing gives.
+fn as_drawn_new(app: &mut Mem) {
+    confirm(app);
+    let shown = app.shown.clone().unwrap();
+    app.draw_base();
+    let c = app.compose();
+    assert_eq!(super::diff_rect(&shown, &c), None);
+}
+
+#[test]
+fn strokes_are_drawn_kept_rubbed_out_and_taken_back() {
+    let d = tempdir().unwrap();
+    let (mut app, _) = writing(d.path());
+    assert!(!has(&app, &write(write_screen::Act::Undo)));
+    draw(&mut app, &[(300, 900), (400, 950), (500, 900)], 0);
+    assert!(has(&app, &write(write_screen::Act::Undo)));
+    draw(&mut app, &[(300, 1100), (400, 1150), (500, 1100)], 100);
+    let p = last(&app, PRESENT);
+    assert!(p.f[3] < 400 && p.f[4] < 200, "only the stroke: {p:?}");
+    as_drawn_new(&mut app);
+    press(&mut app, |a| {
+        *a == write(write_screen::Act::Tool(write_screen::Tool::Highlight))
+    });
+    draw(&mut app, &[(250, 920), (600, 924)], 200);
+    as_drawn_new(&mut app);
+    assert_eq!(strokes(&app, 0), 3);
+    press(&mut app, |a| {
+        *a == write(write_screen::Act::Tool(write_screen::Tool::Eraser))
+    });
+    assert_eq!(last(&app, INK).f[5], crate::proto::INK_STYLE_ERASER);
+    draw(&mut app, &[(400, 1050), (400, 1200)], 300);
+    assert_eq!(strokes(&app, 0), 2);
+    as_drawn_new(&mut app);
+    for left in [3, 2, 1, 0] {
+        press(&mut app, |a| *a == write(write_screen::Act::Undo));
+        assert_eq!(strokes(&app, 0), left);
+        as_drawn_new(&mut app);
+    }
+    assert!(!has(&app, &write(write_screen::Act::Undo)));
+}
+
+#[test]
+fn the_kept_line_lies_where_the_live_one_was() {
+    let d = tempdir().unwrap();
+    let (mut app, _) = writing(d.path());
+    for pen in 0..3 {
+        app.act(write(write_screen::Act::Pen(pen))).unwrap();
+        let w = last(&app, INK).f[6];
+        let y = 900 + pen as i32 * 100;
+        draw(&mut app, &[(300, y), (600, y)], 0);
+        let c = app.shown.clone().unwrap();
+        let dark: Vec<i32> = (y - 40..y + 40)
+            .filter(|&y| c.pixels[(y * 1404 + 450) as usize] < 128)
+            .collect();
+        // The shell's line: `w` high, from y - w / 2 on.
+        let live: Vec<i32> = (y - w / 2..y - w / 2 + w).collect();
+        assert_eq!(dark, live, "pen {pen}");
+    }
+}
+
+#[test]
+fn writing_is_on_the_disk_a_second_later_and_there_again() {
+    let d = tempdir().unwrap();
+    let (mut app, ms) = writing(d.path());
+    draw(&mut app, &[(300, 900), (500, 900)], 0);
+    draw(&mut app, &[(300, 1000), (500, 1000)], 100);
+    ms.set(1100);
+    app.idle(true).unwrap();
+    // As after a kill: nothing is closed.
+    app.saved_for_test();
+    let mut again = app_of(d.path(), State::load(d.path()), 1404, 1872);
+    again.act(Act::Open("doc.pdf".into())).unwrap();
+    assert_eq!(strokes(&again, 0), 2);
+    assert!(again.has_writing("doc.pdf"));
+}
+
+#[test]
+fn answer_pages_come_go_and_take_the_bookmarks_along() {
+    let d = tempdir().unwrap();
+    let (mut app, _) = writing(d.path());
+    app.state.add_bookmark(
+        "doc.pdf",
+        Bookmark {
+            spine: 2,
+            block: 0,
+            ch: 0,
+            made_ms: 5,
+        },
+    );
+    press(&mut app, |a| *a == write(write_screen::Act::AddPage));
+    press(&mut app, |a| *a == write(write_screen::Act::Many(2)));
+    press(&mut app, |a| *a == write(write_screen::Act::AtEnd(false)));
+    press(&mut app, |a| *a == write(write_screen::Act::AddNow));
+    assert_eq!(app.bubble.as_ref().unwrap().text, "Answer 1 is ready");
+    let r = app.pdf().unwrap();
+    assert_eq!((r.page(), r.page_count(), app.write.on), (1, 5, true));
+    let mark = |app: &Mem| app.state.bookmarks("doc.pdf")[0];
+    assert_eq!((mark(&app).spine, mark(&app).made_ms), (4, 5));
+    // Both halves of the split take ink, each its own page.
+    press(&mut app, |a| *a == write(write_screen::Act::Split(true)));
+    let sent = &app.presenter.link.sent;
+    let inks: Vec<&Msg> = sent.iter().filter(|m| m.ty == INK).collect();
+    let two = &inks[inks.len() - 2..];
+    assert_eq!((two[0].f[0], two[1].f[0]), (1, 2), "two rectangles");
+    draw(&mut app, &[(300, 400), (500, 420)], 0);
+    draw(&mut app, &[(300, 1300), (500, 1320)], 100);
+    assert_eq!((strokes(&app, 0), strokes(&app, 1)), (1, 1));
+    as_drawn_new(&mut app);
+    // The page goes and comes back with what was on it.
+    press(&mut app, |a| *a == write(write_screen::Act::AddPage));
+    press(&mut app, |a| *a == write(write_screen::Act::RemovePage));
+    assert_eq!(app.pdf().unwrap().page_count(), 4);
+    assert_eq!(mark(&app).spine, 3);
+    press(&mut app, |a| *a == write(write_screen::Act::Undo));
+    assert_eq!(
+        (page_of(&app), strokes(&app, 1), mark(&app).spine),
+        (1, 1, 4)
+    );
+    // Clear writing leaves the file as it came.
+    assert_eq!(
+        app.writing_counts("doc.pdf").unwrap(),
+        "3 question pages and 2 answer pages"
+    );
+    app.clear_writing("doc.pdf");
+    assert_eq!((app.pdf().unwrap().page_count(), mark(&app).spine), (3, 2));
+    assert!(!crate::worksheet::Worksheet::exists(d.path(), "doc.pdf"));
+}
+
+#[test]
+fn writing_goes_with_the_file_and_can_be_cleared_without_opening_it() {
+    let d = tempdir().unwrap();
+    let (mut app, _) = writing(d.path());
+    fs::create_dir_all(d.path().join("books/School")).unwrap();
+    draw(&mut app, &[(300, 900), (500, 900)], 0);
+    app.go(Screen::Home).unwrap();
+    app.act(Act::Books(books_screen::Act::MoveTo {
+        rel: "doc.pdf".into(),
+        shelf: "School".into(),
+    }))
+    .unwrap();
+    assert!(app.open.is_none() && !app.has_writing("doc.pdf"));
+    let there = "School/doc.pdf";
+    assert_eq!(app.writing_counts(there).unwrap(), "3 question pages");
+    app.act(Act::Books(books_screen::Act::Clear(there.into())))
+        .unwrap();
+    assert!(!app.has_writing(there));
+    app.act(Act::Open(there.into())).unwrap();
+    assert_eq!(strokes(&app, 0), 0);
+}
+
+#[test]
+fn the_pen_taps_on_a_page_that_is_read_and_dots_after_a_stroke() {
+    let d = tempdir().unwrap();
+    let mut app = pdf_app(d.path());
+    let ms = hand_clock(&mut app);
+    draw(&mut app, &[(1200, 900), (1202, 901)], 0);
+    assert_eq!((page_of(&app), strokes(&app, 0)), (1, 0), "a tap turns");
+    draw(&mut app, &[(600, 900), (700, 960)], 100);
+    ms.set(2000);
+    draw(&mut app, &[(1200, 900), (1202, 901)], 200);
+    assert_eq!((page_of(&app), strokes(&app, 1)), (1, 2), "a dot");
+    ms.set(9000);
+    draw(&mut app, &[(1200, 900), (1202, 901)], 300);
+    assert_eq!(page_of(&app), 2);
+    let tools = Act::Read(crate::screens::read::Act::Write);
+    assert!(!has(&app, &tools), "gone with the page");
+}
+
+// ------------------------------------------------------------------ Export
+
+/// Idle work until the PDF is made and given out.
+fn exported(app: &mut Mem) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while app.export_busy() || app.export.data().card == crate::screens::add::Card::Starting {
+        confirm(app);
+        app.idle(true).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(Instant::now() < until, "{:?}", app.export.data().card);
+    }
+}
+
+#[test]
+fn export_makes_one_pdf_and_gives_only_that_to_the_phone() {
+    let d = tempdir().unwrap();
+    let (mut app, ms) = writing(d.path());
+    let script = Script::default();
+    app.receiver = Box::new(script.clone());
+    draw(&mut app, &[(300, 900), (500, 900)], 0);
+    app.act(write(write_screen::Act::AddNow)).unwrap();
+    press(&mut app, |a| *a == write(write_screen::Act::Done));
+    press(&mut app, |a| *a == Act::Go(Screen::Export));
+    assert_eq!(app.export.data().pages.len(), 4);
+    exported(&mut app);
+    let out = script.started()[0].out.clone().expect("a file");
+    assert_eq!(out.title, "Folio PDF fixture, answered");
+    assert_eq!((out.pages, script.running()), (4, 1));
+    assert_eq!(out.path.parent(), Some(&*d.path().join("exported")));
+    assert_eq!(folio_pdf::Pdf::open(&out.path).unwrap().page_count(), 4);
+    // Other pages: a new file in the place of the first.
+    use crate::screens::export::Act as Ex;
+    press(&mut app, |a| *a == Act::Export(Ex::AnswersOnly(true)));
+    assert_eq!(script.running(), 0, "the old file is not given out");
+    exported(&mut app);
+    assert_eq!(app.export.file(), Some(&out.path));
+    assert_eq!(folio_pdf::Pdf::open(&out.path).unwrap().page_count(), 1);
+    assert_eq!(fs::read_dir(d.path().join("exported")).unwrap().count(), 1);
+    script.send(Event::Sent);
+    app.idle(true).unwrap();
+    assert!(app.export.data().sent);
+    // Nobody comes for ten minutes.
+    ms.set(ms.get() + 600_000);
+    app.idle(true).unwrap();
+    assert_eq!(script.running(), 0);
+    press(&mut app, |a| *a == Act::Export(Ex::Retry));
+    exported(&mut app);
+    assert_eq!(script.running(), 1);
+    press(&mut app, |a| *a == Act::Export(Ex::Back));
+    assert_eq!(
+        (script.running(), app.screen, app.write.on),
+        (0, Screen::Read, true)
+    );
+}
+
+#[test]
+fn export_without_answer_pages_or_wifi_says_so() {
+    let d = tempdir().unwrap();
+    let (mut app, _) = writing(d.path());
+    let script = Script::default();
+    script.set_wifi(false);
+    app.receiver = Box::new(script.clone());
+    app.go(Screen::Export).unwrap();
+    exported(&mut app);
+    assert_eq!(app.export.data().card, crate::screens::add::Card::NoWifi);
+    assert!(app.export.file().unwrap().exists(), "for the cable");
+    use crate::screens::export::Act as Ex;
+    app.act(Act::Export(Ex::AnswersOnly(true))).unwrap();
+    assert!(app.export.data().pages.is_empty() && !app.export_busy());
 }
 
 // ---------------------------------------------------------------- Add books

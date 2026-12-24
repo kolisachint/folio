@@ -154,6 +154,12 @@ impl<L: Link> App<L> {
         self.update()
     }
 
+    /// For the hidden modes: the PDF or small pages are still to come.
+    pub(super) fn export_busy(&self) -> bool {
+        let x = &self.export;
+        x.due || x.build.is_some() || !x.wanted.is_empty()
+    }
+
     /// One slice between messages.
     pub(super) fn export_idle(&mut self, quiet: bool) -> io::Result<()> {
         if self.screen != Screen::Export {

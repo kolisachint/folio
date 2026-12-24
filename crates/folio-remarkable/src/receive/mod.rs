@@ -220,7 +220,10 @@ impl Session {
     /// The address for the QR code. It holds the key.
     pub fn url(&self) -> String {
         let page = self.page();
-        format!("http://{}{page}?k={}", self.shared.addr, self.shared.secrets.key)
+        format!(
+            "http://{}{page}?k={}",
+            self.shared.addr, self.shared.secrets.key
+        )
     }
 
     pub fn address(&self) -> String {

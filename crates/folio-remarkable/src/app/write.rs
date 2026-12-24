@@ -181,6 +181,12 @@ impl<L: Link> App<L> {
         }
     }
 
+    /// Waits for what is on its way to the disk, and starts nothing new.
+    #[cfg(test)]
+    pub(super) fn saved_for_test(&mut self) {
+        self.saved_ink(Some(SAVE_WAIT));
+    }
+
     /// Hands it over, and waits until it is on the disk.
     pub(super) fn flush_ink(&mut self) {
         self.save_ink(true);
@@ -513,7 +519,11 @@ impl<L: Link> App<L> {
         let Some((r, _)) = self.pdf_parts() else {
             return;
         };
-        // The hand holding the pen does nothing.
+        // The shell takes every finger back before the pen comes. One that is
+        // still there is at a pinch or a move, and the pen waits for it.
+        if r.is_touched() {
+            return;
+        }
         r.reset_gesture();
         let live = r.panes().last().map_or(1.0, |p| p.at.scale);
         let pane = r.pane_at(x, y);
@@ -593,9 +603,7 @@ impl<L: Link> App<L> {
         let to = view.to_page(x as f32, y as f32);
         let from = std::mem::replace(last, to);
         let page = pane.page;
-        let gone = self
-            .pdf_parts()
-            .and_then(|(r, _)| r.erase(page, from, to));
+        let gone = self.pdf_parts().and_then(|(r, _)| r.erase(page, from, to));
         if let (
             Some(b),
             Some(Stroke {
@@ -643,7 +651,8 @@ impl<L: Link> App<L> {
         self.write.inked = Some(now);
         let kind = live.kind();
         let stroke = live.finish();
-        let bounds = stroke.bounds();
+        let (b, r) = (stroke.bounds(), stroke.width() / 2.0);
+        let bounds = [b[0] - r, b[1] - r, b[2] + r, b[3] + r];
         let kept = std::sync::Arc::new(stroke.clone());
         let page = s.pane.page;
         let added = self
