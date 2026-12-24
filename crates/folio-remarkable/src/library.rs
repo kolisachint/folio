@@ -12,7 +12,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
 use crate::book::Book;
-use crate::libmeta::{fingerprint, LibMetaCache};
+use crate::book::Format;
+use crate::libmeta::{fingerprint, LibMeta, LibMetaCache};
 use crate::state::State;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,8 +21,14 @@ pub struct LibEntry {
     pub rel: String,
     pub title: String,
     pub author: Option<String>,
+    /// Pages of a PDF; 0 for other books and while not known.
+    pub pages: u32,
+    /// About how many characters of text; 0 while not known.
+    pub chars: u64,
     /// Open counter from state; 0 = never opened here.
     pub opened: u64,
+    /// The later of opened and arrived, on the same counter.
+    pub recent: u64,
     /// Saved place label ("" when never opened).
     pub place_label: String,
     /// Pen highlights stored for this book (0 when none).
@@ -30,119 +37,174 @@ pub struct LibEntry {
     pub size: u64,
 }
 
-/// Scans `books_dir`, annotates with state, and sorts most-recently
-/// opened first, then by title (case-insensitive natural order), then
-/// by path. Metadata lookups are panic-safe.
+impl LibEntry {
+    fn new(root: &Path, state: &State, rel: String, meta: LibMeta) -> LibEntry {
+        LibEntry {
+            place_label: state.place(&rel).label,
+            highlights: crate::highlights::HighlightStore::count_for(root, &rel),
+            opened: state.opened_seq(&rel),
+            recent: state.recent_seq(&rel),
+            size: meta.size,
+            title: meta.title,
+            author: meta.author,
+            pages: meta.pages,
+            chars: meta.chars,
+            rel,
+        }
+    }
+
+    pub fn is_pdf(&self) -> bool {
+        extension(&self.rel) == "pdf"
+    }
+
+    /// The line under the title: the author, or "PDF, 3 pages".
+    pub fn byline(&self) -> String {
+        match (self.is_pdf(), self.pages) {
+            (false, _) => self.author.clone().unwrap_or_default(),
+            (true, 0) => "PDF".into(),
+            (true, 1) => "PDF, 1 page".into(),
+            (true, n) => format!("PDF, {n} pages"),
+        }
+    }
+
+    /// How thick its spine is (see `art::thickness`); 0 while not known.
+    pub fn thick(&self) -> f32 {
+        match (self.pages, self.chars) {
+            (0, 0) => 0.0,
+            (0, n) => crate::art::thickness(n as usize),
+            (n, _) => 1.0 + 0.7 * (n as f32).sqrt(),
+        }
+    }
+
+    /// Takes over what was read from the book.
+    pub fn learn(&mut self, meta: &LibMeta) {
+        self.title.clone_from(&meta.title);
+        self.author.clone_from(&meta.author);
+        (self.pages, self.chars) = (meta.pages, meta.chars);
+    }
+}
+
+/// Latest first, then by title, then by path.
+fn by_recent(a: &LibEntry, b: &LibEntry) -> Ordering {
+    b.recent
+        .cmp(&a.recent)
+        .then_with(|| natural_cmp(&a.title, &b.title))
+        .then_with(|| a.rel.cmp(&b.rel))
+}
+
+/// Scans `books_dir`, annotates with state, and sorts the most recently
+/// opened or arrived first, then by title (case-insensitive natural
+/// order), then by path. Reads every book: see [`scan_cached`].
 pub fn scan(books_dir: &Path, state: &State) -> Vec<LibEntry> {
-    let mut rels = Vec::new();
-    collect(books_dir, "", 0, &mut rels);
     let root = books_dir.parent().unwrap_or(books_dir);
-    let mut out: Vec<LibEntry> = rels
+    let mut out: Vec<LibEntry> = rels(books_dir)
         .into_iter()
         .map(|rel| {
-            let (title, author) = title_author(books_dir, &rel);
-            LibEntry {
-                place_label: state.place(&rel).label,
-                highlights: crate::highlights::HighlightStore::count_for(root, &rel),
-                opened: state.opened_seq(&rel),
-                size: crate::libmeta::fingerprint(books_dir, &rel).0,
-                title,
-                author,
-                rel,
-            }
+            let meta = read_meta(books_dir, &rel);
+            LibEntry::new(root, state, rel, meta)
         })
         .collect();
-    out.sort_by(|a, b| {
-        b.opened
-            .cmp(&a.opened)
-            .then_with(|| natural_cmp(&a.title, &b.title))
-            .then_with(|| a.rel.cmp(&b.rel))
-    });
+    out.sort_by(by_recent);
     out
 }
 
-/// Like [`scan`], but titles/authors come from `cache` by file
+/// Like [`scan`], but titles and lengths come from `cache` by file
 /// fingerprint; uncached books list under their file-name title.
 /// Returns the entries (sorted exactly as [`scan`]) plus the indices
-/// into them whose titles still need filling. Filling updates an
-/// entry in place ([`fill_title`]) and must not re-sort: the order
-/// only changes on the next scan, so the list never jumps under a
+/// into them of the books still to be read. What is read then goes into
+/// the entry in place ([`LibEntry::learn`]) and must not re-sort: the
+/// order only changes on the next scan, so the list never jumps under a
 /// finger while it is on screen.
 pub fn scan_cached(
     books_dir: &Path,
     state: &State,
     cache: &LibMetaCache,
 ) -> (Vec<LibEntry>, Vec<usize>) {
-    let mut rels = Vec::new();
-    collect(books_dir, "", 0, &mut rels);
-    let mut pending_rels = std::collections::HashSet::new();
-    let mut out: Vec<LibEntry> = rels
+    let root = books_dir.parent().unwrap_or(books_dir);
+    let mut unread = std::collections::HashSet::new();
+    let mut out: Vec<LibEntry> = rels(books_dir)
         .into_iter()
         .map(|rel| {
             let (size, mtime_ns) = fingerprint(books_dir, &rel);
-            let (title, author) = match cache.get(&rel, size, mtime_ns) {
-                Some((t, a)) => (t, a),
-                None => {
-                    pending_rels.insert(rel.clone());
-                    (fallback_title(&rel), None)
+            let meta = cache.get(&rel, size, mtime_ns).cloned();
+            let meta = meta.unwrap_or_else(|| {
+                unread.insert(rel.clone());
+                LibMeta {
+                    size,
+                    mtime_ns,
+                    title: fallback_title(&rel),
+                    ..Default::default()
                 }
-            };
-            LibEntry {
-                place_label: state.place(&rel).label,
-                highlights: crate::highlights::HighlightStore::count_for(
-                    books_dir.parent().unwrap_or(books_dir),
-                    &rel,
-                ),
-                opened: state.opened_seq(&rel),
-                size: crate::libmeta::fingerprint(books_dir, &rel).0,
-                title,
-                author,
-                rel,
-            }
+            });
+            LibEntry::new(root, state, rel, meta)
         })
         .collect();
-    out.sort_by(|a, b| {
-        b.opened
-            .cmp(&a.opened)
-            .then_with(|| natural_cmp(&a.title, &b.title))
-            .then_with(|| a.rel.cmp(&b.rel))
-    });
+    out.sort_by(by_recent);
     let pending = out
         .iter()
         .enumerate()
-        .filter(|(_, e)| pending_rels.contains(&e.rel))
+        .filter(|(_, e)| unread.contains(&e.rel))
         .map(|(i, _)| i)
         .collect();
     (out, pending)
 }
 
-/// Fills one entry's real title/author (the slow open). The caller
-/// keeps the entry at its index, so the displayed order is stable.
-pub fn fill_title(books_dir: &Path, entry: &mut LibEntry) {
-    let (title, author) = title_author(books_dir, &entry.rel);
-    entry.title = title;
-    entry.author = author;
+/// Every book under `books_dir`, by path.
+pub fn rels(books_dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    collect(books_dir, "", 0, &mut out);
+    out
+}
+
+/// What the library keeps about one book. Opens it: slow.
+pub fn read_meta(books_dir: &Path, rel: &str) -> LibMeta {
+    let book = match extension(rel).as_str() {
+        // Nothing to read in it.
+        "txt" => None,
+        _ => Book::open_safe(books_dir, rel).ok(),
+    };
+    meta_of(books_dir, rel, book.as_ref())
+}
+
+/// [`read_meta`] for a book that is open; `None` when it does not open.
+/// Its title is then the file's name.
+pub fn meta_of(books_dir: &Path, rel: &str, book: Option<&Book>) -> LibMeta {
+    let (size, mtime_ns) = fingerprint(books_dir, rel);
+    let mut m = LibMeta {
+        size,
+        mtime_ns,
+        title: fallback_title(rel),
+        ..Default::default()
+    };
+    if let Some(b) = book {
+        // Some books carry a source file name as their metadata title
+        // (`987-tak-tak_6.html`): the cleaned file name reads better.
+        if !looks_like_file_name(&b.title) {
+            m.title.clone_from(&b.title);
+        }
+        m.author.clone_from(&b.author);
+        if b.format == Format::Pdf {
+            m.pages = b.spine_len() as u32;
+            return m;
+        }
+    }
+    let bytes = match (extension(rel).as_str(), book) {
+        ("epub", Some(b)) => {
+            catch_unwind(AssertUnwindSafe(|| b.spine_sizes())).map_or(0, |l| l.iter().sum())
+        }
+        ("epub", None) => 0,
+        _ => size,
+    };
+    // A Devanagari letter takes three bytes.
+    m.chars = match folio_layout::fonts::has_devanagari(&m.title) {
+        true => bytes / 3,
+        false => bytes,
+    };
+    m
 }
 
 pub fn books_dir(root: &Path) -> std::path::PathBuf {
     root.join("books")
-}
-
-/// Title/author for the list; falls back to the file-name stem on any
-/// error or panic. Text books need no open (their title is the stem).
-fn title_author(books_dir: &Path, rel: &str) -> (String, Option<String>) {
-    let ext = extension(rel);
-    if ext == "txt" {
-        return (stem(rel), None);
-    }
-    let fallback = fallback_title(rel);
-    match catch_unwind(AssertUnwindSafe(|| Book::open_safe(books_dir, rel))) {
-        // Some books carry a source file name as their metadata title
-        // (`987-tak-tak_6.html`): the cleaned file name reads better.
-        Ok(Ok(b)) if looks_like_file_name(&b.title) => (fallback, b.author),
-        Ok(Ok(b)) => (b.title, b.author),
-        _ => (fallback, None),
-    }
 }
 
 /// A title that is really a file name: a path, or a stem with a book-ish
@@ -154,6 +216,10 @@ fn looks_like_file_name(title: &str) -> bool {
         return true;
     }
     let lower = t.to_ascii_lowercase();
+    // What office programs write into a PDF.
+    if lower == "untitled" || lower.starts_with("microsoft ") && lower.contains(" - ") {
+        return true;
+    }
     [
         ".epub", ".pdf", ".md", ".txt", ".html", ".htm", ".xhtml", ".mobi", ".azw", ".azw3",
         ".cbz", ".zip", ".doc", ".docx", ".rtf", ".djvu",
@@ -433,15 +499,15 @@ mod tests {
         let order_before: Vec<String> = entries.iter().map(|e| e.rel.clone()).collect();
         // Fill every pending title in place; order must not move.
         for &i in &pending {
-            fill_title(&books, &mut entries[i]);
+            let meta = read_meta(&books, &entries[i].rel);
+            entries[i].learn(&meta);
         }
         let order_after: Vec<String> = entries.iter().map(|e| e.rel.clone()).collect();
         assert_eq!(order_before, order_after, "fill must keep order stable");
         assert!(entries.iter().any(|e| e.title == "Book Title 042"));
         // Cache them and persist.
         for e in &entries {
-            let (size, mtime_ns) = fingerprint(&books, &e.rel);
-            cache.put(&e.rel, size, mtime_ns, e.title.clone(), e.author.clone());
+            cache.put(&e.rel, read_meta(&books, &e.rel));
         }
         cache.save(d.path()).unwrap();
         assert!(d.path().join("state/library.json").exists());
@@ -541,17 +607,12 @@ mod tests {
         assert_eq!(pending.len(), 2, "uncached titles pending");
         let pdf_at = entries.iter().position(|e| e.rel == "scan-me.pdf").unwrap();
         assert_eq!(entries[pdf_at].title, "scan-me", "stem until filled");
-        fill_title(&books, &mut entries[pdf_at]);
+        let meta = read_meta(&books, "scan-me.pdf");
+        entries[pdf_at].learn(&meta);
         assert_eq!(entries[pdf_at].title, "Folio PDF fixture");
         assert_eq!(entries[pdf_at].author.as_deref(), Some("Folio tests"));
-        let (size, mtime_ns) = fingerprint(&books, "scan-me.pdf");
-        cache.put(
-            "scan-me.pdf",
-            size,
-            mtime_ns,
-            entries[pdf_at].title.clone(),
-            entries[pdf_at].author.clone(),
-        );
+        assert_eq!(entries[pdf_at].byline(), "PDF, 3 pages");
+        cache.put("scan-me.pdf", meta);
         let (entries2, pending2) = scan_cached(&books, &state, &cache);
         let again = entries2.iter().find(|e| e.rel == "scan-me.pdf").unwrap();
         assert_eq!(again.title, "Folio PDF fixture", "title from cache");
@@ -592,6 +653,8 @@ mod tests {
         assert!(looks_like_file_name(""));
         assert!(!looks_like_file_name("The Real Title"));
         assert!(!looks_like_file_name("Node.js and the Web"));
+        assert!(looks_like_file_name("Microsoft Word - Sheet 4"));
+        assert!(looks_like_file_name("untitled"));
         let d = tempdir().unwrap();
         let books = d.path().join("books");
         write(

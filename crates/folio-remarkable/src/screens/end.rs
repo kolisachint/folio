@@ -2,8 +2,9 @@
 
 use folio_layout::{Face, Fonts};
 
-use super::covers::{cover, sky, BookFace, Tod};
-use super::{bottom_bar, Act, Drawn, Hits, Rect, Screen, Tab};
+use super::covers::BookFace;
+use super::{bottom_bar, Act, Drawn, Hits, Screen, Tab};
+use crate::art::end_scene;
 use crate::kit::text::{cut, text_centre};
 use crate::kit::{self, Button, Icon, INK, SECOND};
 
@@ -19,8 +20,7 @@ pub struct EndData {
 pub fn draw(f: &mut Fonts, d: &EndData) -> Drawn {
     let mut c = kit::page();
     let mut hits = Hits::new();
-    sky(&mut c, 702, 550, 396, Tod::Evening);
-    cover(f, &mut c, Rect::new(467, 330, 470, 658), &d.book);
+    end_scene(&mut c, f, &d.book.art());
     let s = if d.deva {
         "समाप्त"
     } else {

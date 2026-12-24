@@ -15,15 +15,21 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// Cache format version in `library.json`.
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibMeta {
     pub size: u64,
     pub mtime_ns: u64,
     pub title: String,
     #[serde(default)]
     pub author: Option<String>,
+    /// Pages of a PDF; 0 for other books and for one that does not open.
+    #[serde(default)]
+    pub pages: u32,
+    /// About how many characters of text; 0 for a PDF.
+    #[serde(default)]
+    pub chars: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,11 +37,15 @@ struct LibMetaFile {
     v: u32,
     #[serde(default)]
     entries: HashMap<String, LibMeta>,
+    /// Seen in the folder but not read yet.
+    #[serde(default)]
+    unread: HashSet<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LibMetaCache {
     map: HashMap<String, LibMeta>,
+    unread: HashSet<String>,
     dirty: bool,
 }
 
@@ -50,7 +60,7 @@ impl LibMetaCache {
     /// the "unreadable" note. Either way empty is returned; never
     /// fails. Version 2: titles that are file names are replaced on
     /// refill, so version 1 entries (which kept them) are dropped
-    /// wholesale.
+    /// wholesale. Version 3: pages and length, for the piles.
     pub fn load(root: &Path) -> Self {
         let dir = root.join("state");
         cleanup_tmp(&dir);
@@ -62,6 +72,7 @@ impl LibMetaCache {
         match serde_json::from_slice::<LibMetaFile>(&bytes) {
             Ok(f) if f.v == CACHE_VERSION => LibMetaCache {
                 map: f.entries,
+                unread: f.unread,
                 dirty: false,
             },
             Ok(_) => {
@@ -93,6 +104,7 @@ impl LibMetaCache {
         let file = LibMetaFile {
             v: CACHE_VERSION,
             entries: self.map.clone(),
+            unread: self.unread.clone(),
         };
         let data = serde_json::to_vec_pretty(&file)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -119,32 +131,36 @@ impl LibMetaCache {
         self.map.is_empty()
     }
 
-    /// Cached title/author when the fingerprint still matches.
-    pub fn get(&self, rel: &str, size: u64, mtime_ns: u64) -> Option<(String, Option<String>)> {
+    /// What is known about a book, when its fingerprint still matches.
+    pub fn get(&self, rel: &str, size: u64, mtime_ns: u64) -> Option<&LibMeta> {
         let m = self.map.get(rel)?;
-        if m.size == size && m.mtime_ns == mtime_ns {
-            Some((m.title.clone(), m.author.clone()))
-        } else {
-            None
+        (m.size == size && m.mtime_ns == mtime_ns).then_some(m)
+    }
+
+    /// The book was in the folder before, perhaps with other contents.
+    pub fn knows(&self, rel: &str) -> bool {
+        self.map.contains_key(rel) || self.unread.contains(rel)
+    }
+
+    /// Books in the folder that are still to be read.
+    pub fn set_unread(&mut self, rels: &[String]) {
+        let l: HashSet<String> = rels.iter().cloned().collect();
+        self.dirty |= l != self.unread;
+        self.unread = l;
+    }
+
+    pub fn put(&mut self, rel: &str, meta: LibMeta) {
+        if self.map.get(rel) != Some(&meta) {
+            self.map.insert(rel.to_string(), meta);
+            self.unread.remove(rel);
+            self.dirty = true;
         }
     }
 
-    pub fn put(
-        &mut self,
-        rel: &str,
-        size: u64,
-        mtime_ns: u64,
-        title: String,
-        author: Option<String>,
-    ) {
-        let meta = LibMeta {
-            size,
-            mtime_ns,
-            title,
-            author,
-        };
-        if self.map.get(rel) != Some(&meta) {
-            self.map.insert(rel.to_string(), meta);
+    /// The book's file moved.
+    pub fn rename(&mut self, from: &str, to: &str) {
+        if let Some(m) = self.map.remove(from) {
+            self.map.insert(to.to_string(), m);
             self.dirty = true;
         }
     }
@@ -274,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn real_damage_is_set_aside_too_and_valid_v2_loads() {
+    fn real_damage_is_set_aside_too_and_valid_v3_loads() {
         let d = tempfile::tempdir().unwrap();
         write_cache(d.path(), "{ not json !!");
         assert!(LibMetaCache::load(d.path()).is_empty());
@@ -283,10 +299,10 @@ mod tests {
             .exists());
         write_cache(
             d.path(),
-            r#"{"v":2,"entries":{"a.epub":{"size":1,"mtime_ns":2,"title":"A","author":"B"}}}"#,
+            r#"{"v":3,"entries":{"a.epub":{"size":1,"mtime_ns":2,"title":"A","author":"B"}}}"#,
         );
         let c = LibMetaCache::load(d.path());
         assert_eq!(c.len(), 1);
-        assert_eq!(c.get("a.epub", 1, 2).unwrap().0, "A");
+        assert_eq!(c.get("a.epub", 1, 2).unwrap().title, "A");
     }
 }

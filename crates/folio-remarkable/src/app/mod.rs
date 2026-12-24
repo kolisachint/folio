@@ -582,10 +582,11 @@ impl<L: Link> App<L> {
             self.present_changes(c, MODE_CONTENT)?;
         }
         if self.stale {
-            // A page of a PDF shows no numbers that land later.
+            // A page of a PDF shows no numbers that land later; the covers
+            // in the Home menu over it do.
             if self.screen == Screen::Read && self.pdf().is_some() {
                 self.stale = false;
-                return Ok(());
+                return self.update_sheet();
             }
             return self.update();
         }

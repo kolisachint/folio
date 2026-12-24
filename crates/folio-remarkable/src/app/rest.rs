@@ -3,6 +3,7 @@
 use std::io;
 
 use super::App;
+use crate::art::store::END;
 use crate::link::Link;
 use crate::screens::covers::BookFace;
 use crate::screens::{end, rest, Drawn, Hits, Screen};
@@ -20,7 +21,7 @@ impl<L: Link> App<L> {
         if self.lib.entries.is_empty() {
             self.rescan();
         }
-        self.lib.want_home_covers(&self.root, &self.state);
+        self.lib.want_home(&self.root, &self.state);
     }
 
     /// A tap while resting: back to where you were.
@@ -32,15 +33,9 @@ impl<L: Link> App<L> {
     }
 
     pub(super) fn draw_rest(&mut self) -> Drawn {
-        let mut l: Vec<(BookFace, f32)> = Vec::new();
-        for i in self
-            .lib
-            .lead(&self.state)
-            .into_iter()
-            .chain(self.lib.others(&self.state))
-        {
-            l.push((self.lib.face(i), self.lib.thick(i)));
-        }
+        let all = self.lib.lead(&self.state).into_iter();
+        let all = all.chain(self.lib.others(&self.state));
+        let l: Vec<BookFace> = all.map(|i| self.lib.face(i, None)).collect();
         Drawn {
             canvas: rest::rest(&mut self.fonts, &l),
             hits: Hits::new(),
@@ -60,13 +55,17 @@ impl<L: Link> App<L> {
             self.state.book_mut(&rel).finished = true;
             self.dirty = true;
             self.save_now();
+            if self.lib.entries.is_empty() {
+                self.rescan();
+            }
+            self.lib.want(&self.root, vec![(rel, END)]);
         }
     }
 
     pub(super) fn draw_end(&mut self) -> Drawn {
         let rel = self.rel().unwrap_or_default();
         let book = match self.lib.index(&rel) {
-            Some(i) => self.lib.face(i),
+            Some(i) => self.lib.face(i, Some(END)),
             None => BookFace {
                 title: self
                     .text()

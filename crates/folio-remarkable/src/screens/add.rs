@@ -3,13 +3,11 @@
 
 use folio_layout::{Canvas, Face, Fonts};
 
-use super::covers::{seed, spine, BookFace};
-use super::home::BASE;
+use super::covers::BookFace;
 use super::{bottom_bar, Act as All, Drawn, Hits, Rect, Screen};
-use crate::kit::path::{fill, stroke, At, Path, Stroke};
-use crate::kit::shapes::{dashed, outline};
-use crate::kit::text::{self, cut, measure, one, text, text_mid, text_right};
-use crate::kit::{self, block, qr, Button, Icon, INK, PAPER, SECOND, W};
+use crate::art::{card_frame, draw_arrival, lay_arrivals, stamp, Arrival};
+use crate::kit::text::{self, one, text, text_right};
+use crate::kit::{self, block, qr, Button, Icon, INK, SECOND};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
@@ -50,6 +48,20 @@ pub struct Item {
     pub what: What,
 }
 
+impl Item {
+    fn arrival(&self) -> Arrival<'_> {
+        let name = self.name.as_str();
+        match &self.what {
+            What::Arrived(b) => Arrival::Here(b.noted("Tap to read")),
+            What::Receiving(p) => Arrival::Coming {
+                name,
+                percent: u32::from(*p),
+            },
+            What::Refused(why) => Arrival::Refused { name, why },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AddData {
     pub card: Card,
@@ -84,9 +96,8 @@ pub fn draw(f: &mut Fonts, d: &AddData) -> Drawn {
         let s = "Scan with your phone. It must be on the same Wi-Fi.";
         text(f, c, Face::SerifItalic, 36.0, 112.0, 152.0, 52.0, s, INK);
     }
-    outline(c, Rect::new(112, 234, 1180, 620), 5, INK);
-    outline(c, Rect::new(126, 248, 1152, 592), 2, INK);
-    stamp(c, 1016.0, 278.0);
+    card_frame(c, Rect::new(112, 234, 1180, 620));
+    stamp(c, 1016, 278);
     card(f, c, &mut hits, &d.card);
     let s = "Books can be sent only while this page is open.";
     text(f, c, Face::Sans, 27.0, 112.0, 872.0, 40.0, s, SECOND);
@@ -126,72 +137,15 @@ pub fn draw(f: &mut Fonts, d: &AddData) -> Drawn {
             INK,
         );
     }
-    let shown = &d.items[..d.items.len().min(SHOWN)];
-    let mut y = BASE - shown.len() as i32 * 108;
-    for it in shown {
-        let title = match &it.what {
-            What::Arrived(b) => &b.title,
-            _ => &it.name,
-        };
-        let k = seed(title);
-        let w = 1040 + (k % 5) as i32 * 38;
-        let r = Rect::new(702 - w / 2 + ((k % 7) as i32 - 3) * 8, y, w, 108);
-        y += 108;
-        match &it.what {
-            What::Arrived(b) => {
-                spine(f, c, r, b, "Tap to read");
-                hits.add(r, All::Open(b.rel.clone()));
-            }
-            What::Refused(why) => {
-                block(c, r, PAPER);
-                dashed(c, r, 5.0, 18.0, 12.0, INK);
-                label(f, c, r, &it.name, why, INK);
-            }
-            What::Receiving(p) => receiving(f, c, r, &it.name, *p),
+    let shown: Vec<Arrival> = d.items.iter().take(SHOWN).map(Item::arrival).collect();
+    for ((a, r), it) in shown.iter().zip(lay_arrivals(&shown)).zip(&d.items) {
+        draw_arrival(c, f, a, r);
+        if let What::Arrived(b) = &it.what {
+            hits.add(r, All::Open(b.rel.clone()));
         }
     }
     bottom_bar(f, c, &mut hits, Some(Screen::Add));
     Drawn { canvas, hits }
-}
-
-/// A book on its way: black as far as it has come.
-fn receiving(f: &mut Fonts, c: &mut Canvas, r: Rect, name: &str, p: u8) {
-    let s = format!("{p}%");
-    let mut dark = Canvas::new(c.width, r.h as u32);
-    let own = Rect::new(r.x, 0, r.w, r.h);
-    block(&mut dark, own, INK);
-    label(f, &mut dark, own, name, &s, PAPER);
-    block(c, r, PAPER);
-    label(f, c, r, name, &s, INK);
-    let done = r.w * i32::from(p.min(100)) / 100;
-    let w = c.width as usize;
-    let (x0, x1) = (r.x as usize, (r.x + done) as usize);
-    for row in 0..r.h as usize {
-        let to = (r.y as usize + row) * w;
-        c.pixels[to + x0..to + x1].copy_from_slice(&dark.pixels[row * w + x0..row * w + x1]);
-    }
-    let (x, y) = (r.x as f32 + 2.5, r.y as f32 + 2.5);
-    let p = Path::rounded(x, y, r.w as f32 - 5.0, r.h as f32 - 5.0, 7.0);
-    stroke(c, &p, Stroke::round(5.0), INK);
-}
-
-fn label(f: &mut Fonts, c: &mut Canvas, r: Rect, name: &str, right: &str, ink: u8) {
-    let cy = r.y as f32 + r.h as f32 / 2.0;
-    let right = cut(f, Face::Sans, 29.0, right, 560.0);
-    let end = r.right() as f32 - 60.0;
-    text_right(f, c, Face::Sans, 29.0, end, cy - 30.0, 60.0, &right, ink);
-    let w = r.w as f32 - 164.0 - measure(f, Face::Sans, 29.0, &right);
-    let name = cut(f, Face::SerifBold, 38.0, name, w);
-    text_mid(
-        f,
-        c,
-        Face::SerifBold,
-        38.0,
-        r.x as f32 + 74.0,
-        cy,
-        &name,
-        ink,
-    );
 }
 
 fn card(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, card: &Card) {
@@ -251,41 +205,6 @@ fn card(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, card: &Card) {
     }
 }
 
-/// The postage stamp with the open book.
-fn stamp(c: &mut Canvas, x: f32, y: f32) {
-    let teeth = |n: usize, a: i32, b: i32| {
-        format!("l{} {}a6 6 0 0 0 {} {}", 4 * a, 4 * b, 12 * a, 12 * b).repeat(n)
-            + &format!("l{} {}", 4 * a, 4 * b)
-    };
-    let edge = format!(
-        "M3 3{}{}{}{}z",
-        teeth(14, 1, 0),
-        teeth(11, 0, 1),
-        teeth(14, -1, 0),
-        teeth(11, 0, -1)
-    );
-    let at = At::new(1.0, x, y);
-    let mut shape = |d: &str, ink: Option<u8>, line: f32| {
-        let p = Path::parse(d, at);
-        if let Some(v) = ink {
-            fill(c, &p, v);
-        }
-        if line > 0.0 {
-            stroke(c, &p, Stroke::round(line), INK);
-        }
-    };
-    shape(&edge, Some(PAPER), 3.0);
-    shape("M22 22H212V164H22Z", Some(0xdd), 2.0);
-    shape("M36 58H198V146H126Q117 151 108 146H36Z", Some(0x22), 3.0);
-    shape("M42 54H192V140H126L117 145 108 140H42Z", Some(PAPER), 3.0);
-    let leaves = "M117 62Q86 44 50 52V132Q86 124 117 138Q148 124 184 132V52Q148 44 117 62Z";
-    shape(leaves, Some(PAPER), 3.0);
-    shape("M117 62V138", None, 3.0);
-    let text = "M62 72h40M62 86h40M62 100h40M132 72h40M132 86h40M132 100h40";
-    shape(text, None, 4.0);
-    debug_assert!(x + 234.0 < W as f32);
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::assert_hits;
@@ -305,8 +224,7 @@ mod tests {
             what: What::Arrived(BookFace {
                 rel: format!("{i}.epub"),
                 title: ["Heidi", "ईदगाह"][i % 2].into(),
-                author: String::new(),
-                image: None,
+                ..Default::default()
             }),
         }
     }

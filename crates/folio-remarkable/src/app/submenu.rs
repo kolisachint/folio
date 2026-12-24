@@ -60,7 +60,7 @@ impl<L: Link> App<L> {
         match tab {
             Tab::Home => {
                 self.rescan();
-                self.lib.want_home_covers(&self.root, &self.state);
+                self.lib.want_menu(&self.root, &self.state);
             }
             Tab::Contents => self.menu.page = self.page_of_here(),
             _ => {}
@@ -84,7 +84,7 @@ impl<L: Link> App<L> {
                     .lead(&self.state)
                     .into_iter()
                     .chain(all)
-                    .map(|i| self.lib.face(i))
+                    .map(|i| self.lib.face(i, Some(crate::art::store::MENU)))
                     .filter(|b| Some(&b.rel) != here.as_ref())
                     .collect();
                 submenu::home(&mut self.fonts, c, kind, &books)

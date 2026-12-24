@@ -1,8 +1,8 @@
 //! Home.
 
 use super::App;
+use crate::art::DayPart;
 use crate::link::Link;
-use crate::screens::covers::{tod, Tod};
 use crate::screens::home::{self, HomeData, Lead, Other, State as Shown};
 use crate::screens::Drawn;
 
@@ -10,7 +10,7 @@ impl<L: Link> App<L> {
     /// Home, with a fresh look at the books folder.
     pub(super) fn enter_home(&mut self) {
         self.rescan();
-        self.lib.want_home_covers(&self.root, &self.state);
+        self.lib.want_home(&self.root, &self.state);
     }
 
     pub(super) fn draw_home(&mut self) -> Drawn {
@@ -25,8 +25,7 @@ impl<L: Link> App<L> {
                 .others(&self.state)
                 .into_iter()
                 .map(|i| Other {
-                    book: self.lib.face(i),
-                    thick: self.lib.thick(i),
+                    book: self.lib.face(i, None),
                     fresh: self.lib.entries[i].opened == 0,
                 })
                 .collect(),
@@ -44,7 +43,7 @@ impl<L: Link> App<L> {
             Shown::Reading(self.where_is(&e.rel))
         };
         Lead {
-            book: self.lib.face(i),
+            book: self.lib.face(i, Some(self.lib.home_size(&self.state))),
             state,
             share: self.state.read_fraction(&e.rel),
             written: self.has_writing(&e.rel),
@@ -65,9 +64,9 @@ impl<L: Link> App<L> {
 }
 
 /// The date as Home writes it, and the part of the day.
-fn today() -> (String, Tod) {
+fn today() -> (String, DayPart) {
     let Some(now) = crate::device::local_now() else {
-        return (String::new(), Tod::Morning);
+        return (String::new(), DayPart::Morning);
     };
     let days = [
         "Sunday",
@@ -99,5 +98,5 @@ fn today() -> (String, Tod) {
         now.day,
         name(&months, now.month.wrapping_sub(1))
     );
-    (date, tod(now.hour))
+    (date, DayPart::at_hour(now.hour))
 }

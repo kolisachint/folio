@@ -99,7 +99,7 @@ impl<L: Link> App<L> {
                 Kind::Receiving(_, shown) => What::Receiving(*shown),
                 Kind::Refused(why) => What::Refused(why.clone()),
                 Kind::Arrived(rel) => What::Arrived(match self.lib.index(rel) {
-                    Some(i) => self.lib.face(i),
+                    Some(i) => self.lib.face(i, None),
                     None => crate::screens::covers::BookFace {
                         rel: rel.clone(),
                         title: r.name.clone(),
@@ -228,13 +228,10 @@ impl<L: Link> App<L> {
             }
         }
         a.last_drawn = now;
-        // A new book is in the folder: listed with its real title at once.
-        for rel in &arrived {
+        // A new book is in the folder; its title comes from the librarian.
+        if !arrived.is_empty() {
             self.rescan();
-            if let Some(i) = self.lib.index(rel) {
-                self.lib.learn(&self.root, i);
-            }
-            self.lib.save(&self.root);
+            self.lib.want(&self.root, Vec::new());
         }
         self.draw_base();
         let c = self.compose();

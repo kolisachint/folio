@@ -509,9 +509,7 @@ fn titles_land_without_moving_the_list() {
     assert_eq!(rels(&app), ["aaa.md", "zzz.md"]);
     assert!(app.lib.busy());
     let list = app.books.on_page().to_vec();
-    while app.lib.busy() {
-        app.idle(true).unwrap();
-    }
+    settle(&mut app);
     assert_eq!(app.books.on_page(), list, "no jump while the list is up");
     assert_eq!(app.lib.entries[0].title, "Zebra Tales");
     assert!(!LibMetaCache::load(d.path()).is_empty(), "saved");
@@ -521,6 +519,16 @@ fn titles_land_without_moving_the_list() {
         ["zzz.md", "aaa.md"],
         "known titles sort at once"
     );
+}
+
+/// Until the librarian has nothing more.
+fn settle(app: &mut Mem) {
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while app.lib.busy() {
+        assert!(std::time::Instant::now() < end, "still busy");
+        app.idle(true).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 #[test]
@@ -534,19 +542,29 @@ fn covers_are_read_between_messages_and_kept() {
         ],
     );
     let mut app = home(d.path());
-    let cover = |app: &Mem| app.lib.face(app.lib.index("doc.pdf").unwrap()).image;
+    let size = |app: &Mem| app.lib.home_size(&app.state);
+    let cover = |app: &Mem| {
+        let i = app.lib.index("doc.pdf").unwrap();
+        app.lib.face(i, Some(size(app))).image
+    };
     assert!(cover(&app).is_none(), "none is read to draw Home");
     app.pen.feed(PHASE_DOWN, 100, 100);
-    app.library_idle();
+    for _ in 0..50 {
+        app.library_idle();
+        std::thread::sleep(Duration::from_millis(2));
+    }
     assert!(cover(&app).is_none(), "nothing while the pen writes");
     app.pen.feed(PHASE_UP, 100, 100);
-    while app.lib.busy() {
-        app.idle(true).unwrap();
+    settle(&mut app);
+    let (c, size) = (cover(&app).expect("the cover"), size(&app));
+    assert!(c.w > 0 && c.w <= size.0 && c.h > 0 && c.h <= size.1);
+    // Its tile, for All books, and "no cover" of the other are kept too.
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    let files = || fs::read_dir(d.path().join("state/covers")).unwrap().count();
+    while files() < 3 {
+        assert!(std::time::Instant::now() < end, "{} files", files());
+        std::thread::sleep(Duration::from_millis(5));
     }
-    let c = cover(&app).expect("the cover");
-    assert!(c.w > 0 && c.w <= 560 && c.h > 0 && c.h <= 462);
-    let files = fs::read_dir(d.path().join("state/covers")).unwrap();
-    assert_eq!(files.count(), 2, "\"no cover\" is kept too");
     // The next start has them at the first drawing.
     let again = home(d.path());
     assert!(cover(&again).is_some() && !again.lib.busy());
@@ -627,12 +645,21 @@ fn a_held_book_moves_and_goes_with_all_that_is_kept_about_it() {
     assert!(state.bookmarks("long.txt").is_empty());
     assert_eq!(HighlightStore::count_for(d.path(), to), 1);
     assert_eq!(HighlightStore::count_for(d.path(), "long.txt"), 0);
-    // Removed: the file goes, what was kept stays for its return.
+    // Removed: the file goes, what was kept waits for its return.
+    let bytes = fs::read(d.path().join("books").join(to)).unwrap();
     app.act(Act::Books(books_screen::Act::Remove(to.into())))
         .unwrap();
     assert!(!d.path().join("books").join(to).exists());
-    assert_eq!(State::load(d.path()).bookmarks(to).len(), 1);
-    assert_eq!(HighlightStore::count_for(d.path(), to), 1);
+    assert!(app.lib.index(to).is_none());
+    assert_eq!(app.bubble.as_ref().unwrap().text, "Removed");
+    let back = "Hindi/again.txt";
+    put(d.path(), &[(back, std::str::from_utf8(&bytes).unwrap())]);
+    app.act(Act::Go(Screen::Home)).unwrap();
+    app.save_now();
+    assert_eq!(State::load(d.path()).bookmarks(back).len(), 1);
+    assert_eq!(HighlightStore::count_for(d.path(), back), 1);
+    assert!(State::load(d.path()).bookmarks(to).is_empty());
+    app.say("Here", 1600).unwrap();
     // The bubble goes after its time.
     ms.set(ms.get() + 1600);
     app.idle(true).unwrap();
@@ -1300,13 +1327,14 @@ fn the_server_stops_on_every_way_out() {
 }
 
 #[test]
-fn an_arrival_has_its_title_and_shelf_at_once() {
+fn an_arrival_has_its_shelf_at_once_and_soon_its_title() {
     let d = tempdir().unwrap();
     let (mut app, script, _) = add_app(d.path());
     arrive(d.path(), &script, 7, "Hindi/Stories/n.md");
     app.idle(true).unwrap();
     let i = app.lib.index("Hindi/Stories/n.md").expect("listed");
-    assert_eq!(app.lib.face(i).title, "The Real Title");
+    settle(&mut app);
+    assert_eq!(app.lib.face(i, None).title, "The Real Title");
     assert!(!LibMetaCache::load(d.path()).is_empty(), "saved");
     app.go(Screen::Books).unwrap();
     app.act(Act::Books(books_screen::Act::Shelf("Hindi/Stories".into())))
