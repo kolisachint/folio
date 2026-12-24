@@ -14,6 +14,7 @@ pub mod gesture;
 pub mod highlights;
 pub mod icons;
 pub mod libmeta;
+pub mod kit;
 pub mod library;
 pub mod link;
 pub mod minimap;
