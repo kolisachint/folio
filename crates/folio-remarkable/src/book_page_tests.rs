@@ -348,3 +348,28 @@ fn the_quote_of_a_highlight_takes_at_most_four_lines() {
     assert_eq!(draw_quote(&mut fonts, None, 0, "One line."), 64);
     assert_eq!(draw_quote(&mut fonts, None, 0, &TEA.repeat(3)), 256);
 }
+
+#[test]
+fn a_name_from_outside_the_text_looks_like_one_inside() {
+    let mut fonts = Fonts::new();
+    let t = TextSettings::default();
+    let whole = chapter(1);
+    let mut short = whole.clone();
+    short.blocks.remove(0);
+    let mut shot = |ch: &Chapter, name: &str| {
+        let (s, style) = t.layout(Lang::English, !name.is_empty());
+        let mut cache = PageCache::new();
+        let at = (0, 0);
+        let p = paginate_cached_styled(&mut fonts, &s, ch, at, &mut NoImages, &mut cache, style);
+        let info = PageInfo {
+            name,
+            ..PageInfo::default()
+        };
+        (p.text_baselines(), draw(&mut fonts, &p, &info).0)
+    };
+    let (inside, a) = shot(&whole, "");
+    let (outside, b) = shot(&short, "Chapter Seven");
+    assert_eq!(inside[1..], outside[..]);
+    let differ = a.pixels.iter().zip(&b.pixels).filter(|(a, b)| a != b);
+    assert_eq!(differ.count(), 0);
+}
