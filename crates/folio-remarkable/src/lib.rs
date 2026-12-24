@@ -8,6 +8,7 @@
 //! unix socket.
 
 pub mod app;
+pub mod art;
 pub mod book;
 pub mod draw;
 pub mod gesture;
