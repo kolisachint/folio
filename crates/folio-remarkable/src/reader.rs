@@ -43,6 +43,8 @@ pub struct Reader {
     counted: Vec<Option<Vec<Pos>>>,
     /// Another chapter being counted between messages.
     counting: Option<OtherChapter>,
+    /// The chapter [`Reader::peek`] last read.
+    peeked: Option<OtherChapter>,
     /// Chapter lengths and the table of contents: complete once every
     /// chapter was read, which happens between messages.
     outline: Option<Outline>,
@@ -197,6 +199,7 @@ impl Reader {
             display_end: (0, 0),
             counted: vec![None; spine_len],
             counting: None,
+            peeked: None,
             outline: None,
             outlining: OutlineBuild::default(),
             sizes: Vec::new(),
@@ -474,6 +477,7 @@ impl Reader {
         self.cache.clear();
         self.counted = vec![None; self.counted.len()];
         self.counting = None;
+        self.peeked = None;
         self.starts = vec![(0, 0)];
         self.count_done = false;
         self.count_slice(fonts, look, COUNT_BUDGET);
@@ -917,6 +921,71 @@ impl Reader {
         self.outline.as_ref().map(|o| o.stops.as_slice())
     }
 
+    /// The name of the chapter a place is in, once the outline is known.
+    pub fn stop_name(&self, spine: usize, pos: Pos) -> Option<String> {
+        let l = self.known_stops()?;
+        let i = l.partition_point(|s| (s.spine, s.pos) <= (spine, pos));
+        l.get(i.saturating_sub(1)).map(|s| s.name.clone())
+    }
+
+    /// The page that holds a place anywhere in the book, laid out for a
+    /// look at it: the reader stays where it is. One other chapter is kept,
+    /// so a finger can move over its pages.
+    pub fn peek(
+        &mut self,
+        fonts: &mut Fonts,
+        look: &Look,
+        spine: usize,
+        pos: Pos,
+    ) -> Result<folio_layout::Page, String> {
+        // The start of its page when the pages are counted.
+        let starts = match spine == self.spine {
+            true => Some(&self.starts),
+            false => self.counted.get(spine).and_then(|s| s.as_ref()),
+        };
+        let start = starts
+            .and_then(|s| s.get(s.partition_point(|&p| p <= pos).saturating_sub(1)))
+            .copied()
+            .unwrap_or((pos.0, 0));
+        if spine == self.spine {
+            return Ok(self.lay(fonts, look, start));
+        }
+        if self.peeked.as_ref().is_none_or(|p| p.spine != spine) {
+            let chapter = self.book.chapter_safe(spine)?;
+            self.peeked = Some(OtherChapter {
+                spine,
+                opening: opening_of(fonts, look, self.book.chapter_title(spine), &chapter),
+                chapter,
+                starts: Vec::new(),
+                cache: PageCache::new(),
+            });
+        }
+        let Some(o) = &mut self.peeked else {
+            return Err("no such chapter".into());
+        };
+        let style = look.style(&o.opening);
+        Ok(paginate_cached_styled(
+            fonts,
+            &look.settings,
+            &o.chapter,
+            start,
+            &mut self.book.images(),
+            &mut o.cache,
+            style,
+        ))
+    }
+
+    /// Places of the highlights on `lines`, by their index in the store.
+    pub fn highlight_rects(&self, f: &mut Fonts, lines: &[PageTextLine]) -> Vec<(usize, Rect)> {
+        let l = self.highlights.highlights.iter().enumerate();
+        let tagged: Vec<_> = l.filter_map(|(i, h)| h.resolved.map(|r| (i, r))).collect();
+        let ranges: Vec<(Pos, Pos)> = tagged.iter().map(|&(_, r)| r).collect();
+        crate::highlights::highlight_rects(f, lines, &ranges)
+            .into_iter()
+            .map(|(i, r)| (tagged[i].0, r))
+            .collect()
+    }
+
     /// The body of the book is in Hindi or Marathi.
     pub fn devanagari(&self) -> bool {
         let first = |b: &folio_doc::Block| match b {
@@ -1087,31 +1156,6 @@ impl Look {
             ..PageStyle::default()
         }
     }
-}
-
-/// Store indices and resolved ranges of the reader's highlights.
-pub fn resolved_ranges(reader: &Reader) -> Vec<(usize, (Pos, Pos))> {
-    reader
-        .highlights
-        .highlights
-        .iter()
-        .enumerate()
-        .filter_map(|(i, h)| h.resolved.map(|r| (i, r)))
-        .collect()
-}
-
-/// Highlight band rectangles on `lines`, keyed by store index.
-pub fn highlight_rects_for(
-    fonts: &mut Fonts,
-    reader: &Reader,
-    lines: &[PageTextLine],
-) -> Vec<(usize, Rect)> {
-    let tagged = resolved_ranges(reader);
-    let ranges: Vec<(Pos, Pos)> = tagged.iter().map(|&(_, r)| r).collect();
-    crate::highlights::highlight_rects(fonts, lines, &ranges)
-        .into_iter()
-        .map(|(i, rect)| (tagged[i].0, rect))
-        .collect()
 }
 
 impl Reader {

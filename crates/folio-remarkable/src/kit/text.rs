@@ -277,6 +277,28 @@ pub fn digits(n: impl std::fmt::Display, deva: bool) -> String {
         .collect()
 }
 
+/// The largest of `sizes` (given from large to small) at which `s` needs at
+/// most `max_lines` lines of width `w`, and those lines. At the smallest
+/// size the rest is cut off.
+pub fn fit_size(
+    f: &mut Fonts,
+    face: Face,
+    sizes: &[f32],
+    s: &str,
+    w: f32,
+    max_lines: usize,
+) -> (f32, Vec<String>) {
+    for &px in sizes {
+        let l = lines(f, face, px, s, w, max_lines + 1);
+        let words_fit = l.iter().all(|x| measure(f, face, px, x) <= w);
+        if l.len() <= max_lines && words_fit {
+            return (px, l);
+        }
+    }
+    let px = sizes.last().copied().unwrap_or(40.0);
+    (px, lines(f, face, px, s, w, max_lines))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

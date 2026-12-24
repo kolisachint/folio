@@ -1,401 +1,435 @@
-//! All books (SPEC "All books"): title, sort words, eleven rows a page and
-//! the bottom strip with paging.
-//!
-//! The app sorts and pages the rows. `rows` holds only the rows on this
-//! page, at most [`ROWS_PER_PAGE`]; extra rows are not drawn.
+//! All books: shelves as boards, books as covers, five in a row. Also the
+//! sheets about one book: the held book, Move, Remove, Clear writing, and
+//! a file that cannot be opened.
 
 use folio_layout::{Canvas, Face, Fonts};
 
-use super::{
-    bottom_strip, fit_line, fit_title, hit, measure, new_page, text, text_mid, Action, Hit, Icon,
-    StripItem, INK, MARK, PAPER, RULE, SECOND,
-};
-use crate::draw;
+use super::covers::{cover, BookFace};
+use super::{bottom_bar, Act as All, Drawn, Hits, Rect, Screen};
+use crate::kit::text::{self, cut, lines, one, text, text_right, title_lines};
+use crate::kit::{self, bars, pager, seg, sheet, Button, Icon, H, INK, SECOND, W};
+use crate::state::Sort;
 
-pub const ROWS_PER_PAGE: usize = 11;
-
-/// The chosen sort order (the app does the sorting).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Sort {
-    Recent,
-    Title,
-    Author,
+/// What only this area does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Act {
+    Sort(Sort),
+    /// Opens a shelf by its path; "" is All books.
+    Shelf(String),
+    /// Page of the list, back or on.
+    Turn(i32),
+    /// The sheet of a held book, by its path.
+    Hold(String),
+    AskMove(String),
+    MoveTo { rel: String, shelf: String },
+    AskRemove(String),
+    Remove(String),
+    AskClear(String),
+    Clear(String),
+    /// Opens the book's Export.
+    Export(String),
 }
 
-/// One row. `index` is the library index; `status` is drawn at the right
-/// as given ("71%", "New", "page 1 of 3").
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BookRow {
-    pub index: usize,
-    pub title: String,
-    pub author: String,
-    pub status: String,
-    /// A shelf (folder) and how many books are under it: `index` is its
-    /// place in the app's list of shelves, `author` the shelves inside.
-    pub shelf: Option<usize>,
+const LEFT: i32 = 80;
+const WIDE: i32 = 1244;
+pub const COLUMNS: usize = 5;
+const COVER: (i32, i32) = (212, 297);
+const GAP: i32 = (WIDE - 5 * COVER.0) / 4;
+const TILE: i32 = 430;
+const SHELF_H: i32 = 132;
+
+/// Books on the first page under `shelves` boards, and on each page after.
+pub fn per_page(shelves: usize) -> (usize, usize) {
+    let rows = (1432 - shelves as i32 * SHELF_H).max(0) / (TILE + 22);
+    (rows.max(1) as usize * COLUMNS, 3 * COLUMNS)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Pages the list has.
+pub fn pages(shelves: usize, books: usize) -> usize {
+    let (first, rest) = per_page(shelves);
+    1 + books.saturating_sub(first).div_ceil(rest)
+}
+
+/// The books of one page, as a range.
+pub fn range(shelves: usize, books: usize, page: usize) -> std::ops::Range<usize> {
+    let (first, rest) = per_page(shelves);
+    let (a, b) = match page {
+        0 => (0, first),
+        p => (first + (p - 1) * rest, first + p * rest),
+    };
+    a.min(books)..b.min(books)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Board {
+    pub path: String,
+    pub name: String,
+    /// "Classics, Stories": the shelves on it.
+    pub inside: String,
+    pub count: usize,
+    /// The books standing on it, for their spines.
+    pub books: Vec<BookFace>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tile {
+    pub book: BookFace,
+    /// "New", "41%", "Finished".
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct BooksData {
-    /// "All books", or the open shelf: "Hindi, Stories".
-    pub title: String,
-    /// A shelf is open: the strip has Back.
-    pub in_shelf: bool,
+    /// Path of the open shelf; "" for All books.
+    pub shelf: String,
     pub sort: Sort,
-    pub rows: Vec<BookRow>,
-    /// Zero-based page and the page count. Paging shows only when `pages > 1`.
+    /// Boards; only on the first page.
+    pub boards: Vec<Board>,
+    pub tiles: Vec<Tile>,
     pub page: usize,
     pub pages: usize,
 }
 
-const ROW_TOP: f32 = 199.0;
-const ROW_H: f32 = 136.0;
-const LEFT: f32 = 112.0;
-const WIDTH: f32 = 1180.0;
-/// Width kept for "25 books", and of a shelf's drawing.
-const COUNT_W: f32 = 130.0;
-const SPINES_W: f32 = 350.0;
-/// Most books drawn on a shelf.
-const MAX_SPINES: usize = 32;
+pub fn draw(f: &mut Fonts, d: &BooksData) -> Drawn {
+    let mut c = kit::page();
+    let c = &mut c;
+    let mut hits = Hits::new();
+    let mut x = LEFT;
+    if let Some((up, _)) = d.shelf.rsplit_once('/').or(Some(("", ""))).filter(|_| !d.shelf.is_empty()) {
+        let label = up.rsplit('/').next().filter(|s| !s.is_empty());
+        let back = Button::new(label.unwrap_or("All books")).icon(Icon::Left).pad(24.0);
+        let r = back.draw(f, c, x, 44);
+        hits.add(r, All::Books(Act::Shelf(up.to_string())));
+        x = r.right() + 26;
+    }
+    let (title, px) = match d.shelf.rsplit('/').next() {
+        Some(s) if !s.is_empty() => (s, 52.0),
+        _ => ("All books", 68.0),
+    };
+    let w = (if d.shelf.is_empty() { 720 } else { 880 } - x) as f32;
+    one(f, c, Face::SerifBold, px, x as f32, 46.0, 100.0, w, title, INK);
 
-/// A shelf's drawing, 350x92: a board and one spine for each book. Only
-/// the count decides it, so a shelf always looks the same.
-fn spines(c: &mut Canvas, x: f32, y: f32, books: usize) {
-    const WIDTHS: [f32; 7] = [9.0, 12.0, 8.0, 10.0, 14.0, 8.0, 11.0];
-    const HEIGHTS: [f32; 11] = [
-        62.0, 54.0, 70.0, 58.0, 66.0, 50.0, 74.0, 60.0, 68.0, 56.0, 64.0,
-    ];
-    let n = books.min(MAX_SPINES);
-    let total: f32 = (0..n).map(|i| WIDTHS[i % 7]).sum();
-    let mut at = x + SPINES_W - 6.0 - total;
-    for i in 0..n {
-        let (w, h) = (WIDTHS[i % 7], HEIGHTS[i % 11]);
-        let fill = if i % 5 == 3 {
-            SECOND
-        } else if i % 7 == 5 {
-            MARK
-        } else {
-            PAPER
-        };
-        // Neighbours share an outline.
-        draw::rect_fill(c, at - 1.0, y + 83.0 - h, w + 2.0, h + 2.0, INK);
-        draw::rect_fill(c, at + 1.0, y + 85.0 - h, w - 2.0, h - 2.0, fill);
-        at += w;
-    }
-    draw::rect_fill(c, x, y + 84.0, SPINES_W, 4.0, INK);
-}
-
-pub fn draw(fonts: &mut Fonts, data: &BooksData) -> (Canvas, Vec<Hit>) {
-    let mut c = new_page();
-    let mut hits = Vec::new();
-    sort_words(fonts, &mut c, &mut hits, data.sort);
-    let words = hits.iter().map(|h| h.rect.x).min().unwrap_or(1292);
-    let room = words as f32 - LEFT - 24.0;
-    let title = fit_title(fonts, Face::SerifBold, 60.0, &data.title, room);
-    text(
-        fonts,
-        &mut c,
-        Face::SerifBold,
-        60.0,
-        LEFT,
-        76.0,
-        80.0,
-        &title,
-        INK,
-    );
-    draw::rect_fill(&mut c, LEFT, 196.0, WIDTH, 3.0, INK);
-    for (i, row) in data.rows.iter().take(ROWS_PER_PAGE).enumerate() {
-        row_at(fonts, &mut c, &mut hits, row, ROW_TOP + ROW_H * i as f32);
-    }
-    // Home far left, then Back, then tools, then the pager at the right.
-    let mut items = vec![StripItem::tool(Icon::Home, "Home", Some(Action::Home))];
-    if data.in_shelf {
-        items.push(StripItem::tool(Icon::Back, "Back", Some(Action::ShelfUp)));
-    }
-    items.push(StripItem::tool(Icon::Plus, "Add books", Some(Action::AddBooks)).with_short("Add"));
-    if data.pages > 1 {
-        items.push(
-            StripItem::tool(
-                Icon::ChevronLeft,
-                "Previous",
-                (data.page > 0).then_some(Action::PrevPage),
-            )
-            .with_short("Prev"),
-        );
-        items.push(StripItem::Label(format!(
-            "{} of {}",
-            data.page + 1,
-            data.pages
-        )));
-        items.push(
-            StripItem::tool(
-                Icon::ChevronRight,
-                "Next",
-                (data.page + 1 < data.pages).then_some(Action::NextPage),
-            )
-            .with_icon_after(),
-        );
-    }
-    hits.extend(bottom_strip(fonts, &mut c, &items));
-    (c, hits)
-}
-
-/// The three sort words, right-aligned at 1292, each a touch area at
-/// least 110 px wide. The chosen one is bold with a 5 px rule under it.
-fn sort_words(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, sort: Sort) {
-    let words = [
-        ("Author", Sort::Author, Action::SortAuthor),
-        ("Title", Sort::Title, Action::SortTitle),
-        ("Recent", Sort::Recent, Action::SortRecent),
-    ];
-    let mut cursor = 1292.0;
-    for (label, which, action) in words {
-        let chosen = which == sort;
-        let face = if chosen { Face::SansBold } else { Face::Sans };
-        let tw = measure(fonts, face, 29.0, label);
-        let w = (tw + 24.0).max(110.0);
-        let x = cursor - w;
-        hits.push(hit(x as i32, 66, w as i32, 100, action));
-        let tx = x + (w - tw) / 2.0;
-        text_mid(fonts, c, face, 29.0, tx, 116.0, label, INK);
-        if chosen {
-            draw::rect_fill(c, tx, 134.0, tw, 5.0, INK);
+    if !d.tiles.is_empty() || !d.boards.is_empty() {
+        let sorts = [("Recent", Sort::Recent), ("Title", Sort::Title), ("Author", Sort::Author)];
+        let labels = sorts.map(|(s, _)| (s, Face::Sans));
+        // Its width is known only after drawing, so it is measured first.
+        let mut probe = Canvas::new(1, 1);
+        let v = seg(f, &mut probe, 0, 0, &labels, None, false);
+        let x = W - LEFT - v[2].right() - 4;
+        let on = sorts.iter().position(|s| s.1 == d.sort);
+        for (r, (_, s)) in seg(f, c, x, 42, &labels, on, false).into_iter().zip(sorts) {
+            hits.add(r, All::Books(Act::Sort(s)));
         }
-        cursor = x - 16.0;
+    }
+    let mut y = 172;
+    for b in &d.boards {
+        board(f, c, y, b);
+        hits.add(Rect::new(LEFT, y, WIDE, SHELF_H), All::Books(Act::Shelf(b.path.clone())));
+        y += SHELF_H;
+    }
+    y += if d.boards.is_empty() { 8 } else { 30 };
+    for (i, t) in d.tiles.iter().enumerate() {
+        let (col, row) = ((i % COLUMNS) as i32, (i / COLUMNS) as i32);
+        let r = Rect::new(LEFT + col * (COVER.0 + GAP), y + row * (TILE + 22), COVER.0, TILE);
+        tile(f, c, r, t);
+        hits.book(r, All::Open(t.book.rel.clone()), &t.book.rel);
+    }
+    if d.tiles.is_empty() && d.boards.is_empty() {
+        let s = format!(
+            "{} Send some from your phone and they will stand here.",
+            if d.shelf.is_empty() { "No books yet." } else { "This shelf is empty." }
+        );
+        let n = text::block(f, c, Face::Serif, 40.0, 80.0, y as f32 + 60.0, 60.0, 900.0, 4, &s, INK);
+        let add = Button::new("Add books").icon(Icon::Plus).main();
+        let at = y + 100 + n as i32 * 60;
+        hits.add(add.draw(f, c, LEFT, at), All::Go(Screen::Add));
+    }
+    if d.pages > 1 {
+        // Previous and Next stand together in the middle.
+        let (p, n) = pager(f, c, 306, 1098, H - 148 - 104, d.page, d.pages);
+        hits.opt(p, All::Books(Act::Turn(-1)));
+        hits.opt(n, All::Books(Act::Turn(1)));
+    }
+    bottom_bar(f, c, &mut hits, Some(Screen::Books));
+    Drawn {
+        canvas: std::mem::replace(c, Canvas::new(1, 1)),
+        hits,
     }
 }
 
-fn row_at(fonts: &mut Fonts, c: &mut Canvas, hits: &mut Vec<Hit>, row: &BookRow, top: f32) {
-    let (status, face) = match row.shelf {
-        Some(1) => ("1 book".to_string(), Face::SerifBold),
-        Some(n) => (format!("{n} books"), Face::SerifBold),
-        None => (row.status.clone(), Face::Serif),
+fn board(f: &mut Fonts, c: &mut Canvas, y: i32, b: &Board) {
+    let base = y + SHELF_H - 9;
+    kit::block(c, Rect::new(LEFT, base, WIDE, 9), INK);
+    let x = LEFT as f32 + 4.0;
+    let two = !b.inside.is_empty();
+    let top = (base - 5 - if two { 98 } else { 58 }) as f32;
+    one(f, c, Face::SerifBold, 44.0, x, top, 58.0, 420.0, &b.name, INK);
+    if two {
+        one(f, c, Face::SerifItalic, 28.0, x, top + 58.0, 40.0, 420.0, &b.inside, SECOND);
+    }
+    standing(c, LEFT + 450, base, 640, &b.books);
+    let s = format!("{} {}", b.count, if b.count == 1 { "book" } else { "books" });
+    text_right(f, c, Face::Sans, 28.0, (LEFT + WIDE - 4) as f32, base as f32 - 49.0, 40.0, &s, INK);
+}
+
+/// CALL SITE for the art: spines of books standing on a board, bottoms at
+/// `base`, at most `w` wide and 100 high.
+fn standing(c: &mut Canvas, x: i32, base: i32, w: i32, books: &[BookFace]) {
+    let mut pen = x;
+    for b in books {
+        let k = super::covers::seed(&b.title);
+        let (bw, bh) = (24 + (k % 5) as i32 * 6, 72 + (k / 7 % 5) as i32 * 7);
+        if pen + bw > x + w {
+            break;
+        }
+        let r = Rect::new(pen, base - bh, bw, bh);
+        kit::block(c, r, if k % 3 == 0 { kit::MARK } else { kit::PAPER });
+        kit::shapes::outline(c, r, 4, INK);
+        pen += bw - 4;
+    }
+}
+
+fn tile(f: &mut Fonts, c: &mut Canvas, r: Rect, t: &Tile) {
+    cover(f, c, Rect::new(r.x, r.y, COVER.0, COVER.1), &t.book);
+    let deva = folio_layout::fonts::has_devanagari(&t.book.title);
+    let lh = if deva { 38.0 } else { 34.0 };
+    let (x, mut y) = (r.x as f32, (r.y + COVER.1) as f32 + 12.0);
+    for l in title_lines(f, Face::SansBold, 26.0, &t.book.title, COVER.0 as f32, 2) {
+        text(f, c, Face::SansBold, 26.0, x, y, lh, &l, INK);
+        y += lh;
+    }
+    text(f, c, Face::Sans, 26.0, x, y, 38.0, &t.state, SECOND);
+}
+
+// ------------------------------------------------------------- sheets
+
+/// The sheet of a held book.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldData {
+    pub book: BookFace,
+    /// "Hindi, Stories"; empty for no shelf.
+    pub shelf: String,
+    /// "2 bookmarks · 1 highlight · 41% read", or the pages of a
+    /// worksheet with writing.
+    pub facts: String,
+    /// A PDF with writing: Clear writing and Export.
+    pub written: bool,
+}
+
+pub fn held(f: &mut Fonts, c: &mut Canvas, d: &HeldData) -> Hits {
+    let mut hits = Hits::new();
+    let top = sheet(c, 8 + 44 + 300 + 30 + bars::BAR_H);
+    let rel = &d.book.rel;
+    cover(f, c, Rect::new(80, top + 44, 214, 300), &d.book);
+    let deva = folio_layout::fonts::has_devanagari(&d.book.title);
+    let lh = if deva { 72.0 } else { 62.0 };
+    let (x, mut y, w) = (338.0, top as f32 + 44.0, 838.0);
+    y += lh * text::block(f, c, Face::SerifBold, 52.0, x, y, lh, w, 2, &d.book.title, INK) as f32;
+    one(f, c, Face::SerifItalic, 34.0, x, y, 52.0, w, &d.book.author, INK);
+    let shelf = match d.shelf.as_str() {
+        "" => "On no shelf".to_string(),
+        s => format!("On shelf {s}"),
     };
-    let status_w = measure(fonts, Face::Serif, 29.0, &status);
-    // A shelf's drawing stands left of its count.
-    let room = match row.shelf {
-        Some(_) => WIDTH - COUNT_W - 40.0 - SPINES_W - 40.0,
-        None => (WIDTH - status_w - 40.0).max(80.0),
-    };
-    if let Some(n) = row.shelf {
-        let x = LEFT + WIDTH - COUNT_W - 40.0 - SPINES_W;
-        spines(c, x, top + 21.0, n);
+    one(f, c, Face::Sans, 28.0, x, y + 60.0, 44.0, w, &shelf, SECOND);
+    one(f, c, Face::Sans, 28.0, x, y + 104.0, 44.0, w, &d.facts, SECOND);
+    hits.add(Button::sign(Icon::Close).draw_right(f, c, W - 80, top + 44), All::Shut);
+
+    let mut items = vec![(Icon::Page, "Open", All::Open(rel.clone()))];
+    if d.written {
+        items.push((Icon::Eraser, "Clear writing", All::Books(Act::AskClear(rel.clone()))));
+        items.push((Icon::Export, "Export", All::Books(Act::Export(rel.clone()))));
+    } else {
+        items.push((Icon::Again, "Start again", All::Restart(rel.clone())));
     }
-    let title = fit_title(fonts, face, 40.0, &row.title, room);
-    text(fonts, c, face, 40.0, LEFT, top + 16.0, 58.0, &title, INK);
-    if !row.author.is_empty() {
-        let author = fit_line(fonts, Face::SerifItalic, 29.0, &row.author, room);
-        text(
-            fonts,
-            c,
-            Face::SerifItalic,
-            29.0,
-            LEFT,
-            top + 74.0,
-            44.0,
-            &author,
-            SECOND,
-        );
+    items.push((Icon::Move, "Move to shelf", All::Books(Act::AskMove(rel.clone()))));
+    items.push((Icon::Bin, "Remove", All::Books(Act::AskRemove(rel.clone()))));
+    let labels: Vec<(Icon, &str)> = items.iter().map(|(i, s, _)| (*i, *s)).collect();
+    let cells = bars::cells(f, c, H - bars::BAR_H, &labels, None, true);
+    for (r, (_, _, act)) in cells.into_iter().zip(items) {
+        hits.add(r, act);
     }
-    if !status.is_empty() {
-        text_mid(
-            fonts,
-            c,
-            Face::Serif,
-            29.0,
-            1292.0 - status_w,
-            top + 68.0,
-            &status,
-            INK,
-        );
+    hits
+}
+
+/// "Move to…": "No shelf" and every shelf, the present one black.
+/// `shelves` are paths, "" first.
+pub fn move_to(f: &mut Fonts, c: &mut Canvas, rel: &str, now: &str, shelves: &[String]) -> Hits {
+    let mut hits = Hits::new();
+    // More rows than fit are left out; the owner has a handful.
+    let shown = &shelves[..shelves.len().min(24)];
+    let rows = shown.len().div_ceil(2) as i32;
+    let top = sheet(c, 8 + 40 + 86 + rows * 124 - 20 + 50);
+    text(f, c, Face::SerifBold, 46.0, 80.0, top as f32 + 40.0, 66.0, "Move to…", INK);
+    for (i, p) in shown.iter().enumerate() {
+        let i = i as i32;
+        let name = if p.is_empty() { "No shelf".to_string() } else { p.replace('/', ", ") };
+        let name = cut(f, Face::SansBold, 32.0, &name, 480.0);
+        let b = Button::new(&name).icon(Icon::Books).wide(608).left().on(p == now);
+        let r = b.draw(f, c, 80 + (i % 2) * 636, top + 126 + (i / 2) * 124);
+        let (rel, shelf) = (rel.to_string(), p.clone());
+        hits.add(r, All::Books(Act::MoveTo { rel, shelf }));
     }
-    draw::rect_fill(c, LEFT, top + ROW_H - 2.0, WIDTH, 2.0, RULE);
-    hits.push(hit(
-        LEFT as i32,
-        top as i32,
-        WIDTH as i32,
-        ROW_H as i32,
-        if row.shelf.is_some() {
-            Action::OpenShelf(row.index)
-        } else {
-            Action::OpenBook(row.index)
+    hits
+}
+
+/// A question or a message: a title, some lines, and up to two buttons,
+/// `no` (black) at the right.
+pub struct Ask<'a> {
+    pub title: &'a str,
+    pub body: &'a str,
+    pub yes: Option<(Icon, &'a str, All)>,
+    pub no: &'a str,
+}
+
+pub fn ask(f: &mut Fonts, c: &mut Canvas, d: &Ask) -> Hits {
+    let mut hits = Hits::new();
+    let title = lines(f, Face::SerifBold, 50.0, d.title, 1196.0, 3);
+    let body = lines(f, Face::Serif, 36.0, d.body, 1196.0, 6);
+    let (a, b) = (title.len() as i32 * 68, body.len() as i32 * 54);
+    let top = sheet(c, 8 + 50 + a + 16 + b + 40 + 104 + 50);
+    let mut y = top as f32 + 50.0;
+    for l in &title {
+        text(f, c, Face::SerifBold, 50.0, 104.0, y, 68.0, l, INK);
+        y += 68.0;
+    }
+    y += 16.0;
+    for l in &body {
+        text(f, c, Face::Serif, 36.0, 104.0, y, 54.0, l, INK);
+        y += 54.0;
+    }
+    let y = y as i32 + 40;
+    if let Some((kind, label, act)) = &d.yes {
+        hits.add(Button::new(label).icon(*kind).draw(f, c, 104, y), act.clone());
+    }
+    hits.add(Button::new(d.no).main().draw_right(f, c, 1300, y), All::Shut);
+    hits
+}
+
+pub fn ask_remove(f: &mut Fonts, c: &mut Canvas, rel: &str, title: &str) -> Hits {
+    ask(
+        f,
+        c,
+        &Ask {
+            title: &format!("Remove “{title}” from the tablet?"),
+            body: "The file goes. Your bookmarks, highlights and writing stay, and come back if you send it again.",
+            yes: Some((Icon::Bin, "Remove", All::Books(Act::Remove(rel.into())))),
+            no: "Keep it",
         },
-    ));
+    )
+}
+
+pub fn ask_clear(f: &mut Fonts, c: &mut Canvas, rel: &str, title: &str) -> Hits {
+    ask(
+        f,
+        c,
+        &Ask {
+            title: &format!("Clear all writing in “{title}”?"),
+            body: "The answers and the added pages go. The worksheet is empty again, ready for another try.",
+            yes: Some((Icon::Eraser, "Clear writing", All::Books(Act::Clear(rel.into())))),
+            no: "Keep it",
+        },
+    )
+}
+
+/// A book that does not open.
+pub fn trouble(f: &mut Fonts, c: &mut Canvas, title: &str, body: &str) -> Hits {
+    ask(
+        f,
+        c,
+        &Ask {
+            title,
+            body,
+            yes: None,
+            no: "OK",
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::assert_hits;
     use super::*;
-    use crate::screens::assert_hits;
 
-    fn row(i: usize, title: &str) -> BookRow {
-        BookRow {
-            index: i,
-            title: title.into(),
-            author: "Herman Melville".into(),
-            status: "38%".into(),
-            shelf: None,
+    fn tile(i: usize) -> Tile {
+        Tile {
+            book: BookFace {
+                rel: format!("{i}.epub"),
+                title: ["ईदगाह", "The Time Machine and Other Stories of the World"][i % 2].into(),
+                author: "H. G. Wells".into(),
+                image: None,
+            },
+            state: "41%".into(),
         }
     }
 
     #[test]
-    fn full_page_rows_and_paging_hits() {
-        let rows: Vec<BookRow> = (0..11)
-            .map(|i| {
-                row(
-                    i,
-                    "The Life and Strange Surprizing Adventures of Robinson Crusoe",
-                )
-            })
-            .collect();
-        let data = BooksData {
-            title: "All books".into(),
-            in_shelf: false,
-            sort: Sort::Title,
-            rows,
-            page: 1,
-            pages: 3,
-        };
-        let (_, hits) = draw(&mut Fonts::new(), &data);
-        assert_hits(&hits);
-        let row_hits = hits
-            .iter()
-            .filter(|h| matches!(h.action, Action::OpenBook(_)))
-            .count();
-        assert_eq!(row_hits, 11);
-        assert!(hits.iter().any(|h| h.action == Action::PrevPage));
-        assert!(hits.iter().any(|h| h.action == Action::NextPage));
+    fn pages_hold_every_book_once() {
+        for shelves in 0..6 {
+            for books in [0, 1, 5, 15, 16, 43] {
+                let n = pages(shelves, books);
+                let mut at = 0;
+                for p in 0..n {
+                    let r = range(shelves, books, p);
+                    assert_eq!(r.start, at);
+                    at = r.end;
+                }
+                assert_eq!(at, books);
+            }
+        }
     }
 
     #[test]
-    fn first_and_last_page_hide_one_arrow_each() {
+    fn everything_can_be_tapped_and_books_held() {
         let mut f = Fonts::new();
-        let first = BooksData {
-            title: "All books".into(),
-            in_shelf: false,
-            sort: Sort::Recent,
-            rows: vec![row(0, "A")],
+        let d = BooksData {
+            boards: vec![Board {
+                path: "Hindi".into(),
+                name: "Hindi".into(),
+                inside: "Stories".into(),
+                count: 3,
+                books: vec![tile(0).book],
+            }],
+            tiles: (0..10).map(tile).collect(),
             page: 0,
             pages: 2,
+            ..Default::default()
         };
-        let (_, h) = draw(&mut f, &first);
-        assert!(!h.iter().any(|x| x.action == Action::PrevPage));
-        assert!(h.iter().any(|x| x.action == Action::NextPage));
-        let last = BooksData { page: 1, ..first };
-        let (_, h) = draw(&mut f, &last);
-        assert!(h.iter().any(|x| x.action == Action::PrevPage));
-        assert!(!h.iter().any(|x| x.action == Action::NextPage));
-    }
-
-    #[test]
-    fn a_shelf_is_drawn_by_its_count_alone() {
-        let mut f = Fonts::new();
-        let page = |f: &mut Fonts, n| {
-            let shelf = |title: &str| BookRow {
-                shelf: Some(n),
-                status: String::new(),
-                author: "गोष्टी, Picture Books, Stories ".repeat(9),
-                ..row(0, title)
-            };
-            let data = BooksData {
-                title: "मराठी, गोष्टी".into(),
-                in_shelf: true,
-                sort: Sort::Recent,
-                rows: vec![
-                    shelf("मराठी"),
-                    shelf("English and a very long name indeed ok"),
-                ],
-                page: 0,
-                pages: 1,
-            };
-            let (c, hits) = draw(f, &data);
-            assert_hits(&hits);
-            assert!(hits.iter().any(|h| h.action == Action::OpenShelf(0)));
-            assert!(hits.iter().any(|h| h.action == Action::AddBooks));
-            let part = |top: usize| -> Vec<u8> {
-                (top..top + 130)
-                    .flat_map(|y| c.pixels[y * 1404 + 772..y * 1404 + 1292].to_vec())
-                    .collect()
-            };
-            let (a, b) = (part(199), part(335));
-            assert!(a == b, "the name does not matter");
-            a
-        };
-        let (none, two, many, more) = (
-            page(&mut f, 0),
-            page(&mut f, 2),
-            page(&mut f, 32),
-            page(&mut f, 500),
-        );
-        assert!(none != two && two != many);
-        let ink = |v: &[u8]| v.iter().filter(|&&p| p < 128).count();
-        assert!(ink(&none) < ink(&two) && ink(&two) < ink(&many));
-        // 32 spines at most; only the count's text differs.
-        let left =
-            |v: &[u8]| -> Vec<u8> { v.chunks(520).flat_map(|r| r[..350].to_vec()).collect() };
-        assert!(left(&many) == left(&more));
-    }
-
-    #[test]
-    fn open_shelf_strip_is_home_then_back_then_tools() {
-        let data = BooksData {
-            title: "Hindi, मराठी".into(),
-            in_shelf: true,
-            sort: Sort::Recent,
-            rows: vec![BookRow {
-                index: 0,
-                title: "Stories".into(),
-                author: String::new(),
-                status: String::new(),
-                shelf: Some(3),
-            }],
-            page: 0,
-            pages: 2,
-        };
-        let (_, hits) = draw(&mut Fonts::new(), &data);
-        assert_hits(&hits);
-        let at = |a: &Action| {
-            hits.iter()
-                .find(|h| &h.action == a)
-                .unwrap_or_else(|| panic!("{a:?} missing"))
-                .rect
-                .x
-        };
-        assert!(at(&Action::Home) < at(&Action::ShelfUp));
-        assert!(at(&Action::ShelfUp) < at(&Action::AddBooks));
-        assert!(at(&Action::AddBooks) < at(&Action::NextPage));
-        // The shelf row itself opens the shelf.
-        assert!(hits.iter().any(|h| h.action == Action::OpenShelf(0)));
-    }
-
-    #[test]
-    fn empty_list_and_odd_text_do_not_panic() {
-        let mut f = Fonts::new();
-        let data = BooksData {
-            title: "All books".into(),
-            in_shelf: false,
-            sort: Sort::Author,
-            rows: vec![],
-            page: 0,
-            pages: 0,
-        };
-        let (_, h) = draw(&mut f, &data);
-        assert_hits(&h);
-        let odd = BooksData {
-            title: "All books".into(),
-            in_shelf: false,
-            sort: Sort::Recent,
-            rows: vec![BookRow {
-                index: 9,
-                title: "x".repeat(900),
-                author: String::new(),
-                status: String::new(),
-                shelf: None,
-            }],
-            page: 0,
+        let out = draw(&mut f, &d);
+        assert_hits(&out.hits);
+        assert_eq!(out.hits.0.iter().filter(|h| h.hold.is_some()).count(), 10);
+        // Inside a shelf the way back is the shelf above.
+        let d = BooksData {
+            shelf: "Hindi/Stories".into(),
             pages: 1,
+            ..d
         };
-        let (_, h) = draw(&mut f, &odd);
+        let out = draw(&mut f, &d);
+        assert!(out.hits.of(&All::Books(Act::Shelf("Hindi".into()))).is_some());
+        let out = draw(&mut f, &BooksData { pages: 1, ..Default::default() });
+        assert_hits(&out.hits);
+    }
+
+    #[test]
+    fn sheets_about_a_book() {
+        let mut f = Fonts::new();
+        let mut c = kit::page();
+        for written in [false, true] {
+            let d = HeldData {
+                book: tile(1).book,
+                shelf: "Hindi, Stories".into(),
+                facts: "2 bookmarks · 41% read".into(),
+                written,
+            };
+            let h = held(&mut f, &mut c, &d);
+            assert_hits(&h);
+            assert_eq!(h.of(&All::Restart("1.epub".into())).is_some(), !written);
+        }
+        let shelves: Vec<String> = ["", "English", "Hindi/Stories"].map(String::from).into();
+        let h = move_to(&mut f, &mut c, "1.epub", "English", &shelves);
         assert_hits(&h);
+        assert_eq!(h.0.len(), 3);
+        assert_hits(&ask_remove(&mut f, &mut c, "1.epub", "ईदगाह"));
+        assert_hits(&ask_clear(&mut f, &mut c, "1.epub", "Maths Worksheet 4"));
+        assert_eq!(trouble(&mut f, &mut c, "This file is locked", "x").0.len(), 1);
     }
 }

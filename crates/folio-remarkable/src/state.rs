@@ -10,9 +10,190 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-pub const FONT_MIN_PT: u32 = 9;
-pub const FONT_MAX_PT: u32 = 16;
-pub const FONT_DEFAULT_PT: u32 = 11;
+/// Versions before 6 kept the size as 9 to 16 points: the same eight
+/// steps. The number is still written, so an older Folio can read the file.
+const FONT_MIN_PT: u32 = 9;
+/// Largest text size, counted from 0.
+pub const SIZE_MAX: u8 = 7;
+
+/// A setting with a few named values. In the file each is a word; a word
+/// this version does not know becomes the default, so one bad value never
+/// costs the owner the rest of the file.
+macro_rules! choice {
+    ($(#[$m:meta])* $name:ident { $($v:ident = $s:literal),+ $(,)? } default $d:ident) => {
+        $(#[$m])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(from = "String", into = "&'static str")]
+        pub enum $name { $($v),+ }
+
+        impl $name {
+            pub const ALL: &'static [$name] = &[$($name::$v),+];
+        }
+        impl Default for $name {
+            fn default() -> Self { $name::$d }
+        }
+        impl From<String> for $name {
+            fn from(s: String) -> Self {
+                match s.as_str() {
+                    $($s => $name::$v,)+
+                    _ => $name::$d,
+                }
+            }
+        }
+        impl From<$name> for &'static str {
+            fn from(v: $name) -> &'static str {
+                match v { $($name::$v => $s),+ }
+            }
+        }
+    };
+}
+
+choice!(
+    /// Letters.
+    Face { Book = "book", Clear = "clear", Kids = "kids" } default Book);
+choice!(
+    /// Darkness.
+    Weight { Normal = "normal", Dark = "dark" } default Normal);
+choice!(
+    /// Room between lines, "Super compact" to "Wide".
+    Lines { Tight = "tight", Compact = "compact", Normal = "normal", Relaxed = "relaxed", Wide = "wide" }
+    default Normal);
+choice!(
+    Para { Indent = "indent", Space = "space" } default Indent);
+choice!(
+    /// Right side of the text.
+    Sides { Even = "even", Ragged = "ragged" } default Even);
+choice!(
+    /// Margins; `Wide` is "As printed" in a PDF.
+    Margin { Thin = "thin", Normal = "normal", Wide = "wide" } default Normal);
+choice!(
+    /// Page turn.
+    Turn { Still = "still", Sweep = "sweep" } default Still);
+choice!(
+    /// The print while writing on a PDF.
+    Fade { Gray = "gray", Black = "black" } default Gray);
+choice!(
+    /// Order of All books.
+    Sort { Recent = "recent", Title = "title", Author = "author" } default Recent);
+
+/// Everything the owner can choose.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// 0 to [`SIZE_MAX`].
+    pub size: u8,
+    pub face: Face,
+    pub weight: Weight,
+    pub lines: Lines,
+    pub para: Para,
+    pub sides: Sides,
+    /// Margins of books.
+    pub margin: Margin,
+    /// Margins of PDFs.
+    pub pdf_margin: Margin,
+    pub turn: Turn,
+    /// Show the page edge.
+    pub edge: bool,
+    /// Show the bottom line.
+    pub foot: bool,
+    pub fade: Fade,
+    /// The first-book page was shown.
+    pub tip_seen: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            size: 2,
+            face: Face::Book,
+            weight: Weight::Normal,
+            lines: Lines::Normal,
+            para: Para::Indent,
+            sides: Sides::Even,
+            margin: Margin::Normal,
+            pdf_margin: Margin::Thin,
+            turn: Turn::Still,
+            edge: true,
+            foot: true,
+            fade: Fade::Gray,
+            tip_seen: false,
+        }
+    }
+}
+
+/// "Quick set": a few settings changed together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quick {
+    /// "Most on a page", in a PDF "Fill the screen".
+    Most,
+    Balanced,
+    /// "Easy to read".
+    Easy,
+}
+
+impl Quick {
+    pub const ALL: [Quick; 3] = [Quick::Most, Quick::Balanced, Quick::Easy];
+
+    /// Sets the settings of a book.
+    pub fn apply(self, s: &mut Settings) {
+        let (size, lines, margin, para, weight) = match self {
+            Quick::Most => (1, Lines::Tight, Margin::Thin, Para::Indent, Weight::Normal),
+            Quick::Balanced => (2, Lines::Normal, Margin::Normal, Para::Indent, Weight::Normal),
+            Quick::Easy => (4, Lines::Relaxed, Margin::Normal, Para::Space, Weight::Dark),
+        };
+        (s.size, s.lines, s.margin) = (size, lines, margin);
+        (s.para, s.weight) = (para, weight);
+    }
+
+    /// Sets the settings of a PDF. Returns the zoom that goes with them.
+    pub fn apply_pdf(self, s: &mut Settings) -> f32 {
+        let (margin, weight, zoom) = match self {
+            Quick::Most => (Margin::Thin, Weight::Normal, 1.0),
+            Quick::Balanced => (Margin::Normal, Weight::Normal, 1.0),
+            Quick::Easy => (Margin::Thin, Weight::Dark, 1.5),
+        };
+        (s.pdf_margin, s.weight) = (margin, weight);
+        zoom
+    }
+
+    /// The set the settings are at now, if any.
+    pub fn of(s: &Settings) -> Option<Quick> {
+        Quick::ALL.into_iter().find(|q| {
+            let mut t = s.clone();
+            q.apply(&mut t);
+            t == *s
+        })
+    }
+
+    /// [`Quick::of`] for a PDF at `zoom`.
+    pub fn of_pdf(s: &Settings, zoom: f32) -> Option<Quick> {
+        Quick::ALL.into_iter().find(|q| {
+            let mut t = s.clone();
+            let z = q.apply_pdf(&mut t);
+            t == *s && (z - zoom).abs() < 0.01
+        })
+    }
+}
+
+/// A kept page: the place of its first word, so it survives a change of
+/// text size. In a PDF `spine` is the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bookmark {
+    pub spine: u32,
+    #[serde(default)]
+    pub block: u32,
+    #[serde(rename = "char", default)]
+    pub ch: u32,
+    #[serde(default)]
+    pub made_ms: u64,
+}
+
+impl Bookmark {
+    /// Its place in the book, for ordering.
+    pub fn at(&self) -> (u32, u32, u32) {
+        (self.spine, self.block, self.ch)
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
@@ -31,12 +212,6 @@ pub struct Place {
     pub pdf_x: u32,
     #[serde(default)]
     pub pdf_y: u32,
-    /// PDF only: page map enabled (strip toggle); None = default shown.
-    #[serde(default)]
-    pub pdf_map: Option<bool>,
-    /// Read with two pages side by side.
-    #[serde(default)]
-    pub two_pages: bool,
     /// Thousandths of the book read; `None` in older files.
     #[serde(default)]
     pub read: Option<u32>,
@@ -49,48 +224,42 @@ pub struct BookState {
     /// Open counter value when last opened (0 = never / unknown).
     #[serde(default)]
     pub opened: u64,
+    /// Read to the end ("Finished").
+    #[serde(default)]
+    pub finished: bool,
+    #[serde(default)]
+    pub bookmarks: Vec<Bookmark>,
+    /// Wall clock when last opened, and the time spent reading.
+    #[serde(default)]
+    pub opened_ms: u64,
+    #[serde(default)]
+    pub read_ms: u64,
 }
 
+/// The file. Fields older versions wrote and this one does not know
+/// (`two_pages`, `turn_left`, `pdf_map`) are passed over.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct StateFile {
     v: u32,
-    #[serde(default = "default_font")]
-    font_pt: u32,
+    /// Text size as older versions keep it; used when `set` is missing.
+    #[serde(default)]
+    font_pt: Option<u32>,
     #[serde(default)]
     seq: u64,
-    /// Chosen order of All books: "recent", "title" or "author".
     #[serde(default)]
-    sort: String,
-    /// Two pages: the tablet is turned counterclockwise.
+    sort: Sort,
     #[serde(default)]
-    turn_left: bool,
+    set: Option<Settings>,
     #[serde(default)]
     books: HashMap<String, BookState>,
 }
 
-fn default_font() -> u32 {
-    FONT_DEFAULT_PT
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct State {
-    pub font_pt: u32,
+    pub set: Settings,
     pub seq: u64,
-    pub sort: String,
-    pub turn_left: bool,
+    pub sort: Sort,
     pub books: HashMap<String, BookState>,
-}
-
-impl Default for State {
-    fn default() -> Self {
-        State {
-            font_pt: FONT_DEFAULT_PT,
-            seq: 0,
-            sort: String::new(),
-            turn_left: false,
-            books: HashMap::new(),
-        }
-    }
 }
 
 impl State {
@@ -109,13 +278,21 @@ impl State {
             Err(_) => return Self::default(),
         };
         match serde_json::from_slice::<StateFile>(&bytes) {
-            Ok(f) if f.v == 1 => State {
-                font_pt: clamp_font(f.font_pt),
-                seq: f.seq,
-                sort: f.sort,
-                turn_left: f.turn_left,
-                books: f.books,
-            },
+            Ok(f) if f.v == 1 => {
+                let mut set = f.set.unwrap_or_else(|| Settings {
+                    size: size_of_pt(f.font_pt),
+                    // Someone who has books open knows Folio already.
+                    tip_seen: f.books.values().any(|b| b.opened > 0),
+                    ..Settings::default()
+                });
+                set.size = set.size.min(SIZE_MAX);
+                State {
+                    set,
+                    seq: f.seq,
+                    sort: f.sort,
+                    books: f.books,
+                }
+            }
             Ok(_) | Err(_) => {
                 eprintln!(
                     "folio-remarkable: {} is unreadable; setting it aside",
@@ -134,10 +311,10 @@ impl State {
         fs::create_dir_all(&dir)?;
         let file = StateFile {
             v: 1,
-            font_pt: clamp_font(self.font_pt),
+            font_pt: Some(FONT_MIN_PT + u32::from(self.set.size)),
             seq: self.seq,
-            sort: self.sort.clone(),
-            turn_left: self.turn_left,
+            sort: self.sort,
+            set: Some(self.set.clone()),
             books: self.books.clone(),
         };
         let data = serde_json::to_vec_pretty(&file)
@@ -151,30 +328,59 @@ impl State {
         fs::rename(&tmp, Self::file_path(root))
     }
 
-    pub fn set_font_pt(&mut self, pt: u32) -> bool {
-        let pt = clamp_font(pt);
-        let changed = pt != self.font_pt;
-        self.font_pt = pt;
+    /// Changes the text size by `delta` steps. False at the end.
+    pub fn bump_size(&mut self, delta: i32) -> bool {
+        let next = (i32::from(self.set.size) + delta).clamp(0, i32::from(SIZE_MAX)) as u8;
+        let changed = next != self.set.size;
+        self.set.size = next;
         changed
     }
 
-    pub fn bump_font(&mut self, delta: i32) -> bool {
-        let next = (self.font_pt as i32).saturating_add(delta);
-        let next = next.clamp(FONT_MIN_PT as i32, FONT_MAX_PT as i32) as u32;
-        let changed = next != self.font_pt;
-        self.font_pt = next;
-        changed
+    /// What is kept about a book, made when missing.
+    pub fn book_mut(&mut self, rel: &str) -> &mut BookState {
+        self.books.entry(rel.to_string()).or_default()
+    }
+
+    pub fn finished(&self, rel: &str) -> bool {
+        self.books.get(rel).is_some_and(|b| b.finished)
+    }
+
+    /// The bookmarks of a book, in the order of its pages.
+    pub fn bookmarks(&self, rel: &str) -> Vec<Bookmark> {
+        let mut l = self.books.get(rel).map_or(Vec::new(), |b| b.bookmarks.clone());
+        l.sort_by_key(Bookmark::at);
+        l
+    }
+
+    pub fn add_bookmark(&mut self, rel: &str, m: Bookmark) {
+        let l = &mut self.book_mut(rel).bookmarks;
+        if !l.iter().any(|x| x.at() == m.at()) {
+            l.push(m);
+        }
+    }
+
+    pub fn remove_bookmark(&mut self, rel: &str, m: &Bookmark) {
+        self.book_mut(rel).bookmarks.retain(|x| x.at() != m.at());
+    }
+
+    /// The book's file moved: everything kept about it goes along.
+    pub fn rename(&mut self, from: &str, to: &str) {
+        if let Some(b) = self.books.remove(from) {
+            self.books.insert(to.to_string(), b);
+        }
     }
 
     /// Records that `rel` was opened now (for the desk and the sort).
     pub fn record_opened(&mut self, rel: &str) {
         self.seq += 1;
         let seq = self.seq;
-        self.books.entry(rel.to_string()).or_default().opened = seq;
+        let b = self.book_mut(rel);
+        b.opened = seq;
+        b.opened_ms = now_ms();
     }
 
     pub fn set_place(&mut self, rel: &str, place: Place) {
-        self.books.entry(rel.to_string()).or_default().place = place;
+        self.book_mut(rel).place = place;
     }
 
     pub fn place(&self, rel: &str) -> Place {
@@ -234,8 +440,11 @@ pub fn cleanup_stale_tmp(dir: &Path) {
     }
 }
 
-pub fn clamp_font(pt: u32) -> u32 {
-    pt.clamp(FONT_MIN_PT, FONT_MAX_PT)
+/// The size step for a size in points; the default when there is none.
+fn size_of_pt(pt: Option<u32>) -> u8 {
+    pt.map_or(Settings::default().size, |pt| {
+        pt.saturating_sub(FONT_MIN_PT).min(u32::from(SIZE_MAX)) as u8
+    })
 }
 
 /// Wall-clock milliseconds, used to order marks by when they were made.
@@ -252,10 +461,10 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn round_trip_places_and_font() {
+    fn round_trip_places_and_size() {
         let d = tempdir().unwrap();
         let mut s = State::default();
-        s.set_font_pt(14);
+        s.set.size = 5;
         s.record_opened("a.epub");
         s.set_place(
             "a.epub",
@@ -270,7 +479,7 @@ mod tests {
         s.record_opened("b.txt");
         s.save(d.path()).unwrap();
         let back = State::load(d.path());
-        assert_eq!(back.font_pt, 14);
+        assert_eq!(back.set.size, 5);
         assert_eq!(back.place("a.epub").spine, 2);
         assert_eq!(back.place("a.epub").ch, 9);
         assert_eq!(back.place("a.epub").label, "Chapter 3");
@@ -309,39 +518,115 @@ mod tests {
         let dir = d.path().join("state");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("state.json"), r#"{"v":99,"font_pt":12}"#).unwrap();
-        assert_eq!(State::load(d.path()).font_pt, FONT_DEFAULT_PT);
+        assert_eq!(State::load(d.path()), State::default());
         assert!(dir.join("state.json.corrupt").exists());
     }
 
     #[test]
-    fn font_clamps_and_bumps() {
+    fn size_stops_at_its_ends() {
         let mut s = State::default();
-        assert_eq!(s.font_pt, 11);
-        assert!(s.bump_font(1));
-        assert_eq!(s.font_pt, 12);
-        assert!(!s.bump_font(0));
-        s.set_font_pt(99);
-        assert_eq!(s.font_pt, FONT_MAX_PT);
-        assert!(!s.bump_font(5), "already at max");
-        s.set_font_pt(1);
-        assert_eq!(s.font_pt, FONT_MIN_PT);
-        assert!(!s.bump_font(-3));
-        assert!(s.bump_font(2));
-        assert_eq!(s.font_pt, 11);
+        assert_eq!(s.set.size, 2);
+        assert!(s.bump_size(1) && s.set.size == 3);
+        assert!(!s.bump_size(0));
+        assert!(s.bump_size(99) && s.set.size == SIZE_MAX);
+        assert!(!s.bump_size(5), "already the largest");
+        assert!(s.bump_size(-99) && s.set.size == 0);
+        assert!(!s.bump_size(-3));
+    }
+
+    fn write(d: &Path, json: &str) {
+        fs::create_dir_all(d.join("state")).unwrap();
+        fs::write(d.join("state/state.json"), json).unwrap();
+    }
+
+    #[test]
+    fn a_file_from_version_5_keeps_every_place() {
+        let d = tempdir().unwrap();
+        write(
+            d.path(),
+            r#"{"v":1,"font_pt":14,"seq":7,"sort":"title","turn_left":true,"books":{
+              "a.epub":{"place":{"spine":3,"block":9,"char":4,"label":"Chapter 4/9 · page 2/8",
+                "two_pages":true,"read":412},"opened":6},
+              "b.pdf":{"place":{"spine":1,"block":0,"char":0,"pdf_zoom":200,"pdf_x":10,
+                "pdf_y":20,"pdf_map":false},"opened":7}}}"#,
+        );
+        let s = State::load(d.path());
+        assert_eq!((s.set.size, s.sort, s.seq), (5, Sort::Title, 7));
+        assert!(s.set.tip_seen, "the first-book page is not for this owner");
+        let p = s.place("a.epub");
+        assert_eq!((p.spine, p.block, p.ch, p.read), (3, 9, 4, Some(412)));
+        let p = s.place("b.pdf");
+        assert_eq!((p.pdf_zoom, p.pdf_x, p.pdf_y), (200, 10, 20));
+        assert_eq!(s.last_opened().as_deref(), Some("b.pdf"));
+        // Saved and loaded again it is the same, and the size is still
+        // there for an older Folio.
+        s.save(d.path()).unwrap();
+        assert_eq!(State::load(d.path()), s);
+        let raw = fs::read_to_string(d.path().join("state/state.json")).unwrap();
+        assert!(raw.contains("\"font_pt\": 14"), "{raw}");
+    }
+
+    #[test]
+    fn a_word_this_version_does_not_know_costs_only_that_setting() {
+        let d = tempdir().unwrap();
+        write(
+            d.path(),
+            r#"{"v":1,"seq":1,"sort":"shelf","set":{"size":40,"face":"gothic","lines":"wide",
+              "margin":"thin"},"books":{"a.epub":{"opened":1}}}"#,
+        );
+        let s = State::load(d.path());
+        assert_eq!((s.set.size, s.set.face), (SIZE_MAX, Face::Book));
+        assert_eq!((s.set.lines, s.set.margin), (Lines::Wide, Margin::Thin));
+        assert_eq!(s.sort, Sort::Recent);
+        assert_eq!(s.opened_seq("a.epub"), 1);
+    }
+
+    #[test]
+    fn quick_sets_are_recognised() {
+        let mut s = Settings::default();
+        assert_eq!(Quick::of(&s), Some(Quick::Balanced));
+        for q in Quick::ALL {
+            q.apply(&mut s);
+            assert_eq!(Quick::of(&s), Some(q));
+            let z = q.apply_pdf(&mut s);
+            assert_eq!(Quick::of_pdf(&s, z), Some(q));
+        }
+        Quick::Most.apply(&mut s);
+        s.lines = Lines::Wide;
+        assert_eq!(Quick::of(&s), None);
+    }
+
+    #[test]
+    fn bookmarks_keep_page_order_and_move_with_the_book() {
+        let mut s = State::default();
+        let m = |spine, block| Bookmark {
+            spine,
+            block,
+            ch: 0,
+            made_ms: 5,
+        };
+        for x in [m(4, 0), m(1, 7), m(1, 7), m(1, 2)] {
+            s.add_bookmark("a.epub", x);
+        }
+        s.rename("a.epub", "Hindi/a.epub");
+        assert!(s.bookmarks("a.epub").is_empty());
+        assert_eq!(s.bookmarks("Hindi/a.epub"), [m(1, 2), m(1, 7), m(4, 0)]);
+        s.remove_bookmark("Hindi/a.epub", &m(1, 7));
+        assert_eq!(s.bookmarks("Hindi/a.epub").len(), 2);
     }
 
     #[test]
     fn load_cleans_up_stale_tmp_files() {
         let d = tempdir().unwrap();
         let mut s = State::default();
-        s.set_font_pt(13);
+        s.set.size = 4;
         s.save(d.path()).unwrap();
         let dir = d.path().join("state");
         fs::write(dir.join("state.json.tmp1234"), b"partial").unwrap();
         fs::write(dir.join("state.json.tmp9999"), b"partial").unwrap();
         fs::write(dir.join("other.txt"), b"keep me").unwrap();
         let back = State::load(d.path());
-        assert_eq!(back.font_pt, 13, "real state survives cleanup");
+        assert_eq!(back.set.size, 4, "real state survives cleanup");
         let names: Vec<String> = fs::read_dir(&dir)
             .unwrap()
             .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))

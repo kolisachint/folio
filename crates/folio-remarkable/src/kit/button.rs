@@ -273,7 +273,7 @@ pub fn stepper(
     n: usize,
     name: Option<&str>,
 ) -> (Option<Rect>, Option<Rect>) {
-    let mut letter = |f: &mut Fonts, c: &mut Canvas, x: i32, px: f32, sign: Icon, off: bool| {
+    let letter = |f: &mut Fonts, c: &mut Canvas, x: i32, px: f32, sign: Icon, off: bool| {
         let w = measure(f, Face::SerifBold, px, "A");
         let r = Button::new("")
             .off(off)

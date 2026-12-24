@@ -1,16 +1,17 @@
 //! Add books: runs the server while its screen is shown and lists what
-//! arrives. The session lives inside [`Screen::Add`], so whatever replaces
-//! the screen (or ends the app) also stops the server.
+//! arrives. Every way out of the screen goes through [`App::go`], which
+//! calls [`App::leave_add`]; that stops the server.
 
 use std::io;
 use std::time::{Duration, Instant};
 
-use super::{App, Screen};
+use super::App;
 use crate::library;
 use crate::link::Link;
-use crate::proto::{MODE_CONTENT, MODE_FULL, MODE_UI};
+use crate::proto::{MODE_CONTENT, MODE_UI};
 use crate::receiver::{Config, Event, Session, StartError, PORT};
-use crate::screens::add::{AddData, ArrivedRow, Card, What, ROWS_PER_PAGE};
+use crate::screens::add::{self, Act, AddData, Card, Item, What};
+use crate::screens::{Drawn, Screen};
 
 /// Without a page load or an upload byte for this long, the server stops.
 /// Shorter than the shell's own 30 minutes without a touch.
@@ -20,14 +21,11 @@ pub(super) const QUIET_LIMIT: Duration = Duration::from_secs(600);
 const PROGRESS_STEP: u8 = 20;
 const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 
-pub(super) struct AddBooks {
+pub(super) struct Add {
     card: Card,
     session: Option<Box<dyn Session>>,
     /// Newest first.
     rows: Vec<Row>,
-    pub(super) page: usize,
-    /// Opened from All books: Done goes back there.
-    from_books: bool,
     last_active: Instant,
     last_drawn: Instant,
 }
@@ -41,10 +39,8 @@ struct Row {
 enum Kind {
     /// Percent received, and percent on the screen.
     Receiving(u8, u8),
-    Arrived {
-        rel: String,
-        shelf: String,
-    },
+    /// Its path.
+    Arrived(String),
     Refused(String),
 }
 
@@ -52,114 +48,74 @@ fn is_space(reason: &str) -> bool {
     reason.to_lowercase().contains("space")
 }
 
-impl<L: Link> App<L> {
-    /// Opens the screen. The server starts in the next idle slice, so
-    /// "Getting ready…" is on the panel meanwhile.
-    pub(super) fn show_add(&mut self) -> io::Result<()> {
-        let from_books = matches!(self.screen, Screen::Books);
-        self.hold_book();
-        let now = (self.clock)();
-        self.screen = Screen::Add(Box::new(AddBooks {
+impl Add {
+    pub(super) fn new(now: Instant) -> Add {
+        Add {
             card: Card::Starting,
             session: None,
             rows: Vec::new(),
-            page: 0,
-            from_books,
             last_active: now,
             last_drawn: now,
-        }));
-        self.redraw_desk(Some(MODE_FULL))
+        }
+    }
+}
+
+impl<L: Link> App<L> {
+    /// The server starts in the next idle slice, so "Getting ready…" is on
+    /// the panel meanwhile.
+    pub(super) fn enter_add(&mut self) {
+        self.add = Add::new(self.now());
     }
 
-    pub(super) fn add_done(&mut self) -> io::Result<()> {
-        let Screen::Add(a) = &self.screen else {
-            return Ok(());
-        };
-        if a.from_books {
-            self.show_books()
-        } else {
-            self.show_home(MODE_FULL)
+    /// Stops the server.
+    pub(super) fn leave_add(&mut self) {
+        self.add.session = None;
+    }
+
+    pub(super) fn add_act(&mut self, a: Act) -> io::Result<()> {
+        match a {
+            Act::Retry => {
+                self.add.session = None;
+                self.add.card = Card::Starting;
+                self.update()
+            }
         }
     }
 
-    pub(super) fn add_retry(&mut self) -> io::Result<()> {
-        if let Screen::Add(a) = &mut self.screen {
-            a.session = None;
-            a.card = Card::Starting;
-        }
-        self.redraw_desk(Some(MODE_CONTENT))
-    }
-
-    pub(super) fn open_arrived(&mut self, i: usize) -> io::Result<()> {
-        let rel = match &self.screen {
-            Screen::Add(a) => match a.rows.get(i).map(|r| &r.kind) {
-                Some(Kind::Arrived { rel, .. }) => rel.clone(),
-                _ => return Ok(()),
-            },
-            _ => return Ok(()),
-        };
-        // Stop the server before the book is read.
-        self.stop_receiving();
-        self.open_rel(&rel)
-    }
-
-    /// Stops the server now (leaving the screen does it too).
-    pub(super) fn stop_receiving(&mut self) {
-        if let Screen::Add(a) = &mut self.screen {
-            a.session = None;
-        }
-    }
-
-    pub(super) fn add_data(&mut self) -> Option<AddData> {
-        let Screen::Add(a) = &mut self.screen else {
-            return None;
-        };
-        let pages = a.rows.len().div_ceil(ROWS_PER_PAGE).max(1);
-        a.page = a.page.min(pages - 1);
-        let mut rows = Vec::new();
-        for (index, r) in a
-            .rows
-            .iter()
-            .enumerate()
-            .skip(a.page * ROWS_PER_PAGE)
-            .take(ROWS_PER_PAGE)
-        {
-            let mut title = r.name.clone();
-            let what = match &r.kind {
+    pub(super) fn draw_add(&mut self) -> Drawn {
+        let items = self.add.rows.iter().map(|r| Item {
+            name: r.name.clone(),
+            what: match &r.kind {
                 Kind::Receiving(_, shown) => What::Receiving(*shown),
                 Kind::Refused(why) => What::Refused(why.clone()),
-                Kind::Arrived { rel, shelf } => {
-                    let e = self.entries.iter().find(|e| e.rel == *rel);
-                    if let Some(e) = e {
-                        title = e.title.clone();
-                    }
-                    What::Arrived {
-                        author: e.and_then(|e| e.author.clone()).unwrap_or_default(),
-                        shelf: shelf.replace('/', ", "),
-                    }
-                }
-            };
-            rows.push(ArrivedRow { index, title, what });
-        }
-        Some(AddData {
-            card: a.card.clone(),
-            rows,
-            page: a.page,
-            pages,
-        })
+                Kind::Arrived(rel) => What::Arrived(match self.lib.index(rel) {
+                    Some(i) => self.lib.face(i),
+                    None => crate::screens::covers::BookFace {
+                        rel: rel.clone(),
+                        title: r.name.clone(),
+                        ..Default::default()
+                    },
+                }),
+            },
+        });
+        let d = AddData {
+            card: self.add.card.clone(),
+            items: items.collect(),
+        };
+        add::draw(&mut self.fonts, &d)
     }
 
     /// One slice between messages: start, take events, watch the clock.
-    pub(super) fn add_slice(&mut self) -> io::Result<()> {
-        let now = (self.clock)();
-        let root = self.root.clone();
-        let Screen::Add(a) = &mut self.screen else {
+    pub(super) fn add_idle(&mut self) -> io::Result<()> {
+        if self.screen != Screen::Add {
             return Ok(());
-        };
+        }
+        let now = self.now();
+        let a = &mut self.add;
         if a.card == Card::Starting {
             let started = match self.receiver.wifi_address() {
                 Some(addr) => self.receiver.start(Config {
-                    root,
+                    root: self.root.clone(),
                     addr,
                     port: PORT,
                 }),
@@ -178,7 +134,7 @@ impl<L: Link> App<L> {
                 Err(StartError::Busy(why)) => a.card = Card::Failed(why),
             }
             a.last_active = (self.clock)();
-            return self.redraw_desk(None);
+            return self.update();
         }
         let Some(session) = &mut a.session else {
             return Ok(());
@@ -187,10 +143,10 @@ impl<L: Link> App<L> {
         let mut changed = false;
         let mut arrived = Vec::new();
         for e in events {
+            a.last_active = now;
             match e {
-                Event::Active => a.last_active = now,
+                Event::Active => {}
                 Event::Progress { id, name, percent } => {
-                    a.last_active = now;
                     let percent = percent.min(100);
                     match a.rows.iter_mut().find(|r| r.id == id) {
                         Some(r) => {
@@ -205,20 +161,15 @@ impl<L: Link> App<L> {
                         }
                     }
                 }
-                Event::Arrived { id, rel, shelf } => {
-                    a.last_active = now;
+                Event::Arrived { id, rel, .. } => {
                     let name = library::file_title(&rel);
                     a.rows.retain(|r| r.id != id);
-                    let kind = Kind::Arrived {
-                        rel: rel.clone(),
-                        shelf: shelf.unwrap_or_default(),
-                    };
+                    let kind = Kind::Arrived(rel.clone());
                     a.rows.insert(0, Row { id, name, kind });
                     arrived.push(rel);
                     changed = true;
                 }
                 Event::Refused { id, name, reason } => {
-                    a.last_active = now;
                     a.rows.retain(|r| r.id != id);
                     if is_space(&reason) {
                         a.card = Card::NoSpace;
@@ -267,28 +218,16 @@ impl<L: Link> App<L> {
             }
         }
         a.last_drawn = now;
+        // A new book is in the folder: listed with its real title at once.
         for rel in &arrived {
-            self.learn_book(rel);
+            self.rescan();
+            if let Some(i) = self.lib.index(rel) {
+                self.lib.learn(&self.root, i);
+            }
+            self.lib.save(&self.root);
         }
-        if changed {
-            self.redraw_desk(None)
-        } else {
-            self.redraw_desk_as(None, MODE_UI)
-        }
-    }
-
-    /// A new book is in the folder: list it with its real title at once.
-    fn learn_book(&mut self, rel: &str) {
-        self.rescan();
-        let Some(i) = self.entries.iter().position(|e| e.rel == rel) else {
-            return;
-        };
-        if self.lib_pending.contains(&i) {
-            self.lib_pending.retain(|&p| p != i);
-            self.fill_entry(i);
-        }
-        if let Err(e) = self.lib_cache.save(&self.root) {
-            eprintln!("folio-remarkable: saving library cache failed: {e}");
-        }
+        self.draw_base();
+        let c = self.compose();
+        self.present_changes(c, if changed { MODE_CONTENT } else { MODE_UI })
     }
 }

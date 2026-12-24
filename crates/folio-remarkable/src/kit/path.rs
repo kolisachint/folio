@@ -184,7 +184,7 @@ impl Path {
                 (ctrl3, ctrl2) = (None, None);
                 continue;
             }
-            let mut pt = |s: &mut Scan| Some((base.0 + s.number()?, base.1 + s.number()?));
+            let pt = |s: &mut Scan| Some((base.0 + s.number()?, base.1 + s.number()?));
             if up == b'M' {
                 let Some(p) = pt(&mut s) else { break };
                 self.end_part(&mut pts, false);

@@ -9,10 +9,10 @@
 
 pub mod app;
 pub mod book;
+pub mod cover_cache;
 pub mod draw;
 pub mod gesture;
 pub mod highlights;
-pub mod icons;
 pub mod libmeta;
 pub mod kit;
 pub mod library;
@@ -20,10 +20,8 @@ pub mod link;
 pub mod minimap;
 pub mod pdf_reader;
 pub mod proto;
-pub mod reader_view;
+pub mod reader;
 pub mod receive;
 pub mod receiver;
 pub mod screens;
-pub mod spread;
 pub mod state;
-pub mod ui;
