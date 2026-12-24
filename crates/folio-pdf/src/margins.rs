@@ -78,6 +78,8 @@ pub(crate) struct PageInk {
     body: Option<[f32; 4]>,
     top: Option<Edge>,
     bottom: Option<Edge>,
+    /// The page is one picture.
+    picture: bool,
 }
 
 fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
@@ -107,6 +109,7 @@ struct Patch {
 pub(crate) fn read_page(px: &[u8], w: u32, h: u32, size: (f32, f32), scan: bool) -> PageInk {
     let blank = PageInk {
         size,
+        picture: scan,
         ..PageInk::default()
     };
     let (w, h) = (w as usize, h as usize);
@@ -411,6 +414,22 @@ impl Survey {
         self.pages == pages && self.bytes == bytes
     }
 
+    /// A picture book: every page is one picture, and most are drawn out to
+    /// the page's edges. A scanned text has white margins and is not one.
+    pub fn is_picture_book(&self) -> bool {
+        let full = |p: &PageInk| {
+            let h = p.size.1 * PAGE_UNITS / p.size.0;
+            [p.body, p.top.map(|e| e.b), p.bottom.map(|e| e.b)]
+                .into_iter()
+                .flatten()
+                .reduce(union)
+                .is_some_and(|b| b[2] - b[0] > PAGE_UNITS * 0.93 && b[3] - b[1] > h * 0.93)
+        };
+        !self.seen.is_empty()
+            && self.seen.iter().all(|s| s.1.picture)
+            && self.seen.iter().filter(|s| full(&s.1)).count() * 3 > self.seen.len() * 2
+    }
+
     /// The page's ink without its running title and page number.
     fn ink_box(&self, p: &PageInk) -> Option<[f32; 4]> {
         let known = |rows: &[(f32, f32)], e: &Edge| {
@@ -476,6 +495,9 @@ impl Survey {
                         .for_each(|v| o.push_str(&format!("{v:02x}")));
                 }
             }
+            if p.picture {
+                o.push_str(" p");
+            }
             o.push('\n');
         }
         o
@@ -514,6 +536,10 @@ impl Survey {
                 return None;
             }
             while let Some(kind) = it.next() {
+                if kind == "p" {
+                    p.picture = true;
+                    continue;
+                }
                 let b = rect(&mut it)?;
                 if kind == "b" {
                     p.body = Some(b);

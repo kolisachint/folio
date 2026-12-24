@@ -110,8 +110,7 @@ fn whole(pdf: &mut Pdf, page: usize) -> Vec<u8> {
     let mut at = f.place(1.0, 0.5, 0.5, 620.0, 2000.0, false);
     at.x = 0.0;
     at.y = 0.0;
-    let v = pdf.render_placed(page, &at, 620, 1000).unwrap();
-    v.image.pixels.clone()
+    pdf.render_placed(page, &at, 620, 1000).unwrap().pixels
 }
 
 fn export(pdf: &Pdf, dir: &Dir, options: &Options, sheets: &[Sheet]) -> Result<PathBuf, Error> {

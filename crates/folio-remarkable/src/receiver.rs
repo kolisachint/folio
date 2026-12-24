@@ -16,7 +16,11 @@ pub struct Config {
     pub root: PathBuf,
     pub addr: Ipv4Addr,
     pub port: u16,
+    /// Export: the one file this server gives out, instead of taking books.
+    pub out: Option<OutFile>,
 }
+
+pub use crate::receive::OutFile;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartError {
@@ -44,6 +48,8 @@ pub enum Event {
         name: String,
         reason: String,
     },
+    /// The phone has the whole file of [`Config::out`].
+    Sent,
     /// The server stopped by itself.
     Closed {
         reason: String,
@@ -86,6 +92,7 @@ impl Receiver for Real {
             root: config.root,
             addr: config.addr,
             port: config.port,
+            out: config.out,
         })
         .map_err(|e| match e {
             crate::receive::StartError::NoWifi => StartError::NoWifi,
@@ -125,6 +132,7 @@ impl Session for RealSession {
                 crate::receive::Event::Refused { id, name, reason } => {
                     Event::Refused { id, name, reason }
                 }
+                crate::receive::Event::Sent => Event::Sent,
                 crate::receive::Event::Closed { reason } => Event::Closed { reason },
             })
             .collect()

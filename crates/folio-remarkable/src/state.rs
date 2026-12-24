@@ -131,6 +131,17 @@ pub enum Quick {
     Easy,
 }
 
+impl Margin {
+    /// The margins of a PDF: "As printed" is the widest.
+    pub fn of_pdf(self) -> folio_pdf::Margins {
+        match self {
+            Margin::Thin => folio_pdf::Margins::Thin,
+            Margin::Normal => folio_pdf::Margins::Normal,
+            Margin::Wide => folio_pdf::Margins::Printed,
+        }
+    }
+}
+
 impl Quick {
     pub const ALL: [Quick; 3] = [Quick::Most, Quick::Balanced, Quick::Easy];
 
@@ -210,7 +221,7 @@ pub struct Place {
     /// Short human label for the library desk, e.g. "Chapter 2 · page 3/18".
     #[serde(default)]
     pub label: String,
-    /// PDF only: zoom times 100 (100, 150, 200, 300); 0 = fit.
+    /// PDF only: zoom times 100; 0 = the whole page.
     #[serde(default)]
     pub pdf_zoom: u32,
     /// PDF only: view top-left in zoomed pixels from the box corner.
@@ -218,6 +229,11 @@ pub struct Place {
     pub pdf_x: u32,
     #[serde(default)]
     pub pdf_y: u32,
+    /// PDF only: the point of the page's box in the middle of the screen, in
+    /// ten thousandths. Takes the place of `pdf_x` and `pdf_y`, which are only
+    /// read, from older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_centre: Option<(u32, u32)>,
     /// Thousandths of the book read; `None` in older files.
     #[serde(default)]
     pub read: Option<u32>,

@@ -5,7 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use folio_pdf::{Error, Pdf, Point, SCREEN_H, SCREEN_W};
+use folio_layout::GrayImage;
+use folio_pdf::{Error, Frame, Margins, Pdf, Placement, PAGE_UNITS, SCREEN_H, SCREEN_W};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -127,8 +128,19 @@ fn open_generated(pages: &[GenPage], meta: Option<(&str, &str)>) -> (Pdf, PathBu
     (Pdf::open(&path).unwrap(), path)
 }
 
-fn ink_count(view: &folio_pdf::View) -> usize {
-    view.image.pixels.iter().filter(|&&v| v < 128).count()
+fn ink_count(img: &GrayImage) -> usize {
+    img.pixels.iter().filter(|&&v| v < 128).count()
+}
+
+fn placed(f: &Frame, zoom: f32, w: u32, h: u32) -> Placement {
+    f.place(zoom, 0.5, 0.5, w as f32, h as f32, false)
+}
+
+/// A whole page in a `w` x `h` view, as it is read.
+fn fit(pdf: &mut Pdf, page: usize, margins: Margins, w: u32, h: u32) -> GrayImage {
+    let f = pdf.frame(page, margins, (w, h), &[]).unwrap();
+    pdf.render_placed(page, &placed(&f, 1.0, w, h), w, h)
+        .unwrap()
 }
 
 #[test]
@@ -139,14 +151,14 @@ fn three_page_fixture_opens_with_meta_and_size() {
     assert_eq!(pdf.author(), Some("Folio tests"));
     assert_eq!(pdf.page_size(0).unwrap(), (612.0, 792.0));
     assert!(matches!(pdf.page_size(3), Err(Error::InvalidArgument(_))));
-    let view = pdf.render_fit(0, SCREEN_W, SCREEN_H, true).unwrap().clone();
-    assert_eq!((view.image.w, view.image.h), (SCREEN_W, SCREEN_H));
+    let view = fit(&mut pdf, 0, Margins::Thin, SCREEN_W, SCREEN_H);
+    assert_eq!((view.w, view.h), (SCREEN_W, SCREEN_H));
     assert!(ink_count(&view) > 1000, "page 0 has text ink");
     assert!(
-        view.image.pixels.iter().all(|&v| v % 17 == 0),
+        view.pixels.iter().all(|&v| v % 17 == 0),
         "16 levels only"
     );
-    assert_eq!(view.image.pixels[0], 255, "canvas corner is white");
+    assert_eq!(view.pixels[0], 255, "canvas corner is white");
 }
 
 #[test]
@@ -157,7 +169,7 @@ fn broken_xref_fixture_opens_and_reads() {
     assert_eq!(pdf.page_count(), 3);
     assert_eq!(pdf.title(), Some("Broken xref"));
     for page in 0..3 {
-        let view = pdf.render_fit(page, 600, 800, true).unwrap().clone();
+        let view = fit(&mut pdf, page, Margins::Thin, 600, 800);
         assert!(ink_count(&view) > 100, "page {page} has ink");
     }
 }
@@ -193,43 +205,6 @@ fn oversized_file_is_refused_before_parsing() {
 }
 
 #[test]
-fn fit_transform_round_trips_and_maps_letterbox_outside() {
-    let (mut pdf, path) = open_generated(
-        &[gen_page(612.0, 792.0, &["Hello transform", "Second line"])],
-        None,
-    );
-    assert_eq!(pdf.title(), None);
-    assert_eq!(pdf.author(), None);
-    let view = pdf
-        .render_fit(0, SCREEN_W, SCREEN_H, false)
-        .unwrap()
-        .clone();
-    let t = view.transform;
-    // Untrimmed Letter (612x792) into the 1404x1872 screen: the
-    // sheet is proportionally wider than the screen, so width limits
-    // (1404/612 < 1872/792) and the letterbox is top/bottom.
-    assert!((t.scale - SCREEN_W as f32 / 612.0).abs() < 0.01);
-    assert!(t.offset_x.abs() < 1.0, "no side margin: {}", t.offset_x);
-    assert!(t.offset_y > 10.0, "top margin: {}", t.offset_y);
-    for p in [
-        Point::new(0.0, 0.0),
-        Point::new(612.0, 792.0),
-        Point::new(72.0, 100.0),
-        Point::new(300.5, 400.25),
-    ] {
-        let back = t.screen_to_page(t.page_to_screen(p)).unwrap();
-        assert!((back.x - p.x).abs() < 0.01 && (back.y - p.y).abs() < 0.01);
-    }
-    // The canvas corner is in the letterbox margin: outside the page.
-    assert_eq!(t.screen_to_page(Point::new(0.0, 0.0)), None);
-    assert_eq!(
-        t.screen_to_page_clamped(Point::new(0.0, 0.0)),
-        Point::new(0.0, 0.0)
-    );
-    let _ = fs::remove_file(&path);
-}
-
-#[test]
 fn trimming_is_tighter_holds_all_ink_and_scales_up_content() {
     let (mut pdf, path) = open_generated(
         &[
@@ -247,54 +222,41 @@ fn trimming_is_tighter_holds_all_ink_and_scales_up_content() {
         ],
         Some(("Trim", "Tester")),
     );
-    let b = pdf.trim_box(0, true).unwrap();
+    let f = pdf.frame(0, Margins::Thin, (600, 800), &[]).unwrap();
+    let b = f.shown;
     // One-inch-ish margins of a Letter page: well inside the sheet.
-    assert!(b.x0 > 0.05 && b.y0 > 0.03, "{b:?}");
-    assert!(b.x1 < 0.95 && b.y1 < 0.97, "{b:?}");
-    assert_eq!(pdf.trim_box(0, false).unwrap(), folio_pdf::PageBox::WHOLE);
-    // Every ink pixel of the untrimmed render (toned), mapped back to
-    // page fractions, lies inside the trim box (small epsilon for the
-    // low-res box's cell size and the resampling between renders).
-    let whole = pdf.render_fit(0, 1224, 1584, false).unwrap().clone();
-    let (pw, ph) = (612.0f32, 792.0f32);
+    assert!(b[0] > 60.0 && b[1] > 45.0, "{b:?}");
+    assert!(b[2] < 1180.0 && b[3] < f.page_h * 0.97, "{b:?}");
+    // Every ink pixel of the page as printed lies inside the box (a little
+    // room for the size of a pixel in the small rendering it is found in).
+    let whole = pdf.small(0, 1240, 2000).unwrap();
     let mut checked = 0usize;
-    for y in 0..whole.image.h {
-        for x in 0..whole.image.w {
-            if whole.image.pixels[(y * whole.image.w + x) as usize] < 238 {
-                let p = whole
-                    .transform
-                    .screen_to_page(Point::new(x as f32 + 0.5, y as f32 + 0.5))
-                    .unwrap();
-                let (fx, fy) = (p.x / pw, p.y / ph);
-                assert!(
-                    fx >= b.x0 - 0.02
-                        && fx <= b.x1 + 0.02
-                        && fy >= b.y0 - 0.02
-                        && fy <= b.y1 + 0.02,
-                    "ink at ({fx:.3}, {fy:.3}) outside trim box {b:?}"
-                );
-                checked += 1;
-            }
-        }
+    for (i, _) in whole.pixels.iter().enumerate().filter(|p| *p.1 < 238) {
+        let k = PAGE_UNITS / whole.w as f32;
+        let x = (i as u32 % whole.w) as f32 * k;
+        let y = (i as u32 / whole.w) as f32 * k;
+        assert!(
+            x >= b[0] - 5.0 && x <= b[2] + 5.0 && y >= b[1] - 5.0 && y <= b[3] + 5.0,
+            "ink at ({x}, {y}) outside {b:?}"
+        );
+        checked += 1;
     }
     assert!(checked > 1000);
     // Trimmed, the same content is drawn larger: more dark pixels.
-    let trimmed = pdf.render_fit(0, 600, 800, true).unwrap().clone();
-    let plain = pdf.render_fit(0, 600, 800, false).unwrap().clone();
+    let trimmed = fit(&mut pdf, 0, Margins::Thin, 600, 800);
+    let plain = fit(&mut pdf, 0, Margins::Printed, 600, 800);
     assert!(
         ink_count(&trimmed) > ink_count(&plain) * 3 / 2,
         "trimmed {} vs plain {}",
         ink_count(&trimmed),
         ink_count(&plain)
     );
-    assert!(trimmed.transform.scale > plain.transform.scale);
     let _ = fs::remove_file(&path);
 }
 
 #[test]
 fn neighbouring_pages_share_one_scale() {
-    // Page 1 has a single short line; its neighbours are full. The
-    // union box (own + neighbours) must give all three one scale.
+    // Page 1 has a single short line; its neighbours are full.
     let full: Vec<&str> = (0..8).map(|_| "A full page of text here").collect();
     let (mut pdf, path) = open_generated(
         &[
@@ -304,16 +266,16 @@ fn neighbouring_pages_share_one_scale() {
         ],
         None,
     );
-    let s0 = pdf.render_fit(0, 700, 900, true).unwrap().transform.scale;
-    let s1 = pdf.render_fit(1, 700, 900, true).unwrap().transform.scale;
-    let s2 = pdf.render_fit(2, 700, 900, true).unwrap().transform.scale;
+    let s0 = pdf.frame(0, Margins::Thin, (700, 900), &[]).unwrap().scale;
+    let s1 = pdf.frame(1, Margins::Thin, (700, 900), &[]).unwrap().scale;
+    let s2 = pdf.frame(2, Margins::Thin, (700, 900), &[]).unwrap().scale;
     assert!((s0 - s1).abs() < 1e-6, "scales {s0} {s1} {s2}");
     assert!((s1 - s2).abs() < 1e-6, "scales {s0} {s1} {s2}");
     let _ = fs::remove_file(&path);
 }
 
 #[test]
-fn blank_page_is_white_and_shown_whole() {
+fn a_blank_page_is_white() {
     let (mut pdf, path) = open_generated(
         &[
             gen_page(612.0, 792.0, &[""]),
@@ -321,15 +283,10 @@ fn blank_page_is_white_and_shown_whole() {
         ],
         None,
     );
-    assert_eq!(pdf.trim_box(0, true).unwrap(), folio_pdf::PageBox::WHOLE);
-    let trimmed = pdf.render_fit(0, 400, 520, true).unwrap().clone();
-    let plain = pdf.render_fit(0, 400, 520, false).unwrap().clone();
-    assert_eq!(trimmed.image.pixels, plain.image.pixels);
-    assert!(trimmed.image.pixels.iter().all(|&v| v == 255));
-    assert_eq!(
-        trimmed.transform.scale, plain.transform.scale,
-        "a blank page keeps the page scale"
-    );
+    let img = fit(&mut pdf, 0, Margins::Thin, 400, 520);
+    assert!(img.pixels.iter().all(|&v| v == 255));
+    let whole = pdf.small(0, 400, 520).unwrap();
+    assert_eq!((whole.w, whole.h), (400, 518), "nothing around it");
     let _ = fs::remove_file(&path);
 }
 
@@ -340,22 +297,13 @@ fn landscape_page_is_centred_in_a_portrait_canvas() {
         None,
     );
     assert_eq!(pdf.page_size(0).unwrap(), (792.0, 612.0));
-    let view = pdf.render_fit(0, 400, 600, false).unwrap().clone();
-    // Width-limited: page width spans the canvas, margins top/bottom.
-    let t = view.transform;
-    assert!((t.scale - 400.0 / 792.0).abs() < 0.01);
-    assert!(t.offset_x.abs() < 1.0, "no side margin: {}", t.offset_x);
-    assert!(t.offset_y > 100.0, "top margin: {}", t.offset_y);
-    // The page box is vertically centred: top margin (offset_y)
-    // equals the bottom margin within a pixel. (The text itself
-    // sits at the top of the page, so ink rows are not centred.)
-    let bottom = 600.0 - (t.offset_y + 612.0 * t.scale);
-    assert!(
-        (t.offset_y - bottom).abs() < 1.5,
-        "top {} bottom {}",
-        t.offset_y,
-        bottom
-    );
+    let f = pdf.frame(0, Margins::Printed, (400, 600), &[]).unwrap();
+    let at = placed(&f, 1.0, 400, 600);
+    // The width fits; the page stands in the middle of the height.
+    assert!((at.scale - 400.0 / PAGE_UNITS).abs() < 1e-4 && at.x.abs() < 1.0);
+    let bottom = 600.0 - (at.y + f.page_h * at.scale);
+    assert!(at.y > 100.0 && (at.y - bottom).abs() < 1.5, "{} {bottom}", at.y);
+    let view = pdf.render_placed(0, &at, 400, 600).unwrap();
     assert!(ink_count(&view) > 100, "landscape text rendered");
     let _ = fs::remove_file(&path);
 }
@@ -367,179 +315,128 @@ fn huge_page_fits_a_small_canvas() {
         None,
     );
     assert_eq!(pdf.page_size(0).unwrap(), (3000.0, 4000.0));
-    let view = pdf.render_fit(0, 300, 400, true).unwrap().clone();
-    assert_eq!((view.image.w, view.image.h), (300, 400));
+    let view = fit(&mut pdf, 0, Margins::Thin, 300, 400);
+    assert_eq!((view.w, view.h), (300, 400));
     assert!(ink_count(&view) > 20, "the huge page still shows its text");
     let _ = fs::remove_file(&path);
 }
 
 #[test]
-fn region_at_zoom_1_matches_the_same_part_of_the_fit() {
+fn a_view_inside_a_wider_rendering_is_cut_out_of_it() {
     let (mut pdf, path) = open_generated(
         &[gen_page(
             612.0,
             792.0,
-            &["Region rendering must match", "the whole page render"],
+            &["Moving must not shimmer", "the whole page render"],
         )],
         None,
     );
-    // Fit the box to the real screen, then take a region of the
-    // zoom-1 canvas (box-origin pixels) and compare it with the
-    // matching crop of the fit, located through the transforms.
-    let fit = pdf.render_fit(0, SCREEN_W, SCREEN_H, true).unwrap().clone();
-    let (rx, ry, rw, rh) = (200i64, 150i64, 500u32, 400u32);
-    let region = pdf
-        .render_region(0, 1.0, rx as f32, ry as f32, rw, rh, true)
-        .unwrap()
-        .clone();
-    assert_eq!((region.image.w, region.image.h), (rw, rh));
-    // Fit scale is the zoom-1 scale by construction.
-    assert!((fit.transform.scale - region.transform.scale).abs() < 1e-6);
-    let origin_pt = region
-        .transform
-        .screen_to_page(Point::new(0.0, 0.0))
-        .unwrap();
-    let at = fit.transform.page_to_screen(origin_pt);
-    let (cx, cy) = (at.x.round() as i64, at.y.round() as i64);
-    assert!(cx >= 0 && cy >= 0 && cx + rw as i64 <= SCREEN_W as i64);
-    let mut diff = 0u64;
-    for y in 0..rh {
-        for x in 0..rw {
-            let a = region.image.pixels[(y * rw + x) as usize] as i64;
-            let b = fit.image.pixels
-                [((cy + y as i64) as u32 * SCREEN_W + (cx + x as i64) as u32) as usize]
-                as i64;
-            diff += a.abs_diff(b);
-        }
+    let f = pdf.frame(0, Margins::Thin, (700, 900), &[]).unwrap();
+    let mut at = f.place(2.0, 0.2, 0.0, 700.0, 900.0, false);
+    assert!(pdf.print_ahead(0, &at, (700, 900), (175, 225)).unwrap());
+    assert!(!pdf.print_ahead(0, &at, (700, 900), (0, 0)).unwrap());
+    assert_eq!(pdf.cache_len(), 1);
+    let first = pdf.render_placed(0, &at, 700, 900).unwrap();
+    // The view moves by whole pixels and shows the same pixels, moved.
+    at.x -= 37.0;
+    at.y -= 21.0;
+    let moved = pdf.render_placed(0, &at, 700, 900).unwrap();
+    assert_eq!(pdf.cache_len(), 1, "nothing was drawn anew");
+    assert!(ink_count(&moved) > 500);
+    for y in 0..879usize {
+        assert_eq!(
+            first.pixels[(y + 21) * 700 + 37..(y + 22) * 700],
+            moved.pixels[y * 700..y * 700 + 663],
+            "row {y}"
+        );
     }
-    let mean = diff as f64 / (rw * rh) as f64;
-    assert!(
-        mean < 1.0,
-        "region differs from the fit crop by {mean}/pixel"
-    );
-    assert!(ink_count(&region) > 100, "region caught the text");
+    // Out of its reach: a rendering of its own, and never what is on the
+    // screen thrown out for one that is not needed yet.
+    at.x -= 400.0;
+    pdf.print(0, &at, 700, 900).unwrap();
+    assert_eq!(pdf.cache_len(), 2);
     let _ = fs::remove_file(&path);
 }
 
 #[test]
-fn region_at_zoom_2_agrees_with_the_fit_at_block_level() {
-    let (mut pdf, path) = open_generated(
-        &[gen_page(
-            612.0,
-            792.0,
-            &["Zoomed region rendering", "second line of text"],
-        )],
-        None,
-    );
-    let fit = pdf.render_fit(0, 702, 936, true).unwrap().clone();
-    // Zoom 2 over the screen-fit box: eff scale is twice the
-    // screen-fit scale, so a 702x936 region at (200,200) zoomed
-    // pixels covers the fit's (100,100) area at half scale. Compare
-    // block means (8px blocks) rather than pixels: antialiasing at
-    // different scales legitimately differs at glyph edges.
-    let region = pdf
-        .render_region(0, 2.0, 200.0, 200.0, 702, 936, true)
-        .unwrap()
-        .clone();
-    assert!(ink_count(&region) > 100);
-    let mean = |img: &folio_pdf::View| {
-        let s: u64 = img.image.pixels.iter().map(|&v| u64::from(v)).sum();
-        s as f64 / img.image.pixels.len() as f64
-    };
-    // Same page area at zoom 2 has twice the linear resolution, so
-    // its mean tone can differ, but both are mostly white with the
-    // same text: means stay close.
-    assert!(
-        (mean(&region) - mean(&fit)).abs() < 25.0,
-        "region mean {} vs fit mean {}",
-        mean(&region),
-        mean(&fit)
-    );
-    // Region transform: the box corner sits at (-200, -200) zoomed px.
-    let corner = region
-        .transform
-        .screen_to_page(Point::new(0.0, 0.0))
-        .unwrap();
-    let b = pdf.trim_box(0, true).unwrap();
-    assert!(
-        (corner.x - b.x0 * 612.0).abs() > 20.0,
-        "offset left of the box"
-    );
+fn a_view_drawn_from_another_corner_is_the_same_but_for_a_gray_level() {
+    let page = gen_page(612.0, 792.0, &["Region rendering must match", "all of it"]);
+    let (mut pdf, path) = open_generated(&[page], None);
+    let f = pdf.frame(0, Margins::Thin, (700, 900), &[]).unwrap();
+    let at = f.place(2.0, 0.2, 0.0, 700.0, 900.0, false);
+    let own = pdf.render_placed(0, &at, 700, 900).unwrap();
+    let mut wide = pdf.reopen().unwrap();
+    wide.print_ahead(0, &at, (700, 900), (175, 225)).unwrap();
+    let cut = wide.render_placed(0, &at, 700, 900).unwrap();
+    let mut off = 0;
+    for (a, b) in own.pixels.iter().zip(&cut.pixels) {
+        assert!(a.abs_diff(*b) <= 17);
+        off += usize::from(a != b);
+    }
+    assert!(off < 700, "{off}");
     let _ = fs::remove_file(&path);
+}
+
+#[test]
+fn bolder_print_is_darker_and_nothing_else_changes() {
+    let mut pdf = Pdf::open(&fixture("three-page.pdf")).unwrap();
+    let plain = fit(&mut pdf, 0, Margins::Thin, 700, 900);
+    pdf.set_darker(true);
+    let bold = fit(&mut pdf, 0, Margins::Thin, 700, 900);
+    assert!(plain.pixels.iter().zip(&bold.pixels).all(|(a, b)| b <= a));
+    let dark = |i: &GrayImage| i.pixels.iter().map(|&v| 255 - u64::from(v)).sum::<u64>();
+    assert!(dark(&bold) > dark(&plain) * 11 / 10);
+    pdf.set_darker(false);
+    assert_eq!(fit(&mut pdf, 0, Margins::Thin, 700, 900), plain);
 }
 
 #[test]
 fn bad_requests_are_invalid_arguments_not_panics() {
     let (mut pdf, path) = open_generated(&[gen_page(612.0, 792.0, &["Text"])], None);
-    assert!(matches!(
-        pdf.render_fit(9, 100, 100, true),
-        Err(Error::InvalidArgument(_))
-    ));
-    assert!(pdf.render_fit(0, 0, 100, true).is_err());
-    assert!(pdf.render_region(0, 0.0, 0.0, 0.0, 10, 10, true).is_err());
-    assert!(pdf.render_region(0, 4.01, 0.0, 0.0, 10, 10, true).is_err());
-    assert!(pdf
-        .render_region(0, f32::NAN, 0.0, 0.0, 10, 10, true)
-        .is_err());
-    assert!(pdf
-        .render_region(0, 1.0, f32::INFINITY, 0.0, 10, 10, true)
-        .is_err());
-    assert!(
-        pdf.render_region(0, 4.0, -50.0, -50.0, 120, 90, true)
-            .is_ok(),
-        "zoom 4, negative offset"
-    );
-    assert!(pdf.trim_box(9, true).is_err());
+    let f = pdf.frame(0, Margins::Thin, (300, 300), &[]).unwrap();
+    let at = placed(&f, 1.0, 300, 300);
+    let bad = |r: Result<GrayImage, Error>| matches!(r, Err(Error::InvalidArgument(_)));
+    assert!(bad(pdf.render_placed(9, &at, 100, 100)));
+    assert!(bad(pdf.render_placed(0, &at, 0, 100)));
+    assert!(bad(pdf.small(9, 10, 10)) && bad(pdf.small(0, 10, 0)));
+    for (scale, x) in [(0.0, 0.0), (f32::NAN, 0.0), (1.0, f32::INFINITY), (1.0, 1e9)] {
+        let at = Placement { scale, x, ..at };
+        assert!(bad(pdf.render_placed(0, &at, 10, 10)), "{scale} {x}");
+    }
+    let far = placed(&f, 4.0, 120, 90);
+    assert!(pdf.render_placed(0, &far, 120, 90).is_ok());
+    assert!(pdf.frame(9, Margins::Thin, (300, 300), &[]).is_err());
     let _ = fs::remove_file(&path);
 }
 
 #[test]
-fn cache_is_byte_bounded_and_prefetch_never_evicts_the_front() {
-    let path = temp_pdf(&generated(
-        &[
-            gen_page(612.0, 792.0, &["One"]),
-            gen_page(612.0, 792.0, &["Two"]),
-            gen_page(612.0, 792.0, &["Three"]),
-        ],
-        None,
-    ));
-    // Budget for exactly two 200x200 fits (80_000 bytes each with the
-    // white canvas included: 40_000 px each).
+fn the_cache_is_bounded_and_work_ahead_keeps_what_is_on_screen() {
+    let words = ["One", "Two", "Three"].map(|t| gen_page(612.0, 792.0, &[t]));
+    let path = temp_pdf(&generated(&words, None));
+    // Room for exactly two 200x200 pictures.
     let mut pdf = Pdf::open_with_cache_bytes(&path, 80_000).unwrap();
-    pdf.render_fit(0, 200, 200, true).unwrap();
-    pdf.render_fit(1, 200, 200, true).unwrap();
-    pdf.render_fit(2, 200, 200, true).unwrap();
-    assert_eq!(pdf.cache_len(), 2, "the oldest fit was evicted");
-    assert!(
-        pdf.cache_bytes() <= 80_000,
-        "bound held: {}",
-        pdf.cache_bytes()
-    );
-    // LRU: re-rendering page 1 (survivor) touches it to the front;
-    // page 2 then survives the next insert, page 0 is gone either way.
-    let before = pdf.cache_bytes();
-    assert!(pdf.render_fit(1, 200, 200, true).is_ok());
-    assert_eq!(pdf.cache_bytes(), before, "a hit renders nothing new");
-    // Prefetch of a huge candidate must not evict the front entry.
-    let (len, bytes) = (pdf.cache_len(), pdf.cache_bytes());
-    assert!(!pdf.prefetch_fit(0, 2000, 2000, true).unwrap());
-    assert_eq!((pdf.cache_len(), pdf.cache_bytes()), (len, bytes));
-    assert!(!pdf
-        .prefetch_region(0, 1.0, 0.0, 0.0, 2000, 2000, true)
-        .unwrap());
-    assert_eq!((pdf.cache_len(), pdf.cache_bytes()), (len, bytes));
-    // A small prefetch fits and reports true.
-    assert!(pdf.prefetch_fit(0, 100, 100, true).unwrap());
+    let f = pdf.frame(0, Margins::Printed, (200, 200), &[]).unwrap();
+    let at = placed(&f, 1.0, 200, 200);
+    for page in 0..3 {
+        pdf.print(page, &at, 200, 200).unwrap();
+    }
+    assert_eq!((pdf.cache_len(), pdf.cache_bytes()), (2, 80_000));
+    pdf.print(1, &at, 200, 200).unwrap();
+    assert_eq!(pdf.cache_bytes(), 80_000, "a hit draws nothing");
+    // Page 1 is on the screen now: work ahead pushes page 2 out, not it.
+    assert!(pdf.print_ahead(0, &at, (200, 200), (0, 0)).unwrap());
+    assert!(!pdf.print_ahead(1, &at, (200, 200), (0, 0)).unwrap());
+    assert!(!pdf.print_ahead(2, &at, (200, 200), (100, 100)).unwrap());
+    assert_eq!((pdf.cache_len(), pdf.cache_bytes()), (2, 80_000));
     let _ = fs::remove_file(&path);
 }
 
 #[test]
-fn a_single_oversize_entry_is_kept_under_a_tiny_budget() {
+fn a_single_oversize_picture_is_kept_under_a_tiny_budget() {
     let path = temp_pdf(&generated(&[gen_page(612.0, 792.0, &["Big"])], None));
     let mut pdf = Pdf::open_with_cache_bytes(&path, 1_000).unwrap();
-    let view = pdf.render_fit(0, 400, 400, true).unwrap().clone();
-    assert_eq!((view.image.w, view.image.h), (400, 400));
-    assert_eq!(pdf.cache_len(), 1, "the newest entry is always kept");
-    assert!(pdf.cache_bytes() > 1_000);
+    let view = fit(&mut pdf, 0, Margins::Thin, 400, 400);
+    assert_eq!((view.w, view.h), (400, 400));
+    assert_eq!(pdf.cache_len(), 1, "the newest is always kept");
     let _ = fs::remove_file(&path);
 }

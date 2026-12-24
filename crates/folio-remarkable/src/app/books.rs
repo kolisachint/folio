@@ -280,6 +280,8 @@ impl<L: Link> App<L> {
             return self.trouble(rel, &format!("It could not be moved: {e}."));
         }
         self.state.rename(rel, &to);
+        self.flush_ink();
+        self.move_writing(rel, &to);
         // The highlights: written under the new name before the old file
         // goes, so a crash leaves two copies and never none.
         let marks = HighlightStore::load(&self.root, rel);

@@ -68,9 +68,10 @@ impl<L: Link> App<L> {
     /// Opens a book at its saved place, without showing it.
     pub(super) fn load_book(&mut self, rel: &str) -> Result<(), String> {
         let book = Book::open_safe(&self.books_dir(), rel)?;
+        self.flush_ink();
         let place = self.state.place(rel);
         let open = if book.format == Format::Pdf {
-            let r = PdfReader::open(book, &place, kit::W as u32, kit::H as u32)?;
+            let r = PdfReader::open(book, &place, &self.root)?;
             OpenBook::Pdf(Box::new(r))
         } else {
             let look = Look::new(&self.state.set);
@@ -82,6 +83,9 @@ impl<L: Link> App<L> {
         self.open = Some(open);
         self.read.back = None;
         self.write.on = false;
+        self.write.wrote_on = None;
+        self.set_pdf_look();
+        self.zoom_is_known();
         Ok(())
     }
 
@@ -124,13 +128,14 @@ impl<L: Link> App<L> {
     pub(super) fn enter_read(&mut self) {
         self.read.undo = None;
         self.read.since = self.now();
+        self.enter_pdf();
     }
 
     pub(super) fn leave_read(&mut self) {
         self.count_time();
         self.read.undo = None;
         self.read.tip = false;
-        self.write.on = false;
+        self.end_writing();
         if let Some((r, _)) = self.pdf_parts() {
             r.reset_gesture();
         }

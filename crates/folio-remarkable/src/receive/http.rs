@@ -252,6 +252,50 @@ impl Read for Body<'_> {
     }
 }
 
+/// Sends a file: the headers, and the bytes unless `head_only`. `lines` is
+/// header lines, each ending in CRLF. `more` is asked between the pieces.
+/// Returns whether the client took everything.
+pub fn send_file(
+    mut s: &TcpStream,
+    kind: &str,
+    lines: &str,
+    file: &std::fs::File,
+    size: u64,
+    head_only: bool,
+    more: &dyn Fn() -> bool,
+) -> bool {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {size}\r\n{lines}\
+         Accept-Ranges: none\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         Referrer-Policy: no-referrer\r\n\
+         Cross-Origin-Resource-Policy: same-origin\r\n\
+         Cache-Control: private, no-store\r\n\
+         Connection: close\r\n\r\n"
+    );
+    let _ = s.set_write_timeout(Some(Duration::from_secs(20)));
+    if s.write_all(head.as_bytes()).is_err() || head_only {
+        return false;
+    }
+    let mut file = file.take(size);
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut left = size;
+    while left > 0 {
+        let n = match file.read(&mut buf) {
+            Ok(n) if n > 0 && more() => n,
+            _ => return false,
+        };
+        if s.write_all(&buf[..n]).is_err() {
+            return false;
+        }
+        left -= n as u64;
+    }
+    // The client closes, or stays quiet, once it has all of it.
+    let _ = s.shutdown(std::net::Shutdown::Write);
+    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    !matches!(s.read(&mut [0u8; 16]), Err(e) if e.kind() == ErrorKind::ConnectionReset)
+}
+
 /// Sends a whole answer. `extra` is header lines, each ending in CRLF.
 pub fn reply(mut s: &TcpStream, status: u16, kind: &str, extra: &str, body: &str) {
     let text = match status {

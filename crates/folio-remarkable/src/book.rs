@@ -202,7 +202,7 @@ impl Book {
                 // or encrypted PDF has already failed to open, and a
                 // render failure is just "no cover".
                 let rendered = catch_unwind(AssertUnwindSafe(|| {
-                    pdf.render_fit(0, w, h, false).map(|v| v.image.clone())
+                    pdf.small(0, w, h)
                 }));
                 match rendered {
                     Ok(Ok(img)) if img.w > 0 && img.h > 0 => Some(img),

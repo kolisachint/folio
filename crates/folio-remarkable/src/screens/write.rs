@@ -4,9 +4,11 @@
 use folio_layout::{Canvas, Face, Fonts};
 
 use super::{Act as All, Hits, Rect, Screen};
+use crate::ink::{Area, PEN_DEFAULT};
 use crate::kit::path::{fill, Path};
 use crate::kit::text::{text, text_centre};
 use crate::kit::{self, block, icon, seg, sheet, Button, Icon, INK, LIGHT, PAPER, W};
+use crate::worksheet::{draw_paper_sample, Paper};
 
 /// Height of the bar.
 pub const BAR: i32 = 124;
@@ -20,14 +22,6 @@ pub enum Tool {
     Pen,
     Highlight,
     Eraser,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Paper {
-    #[default]
-    Lined,
-    Squared,
-    Blank,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +52,7 @@ pub enum Act {
     Close,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Bar {
     pub tool: Tool,
     pub pen: usize,
@@ -71,6 +65,20 @@ pub struct Bar {
     /// The last page is an answer page: "New" takes the place of the
     /// arrow.
     pub last_answer: bool,
+}
+
+impl Default for Bar {
+    fn default() -> Bar {
+        Bar {
+            tool: Tool::Pen,
+            pen: PEN_DEFAULT,
+            can_undo: false,
+            page: 0,
+            pages: 1,
+            name: String::new(),
+            last_answer: false,
+        }
+    }
 }
 
 pub fn bar(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, d: &Bar) {
@@ -204,30 +212,6 @@ impl Default for AddPages {
     }
 }
 
-/// CALL SITE: the lines of a sheet of paper, 240 x 310, for the choice of
-/// paper. The page itself is the PDF agent's.
-fn paper(c: &mut Canvas, r: Rect, kind: Paper) {
-    block(c, r, PAPER);
-    let (step, both) = match kind {
-        Paper::Blank => return,
-        Paper::Lined => (12, false),
-        Paper::Squared => (9, true),
-    };
-    let mut y = r.y + if both { 26 } else { 40 };
-    while y < r.bottom() {
-        block(c, Rect::new(r.x, y, r.w, 1), LIGHT);
-        y += step;
-    }
-    let mut x = r.x + if both { step } else { 22 };
-    while both && x < r.right() {
-        block(c, Rect::new(x, r.y + 26, 1, r.h - 26), LIGHT);
-        x += step;
-    }
-    if !both {
-        block(c, Rect::new(x, r.y, 1, r.h), LIGHT);
-    }
-}
-
 pub fn add_pages(f: &mut Fonts, c: &mut Canvas, d: &AddPages) -> Hits {
     let mut hits = Hits::new();
     let top = sheet(c, 994);
@@ -255,7 +239,9 @@ pub fn add_pages(f: &mut Fonts, c: &mut Canvas, d: &AddPages) -> Hits {
         let r = Rect::new(92 + i as i32 * 304, y, 240, 310);
         let t = if on { 12 } else { 3 };
         block(c, r.grow(t), INK);
-        paper(c, r, kind);
+        block(c, r, PAPER);
+        let area = Area::new(r.x, r.y, r.right(), r.bottom());
+        draw_paper_sample(c, kind, area);
         let face = if on { Face::SansBold } else { Face::Sans };
         let cx = r.x as f32 + 120.0;
         text_centre(f, c, face, 32.0, cx, r.bottom() as f32 + 20.0, 60.0, s, INK);
@@ -347,17 +333,7 @@ pub fn between(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, question: usize, 
     );
 }
 
-/// "2 question pages and 1 answer page".
-pub fn count_text(questions: usize, answers: usize) -> String {
-    let pages = |n: usize| if n == 1 { "page" } else { "pages" };
-    let mut s = format!("{questions} question {}", pages(questions));
-    if answers > 0 {
-        s += &format!(" and {answers} answer {}", pages(answers));
-    }
-    s
-}
-
-/// "Your writing is saved". `counts` is from [`count_text`].
+/// "Your writing is saved". `counts`: "2 question pages and 1 answer page".
 pub fn done(f: &mut Fonts, c: &mut Canvas, counts: &str) -> Hits {
     let mut hits = Hits::new();
     let body =
@@ -428,12 +404,10 @@ mod tests {
             };
             assert_hits(&add_pages(&mut f, &mut c, &d));
         }
-        assert_hits(&done(&mut f, &mut c, &count_text(2, 1)));
+        assert_hits(&done(&mut f, &mut c, "2 question pages and 1 answer page"));
         let mut hits = Hits::new();
         between(&mut f, &mut c, &mut hits, 2, 0);
         show_question(&mut f, &mut c, &mut hits);
         assert_hits(&hits);
-        assert_eq!(count_text(1, 0), "1 question page");
-        assert_eq!(count_text(2, 1), "2 question pages and 1 answer page");
     }
 }

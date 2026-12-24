@@ -4,6 +4,7 @@
 use folio_layout::Canvas;
 
 use crate::kit::shapes;
+use crate::state::Margin;
 
 /// What only this area does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,7 +14,7 @@ pub enum Act {
 }
 
 /// Drawn over the page image. A picture book has neither.
-pub fn around(c: &mut Canvas, thin: bool, kept: bool) {
+pub fn around(c: &mut Canvas, margin: Margin, kept: bool) {
     shapes::handle(c);
-    shapes::page_ribbon(c, thin, kept);
+    shapes::page_ribbon(c, margin == Margin::Thin, kept);
 }

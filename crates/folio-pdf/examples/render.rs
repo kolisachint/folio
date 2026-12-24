@@ -1,22 +1,15 @@
-//! Writes PDF pages as PNGs, with the render time of each page.
+//! Writes PDF pages as PNGs, with the time each took.
 //!
 //! Usage: cargo run -p folio-pdf --example render -- <pdf> <out-dir>
 //!
-//! Every page is written as `page-NNN.png` (screen fit, trimmed),
-//! plus `page-001-zoom2.png`, a zoom-2 region of page 1. The `image`
-//! crate is a dev-dependency used only here.
+//! Every page as `page-NNN.png` (whole, thin margins), and `zoom2.png`, the
+//! top of page 1 at twice the size. The `image` crate is a dev-dependency
+//! used only here.
 
 use std::path::Path;
 use std::time::Instant;
 
-use folio_pdf::{Pdf, Point, SCREEN_H, SCREEN_W};
-
-fn save(view: &folio_pdf::View, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let img = image::GrayImage::from_raw(view.image.w, view.image.h, view.image.pixels.clone())
-        .ok_or("image buffer size mismatch")?;
-    img.save(path)?;
-    Ok(())
-}
+use folio_pdf::{Margins, Pdf, SCREEN_H, SCREEN_W};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
@@ -24,50 +17,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("usage: {} <pdf> <out-dir>", args[0]);
         std::process::exit(2);
     }
-    let pdf_path = Path::new(&args[1]);
     let out = Path::new(&args[2]);
     std::fs::create_dir_all(out)?;
-
-    let mut pdf = Pdf::open(pdf_path)?;
+    let t = Instant::now();
+    let mut pdf = Pdf::open(Path::new(&args[1]))?;
     println!(
-        "{}: {} pages, title={:?} author={:?}",
-        pdf_path.display(),
+        "{} pages, title={:?} author={:?}, open {:?}",
         pdf.page_count(),
         pdf.title(),
-        pdf.author()
+        pdf.author(),
+        t.elapsed()
     );
-    for page in 0..pdf.page_count() {
-        let (pw, ph) = pdf.page_size(page)?;
+    let t = Instant::now();
+    let picture = pdf.survey().is_picture_book();
+    println!("margins {:?}, picture book: {picture}", t.elapsed());
+    let (w, h) = (SCREEN_W as f32, SCREEN_H as f32);
+    let mut save = |page: usize, zoom: f32, name: String| -> Result<(), Box<dyn std::error::Error>> {
+        let f = pdf.frame(page, Margins::Thin, (SCREEN_W, SCREEN_H), &[])?;
+        let at = f.place(zoom, 0.5, 0.0, w, h, false);
         let t = Instant::now();
-        let view = pdf.render_fit(page, SCREEN_W, SCREEN_H, true)?.clone();
-        let ms = t.elapsed().as_secs_f64() * 1e3;
-        let dest = out.join(format!("page-{:03}.png", page + 1));
-        save(&view, &dest)?;
-        let ink = view.image.pixels.iter().filter(|&&v| v < 128).count();
-        println!(
-            "page {} ({pw:.0}x{ph:.0} pt): {ms:.1} ms -> {} (ink {ink})",
-            page + 1,
-            dest.display()
-        );
+        let v = pdf.render_placed(page, &at, SCREEN_W, SCREEN_H)?;
+        println!("{name}: {:?}", t.elapsed());
+        image::GrayImage::from_raw(v.w, v.h, v.pixels)
+            .ok_or("size")?
+            .save(out.join(name))?;
+        Ok(())
+    };
+    let pages = Pdf::open(Path::new(&args[1]))?.page_count();
+    for page in 0..pages {
+        save(page, 1.0, format!("page-{:03}.png", page + 1))?;
     }
-    if pdf.page_count() > 0 {
-        let t = Instant::now();
-        let view = pdf
-            .render_region(0, 2.0, 0.0, 0.0, SCREEN_W, SCREEN_H, true)?
-            .clone();
-        let dest = out.join("page-001-zoom2.png");
-        save(&view, &dest)?;
-        let corner = view
-            .transform
-            .screen_to_page(Point::new(0.0, 0.0))
-            .unwrap_or(Point::new(f32::NAN, f32::NAN));
-        println!(
-            "page 1 zoom2 region: {:.1} ms -> {} (top-left page pt {:.1},{:.1})",
-            t.elapsed().as_secs_f64() * 1e3,
-            dest.display(),
-            corner.x,
-            corner.y
-        );
-    }
-    Ok(())
+    save(0, 2.0, "zoom2.png".into())
 }

@@ -1,80 +1,79 @@
-//! Reading PDFs: page position, zoom, gestures and rendering.
+//! An open PDF: its page list, where each page lies on the glass, zoom,
+//! gestures, and drawing.
 //!
-//! This module owns the reading state (page, zoom, view position in zoomed
-//! pixels, the gesture recognizer, drag previews and the page map) and asks
-//! `folio-pdf` for gray rasters. It knows nothing of the socket, the menus
-//! or writing: what is not a change of the view comes back to the app as a
-//! [`TouchEffect`].
+//! The pages are those of the file with answer pages between them
+//! ([`Worksheet`]); every page number here is a place in that list. This
+//! module knows nothing of the socket, the menus or the pen: what is not a
+//! change of the view comes back to the app as a [`TouchEffect`].
 //!
-//! The view is the whole screen. A fitted page stands free of the edges by
-//! the PDF margin setting; "as printed" shows the page untrimmed. Zoom is a
-//! multiple of that fit (1 = whole page, up to 4); Text and its - / + step
-//! between the steps of `submenu::ZOOMS`, a pinch sets any value and snaps to the whole page
-//! below [`SNAP_FIT_BELOW`]. Every `w`/`h` passed in is the screen;
-//! positions are zoomed pixels from the shown box's corner.
+//! Where a page lies comes from `folio_pdf::Frame`, as in the prototype's
+//! `view()`: the zoom is a multiple of the whole page (1 to 4) and `(cx, cy)`
+//! is the point of the page's box in the middle of the glass. A page keeps its
+//! box while it is on the glass, so writing outside it moves nothing; the next
+//! time it is opened the box holds the writing too.
 //!
-//! Reading order steps (tap right / left): down by one view less 220 px,
-//! then right (back at the top), then the next page. Previous is the exact
-//! reverse. On a whole page a step is a page.
+//! Three ways to look at a page: reading (the whole glass), writing (below the
+//! bar), and split (writing, with the question above an answer page).
 //!
 //! Touch: [`PdfReader::on_touch`] turns raw TOUCH messages into at most one
-//! effect per call. Drag previews shift a region rendered in advance (at
-//! most ~6/s, mode 2); the clean render happens once on release. A pinch
-//! shows only the zoom in a bubble (at most 4/s) and renders once. A tap
-//! that turns waits [`DOUBLE_TAP_MS`], so a double tap can mean zoom; taps
-//! on the tools' places, the ribbon and the page map act at once.
+//! effect each. A drag shows the page at most six times a second and once
+//! cleanly at the end; a pinch names the zoom and draws once. A tap that turns
+//! waits [`DOUBLE_TAP_MS`], as a second one means zoom. While writing, a hand
+//! can only press buttons, use the page map and zoom with two fingers.
 
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use folio_layout::{Canvas, Fonts, GrayImage};
-use folio_pdf::{PageBox, Pdf, Point, SCREEN_H, SCREEN_W};
+use folio_pdf::{Frame, Margins, Pdf, Placement, Survey, PAGE_UNITS};
 
 use crate::app::zones::{move_of, zone, Move, Zone};
 use crate::book::Book;
 use crate::gesture::{Gesture, GestureRecognizer, PhaseKind};
-use crate::kit::{self, Rect};
+use crate::highlights::safe_file_name;
+use crate::ink::{self, Area, InkView, Stroke};
+use crate::kit::{self, Rect, H, W};
 use crate::minimap;
-use crate::proto::{MODE_CONTENT, MODE_UI};
-use crate::screens;
-use crate::state::{Margin, Place};
+use crate::proto::{MODE_CONTENT, MODE_FULL, PHASE_DOWN};
+use crate::screens::write::{BAR, BETWEEN, QUESTION};
+use crate::state::Place;
+use crate::worksheet::{self, ExportJob, ExportWhat, InkFile, Kind, Loaded, Mark, Worksheet};
 
 /// Highest zoom (pinch and + both stop here).
 pub const MAX_ZOOM: f32 = 4.0;
-/// A pinch ending below this zoom snaps back to fit.
-pub const SNAP_FIT_BELOW: f32 = 1.05;
-/// Overlap of two zoomed steps, in px at full size.
-const STEP_OVERLAP: f32 = 220.0;
+/// A pinch ending below this zoom becomes the whole page.
+pub const WHOLE_BELOW: f32 = 1.05;
+/// What a step over an enlarged page leaves on the glass, in pixels.
+const OVERLAP: f32 = 220.0;
 /// Full clean refresh every this many page changes.
 pub const FULL_EVERY_PAGES: u64 = 6;
-/// Raster cache budget (the whole PDF memory cap in this version).
-pub const PDF_CACHE_BYTES: usize = folio_pdf::DEFAULT_CACHE_BYTES;
-/// Two taps this close in time/space are a double tap. A single
-/// page tap is held for exactly this long (see module docs).
+/// Two taps this close in time are a double tap.
 pub const DOUBLE_TAP_MS: i64 = 300;
-/// Drag preview presents at most this often (message clock).
-pub const PREVIEW_INTERVAL_MS: i64 = 167;
-/// Pinch bubble presents at most this often (message clock).
-pub const BUBBLE_INTERVAL_MS: i64 = 250;
+/// A moving page is shown at most this often (message clock).
+pub const MOVING_EVERY_MS: i64 = 167;
+/// The zoom of a pinch is named at most this often.
+pub const NAMED_EVERY_MS: i64 = 250;
+/// Longest look for the margins while a file opens. The rest is done between
+/// messages.
+const SURVEY_ON_OPEN: Duration = Duration::from_millis(1200);
+/// White around the question in the split.
+const SPLIT_PAD: f32 = 14.0;
+/// Print of a question longer than this is not drawn in one piece.
+const QUESTION_MAX: u32 = 3000;
 
-/// One zoomed step along an axis `len` px long.
-fn step(len: u32, w: u32) -> f32 {
-    (len as f32 - STEP_OVERLAP * w as f32 / 1404.0)
-        .round()
-        .max(1.0)
-}
-
-/// What one touch/poll call wants the app to do.
-#[derive(Debug)]
+/// What one touch wants the app to do.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TouchEffect {
     None,
-    /// Present `canvas` (full if `rect` is None), saving the place
-    /// first when `place_changed`.
-    Present {
-        canvas: Canvas,
-        mode: i32,
-        rect: Option<(i32, i32, i32, i32)>,
-        place_changed: bool,
-    },
+    /// The page moves under a finger: show it, quickly.
+    Moving,
+    /// Show the page. `moved`: at another place, which is to be saved.
+    Show { mode: i32, moved: bool },
+    /// Two fingers are at this zoom.
+    Zooming(f32),
+    /// A tap on a button of the app.
+    Button(i32, i32),
     /// The tools are called.
     Tools,
     /// The ribbon was tapped.
@@ -87,120 +86,242 @@ pub enum TouchEffect {
 
 #[derive(Clone, Copy)]
 struct PendingTap {
-    x: i32,
-    y: i32,
+    at: (i32, i32),
     at_ms: i64,
     deadline: Instant,
 }
 
 #[derive(Clone, Copy)]
-struct PinchStart {
+struct Pinch {
     zoom: f32,
-    pos: (f32, f32),
     centre: (f32, f32),
+    /// The page point between the fingers when they came down.
+    point: (f32, f32),
 }
 
-/// An overscan region rendered ahead for cheap drag previews.
-struct PreviewCache {
-    img: GrayImage,
-    /// Zoomed-px origin of `img` (the view pos it was rendered at).
-    origin: (f32, f32),
-    page: usize,
-    zoom: f32,
+/// A page on the glass: where it lies, and the part of the glass it may use.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pane {
+    /// Place in the page list.
+    pub page: usize,
+    /// On the whole screen, on whole pixels.
+    pub at: Placement,
+    pub area: Rect,
+    /// Height of the page in page units.
+    height: f32,
+}
+
+impl Pane {
+    /// The part of the glass that is this page's paper.
+    pub fn paper(&self) -> Rect {
+        let k = self.at.scale;
+        let a = Rect::new(
+            self.at.x as i32,
+            self.at.y as i32,
+            (PAGE_UNITS * k).ceil() as i32,
+            (self.height * k).ceil() as i32,
+        );
+        let (x, y) = (a.x.max(self.area.x), a.y.max(self.area.y));
+        let r = a.right().min(self.area.right());
+        let b = a.bottom().min(self.area.bottom());
+        Rect::new(x, y, (r - x).max(0), (b - y).max(0))
+    }
+
+    pub fn ink_view(&self, clip: Rect) -> InkView {
+        let clip = area_of(clip).cut(area_of(self.area));
+        InkView::placed(&self.at, (0, 0), clip)
+    }
+}
+
+pub fn area_of(r: Rect) -> Area {
+    Area::new(r.x, r.y, r.right(), r.bottom())
 }
 
 pub struct PdfReader {
     pdf: Pdf,
     pub rel: String,
     pub title: String,
+    sheet: Worksheet,
+    /// Counts changes of pages and ink, for pictures kept elsewhere.
+    revision: u64,
+    ink_file: PathBuf,
+    survey_file: PathBuf,
+
     page: usize,
-    /// Continuous zoom, multiple of fit: 1.0 (fit) ..= 4.0.
     zoom: f32,
-    /// View top-left in zoomed pixels from the shown box's corner
-    /// (the coordinates `folio_pdf::render_region` takes, scaled).
-    x: f32,
-    y: f32,
-    /// Page changes so far (for the periodic full clean).
+    cx: f32,
+    cy: f32,
+    /// The place in a state file of an older Folio, in pixels, until the
+    /// first drawing says what it means.
+    old_pos: Option<(f32, f32)>,
     turns: u64,
-    /// The free edge around a whole page; "as printed" is untrimmed.
-    margin: Margin,
-    /// The page on screen is bookmarked: draws the ribbon full.
-    pub kept: bool,
-    // --- touch state (reset on screen change) ---
+
+    margins: Margins,
+    /// Print is half as strong while writing.
+    faded: bool,
+    writing: bool,
+    split: bool,
+    /// Bottom half of the answer page in the split.
+    half: usize,
+    /// How far the question is moved up in the split.
+    question_y: f32,
+
+    /// Boxes of the pages since the page on the glass was opened.
+    frames: Vec<(usize, Frame)>,
+    /// The page of the map, small.
+    map: Option<(usize, GrayImage)>,
+    /// The map as last drawn, for touches.
+    map_at: Option<Rect>,
+
     gesture: GestureRecognizer,
     pending_tap: Option<PendingTap>,
-    drag_start_pos: Option<(f32, f32)>,
-    pinch_start: Option<PinchStart>,
-    last_preview_ms: Option<i64>,
-    last_bubble_ms: Option<i64>,
-    preview: Option<PreviewCache>,
-    /// A gesture began inside the page map.
-    minimap_candidate: bool,
-    minimap_dragging: bool,
-    /// The page in the map as last drawn, for touches. None: no map.
-    map_thumb: Option<Rect>,
+    drag_from: Option<(f32, f32)>,
+    pinch: Option<Pinch>,
+    last_shown_ms: Option<i64>,
+    on_map: bool,
 }
 
 impl PdfReader {
-    /// Opens the PDF carried by `book` at the saved `place`.
-    pub fn open(book: Book, place: &Place, w: u32, h: u32) -> Result<PdfReader, String> {
+    /// Opens the PDF carried by `book` at the saved `place`, with what was
+    /// written on it. `root` holds the state.
+    pub fn open(book: Book, place: &Place, root: &Path) -> Result<PdfReader, String> {
         let rel = book.rel.clone();
         let title = book.title.clone();
-        let pdf = book
-            .into_pdf()
-            .ok_or_else(|| "not a PDF book".to_string())?;
-        let pages = pdf.page_count().max(1);
-        let page = (place.spine as usize).min(pages - 1);
-        let zoom = if place.pdf_zoom == 0 {
-            1.0
-        } else {
-            (place.pdf_zoom as f32 / 100.0).clamp(1.0, MAX_ZOOM)
+        let mut pdf = book.into_pdf().ok_or("not a PDF book")?;
+        let survey_file = Self::survey_path(root, &rel);
+        let known = fs::read_to_string(&survey_file)
+            .ok()
+            .and_then(|t| Survey::from_text(&t))
+            .is_some_and(|s| pdf.set_survey(s));
+        let ink_file = Worksheet::file_path(root, &rel);
+        let sheet = match Worksheet::load(&ink_file, pdf.page_count()) {
+            Ok((w, how)) => {
+                if how == Loaded::Damaged {
+                    eprintln!("folio-remarkable: the writing on {rel} is read as far as it goes");
+                }
+                w
+            }
+            Err(e) => {
+                eprintln!("folio-remarkable: reading {} failed: {e}", ink_file.display());
+                let mut w = Worksheet::new(pdf.page_count());
+                w.keep_old_file();
+                w
+            }
         };
+        let page = (place.spine as usize).min(sheet.len().saturating_sub(1));
+        let zoom = match place.pdf_zoom {
+            0 => 1.0,
+            z => (z as f32 / 100.0).clamp(1.0, MAX_ZOOM),
+        };
+        let centre = place.pdf_centre;
+        let share = |v: u32| v as f32 / 10_000.0;
         let mut r = PdfReader {
             pdf,
             rel,
             title,
+            sheet,
+            revision: 0,
+            ink_file,
+            survey_file,
             page,
             zoom,
-            x: place.pdf_x as f32,
-            y: place.pdf_y as f32,
+            cx: centre.map_or(0.5, |c| share(c.0)),
+            cy: centre.map_or(0.0, |c| share(c.1)),
+            old_pos: centre
+                .is_none()
+                .then_some((place.pdf_x as f32, place.pdf_y as f32)),
             turns: 0,
-            margin: Margin::Normal,
-            kept: false,
+            margins: Margins::Thin,
+            faded: false,
+            writing: false,
+            split: false,
+            half: 0,
+            question_y: 0.0,
+            frames: Vec::new(),
+            map: None,
+            map_at: None,
             gesture: GestureRecognizer::new(),
             pending_tap: None,
-            drag_start_pos: None,
-            pinch_start: None,
-            last_preview_ms: None,
-            last_bubble_ms: None,
-            preview: None,
-            minimap_candidate: false,
-            minimap_dragging: false,
-            map_thumb: None,
+            drag_from: None,
+            pinch: None,
+            last_shown_ms: None,
+            on_map: false,
         };
-        if r.zoom <= 1.0 {
-            r.x = 0.0;
-            r.y = 0.0;
-        } else {
-            r.clamp_pos(w, h);
+        if !known {
+            let begun = Instant::now();
+            while begun.elapsed() < SURVEY_ON_OPEN && !r.pdf.survey_step() {}
+            r.keep_survey();
         }
         Ok(r)
     }
 
+    /// Where the margins of a PDF are kept.
+    pub fn survey_path(root: &Path, rel: &str) -> PathBuf {
+        let name = format!("{}.txt", safe_file_name(rel));
+        root.join("state").join("margins").join(name)
+    }
+
+    /// Writes the margins down, so that they are found once only. A disk that
+    /// is full only means that they are found again.
+    fn keep_survey(&mut self) {
+        let Some(s) = self.pdf.known_survey() else {
+            return;
+        };
+        let write = || {
+            fs::create_dir_all(self.survey_file.parent()?).ok()?;
+            let tmp = self
+                .survey_file
+                .with_extension(format!("tmp{}", std::process::id()));
+            fs::write(&tmp, s.to_text()).ok()?;
+            fs::rename(&tmp, &self.survey_file).ok()
+        };
+        if write().is_none() {
+            eprintln!("folio-remarkable: the margins of {} were not kept", self.rel);
+        }
+    }
+
+    // ------------------------------------------------------------ the pages
+
+    /// Place in the page list.
     pub fn page(&self) -> usize {
         self.page
     }
 
     pub fn page_count(&self) -> usize {
-        self.pdf.page_count()
+        self.sheet.len()
+    }
+
+    pub fn worksheet(&self) -> &Worksheet {
+        &self.sheet
+    }
+
+    /// Goes up whenever a page or the ink on it changes.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// "1", or "Question 1" and "Answer 2" once there are answer pages.
+    pub fn page_name(&self, page: usize) -> String {
+        self.sheet.name(page)
+    }
+
+    /// A book of pictures drawn to the edges: nothing stands on its pages and
+    /// the pen writes nothing on them.
+    pub fn is_picture_book(&self) -> bool {
+        !self.sheet.has_work() && self.pdf.known_survey().is_some_and(Survey::is_picture_book)
+    }
+
+    pub fn on_answer(&self) -> bool {
+        self.sheet.answer_number(self.page).is_some()
     }
 
     pub fn zoom(&self) -> f32 {
         self.zoom
     }
 
-    pub fn pos(&self) -> (f32, f32) {
-        (self.x, self.y)
+    /// The point of the page's box in the middle of the glass, as shares.
+    pub fn centre(&self) -> (f32, f32) {
+        (self.cx, self.cy)
     }
 
     pub fn cache_len(&self) -> usize {
@@ -211,31 +332,16 @@ impl PdfReader {
         self.pdf.cache_bytes()
     }
 
-    /// A finger is down.
-    pub fn is_touched(&self) -> bool {
-        self.gesture.is_active()
-    }
-
-    pub fn reset_gesture(&mut self) {
-        self.gesture.reset();
-        self.pending_tap = None;
-        self.drag_start_pos = None;
-        self.pinch_start = None;
-        self.minimap_candidate = false;
-        self.minimap_dragging = false;
-    }
-
-    /// Place for state: spine = page, pdf_* the zoom and position.
+    /// Place for the state: `spine` is the page.
     pub fn place(&self) -> Place {
+        let share = |v: f32| (v.clamp(0.0, 1.0) * 10_000.0).round() as u32;
         Place {
             spine: self.page as u32,
-            block: self.x.round().max(0.0) as u32,
-            ch: self.y.round().max(0.0) as u32,
-            label: format!("Page {} of {}", self.page + 1, self.page_count()),
+            label: self.place_label(),
             pdf_zoom: (self.zoom * 100.0).round() as u32,
-            pdf_x: self.x.round().max(0.0) as u32,
-            pdf_y: self.y.round().max(0.0) as u32,
+            pdf_centre: Some((share(self.cx), share(self.cy))),
             read: Some((self.progress() * 1000.0).round() as u32),
+            ..Place::default()
         }
     }
 
@@ -247,942 +353,935 @@ impl PdfReader {
         ((self.page + 1) as f32 / self.page_count().max(1) as f32).clamp(0.0, 1.0)
     }
 
-    /// Mode for the present after a move: full clean on every
-    /// [`FULL_EVERY_PAGES`]-th page change, content otherwise.
-    /// (Opening is always full; the caller presents it that way.)
+    /// Mode for showing a page after a turn: a full clean every
+    /// [`FULL_EVERY_PAGES`]-th time, and always in a picture book.
     pub fn turn_mode(&self) -> i32 {
-        if self.turns > 0 && self.turns.is_multiple_of(FULL_EVERY_PAGES) {
-            crate::proto::MODE_FULL
-        } else {
-            MODE_CONTENT
+        let clean = self.turns > 0 && self.turns.is_multiple_of(FULL_EVERY_PAGES);
+        match clean || self.is_picture_book() {
+            true => MODE_FULL,
+            false => MODE_CONTENT,
         }
     }
 
-    pub fn trimmed(&self) -> bool {
-        self.margin != Margin::Wide
+    // --------------------------------------------------------- how it looks
+
+    pub fn set_look(&mut self, margins: Margins, darker: bool, faded: bool) {
+        if self.margins != margins {
+            self.margins = margins;
+            self.frames.clear();
+        }
+        self.pdf.set_darker(darker);
+        self.faded = faded;
     }
 
-    /// Free edge around a whole page on a `w` wide screen.
-    fn edge(&self, w: u32) -> u32 {
-        let e = match self.margin {
-            Margin::Thin => 14.0,
-            Margin::Normal => 56.0,
-            Margin::Wide => 0.0,
+    pub fn is_writing(&self) -> bool {
+        self.writing
+    }
+
+    /// The bar comes or goes; the page is whole again.
+    pub fn set_writing(&mut self, on: bool) {
+        self.writing = on;
+        self.split = false;
+        self.whole();
+        self.frames.clear();
+    }
+
+    fn whole(&mut self) {
+        self.zoom = 1.0;
+        (self.cx, self.cy) = (0.5, 0.0);
+        self.old_pos = None;
+    }
+
+    /// The question over the answer page.
+    pub fn set_split(&mut self, on: bool) {
+        self.split = on;
+        self.question_y = 0.0;
+        self.half = 0;
+        self.whole();
+    }
+
+    pub fn is_split(&self) -> bool {
+        self.writing && self.split && self.on_answer()
+    }
+
+    /// Top (0) or bottom half of the answer page.
+    pub fn half(&self) -> usize {
+        self.half
+    }
+
+    pub fn set_half(&mut self, half: usize) {
+        self.half = half.min(1);
+    }
+
+    /// Moves the question up or down.
+    pub fn move_question(&mut self, by: i32) {
+        self.question_y += by as f32 * 380.0;
+        self.panes();
+    }
+
+    /// The file's page number of the question in the split, from 1.
+    pub fn question_number(&self) -> usize {
+        let i = self.sheet.question_of(self.page);
+        match self.sheet.pages().get(i).map(|p| p.kind) {
+            Some(Kind::Source(s)) => s + 1,
+            _ => 1,
+        }
+    }
+
+    // --------------------------------------------------- where the page lies
+
+    /// The glass for the page being read or written on.
+    fn window(&self) -> Rect {
+        let top = match (self.is_split(), self.writing) {
+            (true, _) => BAR + QUESTION + BETWEEN,
+            (_, true) => BAR,
+            _ => 0,
         };
-        (e * w as f32 / 1404.0).round() as u32
+        Rect::new(0, top, W, H - top)
     }
 
-    /// Sets the margin. A zoomed view stays where it was, as far as the
-    /// page still reaches.
-    pub fn set_margin(&mut self, m: Margin, w: u32, h: u32) {
-        if self.margin != m {
-            self.margin = m;
-            self.preview = None;
-            self.clamp_pos(w, h);
+    /// The box of a page when it is whole on the glass.
+    fn frame(&mut self, page: usize) -> Frame {
+        if let Some((_, f)) = self.frames.iter().find(|(p, _)| *p == page) {
+            return *f;
         }
+        let vh = if self.writing { H - BAR } else { H };
+        let whole = |h: f32| Frame::whole(h, W as f32, vh as f32);
+        let f = match self.sheet.pages().get(page).map(|p| p.kind) {
+            Some(Kind::Answer { height, .. }) => whole(height),
+            Some(Kind::Source(s)) => {
+                // Until the margins are known the page is whole: finding them
+                // here would hold up the page.
+                let known = self.pdf.known_survey().is_some() && !self.is_picture_book();
+                let m = if known { self.margins } else { Margins::Printed };
+                let ink = self.sheet.ink_boxes();
+                self.pdf
+                    .frame(s, m, (W as u32, vh as u32), &ink)
+                    .unwrap_or_else(|_| whole(worksheet::ANSWER_HEIGHT))
+            }
+            None => whole(worksheet::ANSWER_HEIGHT),
+        };
+        self.frames.push((page, f));
+        f
+    }
+
+    /// Places `page` with the zoom and centre given.
+    fn place_at(&mut self, page: usize, zoom: f32, (cx, cy): (f32, f32)) -> (Frame, Placement) {
+        let f = self.frame(page);
+        let win = self.window();
+        let at = f.place(zoom, cx, cy, win.w as f32, win.h as f32, self.writing);
+        (f, at)
+    }
+
+    /// The current page in its window, with `(cx, cy)` brought into range.
+    fn view(&mut self) -> (Frame, Placement) {
+        if let Some((x, y)) = self.old_pos.take().filter(|_| self.zoom > 1.0) {
+            let f = self.frame(self.page);
+            let k = f.scale * self.zoom;
+            let (bw, bh) = ((f.shown[2] - f.shown[0]) * k, (f.shown[3] - f.shown[1]) * k);
+            self.cx = (x + W as f32 / 2.0) / bw;
+            self.cy = (y + H as f32 / 2.0) / bh;
+        }
+        let (f, at) = self.place_at(self.page, self.zoom, (self.cx, self.cy));
+        (self.cx, self.cy) = (at.cx, at.cy);
+        (f, at)
+    }
+
+    /// What is on the glass, the question first.
+    pub fn panes(&mut self) -> Vec<Pane> {
+        let win = self.window();
+        if !self.is_split() {
+            let (f, mut at) = self.view();
+            at.x += win.x as f32;
+            at.y += win.y as f32;
+            return vec![Pane {
+                page: self.page,
+                at: at.snapped(),
+                area: win,
+                height: f.page_h,
+            }];
+        }
+        let page = self.sheet.question_of(self.page);
+        let f = self.frame(page);
+        let k = (W as f32 - 2.0 * SPLIT_PAD) / (f.shown[2] - f.shown[0]);
+        let high = (f.shown[3] - f.shown[1]) * k + 2.0 * SPLIT_PAD;
+        self.question_y = self
+            .question_y
+            .clamp(0.0, (high - QUESTION as f32).max(0.0));
+        let at = |scale: f32, x: f32, y: f32| Placement {
+            scale,
+            x,
+            y,
+            cx: 0.5,
+            cy: 0.0,
+        };
+        let question = Pane {
+            page,
+            at: at(
+                k,
+                SPLIT_PAD - f.shown[0] * k,
+                BAR as f32 + SPLIT_PAD - self.question_y.round() - f.shown[1] * k,
+            )
+            .snapped(),
+            area: Rect::new(0, BAR, W, QUESTION),
+            height: f.page_h,
+        };
+        let a = self.frame(self.page);
+        let k = W as f32 / PAGE_UNITS;
+        let up = match self.half {
+            0 => 0.0,
+            _ => (a.page_h * k - win.h as f32).max(0.0),
+        };
+        let answer = Pane {
+            page: self.page,
+            at: at(k, 0.0, win.y as f32 - up).snapped(),
+            area: win,
+            height: a.page_h,
+        };
+        vec![question, answer]
+    }
+
+    /// The page under a place on the glass, if its paper is there.
+    pub fn pane_at(&mut self, x: i32, y: i32) -> Option<Pane> {
+        self.panes().into_iter().find(|p| p.paper().contains(x, y))
+    }
+
+    // -------------------------------------------------------------- moving
+
+    fn goto(&mut self, page: usize, cy: f32) {
+        if page != self.page {
+            self.turns += 1;
+        }
+        self.page = page.min(self.page_count().saturating_sub(1));
+        self.cy = cy;
+        self.half = 0;
+        self.question_y = 0.0;
+        self.old_pos = None;
+        self.frames.clear();
     }
 
     /// Goes to the top of a page. True when it is another one.
     pub fn go_to_page(&mut self, page: usize) -> bool {
-        let page = page.min(self.page_count().saturating_sub(1));
-        let moved = page != self.page;
-        self.goto(page, 0.0, 0.0);
-        moved
+        let from = self.page;
+        self.goto(page, 0.0);
+        self.page != from
     }
 
-    /// Shown box size in points for `page` (as rendered).
-    fn box_pt(&mut self, page: usize) -> Result<(f32, f32), folio_pdf::Error> {
-        let (pw, ph) = self.pdf.page_size(page)?;
-        let b: PageBox = self.pdf.trim_box(page, self.trimmed())?;
-        Ok(b.size_pt(pw, ph))
-    }
-
-    /// Box size in points of the current page (for the map/tests).
-    pub fn box_pt_current(&mut self) -> (f32, f32) {
-        self.box_pt(self.page).unwrap_or((612.0, 792.0))
-    }
-
-    /// Pixels per point at `zoom` for `page`, and the same scale as
-    /// a multiple of folio-pdf's own zoom-1 scale (what
-    /// `render_region` takes, itself capped at folio-pdf's 4).
-    /// A page folio-pdf refuses gives 1.0 for both.
-    fn eff_scale_for(&mut self, page: usize, zoom: f32, w: u32, h: u32) -> (f32, f32) {
-        match self.box_pt(page) {
-            Ok((bw, bh)) if bw > 0.0 && bh > 0.0 => {
-                let free = 2.0 * self.edge(w) as f32;
-                let fit = ((w as f32 - free) / bw).min((h as f32 - free) / bh);
-                let scale = (fit * zoom).max(0.01);
-                let screen = (SCREEN_W as f32 / bw).min(SCREEN_H as f32 / bh);
-                (scale, (scale / screen).min(folio_pdf::MAX_ZOOM))
-            }
-            _ => (1.0, 1.0),
-        }
-    }
-
-    /// Largest view offsets (zoomed px) for `page` at `zoom`.
-    fn max_pos(&mut self, page: usize, zoom: f32, w: u32, h: u32) -> (f32, f32) {
-        if zoom <= 1.0 {
-            return (0.0, 0.0);
-        }
-        let Ok((bw, bh)) = self.box_pt(page) else {
-            return (0.0, 0.0);
+    /// One page on or back, whatever the zoom.
+    pub fn next_page(&mut self, forward: bool) -> TouchEffect {
+        let to = match forward {
+            true => Some(self.page + 1).filter(|p| *p < self.page_count()),
+            false => self.page.checked_sub(1),
         };
-        let (s, _) = self.eff_scale_for(page, zoom, w, h);
-        (
-            (bw * s - w as f32).max(0.0).floor(),
-            (bh * s - h as f32).max(0.0).floor(),
-        )
-    }
-
-    fn clamp_pos(&mut self, w: u32, h: u32) {
-        let (mx, my) = self.max_pos(self.page, self.zoom, w, h);
-        self.x = self.x.clamp(0.0, mx);
-        self.y = self.y.clamp(0.0, my);
-    }
-
-    /// Where one forward step lands: (page, x, y), or None at the end.
-    pub fn next_target(&mut self, w: u32, h: u32) -> Option<(usize, f32, f32)> {
-        if self.zoom <= 1.0 {
-            return (self.page + 1 < self.page_count()).then_some((self.page + 1, 0.0, 0.0));
-        }
-        let (mx, my) = self.max_pos(self.page, self.zoom, w, h);
-        if self.y < my - 0.5 {
-            let y = (self.y + step(h, w)).min(my);
-            return Some((self.page, self.x, y));
-        }
-        if self.x < mx - 0.5 {
-            return Some((self.page, (self.x + step(w, w)).min(mx), 0.0));
-        }
-        (self.page + 1 < self.page_count()).then_some((self.page + 1, 0.0, 0.0))
-    }
-
-    /// Where one backward step lands: the exact reverse of
-    /// [`PdfReader::next_target`]. None at the very start.
-    pub fn prev_target(&mut self, w: u32, h: u32) -> Option<(usize, f32, f32)> {
-        if self.zoom <= 1.0 {
-            return self.page.checked_sub(1).map(|p| (p, 0.0, 0.0));
-        }
-        if self.y > 0.5 {
-            let y = grid_prev(self.y, step(h, w));
-            return Some((self.page, self.x, y));
-        }
-        if self.x > 0.5 {
-            let (_, my) = self.max_pos(self.page, self.zoom, w, h);
-            return Some((self.page, grid_prev(self.x, step(w, w)), my));
-        }
-        let prev = self.page.checked_sub(1)?;
-        let (mx, my) = self.max_pos(prev, self.zoom, w, h);
-        Some((prev, mx, my))
-    }
-
-    /// One step forward (pan or page). True when anything moved.
-    pub fn next(&mut self, w: u32, h: u32) -> bool {
-        let Some((page, x, y)) = self.next_target(w, h) else {
-            return false;
+        let Some(to) = to else {
+            return TouchEffect::AtEnd(forward);
         };
-        self.goto(page, x, y);
-        true
-    }
-
-    /// One step backward (pan or page). True when anything moved.
-    pub fn prev(&mut self, w: u32, h: u32) -> bool {
-        let Some((page, x, y)) = self.prev_target(w, h) else {
-            return false;
-        };
-        self.goto(page, x, y);
-        true
-    }
-
-    fn goto(&mut self, page: usize, x: f32, y: f32) {
-        if page != self.page {
-            self.turns += 1;
+        self.goto(to, if forward { 0.0 } else { 1.0 });
+        TouchEffect::Show {
+            mode: self.turn_mode(),
+            moved: true,
         }
-        self.page = page;
-        self.x = x;
-        self.y = y;
-        self.preview = None;
     }
 
-    /// Sets zoom keeping the page point under screen point `centre`
-    /// (view coords: x right, y down from the view's top-left)
-    /// fixed. Below [`SNAP_FIT_BELOW`] this snaps to fit. Used by
-    /// double tap and by pinch release.
-    pub fn set_zoom_at(&mut self, target: f32, centre: (f32, f32), w: u32, h: u32) {
-        let (old_scale, _) = self.eff_scale_for(self.page, self.zoom, w, h);
-        let pt = (
-            (self.x + centre.0) / old_scale,
-            (self.y + centre.1) / old_scale,
-        );
-        self.apply_zoom_at(target, pt, centre, w, h);
-    }
-
-    fn apply_zoom_at(
-        &mut self,
-        target: f32,
-        pt_box: (f32, f32),
-        centre: (f32, f32),
-        w: u32,
-        h: u32,
-    ) {
-        let target = target.clamp(1.0, MAX_ZOOM);
-        if target < SNAP_FIT_BELOW {
-            self.zoom = 1.0;
-            self.x = 0.0;
-            self.y = 0.0;
-        } else {
-            self.zoom = target;
-            let (s, _) = self.eff_scale_for(self.page, target, w, h);
-            self.x = pt_box.0 * s - centre.0;
-            self.y = pt_box.1 * s - centre.1;
-            self.clamp_pos(w, h);
-        }
-        self.preview = None;
-    }
-
-    /// The zoom a pinch at `scale` (from the pinch start) would
-    /// settle at: clamped to [1, 4], snapped to fit below 1.1.
-    /// Pure preview value for the bubble; does not move the view.
-    pub fn pinch_zoom(&self, scale: f32) -> f32 {
-        match self.pinch_start {
-            Some(s) => {
-                let z = (s.zoom * scale).clamp(1.0, MAX_ZOOM);
-                if z < SNAP_FIT_BELOW {
-                    1.0
-                } else {
-                    z
+    /// One step in reading order: over an enlarged page by most of a view,
+    /// then to the next page.
+    pub fn turn(&mut self, forward: bool) -> TouchEffect {
+        match self.step(forward) {
+            Some(cy) => {
+                self.cy = cy;
+                TouchEffect::Show {
+                    mode: MODE_CONTENT,
+                    moved: true,
                 }
             }
-            None => self.zoom,
+            None => self.next_page(forward),
         }
     }
 
-    /// Moves the view for a drag: the page follows the finger, so a
-    /// cumulative `delta` (finger movement from the gesture start)
-    /// subtracts from the position where the drag began. Clamped;
-    /// reaching an edge never turns the page.
-    pub fn drag_to(&mut self, start_pos: (f32, f32), delta: (i32, i32), w: u32, h: u32) {
-        if self.zoom <= 1.0 {
+    /// Where a step on the same page leads. None: to the next page.
+    fn step(&mut self, forward: bool) -> Option<f32> {
+        let (f, at) = self.view();
+        let (vh, bh) = (
+            self.window().h as f32,
+            (f.shown[3] - f.shown[1]) * at.scale,
+        );
+        if self.zoom <= 1.0 || bh + 68.0 <= vh {
+            return None;
+        }
+        let by = (vh - OVERLAP) / bh * if forward { 1.0 } else { -1.0 };
+        let (_, to) = self.place_at(self.page, self.zoom, (self.cx, self.cy + by));
+        ((to.cy - self.cy).abs() >= 0.02).then_some(to.cy)
+    }
+
+    /// Zooms so that the page point under `at` on the glass stays there.
+    pub fn set_zoom_at(&mut self, zoom: f32, at: (f32, f32)) {
+        if self.is_split() {
             return;
         }
-        self.x = start_pos.0 - delta.0 as f32;
-        self.y = start_pos.1 - delta.1 as f32;
-        self.clamp_pos(w, h);
+        let (_, v) = self.view();
+        let win = self.window();
+        let here = (at.0 - win.x as f32, at.1 - win.y as f32);
+        self.zoom_to(zoom, v.to_page(here), at);
     }
 
-    /// Warms the cache with the next view (idle work between
-    /// messages; the tap handler never waits on this).
-    pub fn prefetch_next(&mut self, w: u32, h: u32) -> bool {
-        let Some((page, x, y)) = self.next_target(w, h) else {
-            return false;
-        };
-        let e = 2 * self.edge(w);
-        let done = if self.zoom <= 1.0 {
-            self.pdf.prefetch_fit(
-                page,
-                w.saturating_sub(e).max(1),
-                h.saturating_sub(e).max(1),
-                self.trimmed(),
-            )
-        } else {
-            let (_, zoom) = self.eff_scale_for(page, self.zoom, w, h);
-            self.pdf
-                .prefetch_region(page, zoom, x, y, w, h, self.trimmed())
-        };
-        done.unwrap_or(false)
+    fn zoom_to(&mut self, zoom: f32, point: (f32, f32), at: (f32, f32)) {
+        let zoom = settled(zoom);
+        if zoom <= 1.0 {
+            return self.whole();
+        }
+        self.zoom = zoom;
+        let f = self.frame(self.page);
+        let win = self.window();
+        let here = (at.0 - win.x as f32, at.1 - win.y as f32);
+        (self.cx, self.cy) = f.aim(zoom, point, here, win.w as f32, win.h as f32);
+        self.view();
     }
 
-    pub fn level_label(&self) -> String {
-        zoom_label(self.zoom)
+    // --------------------------------------------------------------- touch
+
+    /// A finger is down.
+    pub fn is_touched(&self) -> bool {
+        self.gesture.is_active()
     }
 
-    /// Any page, whole, at most `w` x `h`, for lists.
-    pub fn thumb(&mut self, page: usize, w: u32, h: u32) -> Option<GrayImage> {
-        let v = self.pdf.render_fit(page, w, h, true).ok()?;
-        Some(v.image.clone())
+    pub fn reset_gesture(&mut self) {
+        self.gesture.reset();
+        self.pending_tap = None;
+        self.drag_from = None;
+        self.pinch = None;
+        self.on_map = false;
     }
 
-    // ------------------------------------------------------------ touch
-
-    /// One raw TOUCH message. `base` is the canvas currently on the
-    /// panel (for bubble/minimap partials). Returns at most one
-    /// present; `None` effects cost no present at all.
-    #[allow(clippy::too_many_arguments)]
+    /// One raw TOUCH message. `button`: a button of the app is under it.
     pub fn on_touch(
         &mut self,
         phase: i32,
         id: i32,
         x: i32,
         y: i32,
-        time_ms: i64,
-        fonts: &mut Fonts,
-        w: u32,
-        h: u32,
-        base: Option<&Canvas>,
+        ms: i64,
+        button: bool,
     ) -> TouchEffect {
-        // A first finger landing in the visible map starts a map
-        // gesture (recognizer still tracks it for pinch takeover).
-        if phase == crate::proto::PHASE_DOWN
-            && !self.gesture.is_active()
-            && self.in_minimap_thumb(x, y)
-        {
-            self.minimap_candidate = true;
+        if phase == PHASE_DOWN && !self.gesture.is_active() && self.map_holds(x, y) {
+            self.on_map = true;
         }
-        let events = self.gesture.feed(phase, id, x, y, time_ms);
         let mut effect = TouchEffect::None;
-        for ev in events {
-            // Pinch takeover cancels a map drag (final render of the
-            // map move, then pinch bookkeeping below).
-            if matches!(
-                ev,
-                Gesture::Pinch {
-                    phase: PhaseKind::Begin,
-                    ..
-                }
-            ) && self.minimap_candidate
-            {
-                self.minimap_candidate = false;
-                if self.minimap_dragging {
-                    self.minimap_dragging = false;
-                    effect = self.final_present(fonts, w, h, MODE_CONTENT, true);
-                }
-                // Fall through: the pinch itself is handled below
-                // (Pinch Begin records its start state).
-            }
-            if self.minimap_candidate {
-                match &ev {
-                    Gesture::Drag { phase, .. } => {
-                        if let Some(e) = self.on_minimap_drag(x, y, *phase, fonts, w, h, time_ms) {
-                            effect = e;
-                        }
-                        continue;
-                    }
-                    Gesture::Tap { .. } => {
-                        // Immediate (handled by tap() below).
-                        self.minimap_candidate = false;
-                    }
-                    _ => {}
-                }
-            }
-            match ev {
-                Gesture::Tap {
-                    x: tx,
-                    y: ty,
-                    at_ms,
-                } => {
-                    if let Some(e) = self.on_tap_gesture(tx, ty, at_ms, fonts, w, h) {
-                        effect = e;
-                    }
-                }
-                Gesture::Drag { from, delta, phase } => {
-                    if let Some(e) = self.on_drag(from, delta, phase, time_ms, fonts, w, h) {
-                        effect = e;
-                    }
+        for g in self.gesture.feed(phase, id, x, y, ms) {
+            let e = match g {
+                Gesture::Tap { x, y, .. } if button => TouchEffect::Button(x, y),
+                Gesture::Tap { x, y, at_ms } => self.on_tap(x, y, at_ms),
+                Gesture::Drag { phase, .. } if self.on_map => self.map_drag((x, y), phase, ms),
+                Gesture::Drag { from, delta, phase } => self.on_drag(from, delta, phase, ms),
+                // Reported in place of the end of a drag.
+                Gesture::Swipe { .. } if self.on_map => self.map_drag((x, y), PhaseKind::End, ms),
+                Gesture::Swipe { dx, dy, .. } => {
+                    self.on_drag((x - dx, y - dy), (dx, dy), PhaseKind::End, ms)
                 }
                 Gesture::Pinch {
                     centre,
                     scale,
                     phase,
-                } => {
-                    if let Some(e) = self.on_pinch(centre, scale, phase, time_ms, fonts, w, h, base)
-                    {
-                        effect = e;
-                    }
-                }
-                // Reported in place of the end of a drag.
-                Gesture::Swipe { dx, dy, .. } => {
-                    let e = self.on_drag(
-                        (x - dx, y - dy),
-                        (dx, dy),
-                        PhaseKind::End,
-                        time_ms,
-                        fonts,
-                        w,
-                        h,
-                    );
-                    if let Some(e) = e {
-                        effect = e;
-                    }
-                }
-                Gesture::Cancelled => {
-                    self.cancel_gesture_state();
-                    effect = self.final_present(fonts, w, h, MODE_CONTENT, false);
-                }
+                } => self.on_pinch(centre, scale, phase, ms),
+                Gesture::Cancelled => self.cancel(),
+            };
+            if e != TouchEffect::None {
+                effect = e;
             }
         }
         if !self.gesture.is_active() {
-            self.minimap_candidate = false;
-            self.minimap_dragging = false;
+            self.on_map = false;
         }
         effect
     }
 
-    fn cancel_gesture_state(&mut self) {
-        if let Some(start) = self.drag_start_pos.take() {
-            self.x = start.0;
-            self.y = start.1;
-        }
-        if let Some(p) = self.pinch_start.take() {
-            self.zoom = p.zoom;
-            self.x = p.pos.0;
-            self.y = p.pos.1;
-        }
+    /// The hand was taken back: the view is as it was before.
+    fn cancel(&mut self) -> TouchEffect {
         self.pending_tap = None;
-        self.minimap_candidate = false;
-        self.minimap_dragging = false;
+        self.on_map = false;
+        let moved = self.drag_from.take();
+        let pinched = self.pinch.take().is_some();
+        if let Some((cx, cy)) = moved {
+            (self.cx, self.cy) = (cx, cy);
+        }
+        match moved.is_some() || pinched {
+            true => TouchEffect::Show {
+                mode: MODE_CONTENT,
+                moved: false,
+            },
+            false => TouchEffect::None,
+        }
     }
 
-    /// A recognizer tap: map and tool taps act now; turns wait for
-    /// the double-tap window (see module docs for the delay).
-    fn on_tap_gesture(
-        &mut self,
-        x: i32,
-        y: i32,
-        at_ms: i64,
-        fonts: &mut Fonts,
-        w: u32,
-        h: u32,
-    ) -> Option<TouchEffect> {
-        let turns = matches!(self.zone(x, y, w, h), Zone::Back | Zone::Next);
-        if !turns || self.in_minimap_thumb(x, y) {
-            return Some(self.tap(x, y, fonts, w, h));
+    fn on_tap(&mut self, x: i32, y: i32, at_ms: i64) -> TouchEffect {
+        if self.map_holds(x, y) {
+            return self.map_drag((x, y), PhaseKind::End, at_ms);
         }
-        if let Some(p) = self.pending_tap {
-            let near = (x - p.x).abs() <= 48 && (y - p.y).abs() <= 48;
-            if near && at_ms.saturating_sub(p.at_ms) <= DOUBLE_TAP_MS && at_ms >= p.at_ms {
-                self.pending_tap = None;
-                return Some(self.double_tap(x, y, fonts, w, h));
+        if self.writing {
+            return TouchEffect::None;
+        }
+        let turns = matches!(self.zone(x, y), Zone::Back | Zone::Next);
+        if !turns || self.is_picture_book() {
+            return self.tap(x, y);
+        }
+        if let Some(p) = self.pending_tap.take() {
+            let near = (x - p.at.0).abs() <= 48 && (y - p.at.1).abs() <= 48;
+            if near && (0..=DOUBLE_TAP_MS).contains(&(at_ms - p.at_ms)) {
+                return self.double_tap(x, y);
             }
         }
         self.pending_tap = Some(PendingTap {
-            x,
-            y,
+            at: (x, y),
             at_ms,
             deadline: Instant::now() + Duration::from_millis(DOUBLE_TAP_MS as u64),
         });
-        None
+        TouchEffect::None
     }
 
-    /// Fires a held single tap now (STOP/EOF flush: a tap made
-    /// just before exit still counts).
-    pub fn flush_pending(&mut self, fonts: &mut Fonts, w: u32, h: u32) -> TouchEffect {
+    fn zone(&self, x: i32, y: i32) -> Zone {
+        zone(x, y, !self.is_picture_book())
+    }
+
+    /// A tap that waited for a second one acts now.
+    pub fn flush_pending(&mut self) -> TouchEffect {
         match self.pending_tap.take() {
-            Some(p) => self.tap(p.x, p.y, fonts, w, h),
+            Some(p) => self.tap(p.at.0, p.at.1),
             None => TouchEffect::None,
         }
     }
 
-    /// A held single tap whose time is over fires. Called between
-    /// messages.
-    pub fn poll(&mut self, fonts: &mut Fonts, w: u32, h: u32, now: Instant) -> TouchEffect {
-        if let Some(p) = self.pending_tap {
-            if now >= p.deadline {
-                self.pending_tap = None;
-                return self.tap(p.x, p.y, fonts, w, h);
-            }
+    /// [`PdfReader::flush_pending`], once its time is over.
+    pub fn poll(&mut self, now: Instant) -> TouchEffect {
+        match self.pending_tap {
+            Some(p) if now >= p.deadline => self.flush_pending(),
+            _ => TouchEffect::None,
         }
-        TouchEffect::None
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// What a single tap on the page does.
+    pub fn tap(&mut self, x: i32, y: i32) -> TouchEffect {
+        if self.map_holds(x, y) {
+            return self.map_drag((x, y), PhaseKind::End, 0);
+        }
+        if self.writing {
+            return TouchEffect::None;
+        }
+        match self.zone(x, y) {
+            Zone::Tools => TouchEffect::Tools,
+            Zone::Mark => TouchEffect::Mark,
+            z => self.turn(z == Zone::Next),
+        }
+    }
+
+    /// Whole page to 2× at that place, and back.
+    fn double_tap(&mut self, x: i32, y: i32) -> TouchEffect {
+        let to = if self.zoom <= 1.0 { 2.0 } else { 1.0 };
+        self.set_zoom_at(to, (x as f32, y as f32));
+        TouchEffect::Show {
+            mode: MODE_CONTENT,
+            moved: true,
+        }
+    }
+
+    /// Whether it is time to show something again; the first time always.
+    fn due(&mut self, ms: i64, every: i64) -> bool {
+        let due = self.last_shown_ms.is_none_or(|t| ms - t >= every || ms < t);
+        if due {
+            self.last_shown_ms = Some(ms);
+        }
+        due
+    }
+
     fn on_drag(
         &mut self,
         from: (i32, i32),
-        delta: (i32, i32),
+        by: (i32, i32),
         phase: PhaseKind,
-        time_ms: i64,
-        fonts: &mut Fonts,
-        w: u32,
-        h: u32,
-    ) -> Option<TouchEffect> {
-        match phase {
-            PhaseKind::Begin => {
-                self.drag_start_pos = Some((self.x, self.y));
-                self.pending_tap = None;
-                self.last_preview_ms = None;
-                if self.zoom > 1.0 {
-                    self.ensure_preview(w, h);
-                }
-                self.on_drag_move(delta, time_ms, fonts, w, h, true)
-            }
-            PhaseKind::Move => self.on_drag_move(delta, time_ms, fonts, w, h, false),
-            PhaseKind::End => {
-                let start = self.drag_start_pos.take();
-                if self.zoom <= 1.0 {
-                    self.on_move(from, delta, fonts, w, h)
-                } else {
-                    // Land exactly on the release point (the up
-                    // message can carry movement past the last
-                    // move), then render sharply once.
-                    if let Some(start) = start {
-                        self.drag_to(start, delta, w, h);
-                    }
-                    Some(self.final_present(fonts, w, h, MODE_CONTENT, true))
-                }
-            }
+        ms: i64,
+    ) -> TouchEffect {
+        if self.writing {
+            return TouchEffect::None;
         }
-    }
-
-    fn on_drag_move(
-        &mut self,
-        delta: (i32, i32),
-        time_ms: i64,
-        fonts: &mut Fonts,
-        w: u32,
-        h: u32,
-        first: bool,
-    ) -> Option<TouchEffect> {
+        if phase == PhaseKind::Begin {
+            self.pending_tap = None;
+            self.last_shown_ms = None;
+        }
         if self.zoom <= 1.0 {
-            return None; // at fit a drag is a swipe candidate only
+            return match phase {
+                PhaseKind::End => self.on_swipe(from, by),
+                _ => TouchEffect::None,
+            };
         }
-        let start = self.drag_start_pos?;
-        self.drag_to(start, delta, w, h);
-        let due = first
-            || self
-                .last_preview_ms
-                .is_none_or(|t| time_ms.saturating_sub(t) >= PREVIEW_INTERVAL_MS);
-        if !due {
-            return None;
+        let start = *self.drag_from.get_or_insert((self.cx, self.cy));
+        let (f, at) = self.view();
+        let box_w = (f.shown[2] - f.shown[0]) * at.scale;
+        let box_h = (f.shown[3] - f.shown[1]) * at.scale;
+        self.cx = start.0 - by.0 as f32 / box_w;
+        self.cy = start.1 - by.1 as f32 / box_h;
+        self.view();
+        if phase == PhaseKind::End {
+            self.drag_from = None;
+            return TouchEffect::Show {
+                mode: MODE_CONTENT,
+                moved: true,
+            };
         }
-        self.last_preview_ms = Some(time_ms);
-        let canvas = self.preview_canvas(fonts, w, h);
-        Some(TouchEffect::Present {
-            canvas,
-            mode: MODE_UI,
-            rect: Some((0, 0, w as i32, h as i32)),
-            place_changed: false,
-        })
+        match self.due(ms, MOVING_EVERY_MS) {
+            true => TouchEffect::Moving,
+            false => TouchEffect::None,
+        }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// A finger drawn over a whole page has lifted.
+    fn on_swipe(&mut self, from: (i32, i32), by: (i32, i32)) -> TouchEffect {
+        match move_of(from, by) {
+            Some(Move::Next) => self.next_page(true),
+            Some(Move::Back) => self.next_page(false),
+            Some(Move::Down { top: true }) => TouchEffect::GoHome,
+            Some(Move::Up { bottom: true }) => TouchEffect::Tools,
+            _ => TouchEffect::None,
+        }
+    }
+
     fn on_pinch(
         &mut self,
         centre: (f32, f32),
         scale: f32,
         phase: PhaseKind,
-        time_ms: i64,
-        fonts: &mut Fonts,
-        w: u32,
-        h: u32,
-        base: Option<&Canvas>,
-    ) -> Option<TouchEffect> {
-        match phase {
-            PhaseKind::Begin => {
-                // A pinch supersedes any drag: restore its start.
-                if let Some(start) = self.drag_start_pos.take() {
-                    self.x = start.0;
-                    self.y = start.1;
-                }
-                self.pending_tap = None;
-                self.pinch_start = Some(PinchStart {
-                    zoom: self.zoom,
-                    pos: (self.x, self.y),
-                    centre,
-                });
-                self.last_bubble_ms = None;
-                None
-            }
-            PhaseKind::Move => {
-                let target = self.pinch_zoom(scale);
-                let due = self
-                    .last_bubble_ms
-                    .is_none_or(|t| time_ms.saturating_sub(t) >= BUBBLE_INTERVAL_MS);
-                if !due {
-                    return None;
-                }
-                self.last_bubble_ms = Some(time_ms);
-                let base = base?;
-                let mut canvas = base.clone();
-                let rect = draw_zoom_bubble(fonts, &mut canvas, w, h, target);
-                Some(TouchEffect::Present {
-                    canvas,
-                    mode: MODE_UI,
-                    rect: Some((rect.x, rect.y, rect.w, rect.h)),
-                    place_changed: false,
-                })
-            }
-            PhaseKind::End => {
-                let start = self.pinch_start.take()?;
-                // Restore the start, then settle at the final zoom
-                // keeping the start-centre page point under the
-                // lifting centre.
-                self.zoom = start.zoom;
-                self.x = start.pos.0;
-                self.y = start.pos.1;
-                let (old_scale, _) = self.eff_scale_for(self.page, start.zoom, w, h);
-                let pt = (
-                    (start.pos.0 + start.centre.0) / old_scale,
-                    (start.pos.1 + start.centre.1) / old_scale,
-                );
-                let target = {
-                    let z = (start.zoom * scale).clamp(1.0, MAX_ZOOM);
-                    if z < SNAP_FIT_BELOW {
-                        1.0
-                    } else {
-                        z
-                    }
-                };
-                self.apply_zoom_at(target, pt, centre, w, h);
-                Some(self.final_present(fonts, w, h, MODE_CONTENT, true))
-            }
-        }
-    }
-
-    /// Builds the final canvas for the current state and wraps it
-    /// as a present effect.
-    fn final_present(
-        &mut self,
-        fonts: &mut Fonts,
-        w: u32,
-        h: u32,
-        mode: i32,
-        place_changed: bool,
+        ms: i64,
     ) -> TouchEffect {
-        // Sharp redraw after a drag: when the overscan rendered at
-        // drag start still covers this exact view (same page and
-        // zoom, integer-aligned), cropping it is pixel-identical to
-        // re-rendering the region (preview_canvas redraws the ribbon
-        // and page map over the crop). Otherwise render normally.
-        let canvas = if self.zoom > 1.0 && self.preview_covers(w, h) {
-            self.preview_canvas(fonts, w, h)
-        } else {
-            self.render(fonts, w, h)
-        };
-        TouchEffect::Present {
-            canvas,
-            mode,
-            rect: None,
-            place_changed,
+        if self.is_split() {
+            return TouchEffect::None;
         }
-    }
-
-    fn zone(&self, x: i32, y: i32, w: u32, h: u32) -> Zone {
-        let (x, y) = (x * kit::W / w.max(1) as i32, y * kit::H / h.max(1) as i32);
-        zone(x, y, true)
-    }
-
-    /// A finger drawn over a whole page has lifted.
-    fn on_move(
-        &mut self,
-        from: (i32, i32),
-        by: (i32, i32),
-        fonts: &mut Fonts,
-        w: u32,
-        h: u32,
-    ) -> Option<TouchEffect> {
-        let full =
-            |(x, y): (i32, i32)| (x * kit::W / w.max(1) as i32, y * kit::H / h.max(1) as i32);
-        match move_of(full(from), full(by))? {
-            Move::Next => Some(self.turn(true, fonts, w, h)),
-            Move::Back => Some(self.turn(false, fonts, w, h)),
-            Move::Down { top: true } => Some(TouchEffect::GoHome),
-            Move::Up { bottom: true } => Some(TouchEffect::Tools),
-            _ => None,
-        }
-    }
-
-    /// One step in reading order.
-    pub fn turn(&mut self, forward: bool, fonts: &mut Fonts, w: u32, h: u32) -> TouchEffect {
-        let moved = match forward {
-            true => self.next(w, h),
-            false => self.prev(w, h),
-        };
-        match moved {
-            true => self.final_present(fonts, w, h, self.turn_mode(), true),
-            false => TouchEffect::AtEnd(forward),
-        }
-    }
-
-    /// A single tap's action.
-    pub fn tap(&mut self, x: i32, y: i32, fonts: &mut Fonts, w: u32, h: u32) -> TouchEffect {
-        if self.in_minimap_thumb(x, y) {
-            self.move_view_to_minimap_point(x, y, w, h);
-            return self.final_present(fonts, w, h, MODE_CONTENT, true);
-        }
-        match self.zone(x, y, w, h) {
-            Zone::Tools => TouchEffect::Tools,
-            Zone::Mark => TouchEffect::Mark,
-            z => self.turn(z == Zone::Next, fonts, w, h),
-        }
-    }
-
-    /// Double tap: fit → 2× at the point; zoomed → back to fit.
-    pub fn double_tap(&mut self, x: i32, y: i32, fonts: &mut Fonts, w: u32, h: u32) -> TouchEffect {
-        if self.zoom <= 1.0 {
-            self.set_zoom_at(2.0, (x as f32, y as f32), w, h);
-        } else {
-            self.set_zoom_at(1.0, (x as f32, y as f32), w, h);
-        }
-        self.final_present(fonts, w, h, MODE_CONTENT, true)
-    }
-
-    // ------------------------------------------------------------ map
-
-    /// Thumb rect for the current page/screen. None unless zoomed.
-    pub fn minimap_thumb(&mut self, w: u32, h: u32) -> Option<Rect> {
-        if self.zoom <= 1.0 {
-            return None;
-        }
-        let (bw, bh) = self.box_pt_current();
-        Some(minimap::layout(w, h, bw / bh.max(1.0)).1)
-    }
-
-    fn in_minimap_thumb(&self, x: i32, y: i32) -> bool {
-        self.zoom > 1.0 && self.map_thumb.is_some_and(|r| r.contains(x, y))
-    }
-
-    /// Centres the view on a map point (tap or drag position).
-    pub fn move_view_to_minimap_point(&mut self, x: i32, y: i32, w: u32, h: u32) {
-        let Some(thumb) = self.minimap_thumb(w, h) else {
-            return;
-        };
-        let Ok((bw, bh)) = self.box_pt(self.page) else {
-            return;
-        };
-        let (s, _) = self.eff_scale_for(self.page, self.zoom, w, h);
-        let pos = minimap::pos_for_point(thumb, (bw * s, bh * s), (w as f32, h as f32), x, y);
-        self.x = pos.0;
-        self.y = pos.1;
-        self.preview = None;
-    }
-
-    /// Map drag: reposition the view on the finger, show cheap
-    /// previews while moving (throttled), and render sharply
-    /// once on release.
-    #[allow(clippy::too_many_arguments)]
-    fn on_minimap_drag(
-        &mut self,
-        x: i32,
-        y: i32,
-        phase: PhaseKind,
-        fonts: &mut Fonts,
-        w: u32,
-        h: u32,
-        time_ms: i64,
-    ) -> Option<TouchEffect> {
-        self.minimap_dragging = true;
-        self.move_view_to_minimap_point(x, y, w, h);
-        if phase == PhaseKind::End {
-            self.minimap_dragging = false;
-            return Some(self.final_present(fonts, w, h, MODE_CONTENT, true));
-        }
-        let due = self
-            .last_preview_ms
-            .is_none_or(|t| time_ms.saturating_sub(t) >= PREVIEW_INTERVAL_MS);
-        if !due {
-            return None;
-        }
-        self.last_preview_ms = Some(time_ms);
-        self.ensure_preview(w, h);
-        let canvas = self.preview_canvas(fonts, w, h);
-        Some(TouchEffect::Present {
-            canvas,
-            mode: MODE_UI,
-            rect: Some((0, 0, w as i32, h as i32)),
-            place_changed: false,
-        })
-    }
-
-    // ------------------------------------------------------------ preview
-
-    /// True when the cached overscan fully covers the current
-    /// view (so a preview crop needs no fallback render).
-    /// Crop offset of the current view inside the overscan, on the
-    /// same integer pixel grid `render_region` rounds to (so a crop
-    /// is pixel-identical to rendering the view directly).
-    fn preview_offset(&self) -> Option<(i32, i32)> {
-        let p = self.preview.as_ref()?;
-        if p.page != self.page || (p.zoom - self.zoom).abs() >= 0.001 {
-            return None;
-        }
-        Some((
-            self.x.round() as i32 - p.origin.0.round() as i32,
-            self.y.round() as i32 - p.origin.1.round() as i32,
-        ))
-    }
-
-    fn preview_covers(&self, w: u32, h: u32) -> bool {
-        let Some((sx, sy)) = self.preview_offset() else {
-            return false;
-        };
-        let Some(p) = &self.preview else {
-            return false;
-        };
-        sx >= 0 && sy >= 0 && sx + w as i32 <= p.img.w as i32 && sy + h as i32 <= p.img.h as i32
-    }
-
-    /// Renders (once per page/zoom, and again when the view moves
-    /// out of the cached overscan) a region around the view so
-    /// drag previews are pixel shifts, not re-renders.
-    fn ensure_preview(&mut self, w: u32, h: u32) {
-        if self.zoom <= 1.0 {
-            return;
-        }
-        if self.preview_covers(w, h) {
-            return;
-        }
-        let (mx, my) = (w as f32 / 4.0, h as f32 / 4.0);
-        let (pw, ph) = (
-            (w as f32 + 2.0 * mx).round() as u32,
-            (h as f32 + 2.0 * my).round() as u32,
-        );
-        if pw > folio_pdf::MAX_DIM || ph > folio_pdf::MAX_DIM {
-            return;
-        }
-        let origin = (self.x - mx, self.y - my);
-        let (_, zoom) = self.eff_scale_for(self.page, self.zoom, w, h);
-        if let Ok(v) =
-            self.pdf
-                .render_region(self.page, zoom, origin.0, origin.1, pw, ph, self.trimmed())
-        {
-            self.preview = Some(PreviewCache {
-                img: v.image.clone(),
-                origin,
-                page: self.page,
-                zoom: self.zoom,
-            });
-        }
-    }
-
-    /// Cheap drag preview: crop the overscan image at the current
-    /// position. Falls back to the fit/region
-    /// render when no overscan is cached.
-    pub fn preview_canvas(&mut self, fonts: &mut Fonts, w: u32, h: u32) -> Canvas {
-        let mut canvas = Canvas::new(w, h);
-        let drawn = match (&self.preview, self.preview_offset()) {
-            (Some(p), Some((sx, sy))) if self.preview_covers(w, h) => {
-                paste_crop(&mut canvas, &p.img, sx, sy, 0, 0, w, h)
+        if phase == PhaseKind::Begin {
+            // A drag that became a pinch is put back first.
+            if let Some((cx, cy)) = self.drag_from.take() {
+                (self.cx, self.cy) = (cx, cy);
             }
-            _ => false,
-        };
-        if !drawn {
-            // No usable overscan: present the real render instead.
-            return self.render(fonts, w, h);
+            self.on_map = false;
+            self.pending_tap = None;
+            self.last_shown_ms = None;
+            let (_, v) = self.view();
+            let win = self.window();
+            self.pinch = Some(Pinch {
+                zoom: self.zoom,
+                centre,
+                point: v.to_page((centre.0 - win.x as f32, centre.1 - win.y as f32)),
+            });
+            return TouchEffect::None;
         }
-        self.draw_around(&mut canvas, w, h);
-        canvas
+        let Some(p) = self.pinch else {
+            return TouchEffect::None;
+        };
+        let zoom = settled(p.zoom * scale);
+        if phase == PhaseKind::Move {
+            return match self.due(ms, NAMED_EVERY_MS) {
+                true => TouchEffect::Zooming(zoom),
+                false => TouchEffect::None,
+            };
+        }
+        self.pinch = None;
+        let still = (centre.0 - p.centre.0).hypot(centre.1 - p.centre.1) < 24.0;
+        let moved = !(still && (zoom - self.zoom).abs() < 0.01);
+        if moved {
+            self.zoom_to(zoom, p.point, centre);
+        }
+        TouchEffect::Show {
+            mode: MODE_CONTENT,
+            moved,
+        }
     }
 
-    // ------------------------------------------------------------ render
+    // ----------------------------------------------------------------- map
 
-    /// Renders the current view with what stands around it.
-    pub fn render(&mut self, _fonts: &mut Fonts, w: u32, h: u32) -> Canvas {
-        let mut canvas = Canvas::new(w, h);
-        let (view, off) = if self.zoom <= 1.0 {
-            let e = self.edge(w);
-            let (fw, fh) = (
-                w.saturating_sub(2 * e).max(1),
-                h.saturating_sub(2 * e).max(1),
-            );
-            (self.pdf.render_fit(self.page, fw, fh, self.trimmed()), e)
-        } else {
-            let (_, zoom) = self.eff_scale_for(self.page, self.zoom, w, h);
-            let view =
-                self.pdf
-                    .render_region(self.page, zoom, self.x, self.y, w, h, self.trimmed());
-            (view, 0)
-        };
-        match view {
-            Ok(v) => paste(&mut canvas, &v.image, off, off),
-            Err(e) => eprintln!("folio-remarkable: PDF render failed: {e}"),
-        }
-        self.draw_around(&mut canvas, w, h);
-        canvas
+    /// Where the map is, while there is one.
+    pub fn map_area(&self) -> Option<Rect> {
+        self.map_at
     }
 
-    /// The ribbon and the handle, and in a zoomed page the map.
-    fn draw_around(&mut self, canvas: &mut Canvas, w: u32, h: u32) {
-        if (w as i32, h as i32) == (kit::W, kit::H) {
-            screens::pdf::around(canvas, self.margin == Margin::Thin, self.kept);
+    pub fn map_holds(&self, x: i32, y: i32) -> bool {
+        self.map_at.is_some_and(|r| r.contains(x, y))
+    }
+
+    /// Brings the place under a finger on the map to the middle.
+    fn map_drag(&mut self, at: (i32, i32), phase: PhaseKind, ms: i64) -> TouchEffect {
+        let Some(map) = self.map_at else {
+            return TouchEffect::None;
+        };
+        self.drag_from.get_or_insert((self.cx, self.cy));
+        let f = self.frame(self.page);
+        let k = PAGE_UNITS / map.w as f32;
+        let (px, py) = ((at.0 - map.x) as f32 * k, (at.1 - map.y) as f32 * k);
+        self.cx = (px - f.shown[0]) / (f.shown[2] - f.shown[0]);
+        self.cy = (py - f.shown[1]) / (f.shown[3] - f.shown[1]);
+        self.view();
+        if phase == PhaseKind::End {
+            self.drag_from = None;
+            return TouchEffect::Show {
+                mode: MODE_CONTENT,
+                moved: true,
+            };
         }
-        self.map_thumb = None;
-        if self.zoom > 1.0 {
-            self.draw_minimap(canvas, w, h);
+        match self.due(ms, MOVING_EVERY_MS) {
+            true => TouchEffect::Moving,
+            false => TouchEffect::None,
+        }
+    }
+
+    // ------------------------------------------------------------- drawing
+
+    /// Draws the pages on the glass, and the map of an enlarged one.
+    pub fn draw(&mut self, fonts: &mut Fonts, c: &mut Canvas) {
+        for p in self.panes() {
+            self.draw_part(fonts, c, &p, p.area);
+        }
+        self.draw_map(c);
+    }
+
+    /// Draws one part of a page on the glass again: paper, print and ink.
+    /// Nothing outside `part` changes.
+    pub fn draw_part(&mut self, fonts: &mut Fonts, c: &mut Canvas, pane: &Pane, part: Rect) {
+        let view = pane.ink_view(part);
+        let k = view.clip.cut(Area::of(c));
+        if k.is_empty() {
+            return;
+        }
+        let Some(page) = self.sheet.pages().get(pane.page).cloned() else {
+            return;
+        };
+        c.fill_rect(k.x0, k.y0, (k.x1 - k.x0) as u32, (k.y1 - k.y0) as u32, 255);
+        match page.kind {
+            Kind::Source(s) => self.draw_print(c, s, pane, k),
+            Kind::Answer { paper, height, .. } => {
+                let head = self.sheet.heading(pane.page, &self.title);
+                worksheet::draw_paper(c, fonts, paper, head.as_deref(), height, &view);
+            }
+        }
+        ink::draw_strokes(c, &page.ink, &view);
+    }
+
+    fn draw_print(&mut self, c: &mut Canvas, page: usize, pane: &Pane, k: Area) {
+        // The view the print is taken from: the pane's part of the glass, or
+        // for a question the whole of it, so that it moves without waiting.
+        let (mut x, mut y) = (pane.area.x, pane.area.y);
+        let (mut w, mut h) = (pane.area.w as u32, pane.area.h as u32);
+        let mut at = pane.at;
+        if self.is_split() {
+            let all = (pane.height * at.scale).ceil().max(1.0) as u32;
+            if all <= QUESTION_MAX {
+                (x, y) = (0, pane.at.y as i32);
+                (w, h) = (W as u32, all);
+            }
+        }
+        at.x -= x as f32;
+        at.y -= y as f32;
+        // What is asked for lies inside the view, but the page may end first.
+        let (y0, y1) = (k.y0.max(y), k.y1.min(y + h as i32));
+        (w, h) = (w.max(1), h.max(1));
+        let faded = self.faded && self.writing;
+        match self.pdf.print(page, &at, w, h) {
+            Ok(p) => {
+                for row in y0..y1 {
+                    let from = &p.row((row - y) as u32, w)[(k.x0 - x) as usize..(k.x1 - x) as usize];
+                    let to = row as usize * c.width as usize + k.x0 as usize;
+                    let to = &mut c.pixels[to..to + from.len()];
+                    to.copy_from_slice(from);
+                    if faded {
+                        ink::fade(to);
+                    }
+                }
+            }
+            Err(e) => eprintln!("folio-remarkable: page {} is not drawn: {e}", page + 1),
         }
     }
 
     /// The page map: the whole page, small, with a frame around the view.
-    fn draw_minimap(&mut self, canvas: &mut Canvas, w: u32, h: u32) {
-        let (bw, bh) = self.box_pt_current();
-        let (footprint, thumb) = minimap::layout(w, h, bw / bh.max(1.0));
-        self.map_thumb = Some(thumb);
-        // White halo around the outside, then the full 4 px black
-        // outline. The thumbnail is pasted only inside the
-        // outline (its rect is already inset), so it can never
-        // paint over the border.
-        canvas.fill_rect(
-            footprint.x,
-            footprint.y,
-            footprint.w as u32,
-            footprint.h as u32,
-            255,
-        );
-        let outline = minimap::inset(footprint, minimap::halo_px(w));
-        for t in 0..minimap::outline_px(w) {
-            canvas.fill_rect(outline.x, outline.y + t, outline.w as u32, 1, 0);
-            canvas.fill_rect(
-                outline.x,
-                outline.y + outline.h - 1 - t,
-                outline.w as u32,
-                1,
-                0,
-            );
-            canvas.fill_rect(outline.x + t, outline.y, 1, outline.h as u32, 0);
-            canvas.fill_rect(
-                outline.x + outline.w - 1 - t,
-                outline.y,
-                1,
-                outline.h as u32,
-                0,
-            );
+    fn draw_map(&mut self, c: &mut Canvas) {
+        self.map_at = None;
+        if self.zoom <= 1.01 || self.is_split() {
+            return;
         }
-        // Thumbnail (folio-pdf fit keeps the page shape inside).
-        if let Ok(v) = self.pdf.render_fit(
-            self.page,
-            thumb.w.max(1) as u32,
-            thumb.h.max(1) as u32,
-            self.trimmed(),
-        ) {
-            paste(canvas, &v.image, thumb.x as u32, thumb.y as u32);
+        let pane = self.panes()[0];
+        let r = minimap::place(pane.height);
+        if self.map.as_ref().is_none_or(|(p, _)| *p != pane.page) {
+            self.map = self.small(pane.page, r.w as u32).map(|i| (pane.page, i));
         }
-        // View frame (5px at full size).
-        let (s, _) = self.eff_scale_for(self.page, self.zoom, w, h);
-        let frame = minimap::view_frame(
-            thumb,
-            (bw * s, bh * s),
-            (self.x, self.y),
-            (w as f32, h as f32),
-        );
-        let t = ((5.0 * w as f32 / 1404.0).round() as i32).clamp(1, 8);
-        for k in 0..t {
-            canvas.fill_rect(
-                frame.x + k,
-                frame.y + k,
-                (frame.w - 2 * k).max(0) as u32,
-                1,
-                0,
-            );
-            canvas.fill_rect(
-                frame.x + k,
-                frame.y + frame.h - 1 - k,
-                (frame.w - 2 * k).max(0) as u32,
-                1,
-                0,
-            );
-            canvas.fill_rect(
-                frame.x + k,
-                frame.y + k,
-                1,
-                (frame.h - 2 * k).max(0) as u32,
-                0,
-            );
-            canvas.fill_rect(
-                frame.x + frame.w - 1 - k,
-                frame.y + k,
-                1,
-                (frame.h - 2 * k).max(0) as u32,
-                0,
-            );
+        let small = self.map.as_ref().map(|(_, i)| i);
+        minimap::draw(c, r, small, minimap::frame(r, &pane.at, pane.area, pane.height));
+        self.map_at = Some(r);
+    }
+
+    /// The print of a page, `w` pixels wide; white for an answer page.
+    fn small(&self, page: usize, w: u32) -> Option<GrayImage> {
+        match self.sheet.pages().get(page)?.kind {
+            Kind::Source(s) => self.pdf.small(s, w, w * 8).ok(),
+            Kind::Answer { .. } => None,
         }
+    }
+
+    /// Any page, whole and with its ink, at most `w` x `h`, for lists.
+    pub fn thumb(&self, fonts: &mut Fonts, page: usize, w: u32, h: u32) -> Option<GrayImage> {
+        self.thumb_with(fonts, page, (w, h), false)
+    }
+
+    /// [`PdfReader::thumb`]; `faded`: with half-strength print.
+    pub fn thumb_with(
+        &self,
+        fonts: &mut Fonts,
+        page: usize,
+        (w, h): (u32, u32),
+        faded: bool,
+    ) -> Option<GrayImage> {
+        let p = self.sheet.pages().get(page)?;
+        let mut c = match p.kind {
+            Kind::Source(s) => {
+                let mut i = self.pdf.small(s, w, h).ok()?;
+                if faded {
+                    ink::fade(&mut i.pixels);
+                }
+                let mut c = Canvas::new(i.w, i.h);
+                c.pixels = i.pixels;
+                c
+            }
+            Kind::Answer { height, .. } => {
+                let k = (w as f32 / PAGE_UNITS).min(h as f32 / height);
+                Canvas::new((PAGE_UNITS * k) as u32, (height * k) as u32)
+            }
+        };
+        let view = InkView {
+            scale: c.width as f32 / PAGE_UNITS,
+            x: 0.0,
+            y: 0.0,
+            clip: Area::of(&c),
+        };
+        if let Kind::Answer { paper, height, .. } = p.kind {
+            let head = self.sheet.heading(page, &self.title);
+            worksheet::draw_paper(&mut c, fonts, paper, head.as_deref(), height, &view);
+        }
+        ink::draw_strokes(&mut c, &p.ink, &view);
+        Some(GrayImage {
+            w: c.width,
+            h: c.height,
+            pixels: c.pixels,
+        })
+    }
+
+    /// Every highlight in page order: its page, and its height on it in page
+    /// units.
+    pub fn highlights(&self) -> Vec<(usize, f32)> {
+        let pages = self.sheet.pages().iter().enumerate();
+        pages
+            .flat_map(|(i, p)| {
+                p.ink
+                    .iter()
+                    .filter(|s| s.kind() == ink::Kind::Highlight)
+                    .map(move |s| (i, s.points()[0].1))
+            })
+            .collect()
+    }
+
+    /// A strip of a page around a highlight, for the list of highlights.
+    pub fn strip(
+        &mut self,
+        fonts: &mut Fonts,
+        (page, y): (usize, f32),
+        (w, h): (u32, u32),
+    ) -> Option<GrayImage> {
+        let kind = self.sheet.pages().get(page)?.kind;
+        // The middle 1040 units of the page, as wide as the strip.
+        let scale = w as f32 / 1040.0;
+        let height = match kind {
+            Kind::Answer { height, .. } => height,
+            Kind::Source(s) => self.pdf.page_units_height(s).ok()?,
+        };
+        let pane = Pane {
+            page,
+            at: Placement {
+                scale,
+                x: -100.0 * scale,
+                y: h as f32 / 2.0 - y * scale,
+                cx: 0.5,
+                cy: 0.5,
+            }
+            .snapped(),
+            area: Rect::new(0, 0, w as i32, h as i32),
+            height,
+        };
+        let mut c = Canvas::new(w, h);
+        let (writing, split) = (self.writing, self.split);
+        (self.writing, self.split) = (false, false);
+        self.draw_part(fonts, &mut c, &pane, pane.area);
+        (self.writing, self.split) = (writing, split);
+        Some(GrayImage {
+            w,
+            h,
+            pixels: c.pixels,
+        })
+    }
+
+    // -------------------------------------------------------- between taps
+
+    /// One slice of work while nothing else happens: the margins, then the
+    /// views that may come next. `true`: the margins are known now, and the
+    /// page has to be drawn again.
+    pub fn work_ahead(&mut self) -> bool {
+        if self.pdf.known_survey().is_none() {
+            if !self.pdf.survey_step() {
+                return false;
+            }
+            self.keep_survey();
+            self.frames.clear();
+            return true;
+        }
+        let size = |r: Rect| (r.w as u32, r.h as u32);
+        let win = size(self.window());
+        let mut wanted: Vec<(usize, Placement, (u32, u32))> = Vec::new();
+        if !self.is_split() {
+            let (_, at) = self.view();
+            if self.zoom > 1.0 {
+                // The surroundings, for a drag.
+                wanted.push((self.page, at, (win.0 / 4, win.1 / 4)));
+                if let Some(cy) = self.step(true) {
+                    let (_, at) = self.place_at(self.page, self.zoom, (self.cx, cy));
+                    wanted.push((self.page, at, (0, 0)));
+                }
+            }
+            for (page, cy) in [(Some(self.page + 1), 0.0), (self.page.checked_sub(1), 1.0)] {
+                if let Some(page) = page.filter(|p| *p < self.page_count()) {
+                    let (_, at) = self.place_at(page, self.zoom, (self.cx, cy));
+                    wanted.push((page, at, (0, 0)));
+                }
+            }
+        }
+        for (page, at, room) in wanted {
+            let Some(Kind::Source(s)) = self.sheet.pages().get(page).map(|p| p.kind) else {
+                continue;
+            };
+            if self.pdf.print_ahead(s, &at, win, room).unwrap_or(false) {
+                break;
+            }
+        }
+        false
+    }
+
+    // -------------------------------------------------------------- writing
+
+    fn changed(&mut self) {
+        self.revision += 1;
+    }
+
+    /// Puts a finished stroke on a page.
+    pub fn add_stroke(&mut self, page: usize, s: Stroke) -> bool {
+        self.changed();
+        self.sheet.add_stroke(page, s)
+    }
+
+    /// The eraser went from `a` to `b`: the box that lost ink, in page units.
+    pub fn erase(&mut self, page: usize, a: (f32, f32), b: (f32, f32)) -> Option<[f32; 4]> {
+        self.changed();
+        self.sheet.erase(page, a, b)
+    }
+
+    pub fn erase_done(&mut self) {
+        self.sheet.erase_done();
+    }
+
+    /// Takes the last step back and shows its page. `marks` are the bookmarks.
+    pub fn undo(&mut self, marks: &mut Vec<Mark>) -> bool {
+        let Some(page) = self.sheet.undo(marks) else {
+            return false;
+        };
+        self.changed();
+        if page != self.page {
+            self.goto(page, 0.0);
+        }
+        true
+    }
+
+    fn answer_height(&self) -> f32 {
+        let q = self.sheet.question_of(self.page);
+        match self.sheet.pages().get(q).map(|p| p.kind) {
+            Some(Kind::Source(s)) => self
+                .pdf
+                .page_size(s)
+                .map_or(worksheet::ANSWER_HEIGHT, worksheet::answer_height),
+            _ => worksheet::ANSWER_HEIGHT,
+        }
+    }
+
+    /// Adds answer pages and shows the first, whole.
+    pub fn add_answers(
+        &mut self,
+        paper: worksheet::Paper,
+        count: usize,
+        place: worksheet::Place,
+        marks: &mut [Mark],
+    ) -> bool {
+        let height = self.answer_height();
+        let added = self
+            .sheet
+            .add_answers(paper, count, place, self.page, height, marks);
+        self.show_added(added)
+    }
+
+    /// "New": one more of the same paper at the end.
+    pub fn add_same(&mut self, marks: &mut [Mark]) -> bool {
+        let added = self.sheet.add_same(self.page, marks);
+        self.show_added(added)
+    }
+
+    fn show_added(&mut self, at: Option<usize>) -> bool {
+        let Some(at) = at else {
+            return false;
+        };
+        self.changed();
+        self.goto(at, 0.0);
+        self.whole();
+        true
+    }
+
+    /// Takes the answer page on the glass out.
+    pub fn remove_answer(&mut self, marks: &mut Vec<Mark>) -> bool {
+        let Some(at) = self.sheet.remove_answer(self.page, marks) else {
+            return false;
+        };
+        self.changed();
+        self.goto(at, 0.0);
+        true
+    }
+
+    /// Clear writing.
+    pub fn clear(&mut self, marks: &mut Vec<Mark>) {
+        self.sheet.clear(marks);
+        self.changed();
+        self.goto(0, 0.0);
+    }
+
+    /// The writing, to be saved by another thread. `None`: nothing changed.
+    pub fn to_save(&mut self) -> Option<InkFile> {
+        self.sheet.to_save(&self.ink_file)
+    }
+
+    /// Whether a file on its way to the disk is this book's.
+    pub fn owns(&self, f: &InkFile) -> bool {
+        f.path() == self.ink_file
+    }
+
+    pub fn not_saved(&mut self, f: &InkFile) {
+        self.sheet.not_saved(f);
+    }
+
+    pub fn export_job(&self, what: ExportWhat) -> Result<ExportJob, folio_pdf::Error> {
+        self.sheet.export_job(&self.pdf, &self.title, what)
+    }
+}
+
+/// Where a zoom comes to rest.
+fn settled(zoom: f32) -> f32 {
+    let z = zoom.clamp(1.0, MAX_ZOOM);
+    if z < WHOLE_BELOW {
+        1.0
+    } else {
+        z
     }
 }
 
@@ -1195,1031 +1294,16 @@ pub fn zoom_label(zoom: f32) -> String {
     format!("{}×", s.trim_end_matches('0').trim_end_matches('.'))
 }
 
-/// The pinch bubble: a small black lozenge at screen centre with
-/// the zoom level ("1.8×"). Returns its rect.
-pub fn draw_zoom_bubble(fonts: &mut Fonts, canvas: &mut Canvas, w: u32, h: u32, zoom: f32) -> Rect {
-    let s = (w as f32 / 1404.0).clamp(0.25, 1.25);
-    let bw = (330.0 * s).round() as i32;
-    let bh = (104.0 * s).round() as i32;
-    let size = (56.0 * s).max(20.0);
-    let label = zoom_label(zoom);
-    let tw = fonts.measure_text(folio_layout::Face::SansBold, size, &label);
-    let bw = (tw as i32 + (56.0 * s).round() as i32).max(bw.min(400));
-    let rect = Rect::new((w as i32 - bw) / 2, (h as i32 - bh) / 2, bw, bh.max(40));
-    // Pill: a middle band with a filled disc at each end.
-    let r = rect.h / 2;
-    canvas.fill_rect(
-        rect.x + r,
-        rect.y,
-        (rect.w - 2 * r).max(0) as u32,
-        rect.h as u32,
-        0,
-    );
-    let mid_y = rect.y as f32 + rect.h as f32 / 2.0;
-    crate::draw::circle_fill(canvas, rect.x as f32 + r as f32, mid_y, r as f32, 0);
-    crate::draw::circle_fill(
-        canvas,
-        rect.x as f32 + (rect.w - r) as f32,
-        mid_y,
-        r as f32,
-        0,
-    );
-    let (cx, cy) = rect.centre();
-    fonts.draw_text_ink(
-        canvas,
-        folio_layout::Face::SansBold,
-        size,
-        cx as f32 - tw / 2.0,
-        cy as f32 + size * 0.35,
-        &label,
-        255,
-    );
-    rect
-}
-
-/// Copies `img` onto `canvas` at `(x, y)`, clipped.
-pub fn paste(canvas: &mut Canvas, img: &GrayImage, x: u32, y: u32) {
-    let cw = img.w.min(canvas.width.saturating_sub(x)) as usize;
-    for row in 0..img.h.min(canvas.height.saturating_sub(y)) {
-        let from = (row * img.w) as usize;
-        let to = ((y + row) * canvas.width + x) as usize;
-        if let (Some(d), Some(s)) = (
-            canvas.pixels.get_mut(to..to + cw),
-            img.pixels.get(from..from + cw),
-        ) {
-            d.copy_from_slice(s);
-        }
+/// A picture in the middle of a white screen, for the page under a finger.
+pub fn on_a_page(image: &GrayImage) -> Canvas {
+    let mut c = kit::page();
+    let x = (W as u32).saturating_sub(image.w) as usize / 2;
+    let y = (H as u32).saturating_sub(image.h) as usize / 2;
+    let n = image.w.min(W as u32) as usize;
+    let rows = image.pixels.chunks_exact(image.w.max(1) as usize);
+    for (row, line) in rows.enumerate().take(H as usize - y) {
+        let at = (y + row) * W as usize + x;
+        c.pixels[at..at + n].copy_from_slice(&line[..n]);
     }
-}
-
-/// Copies the `w`x`h` window of `img` starting at (`sx`, `sy`) onto
-/// `canvas` at (`dx`, `dy`). False when the source window is empty.
-#[allow(clippy::too_many_arguments)]
-fn paste_crop(
-    canvas: &mut Canvas,
-    img: &GrayImage,
-    sx: i32,
-    sy: i32,
-    dx: i32,
-    dy: i32,
-    w: u32,
-    h: u32,
-) -> bool {
-    let mut drawn = false;
-    for row in 0..h as i32 {
-        let src_y = sy + row;
-        if src_y < 0 || src_y >= img.h as i32 {
-            continue;
-        }
-        let dst_y = dy + row;
-        if dst_y < 0 || dst_y >= canvas.height as i32 {
-            continue;
-        }
-        let src_x0 = sx.max(0);
-        let dst_x0 = dx + (src_x0 - sx);
-        if dst_x0 < 0 {
-            continue;
-        }
-        let n = ((w as i32 - (src_x0 - sx).max(0))
-            .min(img.w as i32 - src_x0)
-            .min(canvas.width as i32 - dst_x0))
-        .max(0) as usize;
-        if n == 0 {
-            continue;
-        }
-        let from = (src_y as usize * img.w as usize) + src_x0 as usize;
-        let to = (dst_y as usize * canvas.width as usize) + dst_x0 as usize;
-        if let (Some(d), Some(s)) = (
-            canvas.pixels.get_mut(to..to + n),
-            img.pixels.get(from..from + n),
-        ) {
-            d.copy_from_slice(s);
-            drawn = true;
-        }
-    }
-    drawn
-}
-
-/// Previous stop along one axis: one step back, but when the
-/// current stop is the clamped partial step at the far edge
-/// (forward stopped at the maximum, short of a full step), land
-/// on the last full step stop instead of a step short of the edge
-/// — so prev retraces the forward stops exactly.
-fn grid_prev(pos: f32, step: f32) -> f32 {
-    if pos <= 0.5 || step <= 0.0 {
-        return 0.0;
-    }
-    let below = ((pos - 0.5) / step).floor() * step;
-    (pos - step).max(below).max(0.0)
-}
-
-/// The page point under a view pixel (for later pen work: stored
-/// strokes are page points, never pixels).
-pub fn view_point_to_page(transform: &folio_pdf::Transform, x: f32, y: f32) -> Option<Point> {
-    transform.screen_to_page(Point::new(x, y))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::book::Book;
-    use crate::proto::{PHASE_DOWN as D, PHASE_MOVE as M, PHASE_UP as U};
-    use std::path::{Path, PathBuf};
-    use tempfile::tempdir;
-
-    fn fixture_pdf(dir: &Path) -> PathBuf {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../folio-app/tests/fixtures/three-page.pdf");
-        let dst = dir.join("doc.pdf");
-        std::fs::copy(&src, &dst).unwrap();
-        dst
-    }
-
-    fn open_fixture(place: &Place) -> (PdfReader, tempfile::TempDir) {
-        let d = tempdir().unwrap();
-        fixture_pdf(d.path());
-        let book = Book::open_safe(d.path(), "doc.pdf").unwrap();
-        let r = PdfReader::open(book, place, 700, 900).unwrap();
-        (r, d)
-    }
-
-    #[test]
-    fn opens_fit_turns_pages_and_labels() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        assert_eq!(r.page_count(), 3);
-        assert_eq!(r.title, "Folio PDF fixture");
-        assert_eq!(r.zoom(), 1.0);
-        assert_eq!(r.place_label(), "Page 1 of 3");
-        assert!(r.next(700, 900));
-        assert_eq!(r.page(), 1);
-        assert_eq!(r.place().label, "Page 2 of 3");
-        assert!(r.next(700, 900));
-        assert!(!r.next(700, 900), "last page");
-        assert!(r.prev(700, 900));
-        assert_eq!(r.page(), 1);
-        assert!(r.prev(700, 900));
-        assert!(!r.prev(700, 900), "first page");
-    }
-
-    #[test]
-    fn zoom_path_forward_and_back_across_pages() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        r.set_zoom_at(2.0, (0.0, 0.0), 700, 900);
-        assert_eq!(r.zoom(), 2.0);
-        let mut forward = vec![(r.page(), r.pos())];
-        while r.next(700, 900) {
-            forward.push((r.page(), r.pos()));
-        }
-        assert!(forward.len() > 6, "zoomed path has pans: {forward:?}");
-        assert_eq!(forward.last().unwrap().0, 2, "ended on the last page");
-        assert!(
-            forward.iter().any(|&(p, _)| p == 1),
-            "crossed page 2 in zoom: {forward:?}"
-        );
-        let on_page0: Vec<(f32, f32)> = forward
-            .iter()
-            .filter(|&&(p, _)| p == 0)
-            .map(|&(_, pos)| pos)
-            .collect();
-        assert!(on_page0.len() > 2, "pans on page 1: {on_page0:?}");
-        for pair in on_page0.windows(2) {
-            let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
-            assert!(
-                (y1 > y0 && x1 == x0) || (y1 == 0.0 && x1 > x0),
-                "reading order step {pair:?}"
-            );
-        }
-        let mut backward = vec![(r.page(), r.pos())];
-        while r.prev(700, 900) {
-            backward.push((r.page(), r.pos()));
-        }
-        backward.reverse();
-        assert_eq!(backward, forward, "prev is the exact reverse of next");
-        assert!(!r.prev(700, 900));
-        r.set_zoom_at(1.0, (0.0, 0.0), 700, 900);
-        assert_eq!(r.zoom(), 1.0);
-        assert_eq!(r.pos(), (0.0, 0.0));
-    }
-
-    #[test]
-    fn place_saves_page_zoom_and_position_and_restores() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        r.set_zoom_at(2.0, (0.0, 0.0), 700, 900);
-        r.next(700, 900);
-        r.next(700, 900);
-        let saved = r.place();
-        assert_eq!(saved.label, format!("Page {} of 3", r.page() + 1));
-        assert_eq!(saved.pdf_zoom, 200);
-        assert!(saved.pdf_x > 0 || saved.pdf_y > 0);
-        let (r2, _d2) = open_fixture(&saved);
-        assert_eq!(r2.page(), r.page());
-        assert_eq!(r2.zoom(), 2.0);
-        assert_eq!(r2.pos(), r.pos());
-        // Continuous zoom round-trips through the place.
-        let mut r4_far = {
-            let (mut rr, dd) = open_fixture(&Place::default());
-            rr.set_zoom_at(1.8, (200.0, 200.0), 700, 900);
-            let p = rr.place();
-            assert_eq!(p.pdf_zoom, 180);
-            let (rr2, dd2) = open_fixture(&p);
-            assert!((rr2.zoom() - 1.8).abs() < 0.011, "{}", rr2.zoom());
-            (rr, dd, dd2)
-        };
-        let _ = &mut r4_far;
-        // A corrupt/oversized saved place clamps instead of panicking.
-        let wild = Place {
-            spine: 9999,
-            block: 0,
-            ch: 0,
-            label: String::new(),
-            pdf_zoom: 9999,
-            pdf_x: 4_000_000,
-            pdf_y: 4_000_000,
-            read: None,
-        };
-        let (mut r3, _d3) = open_fixture(&wild);
-        assert_eq!(r3.page(), 2, "clamped to the last page");
-        assert_eq!(r3.zoom(), 4.0, "clamped to the max zoom");
-        let (mx, my) = r3.max_pos(2, r3.zoom(), 700, 900);
-        assert!(r3.pos().0 <= mx && r3.pos().1 <= my, "position clamped");
-    }
-
-    #[test]
-    fn prefetch_warms_the_next_page_without_moving() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        assert_eq!(r.cache_len(), 0);
-        assert!(r.prefetch_next(700, 900), "page 2 fit prefetched");
-        assert!(r.cache_len() >= 1);
-        assert!(r.cache_bytes() <= PDF_CACHE_BYTES);
-        assert_eq!(r.page(), 0, "prefetch does not turn the page");
-        assert!(r.next(700, 900));
-        assert_eq!(r.page(), 1);
-        assert!(r.next(700, 900));
-        assert!(!r.prefetch_next(700, 900));
-    }
-
-    #[test]
-    fn turn_mode_full_every_sixth_page_change() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        let mut modes = Vec::new();
-        for _ in 0..3 {
-            assert!(r.next(700, 900));
-            modes.push(r.turn_mode());
-            assert!(r.prev(700, 900));
-            modes.push(r.turn_mode());
-        }
-        assert_eq!(modes[0], MODE_CONTENT);
-        assert_eq!(modes[4], MODE_CONTENT, "5th page change is content");
-        assert_eq!(modes[5], crate::proto::MODE_FULL, "6th page change is full");
-    }
-
-    #[test]
-    fn renders_fit_and_zoomed_views_with_ink() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        let mut fonts = Fonts::new();
-        let canvas = r.render(&mut fonts, 700, 900);
-        assert_eq!((canvas.width, canvas.height), (700, 900));
-        assert!(canvas.pixels.iter().any(|&v| v < 128), "fit page has ink");
-        // The free edge is 56 px of 1404 on each side, the ink inside it.
-        let e = r.edge(700) as usize;
-        assert_eq!(e, 28);
-        assert!(canvas.pixels[..e * 700].iter().all(|&v| v == 255));
-        assert!(r.map_thumb.is_none(), "no map on a whole page");
-        r.set_zoom_at(2.0, (0.0, 0.0), 700, 900);
-        let canvas = r.render(&mut fonts, 700, 900);
-        assert!(
-            canvas.pixels.iter().any(|&v| v < 128),
-            "zoomed view has ink"
-        );
-    }
-
-    #[test]
-    fn pinch_zoom_keeps_the_point_under_the_centre() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        r.set_zoom_at(2.0, (0.0, 0.0), 700, 900); // 2x, pos (0,0)
-        let centre = (250.0, 300.0);
-        let (s_old, _) = r.eff_scale_for(0, r.zoom(), 700, 900);
-        let before = (
-            (r.pos().0 + centre.0) / s_old,
-            (r.pos().1 + centre.1) / s_old,
-        );
-        r.set_zoom_at(3.0, centre, 700, 900);
-        let (s_new, _) = r.eff_scale_for(0, r.zoom(), 700, 900);
-        let after = (
-            (r.pos().0 + centre.0) / s_new,
-            (r.pos().1 + centre.1) / s_new,
-        );
-        assert!((after.0 - before.0).abs() < 0.6, "{before:?} -> {after:?}");
-        assert!((after.1 - before.1).abs() < 0.6);
-        // Below 1.05 snaps to fit wherever the fingers were.
-        r.set_zoom_at(1.04, centre, 700, 900);
-        assert_eq!(r.zoom(), 1.0);
-        assert_eq!(r.pos(), (0.0, 0.0));
-        // And the bubble value clamps at 4.
-        r.set_zoom_at(2.0, centre, 700, 900);
-        assert_eq!(r.zoom(), 2.0);
-    }
-
-    #[test]
-    fn drag_follows_the_finger_and_clamps_at_edges() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        r.set_zoom_at(2.0, (0.0, 0.0), 700, 900);
-        let start = r.pos();
-        r.drag_to(start, (-120, 40), 700, 900); // finger left+down: page follows
-        let (x1, y1) = r.pos();
-        assert!(
-            x1 >= start.0 + 100.0 && y1 <= start.1,
-            "moved {start:?} -> ({x1}, {y1})"
-        );
-        // Huge drags clamp inside the page, never turn it.
-        r.drag_to(start, (9000, 9000), 700, 900);
-        assert_eq!(r.pos(), (0.0, 0.0));
-        r.drag_to(start, (-9000, -9000), 700, 900);
-        let (mx, my) = r.max_pos(0, r.zoom(), 700, 900);
-        assert_eq!(r.pos(), (mx, my));
-        assert_eq!(r.page(), 0, "dragging past an edge does not turn");
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn touch(
-        r: &mut PdfReader,
-        fonts: &mut Fonts,
-        phase: i32,
-        id: i32,
-        x: i32,
-        y: i32,
-        t: i64,
-        base: Option<&Canvas>,
-    ) -> TouchEffect {
-        r.on_touch(phase, id, x, y, t, fonts, 700, 900, base)
-    }
-
-    fn tap_msgs(
-        r: &mut PdfReader,
-        fonts: &mut Fonts,
-        x: i32,
-        y: i32,
-        t: i64,
-        base: Option<&Canvas>,
-    ) -> TouchEffect {
-        let e1 = touch(r, fonts, D, 1, x, y, t, base);
-        assert!(
-            matches!(e1, TouchEffect::None),
-            "down alone presents nothing"
-        );
-        touch(r, fonts, U, 1, x, y, t + 80, base)
-    }
-
-    #[test]
-    fn moves_over_a_whole_page() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        let mut fonts = Fonts::new();
-        // Fast flick left (slow enough to cross drag threshold,
-        // fast enough to be a swipe).
-        touch(&mut r, &mut fonts, D, 1, 600, 400, 0, None);
-        touch(&mut r, &mut fonts, M, 1, 400, 405, 60, None);
-        let e = touch(&mut r, &mut fonts, U, 1, 350, 405, 120, None);
-        assert!(matches!(
-            e,
-            TouchEffect::Present {
-                place_changed: true,
-                ..
-            }
-        ));
-        assert_eq!(r.page(), 1);
-        // Up or down in the middle of the page: nothing.
-        touch(&mut r, &mut fonts, D, 1, 350, 300, 1000, None);
-        touch(&mut r, &mut fonts, M, 1, 355, 550, 1060, None);
-        let e = touch(&mut r, &mut fonts, U, 1, 355, 650, 1120, None);
-        assert!(matches!(e, TouchEffect::None));
-        // Down from the top goes Home, up from the bottom calls the tools.
-        touch(&mut r, &mut fonts, D, 1, 350, 60, 2000, None);
-        touch(&mut r, &mut fonts, M, 1, 355, 200, 2100, None);
-        let e = touch(&mut r, &mut fonts, U, 1, 355, 260, 2900, None);
-        assert!(matches!(e, TouchEffect::GoHome), "{e:?}");
-        touch(&mut r, &mut fonts, D, 1, 350, 850, 4000, None);
-        touch(&mut r, &mut fonts, M, 1, 355, 700, 4100, None);
-        let e = touch(&mut r, &mut fonts, U, 1, 355, 640, 4900, None);
-        assert!(matches!(e, TouchEffect::Tools), "{e:?}");
-        assert_eq!(r.page(), 1);
-    }
-
-    #[test]
-    fn taps_outside_the_turning_zones_act_at_once() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        let mut fonts = Fonts::new();
-        let e = tap_msgs(&mut r, &mut fonts, 350, 20, 0, None);
-        assert!(matches!(e, TouchEffect::Tools));
-        let e = tap_msgs(&mut r, &mut fonts, 680, 20, 1000, None);
-        assert!(matches!(e, TouchEffect::Mark));
-        assert!(matches!(
-            r.tap(50, 450, &mut fonts, 700, 900),
-            TouchEffect::AtEnd(false)
-        ));
-        r.go_to_page(99);
-        assert_eq!(r.page(), 2);
-        assert!(matches!(
-            r.tap(600, 450, &mut fonts, 700, 900),
-            TouchEffect::AtEnd(true)
-        ));
-    }
-
-    #[test]
-    fn the_margin_moves_the_page_and_as_printed_shows_all_of_it() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        let normal = r.box_pt_current();
-        r.set_margin(Margin::Thin, 1404, 1872);
-        assert_eq!((r.edge(1404), r.box_pt_current()), (14, normal));
-        r.set_margin(Margin::Wide, 1404, 1872);
-        assert_eq!(r.edge(1404), 0);
-        let all = r.box_pt_current();
-        assert!(all.0 >= normal.0 && all.1 > normal.1, "{all:?} {normal:?}");
-    }
-
-    #[test]
-    fn zoom_names() {
-        for (z, s) in [
-            (1.0, "Whole page"),
-            (1.25, "1.25×"),
-            (1.5, "1.5×"),
-            (2.0, "2×"),
-        ] {
-            assert_eq!(zoom_label(z), s);
-        }
-    }
-
-    #[test]
-    fn single_tap_waits_for_the_double_tap_window() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        let mut fonts = Fonts::new();
-        // One tap: held, nothing presents, page unchanged...
-        let e = tap_msgs(&mut r, &mut fonts, 600, 500, 0, None);
-        assert!(matches!(e, TouchEffect::None));
-        assert_eq!(r.page(), 0);
-        // ...until the 300 ms window expires via poll().
-        let e = r.poll(
-            &mut fonts,
-            700,
-            900,
-            Instant::now() + Duration::from_millis(400),
-        );
-        assert!(matches!(
-            e,
-            TouchEffect::Present {
-                place_changed: true,
-                ..
-            }
-        ));
-        assert_eq!(r.page(), 1, "single tap turned the page after the delay");
-        // Two taps inside the window: double tap zooms, no turn.
-        let e = tap_msgs(&mut r, &mut fonts, 600, 500, 10_000, None);
-        assert!(matches!(e, TouchEffect::None));
-        let e = tap_msgs(&mut r, &mut fonts, 610, 505, 10_150, None);
-        assert!(matches!(e, TouchEffect::Present { .. }));
-        assert_eq!(r.page(), 1, "double tap did not turn");
-        assert!(
-            (r.zoom() - 2.0).abs() < 0.01,
-            "zoomed to 2x at fit: {}",
-            r.zoom()
-        );
-        // Double tap again (zoomed): back to fit.
-        tap_msgs(&mut r, &mut fonts, 300, 400, 20_000, None);
-        let e = tap_msgs(&mut r, &mut fonts, 300, 400, 20_150, None);
-        assert!(matches!(e, TouchEffect::Present { .. }));
-        assert_eq!(r.zoom(), 1.0);
-    }
-
-    #[test]
-    fn pinch_bubble_is_throttled_to_four_per_second() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        let mut fonts = Fonts::new();
-        let base = r.render(&mut fonts, 700, 900);
-        touch(&mut r, &mut fonts, D, 1, 250, 400, 0, Some(&base));
-        touch(&mut r, &mut fonts, D, 2, 450, 400, 10, Some(&base)); // pinch begin
-        let mut bubbles = 0;
-        let mut last_t = 10;
-        for (t, x2) in [(60, 500), (160, 550), (300, 600), (420, 650), (700, 700)] {
-            let e = touch(&mut r, &mut fonts, M, 2, x2, 400, t, Some(&base));
-            if matches!(e, TouchEffect::Present { mode: MODE_UI, .. }) {
-                bubbles += 1;
-                assert!(
-                    t - last_t >= 250 || bubbles == 1,
-                    "bubble at {t} too soon after {last_t}"
-                );
-                last_t = t;
-            }
-        }
-        assert!((2..=3).contains(&bubbles), "throttled bubbles: {bubbles}");
-        // Release: one clean render, zoom applied (start dist 200,
-        // final dist 450 -> 2.25x, snapped/clamped as fitted).
-        let e = touch(&mut r, &mut fonts, U, 2, 700, 400, 800, Some(&base));
-        assert!(matches!(
-            e,
-            TouchEffect::Present {
-                mode: MODE_CONTENT,
-                place_changed: true,
-                ..
-            }
-        ));
-        assert!(r.zoom() > 1.8, "pinch zoomed: {}", r.zoom());
-        touch(&mut r, &mut fonts, U, 1, 250, 400, 850, Some(&base));
-    }
-
-    #[test]
-    fn drag_preview_is_cheap_and_final_render_matches() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        let mut fonts = Fonts::new();
-        r.set_zoom_at(2.0, (0.0, 0.0), 700, 900);
-        r.ensure_preview(700, 900);
-        assert!(r.preview.is_some(), "overscan rendered");
-        let t = Instant::now();
-        let preview = r.preview_canvas(&mut fonts, 700, 900);
-        let preview_ms = t.elapsed().as_secs_f64() * 1e3;
-        let t = Instant::now();
-        let full = r.render(&mut fonts, 700, 900);
-        let render_ms = t.elapsed().as_secs_f64() * 1e3;
-        eprintln!(
-            "drag preview {preview_ms:.2} ms vs final render {render_ms:.2} ms (700x900, debug)"
-        );
-        // At the same position the preview crop equals the full
-        // render over the page area, except inside the page map
-        // cell (previews do not redraw the map; finals do).
-        let vh = 900_usize;
-        let cell = r.minimap_thumb(700, 900);
-        let mut diff = 0u64;
-        let mut compared = 0u64;
-        for y in 0..vh {
-            for x in 0..700u32 {
-                if let Some(c) = cell {
-                    if x >= c.x.max(0) as u32
-                        && x < (c.x + c.w).max(0) as u32
-                        && (y as i32) >= c.y
-                        && (y as i32) < c.y + c.h
-                    {
-                        continue;
-                    }
-                }
-                let i = y * 700 + x as usize;
-                diff += (preview.pixels[i] as i64 - full.pixels[i] as i64).unsigned_abs();
-                compared += 1;
-            }
-        }
-        assert!(
-            diff <= compared,
-            "preview differs from render by {diff} over {compared} px"
-        );
-        assert!(
-            r.cache_bytes() <= PDF_CACHE_BYTES,
-            "cap holds: {}",
-            r.cache_bytes()
-        );
-    }
-
-    #[test]
-    fn sharp_redraw_after_drag_reuses_the_overscan() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        let mut fonts = Fonts::new();
-        r.set_zoom_at(2.0, (0.0, 0.0), 700, 900);
-        let (mx, my) = r.max_pos(0, 2.0, 700, 900);
-        assert!(mx > 40.0);
-        (r.x, r.y) = (0.0, my - 30.0);
-        r.ensure_preview(700, 900);
-        assert!(r.preview.is_some(), "overscan rendered");
-        // A fractional drag ending inside the overscan.
-        r.x += 37.6;
-        r.y += 21.3;
-        assert!(r.preview_covers(700, 900), "overscan still covers");
-        let sharp = match r.final_present(&mut fonts, 700, 900, MODE_CONTENT, true) {
-            TouchEffect::Present { canvas, .. } => canvas,
-            other => panic!("expected present, got {other:?}"),
-        };
-        let full = r.render(&mut fonts, 700, 900);
-        let vh = 900_usize;
-        let cell = r.minimap_thumb(700, 900);
-        let mut off = 0;
-        for y in 0..vh {
-            for x in 0..700u32 {
-                if let Some(c) = cell {
-                    if x >= c.x.max(0) as u32
-                        && x < (c.x + c.w).max(0) as u32
-                        && (y as i32) >= c.y
-                        && (y as i32) < c.y + c.h
-                    {
-                        continue;
-                    }
-                }
-                let i = y * 700 + x as usize;
-                // The two are drawn from different corners, so a few
-                // edges round to the next of the 16 grays.
-                let d = sharp.pixels[i].abs_diff(full.pixels[i]);
-                assert!(d <= 17, "overscan crop differs by {d} at ({x},{y})");
-                off += usize::from(d > 0);
-            }
-        }
-        assert!(off < 700, "{off} pixels differ");
-    }
-
-    #[test]
-    fn minimap_outline_is_complete_black_with_white_halo() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        let mut fonts = Fonts::new();
-        r.set_zoom_at(2.0, (0.0, 0.0), 1404, 1872);
-        r.next(1404, 1872); // movement: the map is up
-        let canvas = r.render(&mut fonts, 1404, 1872);
-        let footprint = {
-            let (w, h) = r.box_pt_current();
-            minimap::layout(1404, 1872, w / h).0
-        };
-        let thumb = r.map_thumb.expect("map thumb");
-        let halo = minimap::halo_px(1404);
-        let t = minimap::outline_px(1404);
-        assert_eq!((halo, t), (8, 4));
-        let outline = minimap::inset(footprint, halo);
-        let px = |x: i32, y: i32| canvas.pixels[y as usize * 1404 + x as usize];
-        // Every pixel of the 4 px outline band is black — the
-        // thumbnail must not paint over any side of it.
-        for y in outline.y..outline.y + outline.h {
-            for x in outline.x..outline.x + outline.w {
-                let band = x - outline.x < t
-                    || outline.x + outline.w - 1 - x < t
-                    || y - outline.y < t
-                    || outline.y + outline.h - 1 - y < t;
-                if band {
-                    assert_eq!(px(x, y), 0, "outline pixel ({x},{y}) not black");
-                }
-            }
-        }
-        // The halo outside the outline is pure white, so the map
-        // reads clearly over page text.
-        for y in footprint.y..footprint.y + footprint.h {
-            for x in footprint.x..footprint.x + footprint.w {
-                let inside_outline = x >= outline.x
-                    && x < outline.x + outline.w
-                    && y >= outline.y
-                    && y < outline.y + outline.h;
-                if !inside_outline {
-                    assert_eq!(px(x, y), 255, "halo pixel ({x},{y}) not white");
-                }
-            }
-        }
-        // Thumbnail and view frame stay inside the outline.
-        assert!(thumb.x >= outline.x + t && thumb.y >= outline.y + t);
-        assert!(thumb.x + thumb.w <= outline.x + outline.w - t);
-        assert!(thumb.y + thumb.h <= outline.y + outline.h - t);
-        let (bw, bh) = r.box_pt_current();
-        let (s, _) = r.eff_scale_for(r.page(), r.zoom(), 1404, 1872);
-        let (posx, posy) = r.pos();
-        let frame = minimap::view_frame(thumb, (bw * s, bh * s), (posx, posy), (1404.0, 1872.0));
-        assert!(frame.x >= outline.x && frame.y >= outline.y);
-        assert!(frame.x + frame.w <= outline.x + outline.w);
-        assert!(frame.y + frame.h <= outline.y + outline.h);
-    }
-
-    #[test]
-    fn long_gesture_session_leaves_panel_equal_to_canvas() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        let mut fonts = Fonts::new();
-        let mut panel = r.render(&mut fonts, 700, 900);
-        let apply = |panel: &mut Canvas, e: &TouchEffect| {
-            if let TouchEffect::Present { canvas, rect, .. } = e {
-                match rect {
-                    Some(rect) => {
-                        let (x, y, rw, rh) = *rect;
-                        for row in 0..rh.max(0) as u32 {
-                            let (px, py) = (x, y + row as i32);
-                            if px < 0
-                                || py < 0
-                                || px + rw > canvas.width as i32
-                                || py >= canvas.height as i32
-                            {
-                                continue;
-                            }
-                            let from = (py as usize * canvas.width as usize) + px as usize;
-                            panel.pixels[from..from + rw as usize]
-                                .copy_from_slice(&canvas.pixels[from..from + rw as usize]);
-                        }
-                    }
-                    None => panel.pixels.copy_from_slice(&canvas.pixels),
-                }
-            }
-        };
-        // Tap right (held), expire -> page 2 final.
-        let e = tap_msgs(&mut r, &mut fonts, 600, 500, 0, Some(&panel.clone()));
-        apply(&mut panel, &e);
-        let e = r.poll(
-            &mut fonts,
-            700,
-            900,
-            Instant::now() + Duration::from_millis(400),
-        );
-        apply(&mut panel, &e);
-        assert_eq!(r.page(), 1);
-        // Double tap -> 2x.
-        let base = panel.clone();
-        let e = tap_msgs(&mut r, &mut fonts, 300, 400, 10_000, Some(&base));
-        apply(&mut panel, &e);
-        let base = panel.clone();
-        let e = tap_msgs(&mut r, &mut fonts, 300, 400, 10_150, Some(&base));
-        apply(&mut panel, &e);
-        // Drag with previews.
-        let mut base = panel.clone();
-        let mut t = 20_000;
-        let e = touch(&mut r, &mut fonts, D, 1, 400, 400, t, Some(&base));
-        apply(&mut panel, &e);
-        for (x, y) in [(350, 420), (300, 440), (250, 460), (220, 470)] {
-            t += 200;
-            base = panel.clone();
-            let e = touch(&mut r, &mut fonts, M, 1, x, y, t, Some(&base));
-            apply(&mut panel, &e);
-        }
-        t += 200;
-        base = panel.clone();
-        let e = touch(&mut r, &mut fonts, U, 1, 220, 470, t, Some(&base));
-        apply(&mut panel, &e);
-        // Pinch out to ~1.2x then back in.
-        base = panel.clone();
-        touch(&mut r, &mut fonts, D, 1, 250, 400, t + 1000, Some(&base));
-        let e = touch(&mut r, &mut fonts, D, 2, 450, 400, t + 1010, Some(&base));
-        apply(&mut panel, &e);
-        base = panel.clone();
-        let e = touch(&mut r, &mut fonts, M, 2, 400, 400, t + 1300, Some(&base));
-        apply(&mut panel, &e);
-        base = panel.clone();
-        let e = touch(&mut r, &mut fonts, U, 2, 400, 400, t + 1400, Some(&base));
-        apply(&mut panel, &e);
-        base = panel.clone();
-        let e = touch(&mut r, &mut fonts, U, 1, 250, 400, t + 1450, Some(&base));
-        apply(&mut panel, &e);
-        // Minimap tap (visible: last movement is fresh).
-        if let Some(thumb) = r.minimap_thumb(700, 900) {
-            let base = panel.clone();
-            let e = tap_msgs(
-                &mut r,
-                &mut fonts,
-                thumb.x + thumb.w / 3,
-                thumb.y + thumb.h / 3,
-                t + 5000,
-                Some(&base),
-            );
-            apply(&mut panel, &e);
-        }
-        // One more tap-turn through the held-tap path.
-        let base = panel.clone();
-        let e = tap_msgs(&mut r, &mut fonts, 600, 500, t + 9000, Some(&base));
-        apply(&mut panel, &e);
-        let e = r.poll(
-            &mut fonts,
-            700,
-            900,
-            Instant::now() + Duration::from_millis(400),
-        );
-        apply(&mut panel, &e);
-        let expected = r.render(&mut fonts, 700, 900);
-        assert_eq!(
-            panel.pixels, expected.pixels,
-            "panel (all partials applied) equals the final canvas"
-        );
-        assert!(r.cache_bytes() <= PDF_CACHE_BYTES);
-    }
-
-    #[test]
-    fn fast_flick_while_zoomed_renders_final_at_release_point() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        let mut fonts = Fonts::new();
-        r.set_zoom_at(2.0, (0.0, 0.0), 700, 900); // 2x at (0,0)
-        let base = r.render(&mut fonts, 700, 900);
-        touch(&mut r, &mut fonts, D, 1, 500, 400, 0, Some(&base));
-        touch(&mut r, &mut fonts, M, 1, 400, 405, 50, Some(&base));
-        touch(&mut r, &mut fonts, M, 1, 300, 405, 90, Some(&base));
-        // Fast release: the recognizer calls this a swipe, but at
-        // zoom it is a drag end — one sharp render, place saved.
-        let e = touch(&mut r, &mut fonts, U, 1, 280, 405, 120, Some(&base));
-        assert!(matches!(
-            e,
-            TouchEffect::Present {
-                rect: None,
-                place_changed: true,
-                ..
-            }
-        ));
-        assert_eq!(r.page(), 0, "zoomed flick must not turn the page");
-        assert_eq!(r.pos(), (220.0, 0.0), "landed on the release delta");
-    }
-
-    #[test]
-    fn drag_end_lands_on_release_point_not_last_move() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        let mut fonts = Fonts::new();
-        r.set_zoom_at(2.0, (0.0, 0.0), 700, 900);
-        touch(&mut r, &mut fonts, D, 1, 400, 400, 0, None);
-        touch(&mut r, &mut fonts, M, 1, 350, 400, 100, None); // last move: -50
-        let e = touch(&mut r, &mut fonts, U, 1, 300, 400, 1000, None); // up: -100, slow
-        assert!(matches!(
-            e,
-            TouchEffect::Present {
-                rect: None,
-                place_changed: true,
-                ..
-            }
-        ));
-        assert_eq!(r.pos(), (100.0, 0.0));
-    }
-
-    #[test]
-    fn drag_renders_are_bounded_and_track_the_newest_position() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        let mut fonts = Fonts::new();
-        r.set_zoom_at(2.0, (0.0, 0.0), 700, 900);
-        let base = r.render(&mut fonts, 700, 900);
-        touch(&mut r, &mut fonts, D, 1, 400, 400, 0, Some(&base));
-        let mut presents = 0u32;
-        let mut last_x = 400;
-        for i in 1..=120i64 {
-            last_x = if i <= 100 {
-                400 - i
-            } else {
-                300 + (i - 100) * 4
-            };
-            let e = touch(
-                &mut r,
-                &mut fonts,
-                M,
-                1,
-                last_x as i32,
-                400,
-                i * 16,
-                Some(&base),
-            );
-            if let TouchEffect::Present { place_changed, .. } = e {
-                presents += 1;
-                assert!(!place_changed, "previews never save the place");
-            }
-        }
-        let e = touch(
-            &mut r,
-            &mut fonts,
-            U,
-            1,
-            last_x as i32,
-            400,
-            120 * 16 + 500,
-            Some(&base),
-        );
-        assert!(matches!(
-            e,
-            TouchEffect::Present {
-                rect: None,
-                place_changed: true,
-                ..
-            }
-        ));
-        // 120 moves over ~1.9 s of gesture time: previews at most
-        // one per PREVIEW_INTERVAL_MS, plus the final render.
-        assert!(
-            presents <= 1 + 1920 / PREVIEW_INTERVAL_MS as u32 + 1,
-            "drag queued {presents} preview renders"
-        );
-        // Position follows the newest cumulative delta from the
-        // down point, not a sum of replayed increments.
-        assert_eq!(r.pos().0, (400 - last_x) as f32);
-    }
-
-    #[test]
-    fn minimap_drag_moves_view_and_renders_final_on_release() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        let mut fonts = Fonts::new();
-        r.set_zoom_at(2.0, (0.0, 0.0), 700, 900);
-        r.next(700, 900); // movement: map visible
-        let base = r.render(&mut fonts, 700, 900);
-        let thumb = r.map_thumb.expect("map drawn");
-        let (bw, bh) = r.box_pt_current();
-        let (s, _) = r.eff_scale_for(0, r.zoom(), 700, 900);
-        // Drag inside the thumb: down near its centre, move to
-        // its top-left corner area, release slowly.
-        let (sx, sy) = (thumb.x + thumb.w / 2, thumb.y + thumb.h / 2);
-        let (ex, ey) = (thumb.x + 4, thumb.y + 4);
-        touch(&mut r, &mut fonts, D, 1, sx, sy, 0, Some(&base));
-        touch(
-            &mut r,
-            &mut fonts,
-            M,
-            1,
-            (sx + ex) / 2,
-            sy,
-            100,
-            Some(&base),
-        );
-        touch(&mut r, &mut fonts, M, 1, ex, ey, 200, Some(&base));
-        let expected = minimap::pos_for_point(thumb, (bw * s, bh * s), (700.0, 900.0), ex, ey);
-        let e = touch(&mut r, &mut fonts, U, 1, ex, ey, 1200, Some(&base));
-        assert!(
-            matches!(
-                e,
-                TouchEffect::Present {
-                    rect: None,
-                    place_changed: true,
-                    ..
-                }
-            ),
-            "release inside the map renders the page sharply: {e:?}"
-        );
-        assert_eq!(r.pos(), expected, "view centred where the finger ended");
-    }
-
-    #[test]
-    fn pinch_release_clamps_zoom_and_snaps_to_fit() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        let mut fonts = Fonts::new();
-        r.set_zoom_at(2.0, (0.0, 0.0), 700, 900); // 2x
-        let base = r.render(&mut fonts, 700, 900);
-        // Pinch in to 0.4x of the start distance: 2 * 0.4 = 0.8,
-        // below the snap threshold, so it settles at Fit.
-        touch(&mut r, &mut fonts, D, 1, 250, 400, 0, Some(&base));
-        touch(&mut r, &mut fonts, D, 2, 450, 400, 10, Some(&base));
-        touch(&mut r, &mut fonts, M, 2, 330, 400, 100, Some(&base));
-        let e = touch(&mut r, &mut fonts, U, 2, 330, 400, 200, Some(&base));
-        assert!(matches!(
-            e,
-            TouchEffect::Present {
-                place_changed: true,
-                ..
-            }
-        ));
-        assert_eq!(r.zoom(), 1.0, "snapped to fit");
-        assert_eq!(r.pos(), (0.0, 0.0));
-        touch(&mut r, &mut fonts, U, 1, 250, 400, 210, Some(&base));
-        // Pinch out hard from Fit: clamps at MAX_ZOOM.
-        touch(&mut r, &mut fonts, D, 1, 150, 400, 1000, Some(&base));
-        touch(&mut r, &mut fonts, D, 2, 250, 400, 1010, Some(&base));
-        touch(&mut r, &mut fonts, M, 2, 650, 400, 1100, Some(&base));
-        touch(&mut r, &mut fonts, U, 2, 650, 400, 1200, Some(&base));
-        assert_eq!(r.zoom(), MAX_ZOOM);
-        touch(&mut r, &mut fonts, U, 1, 150, 400, 1210, Some(&base));
-    }
-
-    #[test]
-    fn finger_lost_mid_pinch_restores_view_and_recovers() {
-        let (mut r, _d) = open_fixture(&Place::default());
-        let mut fonts = Fonts::new();
-        r.set_zoom_at(2.0, (0.0, 0.0), 700, 900); // 2x at (0,0)
-        let base = r.render(&mut fonts, 700, 900);
-        touch(&mut r, &mut fonts, D, 1, 250, 400, 0, Some(&base));
-        touch(&mut r, &mut fonts, D, 2, 450, 400, 10, Some(&base));
-        touch(&mut r, &mut fonts, M, 2, 550, 400, 100, Some(&base));
-        // Finger 2 is lost: a cancel phase, no up ever arrives.
-        let e = touch(
-            &mut r,
-            &mut fonts,
-            crate::proto::PHASE_CANCEL,
-            2,
-            550,
-            400,
-            200,
-            Some(&base),
-        );
-        assert!(matches!(
-            e,
-            TouchEffect::Present {
-                rect: None,
-                place_changed: false,
-                ..
-            }
-        ));
-        assert_eq!(r.zoom(), 2.0, "zoom restored to pinch start");
-        assert_eq!(r.pos(), (0.0, 0.0));
-        assert_eq!(r.page(), 0);
-        // A fresh tap still turns the page afterwards.
-        tap_msgs(&mut r, &mut fonts, 600, 500, 10_000, Some(&base));
-        let e = r.poll(
-            &mut fonts,
-            700,
-            900,
-            Instant::now() + Duration::from_millis(400),
-        );
-        assert!(matches!(e, TouchEffect::Present { .. }));
-        assert_eq!(r.page(), 0, "tap steps within the zoomed page first");
-        assert!(r.pos().1 > 0.0 || r.pos().0 > 0.0, "stepped: {:?}", r.pos());
-    }
-
-    #[test]
-    fn gesture_shots_when_asked() {
-        // Image harvest for a human: FOLIO_PDF_GESTURE_SHOTS=/tmp/dir
-        let Ok(dir) = std::env::var("FOLIO_PDF_GESTURE_SHOTS") else {
-            return;
-        };
-        let (mut r, _d) = open_fixture(&Place::default());
-        let mut fonts = Fonts::new();
-        std::fs::create_dir_all(&dir).unwrap();
-        let save = |canvas: &Canvas, name: &str| {
-            std::fs::write(format!("{dir}/{name}.pgm"), canvas.to_pgm()).unwrap();
-        };
-        let c = r.render(&mut fonts, 1404, 1872);
-        save(&c, "01-fit");
-        r.set_zoom_at(2.0, (0.0, 0.0), 1404, 1872);
-        r.next(1404, 1872);
-        let c = r.render(&mut fonts, 1404, 1872);
-        save(&c, "02-zoomed-minimap");
-        let c = r.render(&mut fonts, 1404, 1872);
-        save(&c, "03-zoomed-minimap2");
-    }
+    c
 }

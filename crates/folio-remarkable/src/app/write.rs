@@ -1,86 +1,288 @@
-//! Writing on a PDF: the bar, answer pages, the question over the paper
-//! ("split"), and Done.
+//! Writing on a PDF: the bar, the pen, answer pages, the question over the
+//! paper ("split"), and Done.
 //!
-//! What is here: the state of the bar and the sheets, and every transition
-//! between them. What is not here yet, each marked CALL SITE: keeping
-//! strokes, the eraser, undo, answer pages in the document, and the two
-//! halves of the split.
+//! The shell draws the line under the pen by itself. When the pen lifts, the
+//! same line is kept in page units (`crate::ink`), as wide as the live one was
+//! on the glass, and drawn by the core in its place, so nothing jumps. The pen
+//! writes on a page that is only read too: then Undo and "Writing tools" come
+//! up.
+//!
+//! Strokes go to the disk about a second after they are made, on a thread of
+//! their own ([`Saver`]): a tap never waits for the disk.
 
 use std::io;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
 
 use folio_layout::Canvas;
 
 use super::{App, LiveInk, Sheet};
+use crate::ink::{self, InkView, LiveStroke};
 use crate::kit::{Rect, H, W};
 use crate::link::{rect_union, Link};
-use crate::proto::{INK_STYLE_HIGHLIGHTER, INK_STYLE_PEN, MODE_CONTENT, PHASE_UP};
-use crate::screens::write::{self, Act, AddPages, Bar, Tool, BAR, BETWEEN, QUESTION};
+use crate::pdf_reader::{area_of, Pane};
+use crate::proto::{
+    INK_STYLE_ERASER, INK_STYLE_HIGHLIGHTER, INK_STYLE_PEN, MODE_CONTENT, MODE_UI, PHASE_CANCEL,
+    PHASE_DOWN, PHASE_UP,
+};
+use crate::screens::write::{self, Act, AddPages, Bar, Tool};
 use crate::screens::{Hits, Screen};
+use crate::state::{Bookmark, Place};
+use crate::worksheet::{self, InkFile, Mark, Worksheet};
+
+/// The writing is saved this long after the last time.
+const SAVE_EVERY: Duration = Duration::from_millis(1000);
+/// After a save that failed.
+const SAVE_AGAIN: Duration = Duration::from_secs(15);
+/// Longest wait for the disk when the book or Folio closes.
+const SAVE_WAIT: Duration = Duration::from_secs(5);
+/// The pen may come back soon: no work ahead for this long.
+const NEAR: Duration = Duration::from_millis(1500);
+/// On a page that is only read, a touch of the pen this soon after a stroke is
+/// a dot; later it is a tap.
+const DOTS: Duration = Duration::from_secs(4);
+/// The pen counts as still within this distance.
+const STILL: i32 = 8;
+/// What the eraser took off is shown at most this often.
+const RUB_EVERY: Duration = Duration::from_millis(90);
 
 #[derive(Default)]
 pub(super) struct Write {
-    /// The bar is up and the pen writes.
+    /// The bar is up.
     pub on: bool,
+    /// The page that was written on while reading: Undo stands on it.
+    pub wrote_on: Option<usize>,
     bar: Bar,
     add: AddPages,
-    split: bool,
-    /// Question on show in the split.
-    question: usize,
-    half: usize,
-    /// Changes Undo can take back.
-    done: Vec<Change>,
-    /// A stroke is under way.
-    down: bool,
+    stroke: Option<Stroke>,
+    /// The pen's last message, and the end of the last stroke.
+    near: Option<Instant>,
+    inked: Option<Instant>,
+    saver: Saver,
+    /// The next page comes up with the bar.
+    next_on: bool,
 }
 
-/// CALL SITE: a stroke drawn, strokes rubbed out, a page added or removed.
-enum Change {}
+/// The pen is down on the paper.
+struct Stroke {
+    pane: Pane,
+    view: InkView,
+    /// Added to the pen's place: the live line of an odd width lies half a
+    /// pixel further on.
+    nudge: f32,
+    what: What,
+    from: (i32, i32),
+    /// Furthest the pen has been from there.
+    far: i32,
+}
+
+enum What {
+    Line(LiveStroke),
+    Rub {
+        last: (f32, f32),
+        /// Box on the page that lost ink and is not shown yet.
+        lost: Option<[f32; 4]>,
+        shown: Option<Instant>,
+    },
+}
+
+// ------------------------------------------------------------------- saving
+
+/// Writes the ink to the disk, one file after the other.
+#[derive(Default)]
+struct Saver {
+    thread: Option<(Sender<InkFile>, Receiver<Result<(), InkFile>>)>,
+    /// Files on their way.
+    out: usize,
+    next: Option<Instant>,
+    failed: bool,
+    /// Not written, of books that are no longer open: tried again.
+    kept: Vec<InkFile>,
+}
+
+impl Saver {
+    fn send(&mut self, f: InkFile) {
+        if self.thread.is_none() {
+            let (to, files) = channel::<InkFile>();
+            let (done, from) = channel();
+            let work = move || {
+                for f in files {
+                    let r = f.write().map_err(|e| {
+                        eprintln!("folio-remarkable: the writing was not saved: {e}");
+                        f
+                    });
+                    if done.send(r).is_err() {
+                        return;
+                    }
+                }
+            };
+            let named = std::thread::Builder::new().name("ink".into());
+            if named.spawn(work).is_ok() {
+                self.thread = Some((to, from));
+            }
+        }
+        self.out += 1;
+        if let Some((to, _)) = &self.thread {
+            if to.send(f).is_ok() {
+                return;
+            }
+        }
+        self.thread = None;
+        self.out -= 1;
+        self.failed = true;
+    }
+
+    /// What came back; with `wait`, until everything has.
+    fn results(&mut self, wait: Option<Duration>) -> Vec<Result<(), InkFile>> {
+        let until = wait.map(|d| Instant::now() + d);
+        let mut l = Vec::new();
+        while self.out > 0 {
+            let Some((_, from)) = &self.thread else {
+                self.out = 0;
+                break;
+            };
+            let left = until.map_or(Duration::ZERO, |u| {
+                u.saturating_duration_since(Instant::now())
+            });
+            match from.recv_timeout(left) {
+                Ok(r) => {
+                    self.out -= 1;
+                    l.push(r);
+                }
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.thread = None;
+                    self.out = 0;
+                }
+            }
+        }
+        l
+    }
+}
 
 impl<L: Link> App<L> {
+    /// Hands the writing to the disk if it changed and it is time.
+    pub(super) fn save_ink(&mut self, now: bool) {
+        let clock = self.now();
+        if !now && self.write.saver.next.is_some_and(|t| clock < t) {
+            return;
+        }
+        self.saved_ink(None);
+        let mut files = std::mem::take(&mut self.write.saver.kept);
+        if let Some((r, _)) = self.pdf_parts() {
+            // What is open now is newer.
+            files.retain(|f| !r.owns(f));
+            files.extend(r.to_save());
+        }
+        if !files.is_empty() {
+            let s = &mut self.write.saver;
+            s.next = Some(clock + if s.failed { SAVE_AGAIN } else { SAVE_EVERY });
+            files.into_iter().for_each(|f| s.send(f));
+        }
+    }
+
+    /// Hands it over, and waits until it is on the disk.
+    pub(super) fn flush_ink(&mut self) {
+        self.save_ink(true);
+        self.saved_ink(Some(SAVE_WAIT));
+    }
+
+    fn saved_ink(&mut self, wait: Option<Duration>) {
+        for r in self.write.saver.results(wait) {
+            self.write.saver.failed = r.is_err();
+            let Err(f) = r else { continue };
+            match self.pdf_parts() {
+                Some((r, _)) if r.owns(&f) => r.not_saved(&f),
+                _ => self.write.saver.kept.push(f),
+            }
+        }
+    }
+
+    /// Between messages.
+    pub(super) fn write_idle(&mut self) -> io::Result<()> {
+        if self.pdf().is_none() || self.write_pen_busy() {
+            return Ok(());
+        }
+        let was = self.write.saver.failed;
+        self.save_ink(false);
+        if self.write.saver.failed && !was {
+            return self.say("The writing could not be saved. Is there space left?", 4000);
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------- the mode
+
     pub(super) fn start_writing(&mut self) -> io::Result<()> {
-        if self.pdf().is_none() {
+        if self.pdf().is_none_or(|r| r.is_picture_book()) {
             return Ok(());
         }
         self.sheet = None;
-        self.read.undo = None;
-        self.write.on = true;
-        self.write.split = false;
+        self.enter_writing();
         self.show(MODE_CONTENT)
     }
 
+    fn enter_writing(&mut self) {
+        self.write.on = true;
+        self.write.wrote_on = None;
+        if let Some((r, _)) = self.pdf_parts() {
+            r.reset_gesture();
+            r.set_writing(true);
+        }
+        self.zoom_is_known();
+    }
+
     fn stop_writing(&mut self) -> io::Result<()> {
-        self.write.on = false;
-        self.write.split = false;
+        self.end_writing();
         self.sheet = None;
         self.show(MODE_CONTENT)
     }
 
-    /// Draws the bar, and the split, over the page.
-    pub(super) fn draw_writing(&mut self, c: &mut Canvas, hits: &mut Hits) {
-        let (page, pages) = self.pdf().map_or((0, 1), |r| (r.page(), r.page_count()));
-        self.write.bar.page = page;
-        self.write.bar.pages = pages;
-        self.write.bar.name = format!("Page {}", page + 1);
-        self.write.bar.can_undo = !self.write.done.is_empty();
-        // CALL SITE: true on the last answer page.
-        self.write.bar.last_answer = false;
-        write::bar(&mut self.fonts, c, hits, &self.write.bar);
-        if self.write.split {
-            write::between(
-                &mut self.fonts,
-                c,
-                hits,
-                self.write.question,
-                self.write.half,
-            );
+    /// The bar goes, without drawing.
+    pub(super) fn end_writing(&mut self) {
+        self.write.wrote_on = None;
+        self.write.stroke = None;
+        if !std::mem::take(&mut self.write.on) {
+            return;
         }
+        if let Some((r, _)) = self.pdf_parts() {
+            r.set_writing(false);
+        }
+        self.zoom_is_known();
+    }
+
+    /// Draws the bar, and what stands on the page, over it.
+    pub(super) fn draw_writing(&mut self, c: &mut Canvas, hits: &mut Hits) {
+        let Some(r) = self.pdf() else { return };
+        let (w, page) = (r.worksheet(), r.page());
+        let bar = Bar {
+            tool: self.write.bar.tool,
+            pen: self.write.bar.pen,
+            can_undo: w.can_undo(),
+            page,
+            pages: w.len(),
+            name: w.bar_name(page),
+            last_answer: w.offers_new(page),
+        };
+        let split = r.is_split().then(|| (r.question_number(), r.half()));
+        let answer = r.on_answer();
+        write::bar(&mut self.fonts, c, hits, &bar);
+        match split {
+            Some((q, half)) => write::between(&mut self.fonts, c, hits, q, half),
+            None if answer => write::show_question(&mut self.fonts, c, hits),
+            None => {}
+        }
+        self.write.bar = bar;
     }
 
     pub(super) fn draw_write_sheet(&mut self, c: &mut Canvas, s: &Sheet) -> Hits {
         match s {
-            Sheet::AddPages => write::add_pages(&mut self.fonts, c, &self.write.add),
+            Sheet::AddPages => {
+                self.write.add.on_answer = self.pdf().is_some_and(|r| r.on_answer());
+                write::add_pages(&mut self.fonts, c, &self.write.add)
+            }
             _ => {
-                let counts = self.rel().and_then(|r| self.writing_counts(&r));
+                let counts = self.pdf().map(|r| r.worksheet().count_text());
                 write::done(&mut self.fonts, c, &counts.unwrap_or_default())
             }
         }
@@ -90,31 +292,34 @@ impl<L: Link> App<L> {
         match a {
             Act::Tool(t) => {
                 self.write.bar.tool = t;
-                self.update()
+                self.bar_changed()
             }
             Act::Pen(i) => {
                 self.write.bar.tool = Tool::Pen;
                 self.write.bar.pen = i;
-                self.update()
+                self.bar_changed()
             }
             Act::Undo => self.write_undo(),
             Act::Turn(by) => {
-                let Some((r, _)) = self.pdf_parts() else {
-                    return Ok(());
+                let e = self.pdf_parts().map(|(r, _)| r.next_page(by > 0));
+                self.pdf_effect(e.unwrap_or(crate::pdf_reader::TouchEffect::None))
+            }
+            Act::AddPage => self.open_sheet(Sheet::AddPages),
+            Act::AddNow => {
+                let AddPages {
+                    paper,
+                    many,
+                    at_end,
+                    ..
+                } = self.write.add;
+                let place = match at_end {
+                    true => worksheet::Place::AtEnd,
+                    false => worksheet::Place::AfterThis,
                 };
-                let to = r.page().saturating_add_signed(by as isize);
-                if to >= r.page_count() || !r.go_to_page(to) {
-                    return Ok(());
-                }
-                self.note_place();
-                self.show(MODE_CONTENT)
-            }
-            // CALL SITE: adds `self.write.add.many` pages at once.
-            Act::AddPage | Act::AddNow => {
                 self.sheet = None;
-                self.update()
+                self.pages_added(|r, marks| r.add_answers(paper, many, place, marks))
             }
-            Act::More => self.open_sheet(Sheet::AddPages),
+            Act::More => self.pages_added(|r, marks| r.add_same(marks)),
             Act::Paper(p) => {
                 self.write.add.paper = p;
                 self.update_sheet()
@@ -127,109 +332,491 @@ impl<L: Link> App<L> {
                 self.write.add.at_end = v;
                 self.update_sheet()
             }
-            // CALL SITE: takes the answer page on screen out.
             Act::RemovePage => {
                 self.sheet = None;
-                self.update()
+                if !self.with_marks(|r, marks| r.remove_answer(marks)) {
+                    return self.update();
+                }
+                self.show(MODE_CONTENT)?;
+                self.say("Page removed. Undo brings it back", 1800)
             }
             Act::Split(v) => {
-                self.write.split = v;
-                self.update()
+                if let Some((r, _)) = self.pdf_parts() {
+                    r.set_split(v);
+                }
+                self.zoom_is_known();
+                self.show(MODE_CONTENT)
             }
             Act::Question(by) => {
-                let all = self.pdf().map_or(1, |r| r.page_count());
-                let q = self.write.question.saturating_add_signed(by as isize);
-                self.write.question = q.min(all - 1);
+                if let Some((r, _)) = self.pdf_parts() {
+                    r.move_question(by);
+                }
                 self.update()
             }
             Act::Half(i) => {
-                self.write.half = i;
+                if let Some((r, _)) = self.pdf_parts() {
+                    r.set_half(i);
+                }
                 self.update()
             }
-            Act::Done => match self.rel().is_some_and(|r| self.has_writing(&r)) {
-                true => self.open_sheet(Sheet::Done),
-                false => self.stop_writing(),
-            },
+            Act::Done => {
+                self.save_ink(true);
+                self.open_sheet(Sheet::Done)
+            }
             Act::Close => {
                 self.stop_writing()?;
-                self.save_before_slow();
+                self.note_place();
+                self.save_now();
                 Ok(())
             }
         }
     }
 
+    /// Another tool or pen: only the bar changes.
+    fn bar_changed(&mut self) -> io::Result<()> {
+        let mut hits = Hits::new();
+        let mut c = std::mem::replace(&mut self.base, Canvas::new(1, 1));
+        write::bar(&mut self.fonts, &mut c, &mut hits, &self.write.bar);
+        self.base = c;
+        self.update_sheet()
+    }
+
+    fn pages_added(
+        &mut self,
+        add: impl FnOnce(&mut crate::pdf_reader::PdfReader, &mut Vec<Mark>) -> bool,
+    ) -> io::Result<()> {
+        if !self.with_marks(add) {
+            return self.update();
+        }
+        self.zoom_is_known();
+        self.show(MODE_CONTENT)?;
+        let name = self.pdf().map_or(String::new(), |r| r.page_name(r.page()));
+        self.say(format!("{name} is ready"), 1100)
+    }
+
+    /// Changes the pages: the bookmarks move with theirs, and all is saved.
+    fn with_marks(
+        &mut self,
+        change: impl FnOnce(&mut crate::pdf_reader::PdfReader, &mut Vec<Mark>) -> bool,
+    ) -> bool {
+        let Some(rel) = self.rel() else {
+            return false;
+        };
+        let mut marks = marks_of(&self.state.bookmarks(&rel));
+        let before = marks.clone();
+        let done = match self.pdf_parts() {
+            Some((r, _)) => change(r, &mut marks),
+            None => return false,
+        };
+        if marks != before {
+            self.state.book_mut(&rel).bookmarks = bookmarks_of(&marks);
+        }
+        if done {
+            self.read.back = None;
+            self.note_place();
+            self.save_ink(true);
+            self.save_now();
+        }
+        done
+    }
+
     pub(super) fn write_undo(&mut self) -> io::Result<()> {
-        match self.write.done.pop() {
-            Some(c) => match c {},
-            None => Ok(()),
+        self.write.wrote_on = None;
+        let from = self.pdf().map(|r| (r.page(), r.page_count()));
+        if !self.with_marks(|r, marks| r.undo(marks)) {
+            return self.update();
+        }
+        match self.pdf().map(|r| (r.page(), r.page_count())) == from {
+            true => self.update(),
+            false => self.show(MODE_CONTENT),
         }
     }
 
     // ------------------------------------------------------------------ pen
 
-    /// The paper: below the bar, or below the question.
-    fn paper(&self) -> Rect {
-        let top = match self.write.split {
-            true => BAR + QUESTION + BETWEEN,
-            false => BAR,
-        };
-        Rect::new(0, top, W, H - top)
+    /// Where the pen leaves ink now, and how it looks.
+    pub(super) fn write_ink(&mut self) -> Option<LiveInk> {
+        let tool = self.tool();
+        let pen = self.write.bar.pen;
+        let (r, _) = self.pdf_parts()?;
+        if r.is_picture_book() {
+            return None;
+        }
+        let panes = r.panes();
+        // The page being answered says how wide the line is.
+        let scale = panes.last()?.at.scale;
+        let rects = panes.iter().map(Pane::paper).collect();
+        Some(match tool {
+            Tool::Pen => (rects, INK_STYLE_PEN, on_glass(ink::PENS[pen].1, scale)),
+            Tool::Highlight => (
+                rects,
+                INK_STYLE_HIGHLIGHTER,
+                on_glass(ink::HIGHLIGHT_WIDTH, scale),
+            ),
+            // Rubbing out leaves no ink.
+            Tool::Eraser => (rects, INK_STYLE_ERASER, 0),
+        })
     }
 
-    /// Where the pen leaves ink now, and how it looks.
-    ///
-    /// CALL SITE: the width of the chosen pen times the zoom; one place for
-    /// each half when an answer page is beside the page.
-    pub(super) fn write_ink(&self) -> Option<LiveInk> {
-        match self.write.bar.tool {
-            Tool::Pen => Some((vec![self.paper()], INK_STYLE_PEN, 0)),
-            Tool::Highlight => Some((vec![self.paper()], INK_STYLE_HIGHLIGHTER, 0)),
-            // Rubbing out leaves no ink.
-            Tool::Eraser => None,
+    /// While reading the pen only writes.
+    fn tool(&self) -> Tool {
+        match self.write.on {
+            true => self.write.bar.tool,
+            false => Tool::Pen,
         }
     }
 
     pub(super) fn write_pen_busy(&self) -> bool {
-        self.write.down
+        self.write.stroke.is_some()
+    }
+
+    /// The pen was here a moment ago, so it may be back at once.
+    pub(super) fn pen_is_near(&self) -> bool {
+        let near = |t: Instant| self.now().saturating_duration_since(t) < NEAR;
+        self.write_pen_busy() || self.write.near.is_some_and(near)
     }
 
     /// The pen on the paper.
-    pub(super) fn write_pen(
-        &mut self,
-        phase: i32,
-        x: i32,
-        y: i32,
-        _pressure: i32,
-        _ms: u64,
-    ) -> io::Result<()> {
-        self.write.down = phase != PHASE_UP && phase != crate::proto::PHASE_CANCEL;
-        let dot = (x - 24, y - 24, 48, 48);
-        self.ink_box = Some(self.ink_box.map_or(dot, |b| rect_union(b, dot)));
-        if self.write.down {
+    pub(super) fn write_pen(&mut self, phase: i32, x: i32, y: i32) -> io::Result<()> {
+        self.write.near = Some(self.now());
+        self.ink_at(x, y);
+        match phase {
+            PHASE_DOWN => {
+                self.pen_down(x, y);
+                Ok(())
+            }
+            PHASE_UP => {
+                self.pen_moved(x, y)?;
+                self.pen_up()
+            }
+            PHASE_CANCEL => self.pen_up(),
+            _ => self.pen_moved(x, y),
+        }
+    }
+
+    /// The shell may have drawn here.
+    pub(super) fn ink_at(&mut self, x: i32, y: i32) {
+        let room = match self.tool() {
+            Tool::Eraser => return,
+            Tool::Pen => 30,
+            Tool::Highlight => 76,
+        };
+        let dot = (x - room, y - room, 2 * room, 2 * room);
+        let b = self.ink_box.map_or(dot, |b| rect_union(b, dot));
+        let (x0, y0) = (b.0.max(0), b.1.max(0));
+        let (x1, y1) = ((b.0 + b.2).min(W), (b.1 + b.3).min(H));
+        self.ink_box = Some((x0, y0, (x1 - x0).max(1), (y1 - y0).max(1)));
+    }
+
+    fn pen_down(&mut self, x: i32, y: i32) {
+        let (tool, pen) = (self.tool(), self.write.bar.pen);
+        let Some((r, _)) = self.pdf_parts() else {
+            return;
+        };
+        // The hand holding the pen does nothing.
+        r.reset_gesture();
+        let live = r.panes().last().map_or(1.0, |p| p.at.scale);
+        let pane = r.pane_at(x, y);
+        self.write.stroke = pane.map(|pane| {
+            let view = pane.ink_view(pane.area);
+            let line = |kind, units: f32| {
+                let px = on_glass(units, live);
+                let nudge = if px % 2 == 1 { 0.5 } else { 0.0 };
+                let at = view.to_page(x as f32 + nudge, y as f32 + nudge);
+                let l = LiveStroke::new(kind, px as f32 / view.scale, at);
+                (What::Line(l), nudge)
+            };
+            let (what, nudge) = match tool {
+                Tool::Pen => line(ink::Kind::Pen, ink::PENS[pen].1),
+                Tool::Highlight => line(ink::Kind::Highlight, ink::HIGHLIGHT_WIDTH),
+                Tool::Eraser => {
+                    let last = view.to_page(x as f32, y as f32);
+                    let (lost, shown) = (None, None);
+                    (What::Rub { last, lost, shown }, 0.0)
+                }
+            };
+            Stroke {
+                pane,
+                view,
+                nudge,
+                what,
+                from: (x, y),
+                far: 0,
+            }
+        });
+        if tool == Tool::Eraser {
+            self.rub(x, y);
+        }
+    }
+
+    fn pen_moved(&mut self, x: i32, y: i32) -> io::Result<()> {
+        let Some(s) = &mut self.write.stroke else {
+            return Ok(());
+        };
+        s.far = s.far.max((x - s.from.0).abs()).max((y - s.from.1).abs());
+        if let What::Line(l) = &mut s.what {
+            l.add(s.view.to_page(x as f32 + s.nudge, y as f32 + s.nudge));
             return Ok(());
         }
-        // CALL SITE: keep the stroke and draw it. Until then its live ink
-        // is taken off again, so nothing looks saved that is not.
-        self.clear_ink()
+        self.rub(x, y);
+        let now = self.now();
+        if let Some(Stroke {
+            what: What::Rub { lost, shown, .. },
+            pane,
+            view,
+            ..
+        }) = &mut self.write.stroke
+        {
+            if shown.is_some_and(|t| now.saturating_duration_since(t) < RUB_EVERY) {
+                return Ok(());
+            }
+            if let Some(b) = lost.take() {
+                *shown = Some(now);
+                let (pane, view) = (*pane, *view);
+                return self.redraw(&pane, &view, b, MODE_UI);
+            }
+        }
+        Ok(())
+    }
+
+    /// The eraser goes on to a place: whole strokes it meets are gone.
+    fn rub(&mut self, x: i32, y: i32) {
+        let Some(Stroke {
+            what: What::Rub { last, .. },
+            pane,
+            view,
+            ..
+        }) = &mut self.write.stroke
+        else {
+            return;
+        };
+        let to = view.to_page(x as f32, y as f32);
+        let from = std::mem::replace(last, to);
+        let page = pane.page;
+        let gone = self
+            .pdf_parts()
+            .and_then(|(r, _)| r.erase(page, from, to));
+        if let (
+            Some(b),
+            Some(Stroke {
+                what: What::Rub { lost, .. },
+                ..
+            }),
+        ) = (gone, &mut self.write.stroke)
+        {
+            *lost = Some(lost.map_or(b, |a| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            }));
+        }
+    }
+
+    fn pen_up(&mut self) -> io::Result<()> {
+        let now = self.now();
+        let Some(s) = self.write.stroke.take() else {
+            return self.clear_ink();
+        };
+        let live = match s.what {
+            What::Line(l) => l,
+            What::Rub { lost, .. } => {
+                if let Some((r, _)) = self.pdf_parts() {
+                    r.erase_done();
+                }
+                return match lost {
+                    Some(b) => {
+                        self.redraw(&s.pane, &s.view, b, MODE_CONTENT)?;
+                        self.undo_shown()
+                    }
+                    None => self.undo_shown(),
+                };
+            }
+        };
+        let soon = |t: Instant| now.saturating_duration_since(t) < DOTS;
+        if !self.write.on && s.far <= STILL && !self.write.inked.is_some_and(soon) {
+            self.clear_ink()?;
+            return self.pdf_tap(s.from.0, s.from.1);
+        }
+        self.write.inked = Some(now);
+        let kind = live.kind();
+        let stroke = live.finish();
+        let bounds = stroke.bounds();
+        let kept = std::sync::Arc::new(stroke.clone());
+        let page = s.pane.page;
+        let added = self
+            .pdf_parts()
+            .is_some_and(|(r, _)| r.add_stroke(page, stroke));
+        if !added {
+            return self.clear_ink();
+        }
+        let first = !self.write.on && self.write.wrote_on != Some(page);
+        if first {
+            // Undo and "Writing tools" come up.
+            self.write.wrote_on = Some(page);
+            self.update()?;
+        } else if kind == ink::Kind::Pen && !self.meets_controls(&s.view, bounds) {
+            // A pen stroke lies over all the others: it alone is drawn.
+            kept.draw(&mut self.base, &s.view);
+            let c = self.compose();
+            self.present_changes(c, MODE_CONTENT)?;
+        } else {
+            self.redraw(&s.pane, &s.view, bounds, MODE_CONTENT)?;
+        }
+        self.undo_shown()?;
+        self.dirty = true;
+        self.save_ink(false);
+        Ok(())
+    }
+
+    /// "Undo" in the bar turns black with the first stroke.
+    fn undo_shown(&mut self) -> io::Result<()> {
+        let can = self.pdf().is_some_and(|r| r.worksheet().can_undo());
+        if !self.write.on || self.write.bar.can_undo == can {
+            return Ok(());
+        }
+        self.update()
+    }
+
+    /// Whether something stands on the page there that the ink goes under.
+    fn meets_controls(&self, view: &InkView, b: [f32; 4]) -> bool {
+        let a = view.area(b, 2.0);
+        let meets = |r: Rect| !area_of(r).cut(a).is_empty();
+        let map = self.pdf().and_then(|r| r.map_area());
+        self.base_hits.0.iter().any(|h| meets(h.rect))
+            || map.is_some_and(|m| meets(m.grow(20)))
+            // The ribbon and the handle.
+            || (!self.write.on && (a.y0 < 140 || a.y1 > H - 60))
+    }
+
+    /// Draws the box `b` of a page again and shows it.
+    fn redraw(&mut self, pane: &Pane, view: &InkView, b: [f32; 4], mode: i32) -> io::Result<()> {
+        if self.meets_controls(view, b) {
+            self.draw_base();
+        } else {
+            let a = view.area(b, 2.0);
+            let part = Rect::new(a.x0, a.y0, a.x1 - a.x0, a.y1 - a.y0);
+            let mut c = std::mem::replace(&mut self.base, Canvas::new(1, 1));
+            if let Some((r, fonts)) = self.pdf_parts() {
+                r.draw_part(fonts, &mut c, pane, part);
+            }
+            self.base = c;
+        }
+        let c = self.compose();
+        self.present_changes(c, mode)
     }
 
     // ---------------------------------------------------- what is written
 
     /// Whether a file has writing on it.
-    pub(super) fn has_writing(&self, _rel: &str) -> bool {
-        false
+    pub(super) fn has_writing(&self, rel: &str) -> bool {
+        match self.pdf().filter(|r| r.rel == rel) {
+            Some(r) => r.worksheet().has_work(),
+            None => Worksheet::exists(&self.root, rel),
+        }
     }
 
-    /// "2 questions, 3 answer pages" for a file with writing.
-    pub(super) fn writing_counts(&self, _rel: &str) -> Option<String> {
-        None
+    /// "2 question pages and 1 answer page" for a file with writing.
+    pub(super) fn writing_counts(&self, rel: &str) -> Option<String> {
+        match self.pdf().filter(|r| r.rel == rel) {
+            Some(r) => r.worksheet().has_work().then(|| r.worksheet().count_text()),
+            None => worksheet::stored_counts(&self.root, rel).map(worksheet::count_text),
+        }
     }
 
     /// Takes all writing and answer pages off a file.
-    pub(super) fn clear_writing(&mut self, _rel: &str) {}
-
-    /// Back to the page after Export.
-    pub(super) fn after_export(&mut self) -> io::Result<()> {
-        self.go(Screen::Read)
+    pub(super) fn clear_writing(&mut self, rel: &str) {
+        if self.rel().as_deref() == Some(rel) && self.pdf().is_some() {
+            self.with_marks(|r, marks| {
+                r.clear(marks);
+                true
+            });
+            self.flush_ink();
+            return;
+        }
+        let path = Worksheet::file_path(&self.root, rel);
+        let sources = worksheet::stored_counts(&self.root, rel).map_or(0, |c| c.0);
+        match Worksheet::load(&path, sources) {
+            Ok((mut w, _)) => {
+                let mut marks = marks_of(&self.state.bookmarks(rel));
+                w.clear(&mut marks);
+                self.state.book_mut(rel).bookmarks = bookmarks_of(&marks);
+                self.state.set_place(
+                    rel,
+                    Place {
+                        label: format!("Page 1 of {}", sources.max(1)),
+                        read: Some(1000 / sources.max(1) as u32),
+                        ..Place::default()
+                    },
+                );
+                self.dirty = true;
+                if let Err(e) = w.save(&path) {
+                    eprintln!("folio-remarkable: {}: {e}", path.display());
+                }
+            }
+            Err(e) => eprintln!("folio-remarkable: {}: {e}", path.display()),
+        }
     }
+
+    /// The file of a PDF moved: its writing and margins go along.
+    pub(super) fn move_writing(&mut self, from: &str, to: &str) {
+        let of = |rel: &str| {
+            [
+                Worksheet::file_path(&self.root, rel),
+                crate::pdf_reader::PdfReader::survey_path(&self.root, rel),
+            ]
+        };
+        for (a, b) in of(from).iter().zip(&of(to)) {
+            if !a.exists() {
+                continue;
+            }
+            // Something may still lie there of a book that is gone.
+            if b.exists() {
+                let aside = b.with_extension(format!("before-{}", crate::state::now_ms()));
+                let _ = std::fs::rename(b, aside);
+            }
+            if let Err(e) = std::fs::rename(a, b) {
+                eprintln!("folio-remarkable: {} did not move: {e}", a.display());
+            }
+        }
+    }
+
+    /// Back to the page after Export, with the bar up.
+    pub(super) fn after_export(&mut self) -> io::Result<()> {
+        let to = match self.pdf().is_some() {
+            true => Screen::Read,
+            false => Screen::Home,
+        };
+        self.write.next_on = to == Screen::Read;
+        self.go(to)
+    }
+
+    /// The page comes on screen: with the bar when it comes from Export.
+    pub(super) fn enter_pdf(&mut self) {
+        if std::mem::take(&mut self.write.next_on) {
+            self.enter_writing();
+        }
+    }
+}
+
+/// How wide a line is on the glass.
+fn on_glass(units: f32, scale: f32) -> i32 {
+    ((units * scale).round() as i32).clamp(1, 200)
+}
+
+fn marks_of(l: &[Bookmark]) -> Vec<Mark> {
+    l.iter().map(|m| (m.spine as usize, m.made_ms)).collect()
+}
+
+fn bookmarks_of(l: &[Mark]) -> Vec<Bookmark> {
+    l.iter()
+        .map(|&(page, made_ms)| Bookmark {
+            spine: page as u32,
+            block: 0,
+            ch: 0,
+            made_ms,
+        })
+        .collect()
 }

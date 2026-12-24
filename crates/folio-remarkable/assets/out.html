@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light">
+<title>{title}</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:34rem;background:#fff;color:#111;font:18px/1.45 system-ui,sans-serif;padding:28px 22px}
+[hidden]{display:none!important}
+h1{font:700 44px/1 Georgia,serif;margin:0 0 10px;padding-bottom:12px;border-bottom:3px solid}
+p{margin:14px 0}
+b{font-size:22px;overflow-wrap:anywhere}
+.c{border:2px solid #111;border-radius:14px;padding:18px;margin:24px 0}
+a,button{display:block;width:100%;font:700 20px/1.3 system-ui,sans-serif;padding:17px;border-radius:14px;border:2px solid #111;background:#fff;color:#111;margin-top:14px;cursor:pointer;text-align:center;text-decoration:none}
+.k{background:#111;color:#fff}
+input{display:block;width:11rem;font:inherit;font-size:2rem;letter-spacing:.35em;padding:.4rem .8rem;border:2px solid #111;border-radius:14px;margin-top:8px}
+:focus-visible{outline:3px solid #767676;outline-offset:3px}
+</style></head><body>
+<h1>Folio</h1>
+<p>From your reMarkable</p>
+<form id="ask">
+ <label for="code">Type the 4-digit code from your tablet</label>
+ <input type="text" id="code" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off">
+ <button class="k">Continue</button>
+ <p id="bad" role="alert" hidden></p>
+ <p>It is on the Export page, under the address.</p>
+</form>
+<!--known--><section id="file">
+<div class="c"><b>{title}</b><p>PDF, {pages}</p></div>
+<a class="k" id="share" href="/out/file" target="_blank">Share</a>
+<a id="print" href="/out/file" target="_blank">Print</a>
+<a id="save" href="/out/file?save=1" download>Save to files</a>
+<p id="m" role="status"></p>
+</section><!--/known-->
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+$('ask').hidden=!!$('file');
+$('ask').onsubmit=async e=>{e.preventDefault();const c=$('code').value.trim(),say=t=>{$('bad').textContent=t;$('bad').hidden=false},wrong='That is not the code. Check the tablet and try again.';
+ if(!/^\d{4}$/.test(c))return say(wrong);
+ try{const r=await fetch('/api/code',{method:'POST',body:c,cache:'no-store'});if(r.ok)location.replace('/out');else say(r.status===403?wrong:'Your tablet is not answering. Open Export on your tablet again.')}
+ catch(e){say('Your tablet is not answering. Open Export on your tablet again.')}};
+history.replaceState(null,'','/out'); /* takes the key out of the address bar */
+if($('file')){const say=t=>{$('m').textContent=t};
+ /* Browsers give the share list to secure pages only. Elsewhere the PDF opens, and the browser's own buttons share and print it. */
+ $('share').onclick=async e=>{if(!navigator.canShare||!isSecureContext)return say('The PDF opens. Share it from there.');
+  e.preventDefault();try{const b=await(await fetch('/out/file')).blob(),f=new File([b],document.title+'.pdf',{type:'application/pdf'});await navigator.share({files:[f]})}catch(e){if(e.name!=='AbortError')location.href='/out/file'}};
+ $('print').onclick=()=>say('The PDF opens. Print it from there.');
+ $('save').onclick=()=>say('Saved.')}
+</script></body></html>

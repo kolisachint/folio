@@ -1,21 +1,14 @@
 //! PDF pages as 8-bit gray images for a 1404x1872, 226 ppi, 16-level
 //! e-ink screen (reMarkable 2).
 //!
-//! Thin wrapper over `folio_parse::pdf::PdfDoc` (hayro rasterization)
-//! with the reading view the tablet needs: a page fitted into a white
-//! screen-sized canvas, a zoomed region of it, margin trimming with a
-//! box shared by neighbouring pages (so the scale does not jump
-//! between turns), an e-ink tone curve, and a byte-bounded LRU raster
-//! cache. The geometry ideas and constants come from the Kindle reader
-//! (`crates/folio-app/src/book.rs`, `pdf_geom.rs`); the Kindle output
-//! itself is untouched.
+//! Thin wrapper over `folio_parse::pdf::PdfDoc` (hayro rasterization) with
+//! what the tablet needs: finding the margins ([`margins`]), a page placed
+//! in a view ([`Pdf::frame`], [`Pdf::print`]), an e-ink tone curve, a
+//! byte-bounded cache of renderings, and writing a new PDF ([`export`]).
 //!
-//! Coordinates: page coordinates are PDF points (1/72 inch) with the
-//! origin at the top-left of the (rotation-applied) page, x to the
-//! right, y down — the same space the rasterizer renders in. Screen
-//! coordinates are pixels, origin top-left. [`Transform`] converts
-//! between the two in both directions, which is what later pen-note
-//! code needs to store a stroke as page points.
+//! Coordinates: a page is [`PAGE_UNITS`] wide, origin at the top left of the
+//! (rotated) page, y down. [`Placement`] converts between page units and
+//! screen pixels, so a pen stroke is kept in page units and never in pixels.
 //!
 //! Safety: files are capped in size and pages in count before parsing,
 //! every raster is capped in pixels before rendering, and every call
@@ -27,7 +20,7 @@
 
 pub mod export;
 pub mod margins;
-mod trim;
+mod tone;
 
 pub use margins::{Frame, Margins, Placement, Survey, PAGE_UNITS, ZOOMS};
 
@@ -69,9 +62,6 @@ pub const MAX_DIM: u32 = 8192;
 /// Most pixels per point a page may claim: a page side past this is
 /// not a page anyone prints, and scaling arithmetic on it is hostile.
 pub const MAX_PAGE_POINTS: f32 = 1_000_000.0;
-/// Highest zoom [`Pdf::render_region`] accepts.
-pub const MAX_ZOOM: f32 = 4.0;
-
 #[derive(Debug)]
 pub enum Error {
     /// The file could not be read (missing, a directory, permissions).
@@ -130,156 +120,47 @@ fn guard<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     }
 }
 
-/// A point, in whichever space the method's docs say: page points or
-/// screen/region pixels, x right, y down.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Point {
-    pub x: f32,
-    pub y: f32,
+/// Which part of which page a rendering holds, and how large.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Key {
+    page: usize,
+    /// Pixels per point.
+    scale_bits: u32,
+    /// The rendering's top left corner, in pixels from the page's.
+    x: i64,
+    y: i64,
+    w: u32,
+    h: u32,
 }
 
-impl Point {
-    pub const fn new(x: f32, y: f32) -> Self {
-        Point { x, y }
+impl Key {
+    /// Where `o` lies inside this rendering, if all of it does.
+    fn holds(&self, o: &Key) -> Option<(u32, u32)> {
+        let (dx, dy) = (o.x - self.x, o.y - self.y);
+        (self.page == o.page
+            && self.scale_bits == o.scale_bits
+            && dx >= 0
+            && dy >= 0
+            && dx + i64::from(o.w) <= i64::from(self.w)
+            && dy + i64::from(o.h) <= i64::from(self.h))
+        .then_some((dx as u32, dy as u32))
     }
 }
 
-/// Affine map between page points and image pixels for one render:
-/// `screen = page * scale + offset`. For a fit the image is the whole
-/// `w` x `h` canvas; for a region it is the region raster, whose
-/// pixels are the "screen" here.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Transform {
-    /// Image pixels per point.
-    pub scale: f32,
-    /// Image pixel of the page origin (page point 0,0). Negative when
-    /// the page origin is off-image, as in a zoomed region.
-    pub offset_x: f32,
-    pub offset_y: f32,
-    /// Page size in points.
-    pub page_width: f32,
-    pub page_height: f32,
+/// A rendering that holds the view asked for: the view's top left corner is
+/// pixel `(x, y)` of `image`. 0 black, 255 white, the panel's 16 levels.
+pub struct Print<'a> {
+    pub image: &'a GrayImage,
+    pub x: u32,
+    pub y: u32,
 }
 
-impl Transform {
-    /// Page point -> image pixel. Always defined; the result may lie
-    /// outside the image.
-    pub fn page_to_screen(&self, p: Point) -> Point {
-        Point::new(
-            p.x * self.scale + self.offset_x,
-            p.y * self.scale + self.offset_y,
-        )
+impl Print<'_> {
+    /// `n` pixels of row `row` of the view.
+    pub fn row(&self, row: u32, n: u32) -> &[u8] {
+        let at = ((self.y + row) * self.image.w + self.x) as usize;
+        &self.image.pixels[at..at + n as usize]
     }
-
-    /// Image pixel -> page point, `None` when the pixel is outside the
-    /// page rectangle (letterbox margin, or off the page in a region).
-    pub fn screen_to_page(&self, s: Point) -> Option<Point> {
-        if !(self.scale.is_finite() && self.scale > 0.0) {
-            return None;
-        }
-        let p = Point::new(
-            (s.x - self.offset_x) / self.scale,
-            (s.y - self.offset_y) / self.scale,
-        );
-        (p.x.is_finite()
-            && p.y.is_finite()
-            && (0.0..=self.page_width).contains(&p.x)
-            && (0.0..=self.page_height).contains(&p.y))
-        .then_some(p)
-    }
-
-    /// Image pixel -> page point, clamped into the page rectangle.
-    /// For a pen stroke that starts in a margin: the point lands on
-    /// the page edge instead of being dropped.
-    pub fn screen_to_page_clamped(&self, s: Point) -> Point {
-        let p = Point::new(
-            (s.x - self.offset_x) / self.scale,
-            (s.y - self.offset_y) / self.scale,
-        );
-        Point::new(
-            p.x.clamp(0.0, self.page_width),
-            p.y.clamp(0.0, self.page_height),
-        )
-    }
-}
-
-/// The box of a page that is shown, as fractions of the page:
-/// `[x0, y0, x1, y1]` of the page size. With trimming this is the
-/// stable box (the page's content box unioned with its neighbours');
-/// without, the whole page.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PageBox {
-    pub x0: f32,
-    pub y0: f32,
-    pub x1: f32,
-    pub y1: f32,
-}
-
-impl PageBox {
-    pub const WHOLE: PageBox = PageBox {
-        x0: 0.0,
-        y0: 0.0,
-        x1: 1.0,
-        y1: 1.0,
-    };
-
-    /// Box size in points for a page of `pw` x `ph` points.
-    pub fn size_pt(&self, pw: f32, ph: f32) -> (f32, f32) {
-        ((self.x1 - self.x0) * pw, (self.y1 - self.y0) * ph)
-    }
-}
-
-/// One rendered page or region: the gray image plus the transform
-/// that places it. `image` is 8-bit gray, 0 black, 255 white,
-/// tone-mapped to the panel's 16 levels.
-#[derive(Debug, Clone, PartialEq)]
-pub struct View {
-    pub image: GrayImage,
-    pub transform: Transform,
-}
-
-/// Geometry of a fit render, computed before any rastering so that
-/// prefetch can price the candidate without rendering it.
-#[derive(Clone, Copy)]
-struct FitGeom {
-    scale: f32,
-    box_pt: [f32; 4],
-    page_pt: (f32, f32),
-    raster: (u32, u32),
-    dest: (u32, u32),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum CacheKey {
-    Fit {
-        page: usize,
-        w: u32,
-        h: u32,
-        trim: bool,
-    },
-    Region {
-        page: usize,
-        zoom_bits: u32,
-        x: i64,
-        y: i64,
-        w: u32,
-        h: u32,
-        trim: bool,
-    },
-    Placed {
-        page: usize,
-        scale_bits: u32,
-        x: i64,
-        y: i64,
-        w: u32,
-        h: u32,
-    },
-}
-
-struct CacheEntry {
-    key: CacheKey,
-    bytes: usize,
-    view: View,
 }
 
 /// An open PDF. Owns the file bytes (inside `PdfDoc`) and the raster
@@ -289,14 +170,14 @@ pub struct Pdf {
     doc: PdfDoc,
     title: Option<String>,
     author: Option<String>,
-    /// Content boxes by page, found once each (low-res renders).
-    boxes: HashMap<usize, Option<[f32; 4]>>,
     /// Ink of pages looked at for the margins, and what it adds up to.
     page_ink: HashMap<usize, PageInk>,
     survey: Option<Survey>,
     /// Newest first; the front entry is what's on screen.
-    cache: Vec<CacheEntry>,
+    cache: Vec<(Key, GrayImage)>,
     cache_cap: usize,
+    /// Print is drawn a little bolder.
+    darker: bool,
 }
 
 impl Pdf {
@@ -354,11 +235,11 @@ impl Pdf {
             doc,
             title,
             author,
-            boxes: HashMap::new(),
             page_ink: HashMap::new(),
             survey: None,
             cache: Vec::new(),
             cache_cap: cache_bytes,
+            darker: false,
         })
     }
 
@@ -370,11 +251,11 @@ impl Pdf {
             doc,
             title: self.title.clone(),
             author: self.author.clone(),
-            boxes: HashMap::new(),
             page_ink: HashMap::new(),
             survey: self.survey.clone(),
             cache: Vec::new(),
             cache_cap: self.cache_cap,
+            darker: self.darker,
         })
     }
 
@@ -421,23 +302,6 @@ impl Pdf {
                 return Err(damaged("implausible page size"));
             }
             Ok((pw, ph))
-        })
-    }
-
-    /// The box of `page` that renders show: fractions of the page.
-    /// With `trim`, the stable box (see [`Pdf::render_fit`]); a blank
-    /// page's box is the whole page either way.
-    pub fn trim_box(&mut self, page: usize, trim: bool) -> Result<PageBox, Error> {
-        if page >= self.doc.page_count() {
-            return Err(invalid("page out of range"));
-        }
-        // Validate the geometry too: a page with an implausible size
-        // must not come back as a usable box.
-        self.doc_page_size(page)?;
-        Ok(if trim {
-            self.stable_box(page)
-        } else {
-            PageBox::WHOLE
         })
     }
 
@@ -591,420 +455,182 @@ impl Pdf {
         Ok(f)
     }
 
-    /// Renders the `w` x `h` view that `at` places `page` in: white outside
-    /// the page, 16 grays, cached like [`Pdf::render_fit`]. The page's place
-    /// is rounded to whole pixels; use [`Placement::snapped`] for the ink.
+    /// The print of the `w` x `h` view that `at` places `page` in, white
+    /// outside the page. The page's place is rounded to whole pixels; use
+    /// [`Placement::snapped`] for the ink.
+    ///
+    /// A view inside a rendering that is there already is cut out of it: the
+    /// same letters drawn from another corner can differ by one of the 16
+    /// grays at their edges, and a page must not shimmer when it moves.
+    pub fn print(
+        &mut self,
+        page: usize,
+        at: &Placement,
+        w: u32,
+        h: u32,
+    ) -> Result<Print<'_>, Error> {
+        let key = self.key(page, at, (w, h), (0, 0))?;
+        let i = match self.cache.iter().position(|e| e.0.holds(&key).is_some()) {
+            Some(i) => i,
+            None => {
+                let image = self.draw(&key)?;
+                self.keep(0, key, image);
+                0
+            }
+        };
+        let e = self.cache.remove(i);
+        self.cache.insert(0, e);
+        let (k, image) = &self.cache[0];
+        let (x, y) = k.holds(&key).unwrap_or_default();
+        Ok(Print { image, x, y })
+    }
+
+    /// Draws a view, with `room` pixels more on every side, before it is
+    /// needed. `false`: it was there, or it would push out what is on the
+    /// screen.
+    pub fn print_ahead(
+        &mut self,
+        page: usize,
+        at: &Placement,
+        (w, h): (u32, u32),
+        room: (u32, u32),
+    ) -> Result<bool, Error> {
+        let key = self.key(page, at, (w, h), room)?;
+        let bytes = key.w as usize * key.h as usize;
+        let front = self.cache.first().map_or(0, |e| e.1.pixels.len());
+        if self.cache.iter().any(|e| e.0.holds(&key).is_some()) || bytes + front > self.cache_cap {
+            return Ok(false);
+        }
+        let image = self.draw(&key)?;
+        // Behind the one on the screen, which stays the first choice.
+        self.keep(1, key, image);
+        Ok(true)
+    }
+
+    /// [`Pdf::print`] as a picture of its own.
     pub fn render_placed(
         &mut self,
         page: usize,
         at: &Placement,
         w: u32,
         h: u32,
-    ) -> Result<&View, Error> {
+    ) -> Result<GrayImage, Error> {
+        let p = self.print(page, at, w, h)?;
+        let mut pixels = Vec::with_capacity(w as usize * h as usize);
+        for row in 0..h {
+            pixels.extend_from_slice(p.row(row, w));
+        }
+        Ok(GrayImage { w, h, pixels })
+    }
+
+    /// The whole of `page` as a small picture, at most `w` x `h`, with
+    /// nothing around it. Not kept.
+    pub fn small(&self, page: usize, w: u32, h: u32) -> Result<GrayImage, Error> {
+        validate_dims(w, h)?;
+        let (pw, ph) = self.doc_page_size(page)?;
+        let scale = (w as f32 / pw).min(h as f32 / ph);
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(invalid("bad scale"));
+        }
+        let side = |v: f32, most: u32| ((v * scale).round() as u32).clamp(1, most);
+        self.draw(&Key {
+            page,
+            scale_bits: scale.to_bits(),
+            x: 0,
+            y: 0,
+            w: side(pw, w),
+            h: side(ph, h),
+        })
+    }
+
+    /// Draws print bolder from now on, or not.
+    pub fn set_darker(&mut self, darker: bool) {
+        if self.darker != darker {
+            self.darker = darker;
+            self.cache.clear();
+        }
+    }
+
+    fn key(
+        &self,
+        page: usize,
+        at: &Placement,
+        (w, h): (u32, u32),
+        room: (u32, u32),
+    ) -> Result<Key, Error> {
+        let (w, h) = (
+            w.saturating_add(room.0.saturating_mul(2)),
+            h.saturating_add(room.1.saturating_mul(2)),
+        );
         validate_dims(w, h)?;
         let (pw, ph) = self.doc_page_size(page)?;
         let scale = at.scale * PAGE_UNITS / pw;
         if !(scale.is_finite() && scale > 0.0 && scale * pw.max(ph) < 1.0e6) {
             return Err(invalid("bad scale"));
         }
-        let (x, y) = validate_offset(-at.x, -at.y)?;
-        let key = CacheKey::Placed {
+        let at = at.snapped();
+        let (x, y) = (whole_pixels(-at.x)?, whole_pixels(-at.y)?);
+        Ok(Key {
             page,
             scale_bits: scale.to_bits(),
-            x,
-            y,
+            x: x - i64::from(room.0),
+            y: y - i64::from(room.1),
             w,
             h,
-        };
-        if let Some(i) = self.cache_touch(key) {
-            return Ok(&self.cache[i].view);
-        }
+        })
+    }
+
+    fn draw(&self, key: &Key) -> Result<GrayImage, Error> {
+        let (pw, ph) = self.doc_page_size(key.page)?;
+        let scale = f32::from_bits(key.scale_bits);
         let gray = guard(|| {
             self.doc
-                .render_region(page, scale, (x as f32, y as f32), (w, h))
+                .render_region(key.page, scale, (key.x as f32, key.y as f32), (key.w, key.h))
                 .map_err(|_| damaged("page did not render"))
         })?;
         let mut pixels = gray.gray;
-        trim::tone_map(&mut pixels);
+        if self.darker {
+            tone::bolder(&mut pixels, key.w as usize, scale * pw / PAGE_UNITS);
+        }
+        tone::tone_map(&mut pixels);
         // Nothing outside the page belongs to it.
-        let (x0, x1) = (-x, (-x + (pw * scale).ceil() as i64));
-        let (y0, y1) = (-y, (-y + (ph * scale).ceil() as i64));
-        for (row, line) in pixels.chunks_exact_mut(w as usize).enumerate() {
+        let (x0, x1) = (-key.x, (-key.x + (pw * scale).ceil() as i64));
+        let (y0, y1) = (-key.y, (-key.y + (ph * scale).ceil() as i64));
+        for (row, line) in pixels.chunks_exact_mut(key.w as usize).enumerate() {
             let row = row as i64;
             if row < y0 || row >= y1 {
                 line.fill(255);
                 continue;
             }
-            let a = x0.clamp(0, i64::from(w)) as usize;
-            let z = x1.clamp(a as i64, i64::from(w)) as usize;
+            let a = x0.clamp(0, i64::from(key.w)) as usize;
+            let z = x1.clamp(a as i64, i64::from(key.w)) as usize;
             line[..a].fill(255);
             line[z..].fill(255);
         }
-        let view = View {
-            image: GrayImage { w, h, pixels },
-            transform: Transform {
-                scale,
-                offset_x: -x as f32,
-                offset_y: -y as f32,
-                page_width: pw,
-                page_height: ph,
-            },
-        };
-        let i = self.cache_insert(key, view);
-        Ok(&self.cache[i].view)
+        Ok(GrayImage {
+            w: key.w,
+            h: key.h,
+            pixels,
+        })
     }
 
-    /// Total bytes held by the raster cache. Test/parent diagnostics.
-    pub fn cache_bytes(&self) -> usize {
-        self.cache.iter().map(|e| e.bytes).sum()
-    }
-
-    /// Number of cached rasters. Test/parent diagnostics.
-    pub fn cache_len(&self) -> usize {
-        self.cache.len()
-    }
-
-    /// Page `page` fitted into a white `w` x `h` canvas, centred,
-    /// tone-mapped to 16 grays. With `trim`, the shown box is the
-    /// stable trim box: the page's content box (found once from a
-    /// 400 px render, speck-tolerant, padded, never cropping
-    /// supported ink) unioned with its two neighbours' content
-    /// boxes, so neighbouring pages render at the same scale and
-    /// the scale does not depend on reading order. A blank page is
-    /// shown whole. The returned [`View::transform`] maps between
-    /// canvas pixels and page points in both directions.
-    ///
-    /// The result is the cache's newest entry; the borrow ends at
-    /// the next `&mut self` call. Repeat calls are cache hits.
-    pub fn render_fit(&mut self, page: usize, w: u32, h: u32, trim: bool) -> Result<&View, Error> {
-        validate_dims(w, h)?;
-        let key = CacheKey::Fit { page, w, h, trim };
-        if let Some(at) = self.cache_touch(key) {
-            return Ok(&self.cache[at].view);
-        }
-        let view = self.compute_fit(page, w, h, trim)?;
-        let at = self.cache_insert(key, view);
-        Ok(&self.cache[at].view)
-    }
-
-    /// A `w` x `h` region of `page` at `zoom` times the fit scale.
-    ///
-    /// Zoom 1 is the scale that fits the shown box (trimmed if
-    /// `trim`) onto the [`SCREEN_W`] x [`SCREEN_H`] screen; `zoom` is
-    /// capped at [`MAX_ZOOM`]. `(x, y)` is the region's top-left in
-    /// pixels of the zoomed canvas, measured from the shown box's
-    /// top-left corner (so at zoom 1, `(0, 0)` is the box corner and
-    /// the region matches the same part of a same-size
-    /// [`Pdf::render_fit`], offset by that fit's letterboxing — the
-    /// returned transform says exactly where). Fractional `(x, y)`
-    /// rounds to whole pixels. Negative values render the white
-    /// margin before the box. The result is cached like a fit.
-    #[allow(clippy::too_many_arguments)]
-    pub fn render_region(
-        &mut self,
-        page: usize,
-        zoom: f32,
-        x: f32,
-        y: f32,
-        w: u32,
-        h: u32,
-        trim: bool,
-    ) -> Result<&View, Error> {
-        validate_dims(w, h)?;
-        validate_zoom(zoom)?;
-        let (x, y) = validate_offset(x, y)?;
-        let key = CacheKey::Region {
-            page,
-            zoom_bits: zoom.to_bits(),
-            x,
-            y,
-            w,
-            h,
-            trim,
-        };
-        if let Some(at) = self.cache_touch(key) {
-            return Ok(&self.cache[at].view);
-        }
-        let view = self.compute_region(page, zoom, x, y, w, h, trim)?;
-        let at = self.cache_insert(key, view);
-        Ok(&self.cache[at].view)
-    }
-
-    /// Warms the cache with the fit `render_fit` would make, for the
-    /// idle moment before a likely turn. Returns `false` (rendering
-    /// nothing) when the candidate plus the newest entry — the page
-    /// on screen — would exceed the cache budget together, so a
-    /// prefetch can never evict what is being read.
-    pub fn prefetch_fit(&mut self, page: usize, w: u32, h: u32, trim: bool) -> Result<bool, Error> {
-        validate_dims(w, h)?;
-        let key = CacheKey::Fit { page, w, h, trim };
-        if self.cache_touch(key).is_some() {
-            return Ok(true);
-        }
-        let geom = self.fit_geom(page, w, h, trim)?;
-        let cand = geom.raster.0 as usize * geom.raster.1 as usize;
-        if self.prefetch_would_evict(cand) {
-            return Ok(false);
-        }
-        let view = self.compute_fit(page, w, h, trim)?;
-        self.cache_insert(key, view);
-        Ok(true)
-    }
-
-    /// Prefetch form of [`Pdf::render_region`]; see
-    /// [`Pdf::prefetch_fit`] for the eviction guard.
-    #[allow(clippy::too_many_arguments)]
-    pub fn prefetch_region(
-        &mut self,
-        page: usize,
-        zoom: f32,
-        x: f32,
-        y: f32,
-        w: u32,
-        h: u32,
-        trim: bool,
-    ) -> Result<bool, Error> {
-        validate_dims(w, h)?;
-        validate_zoom(zoom)?;
-        let (x, y) = validate_offset(x, y)?;
-        let key = CacheKey::Region {
-            page,
-            zoom_bits: zoom.to_bits(),
-            x,
-            y,
-            w,
-            h,
-            trim,
-        };
-        if self.cache_touch(key).is_some() {
-            return Ok(true);
-        }
-        if self.prefetch_would_evict(w as usize * h as usize) {
-            return Ok(false);
-        }
-        let view = self.compute_region(page, zoom, x, y, w, h, trim)?;
-        self.cache_insert(key, view);
-        Ok(true)
-    }
-
-    fn prefetch_would_evict(&self, cand: usize) -> bool {
-        self.cache
-            .first()
-            .is_some_and(|e| cand.saturating_add(e.bytes) > self.cache_cap)
-    }
-
-    /// Moves a hit to the front (newest) and returns its index, which
-    /// is 0 on a hit.
-    fn cache_touch(&mut self, key: CacheKey) -> Option<usize> {
-        let at = self.cache.iter().position(|e| e.key == key)?;
-        let entry = self.cache.remove(at);
-        self.cache.insert(0, entry);
-        Some(0)
-    }
-
-    /// Inserts `view` as the newest entry (replacing any entry with
-    /// the same key), evicts oldest-first until within budget, and
-    /// returns the new entry's index (0 unless eviction of older
-    /// entries somehow moved it, which it cannot: eviction pops the
-    /// back). The newest entry is kept even if it alone is over
-    /// budget.
-    fn cache_insert(&mut self, key: CacheKey, view: View) -> usize {
-        let bytes = view.image.pixels.len();
-        self.cache.retain(|e| e.key != key);
-        self.cache.insert(0, CacheEntry { key, bytes, view });
+    /// Puts a rendering at place `at` in the cache. The oldest go until the
+    /// budget holds; the newest stays even if it alone is over it.
+    fn keep(&mut self, at: usize, key: Key, image: GrayImage) {
+        self.cache.insert(at.min(self.cache.len()), (key, image));
         while self.cache.len() > 1 && self.cache_bytes() > self.cache_cap {
             self.cache.pop();
         }
-        0
     }
 
-    /// Shown box of `page` with trimming: its content box unioned
-    /// with the neighbours'. A blank page (no content box) is shown
-    /// whole, matching the Kindle reader.
-    fn stable_box(&mut self, page: usize) -> PageBox {
-        let pages = self.doc.page_count();
-        let Some(mut u) = self.content_box(page) else {
-            return PageBox::WHOLE;
-        };
-        for n in [page.wrapping_sub(1), page + 1] {
-            if n < pages {
-                if let Some(b) = self.content_box(n) {
-                    u = [
-                        u[0].min(b[0]),
-                        u[1].min(b[1]),
-                        u[2].max(b[2]),
-                        u[3].max(b[3]),
-                    ];
-                }
-            }
-        }
-        PageBox {
-            x0: u[0],
-            y0: u[1],
-            x1: u[2],
-            y1: u[3],
-        }
+    /// Bytes held by the cache.
+    pub fn cache_bytes(&self) -> usize {
+        self.cache.iter().map(|e| e.1.pixels.len()).sum()
     }
 
-    /// Content box of `page` from a low-res render, cached. `None`
-    /// when blank (or when the page does not render: it is then
-    /// shown whole).
-    fn content_box(&mut self, page: usize) -> Option<[f32; 4]> {
-        if let Some(b) = self.boxes.get(&page) {
-            return *b;
-        }
-        let found = guard(|| match self.doc.render_page(page, trim::TRIM_SIDE) {
-            Ok(p) => {
-                let mut px = p.gray;
-                trim::tone_map(&mut px);
-                Ok(trim::ink_box(&px, p.w, p.h))
-            }
-            Err(_) => Ok(None),
-        })
-        .unwrap_or(None);
-        self.boxes.insert(page, found);
-        found
-    }
-
-    fn shown_box(&mut self, page: usize, trim: bool) -> Result<(PageBox, (f32, f32)), Error> {
-        let size = self.doc_page_size(page)?;
-        let b = if trim {
-            self.stable_box(page)
-        } else {
-            PageBox::WHOLE
-        };
-        let (bw, bh) = b.size_pt(size.0, size.1);
-        if !(bw.is_finite() && bh.is_finite()) || bw <= 0.0 || bh <= 0.0 {
-            return Err(damaged("page box has no size"));
-        }
-        Ok((b, size))
-    }
-
-    fn fit_geom(&mut self, page: usize, w: u32, h: u32, trim: bool) -> Result<FitGeom, Error> {
-        let (b, (pw, ph)) = self.shown_box(page, trim)?;
-        let (bw, bh) = b.size_pt(pw, ph);
-        let scale = (f64::from(w) / f64::from(bw)).min(f64::from(h) / f64::from(bh)) as f32;
-        if !(scale.is_finite() && scale > 0.0) {
-            return Err(damaged("fit scale is not usable"));
-        }
-        let raster = (
-            ((bw * scale).floor() as i64).clamp(1, i64::from(w)) as u32,
-            ((bh * scale).floor() as i64).clamp(1, i64::from(h)) as u32,
-        );
-        Ok(FitGeom {
-            scale,
-            box_pt: [b.x0 * pw, b.y0 * ph, b.x1 * pw, b.y1 * ph],
-            page_pt: (pw, ph),
-            raster,
-            dest: ((w - raster.0) / 2, (h - raster.1) / 2),
-        })
-    }
-
-    fn compute_fit(&mut self, page: usize, w: u32, h: u32, trim: bool) -> Result<View, Error> {
-        let geom = self.fit_geom(page, w, h, trim)?;
-        let raster = self.rasterize_fit(page, &geom)?;
-        // Paste the raster into the white canvas at the centred dest.
-        let (rw, rh) = geom.raster;
-        let mut canvas = vec![255u8; w as usize * h as usize];
-        for row in 0..rh as usize {
-            let from = row * rw as usize;
-            let to = (geom.dest.1 as usize + row) * w as usize + geom.dest.0 as usize;
-            canvas[to..to + rw as usize]
-                .copy_from_slice(&raster.image.pixels[from..from + rw as usize]);
-        }
-        Ok(View {
-            image: GrayImage {
-                w,
-                h,
-                pixels: canvas,
-            },
-            transform: Transform {
-                scale: geom.scale,
-                offset_x: geom.dest.0 as f32 - geom.box_pt[0] * geom.scale,
-                offset_y: geom.dest.1 as f32 - geom.box_pt[1] * geom.scale,
-                page_width: geom.page_pt.0,
-                page_height: geom.page_pt.1,
-            },
-        })
-    }
-
-    /// Rasterizes the fit's box at the fit scale (image at raster
-    /// size, unpasted); `compute_fit` pastes it into the canvas.
-    fn rasterize_fit(&mut self, page: usize, geom: &FitGeom) -> Result<View, Error> {
-        let gray = guard(|| {
-            self.doc
-                .render_region(
-                    page,
-                    geom.scale,
-                    (geom.box_pt[0] * geom.scale, geom.box_pt[1] * geom.scale),
-                    geom.raster,
-                )
-                .map_err(|_| damaged("page did not render"))
-        })?;
-        let mut pixels = gray.gray;
-        trim::tone_map(&mut pixels);
-        Ok(View {
-            image: GrayImage {
-                w: gray.w,
-                h: gray.h,
-                pixels,
-            },
-            // Raster-space transform; compute_fit pastes this into
-            // the canvas and sets the final canvas transform.
-            transform: Transform {
-                scale: geom.scale,
-                offset_x: -geom.box_pt[0] * geom.scale,
-                offset_y: -geom.box_pt[1] * geom.scale,
-                page_width: geom.page_pt.0,
-                page_height: geom.page_pt.1,
-            },
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn compute_region(
-        &mut self,
-        page: usize,
-        zoom: f32,
-        x: i64,
-        y: i64,
-        w: u32,
-        h: u32,
-        trim: bool,
-    ) -> Result<View, Error> {
-        let (b, (pw, ph)) = self.shown_box(page, trim)?;
-        let (bw, bh) = b.size_pt(pw, ph);
-        let fit_scale =
-            (f64::from(SCREEN_W) / f64::from(bw)).min(f64::from(SCREEN_H) / f64::from(bh));
-        let scale = (fit_scale * f64::from(zoom)) as f32;
-        if !(scale.is_finite() && scale > 0.0) {
-            return Err(damaged("region scale is not usable"));
-        }
-        // (x, y) are whole zoomed pixels from the box's top-left, so
-        // the region's page offset rides on the same raster grid as
-        // a zoom-1 fit: page pixels = box origin pixels + (x, y).
-        let origin_px = (b.x0 * pw * scale + x as f32, b.y0 * ph * scale + y as f32);
-        let gray = guard(|| {
-            self.doc
-                .render_region(page, scale, origin_px, (w, h))
-                .map_err(|_| damaged("page did not render"))
-        })?;
-        let mut pixels = gray.gray;
-        trim::tone_map(&mut pixels);
-        Ok(View {
-            image: GrayImage {
-                w: gray.w,
-                h: gray.h,
-                pixels,
-            },
-            transform: Transform {
-                scale,
-                offset_x: -origin_px.0,
-                offset_y: -origin_px.1,
-                page_width: pw,
-                page_height: ph,
-            },
-        })
+    /// Renderings in the cache.
+    pub fn cache_len(&self) -> usize {
+        self.cache.len()
     }
 }
 
@@ -1021,56 +647,17 @@ fn validate_dims(w: u32, h: u32) -> Result<(), Error> {
     Ok(())
 }
 
-fn validate_zoom(zoom: f32) -> Result<(), Error> {
-    if !zoom.is_finite() || zoom <= 0.0 || zoom > MAX_ZOOM {
-        return Err(invalid("zoom must be in (0, 4]"));
+/// A place in whole pixels; refuses what no view could reach.
+fn whole_pixels(v: f32) -> Result<i64, Error> {
+    if !v.is_finite() || v.abs() > 1_000_000.0 {
+        return Err(invalid("place out of range"));
     }
-    Ok(())
-}
-
-/// Rounds a region offset to whole pixels and rejects offsets no
-/// screen-space pan could reach.
-fn validate_offset(x: f32, y: f32) -> Result<(i64, i64), Error> {
-    let limit = 1_000_000.0f32;
-    if !x.is_finite() || !y.is_finite() || x.abs() > limit || y.abs() > limit {
-        return Err(invalid("region offset out of range"));
-    }
-    Ok((x.round() as i64, y.round() as i64))
+    Ok(v as i64)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn transform_round_trips_and_rejects_outside() {
-        let t = Transform {
-            scale: 2.5,
-            offset_x: -10.0,
-            offset_y: 20.0,
-            page_width: 612.0,
-            page_height: 792.0,
-        };
-        for p in [
-            Point::new(0.0, 0.0),
-            Point::new(612.0, 792.0),
-            Point::new(100.25, 300.5),
-            Point::new(306.0, 396.0),
-        ] {
-            let back = t.screen_to_page(t.page_to_screen(p)).unwrap();
-            assert!((back.x - p.x).abs() < 1e-3, "{p:?} -> {back:?}");
-            assert!((back.y - p.y).abs() < 1e-3);
-        }
-        // Letterbox / off-page pixels map outside the page.
-        assert_eq!(t.screen_to_page(Point::new(-11.0, 20.0)), None);
-        assert_eq!(t.screen_to_page(Point::new(1521.0, 20.0)), None);
-        assert_eq!(t.screen_to_page(Point::new(0.0, 19.0)), None);
-        // Clamped form lands on the edge instead.
-        assert_eq!(
-            t.screen_to_page_clamped(Point::new(-1000.0, 99999.0)),
-            Point::new(0.0, 792.0)
-        );
-    }
 
     #[test]
     fn validation_rejects_bad_requests() {
@@ -1079,15 +666,9 @@ mod tests {
         assert!(validate_dims(MAX_DIM + 1, 10).is_err());
         assert!(validate_dims(8192, 8192).is_err(), "over the pixel cap");
         assert!(validate_dims(1404, 1872).is_ok());
-        assert!(validate_zoom(0.0).is_err());
-        assert!(validate_zoom(-1.0).is_err());
-        assert!(validate_zoom(f32::NAN).is_err());
-        assert!(validate_zoom(MAX_ZOOM + 0.01).is_err());
-        assert!(validate_zoom(MAX_ZOOM).is_ok());
-        assert!(validate_zoom(1.0).is_ok());
-        assert_eq!(validate_offset(10.4, -3.6).unwrap(), (10, -4));
-        assert!(validate_offset(f32::INFINITY, 0.0).is_err());
-        assert!(validate_offset(2_000_000.0, 0.0).is_err());
+        assert_eq!(whole_pixels(-4.0).unwrap(), -4);
+        assert!(whole_pixels(f32::INFINITY).is_err());
+        assert!(whole_pixels(2_000_000.0).is_err());
     }
 
     #[test]

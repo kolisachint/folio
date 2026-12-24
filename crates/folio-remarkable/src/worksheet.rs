@@ -8,7 +8,7 @@
 //! and a file that is not whole is kept under another name.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -123,6 +123,10 @@ pub enum Place {
     AtEnd,
 }
 
+/// A bookmark: its place in the page list, and when it was made (which goes
+/// along with it).
+pub type Mark = (usize, u64);
+
 /// One thing Undo can take back. Steps are undone newest first, so the page
 /// numbers in them are right when their turn comes.
 #[derive(Debug, Clone)]
@@ -141,7 +145,8 @@ enum Step {
     Removed {
         at: usize,
         page: Page,
-        marked: bool,
+        /// When its bookmark was made, if it had one.
+        marked: Option<u64>,
     },
 }
 
@@ -249,13 +254,7 @@ impl Worksheet {
 
     /// "2 question pages and 1 answer page".
     pub fn count_text(&self) -> String {
-        let (q, a) = self.counts();
-        let word = |n: usize| if n == 1 { "page" } else { "pages" };
-        let mut s = format!("{q} question {}", word(q));
-        if a > 0 {
-            s.push_str(&format!(" and {a} answer {}", word(a)));
-        }
-        s
+        count_text(self.counts())
     }
 
     /// Place in the list of the question that the page at `i` belongs to
@@ -379,7 +378,7 @@ impl Worksheet {
 
     /// Takes the last step back and returns the page to show. `marks` are the
     /// bookmarked places in the page list; they move with their pages.
-    pub fn undo(&mut self, marks: &mut Vec<usize>) -> Option<usize> {
+    pub fn undo(&mut self, marks: &mut Vec<Mark>) -> Option<usize> {
         let page = match self.history.pop()? {
             Step::Ink { page, before, .. } => {
                 self.pages[page].ink = before;
@@ -393,8 +392,8 @@ impl Worksheet {
             Step::Removed { at, page, marked } => {
                 self.pages.insert(at, page);
                 marks_in(marks, at, 1);
-                if marked {
-                    marks.push(at);
+                if let Some(made) = marked {
+                    marks.push((at, made));
                     marks.sort_unstable();
                 }
                 at
@@ -421,7 +420,7 @@ impl Worksheet {
         place: Place,
         current: usize,
         height: f32,
-        marks: &mut [usize],
+        marks: &mut [Mark],
     ) -> Option<usize> {
         let question = match self.pages.get(current)?.kind {
             Kind::Source(s) => s,
@@ -463,7 +462,7 @@ impl Worksheet {
     }
 
     /// "New": one more page of the same paper at the end.
-    pub fn add_same(&mut self, current: usize, marks: &mut [usize]) -> Option<usize> {
+    pub fn add_same(&mut self, current: usize, marks: &mut [Mark]) -> Option<usize> {
         let Kind::Answer { paper, height, .. } = self.pages.get(current)?.kind else {
             return None;
         };
@@ -472,10 +471,10 @@ impl Worksheet {
 
     /// Takes the answer page at `i` out, with its ink and its bookmark, and
     /// returns the page to show. Undo brings all of it back.
-    pub fn remove_answer(&mut self, i: usize, marks: &mut Vec<usize>) -> Option<usize> {
+    pub fn remove_answer(&mut self, i: usize, marks: &mut Vec<Mark>) -> Option<usize> {
         self.pages.get(i).filter(|p| p.is_answer())?;
         let page = self.pages.remove(i);
-        let marked = marks.contains(&i);
+        let marked = marks.iter().find(|m| m.0 == i).map(|m| m.1);
         marks_out(marks, i, 1);
         self.step(Step::Removed {
             at: i,
@@ -487,11 +486,11 @@ impl Worksheet {
 
     /// Clear writing: the answers and the added pages go, for another try.
     /// The bookmarks on the PDF's own pages stay. There is no way back.
-    pub fn clear(&mut self, marks: &mut Vec<usize>) {
+    pub fn clear(&mut self, marks: &mut Vec<Mark>) {
         *marks = marks
             .iter()
-            .filter_map(|m| match self.pages.get(*m)?.kind {
-                Kind::Source(s) => Some(s),
+            .filter_map(|m| match self.pages.get(m.0)?.kind {
+                Kind::Source(s) => Some((s, m.1)),
                 Kind::Answer { .. } => None,
             })
             .collect();
@@ -544,38 +543,37 @@ impl Worksheet {
         ))
     }
 
-    /// Writes the file if something changed. A damaged old file is renamed
-    /// first (`.ink.damaged-1`, ...), never written over.
+    /// Writes the file if something changed.
     pub fn save(&mut self, path: &Path) -> io::Result<()> {
-        if !self.changed {
+        let Some(f) = self.to_save(path) else {
             return Ok(());
+        };
+        f.write().inspect_err(|_| self.changed = true)
+    }
+
+    /// The file as it should be now, to be written by another thread. `None`:
+    /// nothing changed. If writing fails, call [`Worksheet::not_saved`].
+    pub fn to_save(&mut self, path: &Path) -> Option<InkFile> {
+        if !self.changed {
+            return None;
         }
-        let dir = path.parent().unwrap_or(Path::new("."));
-        fs::create_dir_all(dir)?;
-        let tmp = path.with_extension(format!("ink.tmp{}", std::process::id()));
-        let written = (|| {
-            let mut f = fs::File::create(&tmp)?;
-            f.write_all(&self.to_bytes())?;
-            f.sync_all()
-        })();
-        if let Err(e) = written {
-            let _ = fs::remove_file(&tmp);
-            return Err(e);
-        }
-        if self.set_aside && path.exists() {
-            let keep = (1..10_000)
-                .map(|n| path.with_extension(format!("ink.damaged-{n}")))
-                .find(|p| !p.exists())
-                .ok_or_else(|| io::Error::other("no name left for the damaged file"))?;
-            fs::rename(path, keep)?;
-        }
-        fs::rename(&tmp, path)?;
-        if let Ok(d) = fs::File::open(dir) {
-            let _ = d.sync_all();
-        }
-        self.set_aside = false;
         self.changed = false;
-        Ok(())
+        Some(InkFile {
+            path: path.to_path_buf(),
+            bytes: self.has_work().then(|| self.to_bytes()),
+            set_aside: std::mem::take(&mut self.set_aside),
+        })
+    }
+
+    pub fn not_saved(&mut self, f: &InkFile) {
+        self.changed = true;
+        self.set_aside |= f.set_aside;
+    }
+
+    /// The file on disk could not be read: the next save keeps it under
+    /// another name.
+    pub fn keep_old_file(&mut self) {
+        self.set_aside = true;
     }
 
     fn to_bytes(&self) -> Vec<u8> {
@@ -768,6 +766,97 @@ impl Worksheet {
     }
 }
 
+/// The bytes of one worksheet file on their way to the disk.
+#[derive(Debug)]
+pub struct InkFile {
+    path: PathBuf,
+    /// `None`: nothing is written on the PDF any more, and the file goes.
+    bytes: Option<Vec<u8>>,
+    /// The old file is not whole. It is renamed (`.ink.damaged-1`, ...), never
+    /// written over.
+    set_aside: bool,
+}
+
+impl InkFile {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn write(&self) -> io::Result<()> {
+        let path = &self.path;
+        let dir = path.parent().unwrap_or(Path::new("."));
+        fs::create_dir_all(dir)?;
+        let tmp = path.with_extension(format!("ink.tmp{}", std::process::id()));
+        if let Some(bytes) = &self.bytes {
+            let written = (|| {
+                let mut f = fs::File::create(&tmp)?;
+                f.write_all(bytes)?;
+                f.sync_all()
+            })();
+            if let Err(e) = written {
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
+        }
+        if self.set_aside && path.exists() {
+            let keep = (1..10_000)
+                .map(|n| path.with_extension(format!("ink.damaged-{n}")))
+                .find(|p| !p.exists())
+                .ok_or_else(|| io::Error::other("no name left for the damaged file"))?;
+            fs::rename(path, keep)?;
+        }
+        match self.bytes {
+            Some(_) => fs::rename(&tmp, path)?,
+            None => match fs::remove_file(path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            },
+        }
+        if let Ok(d) = fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+        Ok(())
+    }
+}
+
+/// Question pages and answer pages in a stored worksheet, without reading the
+/// ink. `None`: there is no file, or its start is damaged.
+pub fn stored_counts(root: &Path, rel: &str) -> Option<(usize, usize)> {
+    let mut head = Vec::new();
+    fs::File::open(Worksheet::file_path(root, rel))
+        .ok()?
+        .take(256 * 1024)
+        .read_to_end(&mut head)
+        .ok()?;
+    let mut rest = head.strip_prefix(&MAGIC[..])?.get(2..)?;
+    let (mut sources, mut answers) = (None, 0);
+    while let Some((h, tail)) = rest.split_at_checked(9) {
+        let len = u32::from_le_bytes([h[1], h[2], h[3], h[4]]) as usize;
+        let (mut body, next) = tail.split_at_checked(len)?;
+        rest = next;
+        match h[0] {
+            b'H' => sources = ink::get_var(&mut body),
+            b'L' => {
+                let l = read_list(body)?;
+                answers = l.iter().filter(|k| !matches!(k, Kind::Source(_))).count();
+                break;
+            }
+            _ => break,
+        }
+    }
+    Some((usize::try_from(sources?).ok()?, answers))
+}
+
+/// "2 question pages and 1 answer page".
+pub fn count_text((q, a): (usize, usize)) -> String {
+    let word = |n: usize| if n == 1 { "page" } else { "pages" };
+    let mut s = format!("{q} question {}", word(q));
+    if a > 0 {
+        s.push_str(&format!(" and {a} answer {}", word(a)));
+    }
+    s
+}
+
 /// The two choices on the Export screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ExportWhat {
@@ -937,17 +1026,17 @@ fn read_list(mut b: &[u8]) -> Option<Vec<Kind>> {
 }
 
 /// `count` pages come in at `at`: bookmarks from there on move with theirs.
-pub fn marks_in(marks: &mut [usize], at: usize, count: usize) {
-    for m in marks.iter_mut().filter(|m| **m >= at) {
-        *m += count;
+pub fn marks_in(marks: &mut [Mark], at: usize, count: usize) {
+    for m in marks.iter_mut().filter(|m| m.0 >= at) {
+        m.0 += count;
     }
 }
 
 /// `count` pages go out at `at`: their bookmarks go, later ones move up.
-pub fn marks_out(marks: &mut Vec<usize>, at: usize, count: usize) {
-    marks.retain(|m| *m < at || *m >= at + count);
-    for m in marks.iter_mut().filter(|m| **m >= at) {
-        *m -= count;
+pub fn marks_out(marks: &mut Vec<Mark>, at: usize, count: usize) {
+    marks.retain(|m| m.0 < at || m.0 >= at + count);
+    for m in marks.iter_mut().filter(|m| m.0 >= at) {
+        m.0 -= count;
     }
 }
 
@@ -1118,6 +1207,14 @@ fn line(c: &mut Canvas, view: &InkView, l: [f32; 4], width: f32, gray: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bookmarks(pages: &[usize]) -> Vec<Mark> {
+        pages.iter().map(|p| (*p, 100 + *p as u64)).collect()
+    }
+
+    fn places(marks: &[Mark]) -> Vec<usize> {
+        marks.iter().map(|m| m.0).collect()
+    }
     use crate::ink::Kind as Tool;
 
     fn stroke(x: f32, y: f32) -> Stroke {
@@ -1131,7 +1228,7 @@ mod tests {
     #[test]
     fn answer_pages_are_named_counted_and_hold_their_question() {
         let mut w = Worksheet::new(2);
-        let mut marks = vec![0, 1];
+        let mut marks = bookmarks(&[0, 1]);
         assert_eq!(names(&w), ["1", "2"]);
         assert_eq!(w.count_text(), "2 question pages");
         assert_eq!(w.bar_name(1), "Question");
@@ -1142,7 +1239,8 @@ mod tests {
             names(&w),
             ["Question 1", "Answer 1", "Answer 2", "Question 2"]
         );
-        assert_eq!(marks, [0, 3], "the bookmark went along with page 2");
+        assert_eq!(places(&marks), [0, 3], "the bookmark went along with page 2");
+        assert_eq!(marks[1].1, 101, "and stays as old as it was");
         assert_eq!(w.count_text(), "2 question pages and 2 answer pages");
         assert_eq!(w.question_of(2), 0);
         assert_eq!(w.heading(2, "Maths").unwrap(), "Maths, answer page 2");
@@ -1167,7 +1265,7 @@ mod tests {
     #[test]
     fn undo_takes_back_writing_erasing_and_pages_in_turn() {
         let mut w = Worksheet::new(2);
-        let mut marks = vec![1];
+        let mut marks = bookmarks(&[1]);
         assert!(!w.can_undo());
         w.add_stroke(0, stroke(100.0, 100.0));
         w.add_stroke(0, stroke(100.0, 300.0));
@@ -1180,19 +1278,19 @@ mod tests {
         assert!(w.pages()[0].ink.is_empty());
         w.add_answers(Paper::Blank, 1, Place::AfterThis, 0, 1605.0, &mut marks);
         w.add_stroke(1, stroke(5.0, 5.0));
-        marks.push(1);
+        marks.push((1, 101));
         marks.sort_unstable();
-        assert_eq!(marks, [1, 2]);
+        assert_eq!(places(&marks), [1, 2]);
         assert_eq!(w.remove_answer(1, &mut marks), Some(1));
-        assert_eq!(marks, [1]);
+        assert_eq!(places(&marks), [1]);
         assert_eq!(w.remove_answer(1, &mut marks), None, "never a PDF page");
 
         assert_eq!(w.undo(&mut marks), Some(1));
-        assert_eq!((marks.clone(), w.pages()[1].ink.len()), (vec![1, 2], 1));
+        assert_eq!((places(&marks), w.pages()[1].ink.len()), (vec![1, 2], 1));
         w.undo(&mut marks);
         assert!(w.pages()[1].ink.is_empty());
         assert_eq!(w.undo(&mut marks), Some(0));
-        assert_eq!((marks.clone(), w.len()), (vec![1], 2));
+        assert_eq!((places(&marks), w.len()), (vec![1], 2));
         w.undo(&mut marks);
         assert_eq!(w.pages()[0].ink.len(), 2);
         w.undo(&mut marks);
@@ -1224,12 +1322,12 @@ mod tests {
     #[test]
     fn clear_empties_the_sheet_and_keeps_its_bookmarks() {
         let mut w = Worksheet::new(3);
-        let mut marks = vec![2];
+        let mut marks = bookmarks(&[2]);
         w.add_answers(Paper::Lined, 2, Place::AfterThis, 0, 1605.0, &mut marks);
         w.add_stroke(4, stroke(1.0, 1.0));
-        marks.push(1);
+        marks.push((1, 101));
         w.clear(&mut marks);
-        assert_eq!(marks, [2]);
+        assert_eq!(places(&marks), [2]);
         assert!(!w.has_work() && !w.can_undo() && w.is_changed());
         assert_eq!(names(&w), ["1", "2", "3"]);
     }

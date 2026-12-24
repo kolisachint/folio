@@ -56,6 +56,7 @@ fn cfg(root: &Path) -> Config {
         root: root.to_path_buf(),
         addr: Ipv4Addr::LOCALHOST,
         port: 0,
+        out: None,
     }
 }
 

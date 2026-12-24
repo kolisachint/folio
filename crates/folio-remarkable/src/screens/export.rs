@@ -24,15 +24,19 @@ pub enum Act {
 pub struct ExportData {
     pub answers_only: bool,
     pub gray_print: bool,
-    /// Up to five pages with their names; `more` are not shown.
-    pub pages: Vec<(GrayImage, String)>,
+    /// Up to five pages with their names; `more` are not shown. A page that
+    /// is not drawn yet is white.
+    pub pages: Vec<(Option<GrayImage>, String)>,
     pub more: usize,
     /// The address, as on Add books.
     pub card: Card,
+    /// The page being made, and how many there are.
+    pub progress: Option<(usize, usize)>,
     pub sent: bool,
 }
 
-pub const THUMB: (i32, i32) = (226, 293);
+/// Largest size of a small page.
+pub const THUMB: (i32, i32) = (226, 320);
 
 pub fn draw(f: &mut Fonts, d: &ExportData) -> Drawn {
     let mut canvas = kit::page();
@@ -70,12 +74,17 @@ pub fn draw(f: &mut Fonts, d: &ExportData) -> Drawn {
     {
         hits.add(r, All::Export(Act::GrayPrint(i == 1)));
     }
-    let (w, h) = THUMB;
+    // All as high as the highest, so that nothing moves when they appear.
+    let (w, most) = THUMB;
+    let sizes = d.pages.iter().filter_map(|p| p.0.as_ref());
+    let h = sizes.map(|i| i.h as i32).max().unwrap_or(293).min(most);
     let at = |i: usize| Rect::new(80 + (i as f32 * (w as f32 + 28.5)) as i32, 462, w, h);
     for (i, (img, name)) in d.pages.iter().enumerate() {
         let r = at(i);
         outline(c, r.grow(3), 3, INK);
-        paste(c, r, img);
+        if let Some(img) = img {
+            paste(c, r, img);
+        }
         let cx = r.x as f32 + w as f32 / 2.0;
         text_centre(
             f,
@@ -144,9 +153,16 @@ pub fn draw(f: &mut Fonts, d: &ExportData) -> Drawn {
 }
 
 fn phone(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, d: &ExportData) {
+    if d.pages.is_empty() {
+        return;
+    }
     let Card::Open { url, address, code } = &d.card else {
+        let at = d.progress.map(|(n, all)| format!("Page {n} of {all}."));
         let (head, body) = match &d.card {
-            Card::Starting => ("Getting ready…", "This takes a few seconds."),
+            Card::Starting => (
+                "Getting ready…",
+                at.as_deref().unwrap_or("This takes a few seconds."),
+            ),
             Card::NoWifi => (
                 "No Wi-Fi",
                 "Turn it on in reMarkable’s own settings, then come back.",
@@ -234,6 +250,7 @@ fn phone(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, d: &ExportData) {
 
 fn paste(c: &mut Canvas, r: Rect, img: &GrayImage) {
     let n = img.w.min(r.w as u32) as usize;
+    let r = Rect::new(r.x + (r.w - n as i32) / 2, r.y, r.w, r.h);
     for y in 0..img.h.min(r.h as u32) as usize {
         let from = y * img.w as usize;
         let to = (r.y as usize + y) * c.width as usize + r.x as usize;

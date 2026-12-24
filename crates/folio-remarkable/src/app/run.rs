@@ -105,6 +105,8 @@ impl<L: Link> App<L> {
         self.save_before_slow();
         self.save_now();
         self.leave_add();
+        self.leave_export();
+        self.flush_ink();
         if quit {
             let _ = self.presenter.link.send_msg(&Msg::quit());
         }
@@ -215,6 +217,8 @@ impl<L: Link> App<L> {
     }
 
     pub(super) fn after_panic(&mut self) -> io::Result<()> {
+        // What was written in the last second is still there.
+        let _ = catch_unwind(AssertUnwindSafe(|| self.flush_ink()));
         // The book that did it is not trusted again.
         self.open = None;
         self.go(Screen::Home)?;

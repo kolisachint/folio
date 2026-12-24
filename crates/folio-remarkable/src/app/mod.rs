@@ -164,7 +164,6 @@ pub struct App<L: Link> {
     rest: rest::Rest,
     read: read::Read,
     menu: submenu::Menu,
-    #[allow(dead_code)] // for the PDF pages
     pdf: pdf::PdfArea,
     write: write::Write,
     export: export::Export,
@@ -172,11 +171,11 @@ pub struct App<L: Link> {
     receiver: Box<dyn crate::receiver::Receiver>,
 }
 
-/// `(x, y, w, h)` on the page.
 /// Where the pen leaves live ink: the places, the style, and the width in
 /// screen pixels (0: the style's own).
 type LiveInk = (Vec<kit::Rect>, i32, i32);
 
+/// `(x, y, w, h)` on the page.
 type Box4 = (i32, i32, i32, i32);
 
 /// A small page over the screen.
@@ -270,6 +269,7 @@ impl<L: Link> App<L> {
 
     fn kind(&self) -> Kind {
         match &self.open {
+            Some(OpenBook::Pdf(r)) if r.is_picture_book() => Kind::Picture,
             Some(OpenBook::Pdf(_)) => Kind::Pdf,
             _ => Kind::Text,
         }
@@ -311,6 +311,7 @@ impl<L: Link> App<L> {
     fn save_before_slow(&mut self) {
         self.note_place();
         self.save_marks();
+        self.save_ink(true);
         if self.dirty {
             self.save_now();
         }
@@ -458,10 +459,9 @@ impl<L: Link> App<L> {
 
     /// Tells the shell where the pen leaves ink. Only a page with nothing
     /// over it takes any; its area says where and how.
-    /// Tells the shell where the pen leaves ink now, and how it looks.
     fn sync_ink(&mut self) {
         let msg = match self.reading() {
-            true if self.write.on => self.write_ink(),
+            true if self.pdf().is_some() => self.write_ink(),
             true => self.read_ink(),
             false => None,
         };
@@ -567,13 +567,15 @@ impl<L: Link> App<L> {
     pub(crate) fn idle(&mut self, quiet: bool) -> io::Result<()> {
         self.poll_hold()?;
         self.add_idle()?;
+        self.export_idle(quiet)?;
+        self.write_idle()?;
         self.count_idle();
         if quiet {
             self.pdf_idle()?;
             self.thumbs_idle()?;
         }
         self.library_idle();
-        if self.pen.is_active() || self.touch.is_active() {
+        if self.pen.is_active() || self.touch.is_active() || self.write_pen_busy() {
             return Ok(());
         }
         if self.bubble.as_ref().is_some_and(|b| self.now() >= b.until) {

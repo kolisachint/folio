@@ -2,16 +2,16 @@
 //! `crate::pdf_reader`; this module connects them to the screen.
 
 use std::io;
+use std::time::Instant;
 
 use super::{App, Float, OpenBook, Sheet};
 use crate::kit::{self, H, W};
 use crate::link::Link;
-use crate::pdf_reader::{zoom_label, TouchEffect};
-use crate::proto::{MODE_CONTENT, MODE_FULL};
-use crate::screens::pdf::Act;
-use crate::screens::{Drawn, Hits, Screen};
-
-const PAGE: (u32, u32) = (W as u32, H as u32);
+use crate::pdf_reader::{on_a_page, zoom_label, TouchEffect};
+use crate::proto::{MODE_ANIMATION, MODE_CONTENT, MODE_FULL};
+use crate::screens::pdf::{self, Act};
+use crate::screens::{read, Drawn, Hits, Screen};
+use crate::state::{Fade, Weight};
 
 #[derive(Default)]
 pub(super) struct PdfArea {
@@ -21,23 +21,36 @@ pub(super) struct PdfArea {
 
 impl<L: Link> App<L> {
     pub(super) fn draw_pdf(&mut self) -> Drawn {
-        let kept = self.bookmark_here().is_some();
-        let margin = self.state.set.pdf_margin;
-        // CALL SITE: `set.weight == Dark` prints the ink of a scan darker,
-        // and `set.fade` draws highlights gray or not at all.
-        let mut canvas = match self.pdf_parts() {
-            Some((r, fonts)) => {
-                r.kept = kept;
-                r.set_margin(margin, PAGE.0, PAGE.1);
-                r.render(fonts, PAGE.0, PAGE.1)
-            }
-            None => kit::page(),
-        };
+        let mut canvas = kit::page();
         let mut hits = Hits::new();
+        let kept = self.bookmark_here().is_some();
+        self.set_pdf_look();
+        let Some((r, fonts)) = self.pdf_parts() else {
+            return Drawn { canvas, hits };
+        };
+        r.draw(fonts, &mut canvas);
+        let (picture, page) = (r.is_picture_book(), r.page());
         if self.write.on {
             self.draw_writing(&mut canvas, &mut hits);
+        } else if !picture {
+            pdf::around(&mut canvas, self.state.set.pdf_margin, kept);
+            if self.write.wrote_on == Some(page) {
+                read::undo(&mut self.fonts, &mut canvas, true, &mut hits);
+            }
         }
         Drawn { canvas, hits }
+    }
+
+    pub(super) fn set_pdf_look(&mut self) {
+        let set = &self.state.set;
+        let look = (
+            set.pdf_margin.of_pdf(),
+            set.weight == Weight::Dark,
+            set.fade == Fade::Gray,
+        );
+        if let Some((r, _)) = self.pdf_parts() {
+            r.set_look(look.0, look.1, look.2);
+        }
     }
 
     pub(super) fn pdf_act(&mut self, a: Act) -> io::Result<()> {
@@ -46,7 +59,7 @@ impl<L: Link> App<L> {
         }
     }
 
-    /// One raw TOUCH message over a page that is read.
+    /// One raw TOUCH message over a page that is read or written on.
     pub(super) fn pdf_touch(
         &mut self,
         phase: i32,
@@ -55,39 +68,29 @@ impl<L: Link> App<L> {
         y: i32,
         ms: i64,
     ) -> io::Result<()> {
-        let App {
-            open: Some(OpenBook::Pdf(r)),
-            fonts,
-            shown,
-            ..
-        } = self
-        else {
+        let button = self.hit(x, y).is_some();
+        let Some((r, _)) = self.pdf_parts() else {
             return Ok(());
         };
-        let e = r.on_touch(phase, id, x, y, ms, fonts, PAGE.0, PAGE.1, shown.as_ref());
+        let e = r.on_touch(phase, id, x, y, ms, button);
         self.pdf_effect(e)
     }
 
     /// A tap that comes from the pen.
     pub(super) fn pdf_tap(&mut self, x: i32, y: i32) -> io::Result<()> {
-        let Some((r, fonts)) = self.pdf_parts() else {
-            return Ok(());
-        };
-        let e = r.tap(x, y, fonts, PAGE.0, PAGE.1);
-        self.pdf_effect(e)
+        let e = self.pdf_parts().map(|(r, _)| r.tap(x, y));
+        self.pdf_effect(e.unwrap_or(TouchEffect::None))
     }
 
     pub(super) fn pdf_turn(&mut self, forward: bool) -> io::Result<()> {
-        let Some((r, fonts)) = self.pdf_parts() else {
-            return Ok(());
-        };
-        let e = r.turn(forward, fonts, PAGE.0, PAGE.1);
-        self.pdf_effect(e)
+        let e = self.pdf_parts().map(|(r, _)| r.turn(forward));
+        self.pdf_effect(e.unwrap_or(TouchEffect::None))
     }
 
-    fn pdf_effect(&mut self, e: TouchEffect) -> io::Result<()> {
+    pub(super) fn pdf_effect(&mut self, e: TouchEffect) -> io::Result<()> {
         match e {
             TouchEffect::None => Ok(()),
+            TouchEffect::Button(x, y) => self.on_tap(x, y),
             TouchEffect::Tools => self.open_tools(),
             TouchEffect::Mark => self.toggle_mark(),
             TouchEffect::GoHome => self.go(Screen::Home),
@@ -97,6 +100,9 @@ impl<L: Link> App<L> {
                         self.state.book_mut(&rel).finished = true;
                         self.dirty = true;
                     }
+                    if self.pdf().is_some_and(|r| r.is_picture_book()) {
+                        return self.go(Screen::End);
+                    }
                 }
                 let s = match last {
                     true => "This is the last page",
@@ -104,22 +110,24 @@ impl<L: Link> App<L> {
                 };
                 self.say(s, 1100)
             }
-            TouchEffect::Present {
-                canvas,
-                mode,
-                rect,
-                place_changed,
-            } => {
-                if !place_changed {
-                    // A preview while the finger moves, or a view put back.
-                    return self.present(canvas, rect, mode);
+            TouchEffect::Moving => {
+                let c = self.draw_pdf().canvas;
+                self.present(c, None, MODE_ANIMATION)
+            }
+            TouchEffect::Zooming(zoom) => self.say(zoom_label(zoom), 5000),
+            TouchEffect::Show { mode, moved } => {
+                self.bubble = None;
+                if moved {
+                    let page = self.pdf().map(|r| r.page());
+                    if self.write.wrote_on != page {
+                        self.write.wrote_on = None;
+                    }
+                    self.note_place();
                 }
-                self.note_place();
-                self.save_sometimes();
-                // The reader drew the page before it could know whether
-                // the new one is bookmarked.
                 self.show(mode)?;
-                self.name_zoom()
+                self.name_zoom()?;
+                self.save_sometimes();
+                Ok(())
             }
         }
     }
@@ -134,16 +142,19 @@ impl<L: Link> App<L> {
         self.say(zoom_label(zoom), 900)
     }
 
+    /// The zoom changed in another way than by a hand on the page: it needs
+    /// no name.
+    pub(super) fn zoom_is_known(&mut self) {
+        self.pdf.named = self.pdf().map_or(1.0, |r| r.zoom());
+    }
+
     /// New settings, and a new zoom with them if given; the caller draws.
     pub(super) fn pdf_set(&mut self, zoom: Option<f32>) {
-        let margin = self.state.set.pdf_margin;
-        if let Some((r, _)) = self.pdf_parts() {
-            r.set_margin(margin, PAGE.0, PAGE.1);
-            if let Some(z) = zoom {
-                r.set_zoom_at(z, (0.0, 0.0), PAGE.0, PAGE.1);
-            }
-            self.pdf.named = self.pdf().map_or(1.0, |r| r.zoom());
+        self.set_pdf_look();
+        if let (Some((r, _)), Some(z)) = (self.pdf_parts(), zoom) {
+            r.set_zoom_at(z, (W as f32 / 2.0, H as f32 / 2.0));
         }
+        self.zoom_is_known();
         self.note_place();
     }
 
@@ -159,10 +170,12 @@ impl<L: Link> App<L> {
         } else if moved {
             self.read.back = Some((from, (0, 0)));
         }
+        self.write.wrote_on = None;
         self.note_place();
-        self.save_sometimes();
         self.sheet = None;
-        self.show(if moved { MODE_FULL } else { MODE_CONTENT })
+        self.show(if moved { MODE_FULL } else { MODE_CONTENT })?;
+        self.save_sometimes();
+        Ok(())
     }
 
     fn page_at(&self, share: f32) -> usize {
@@ -177,39 +190,34 @@ impl<L: Link> App<L> {
     /// The page at a share of the document, for the scrub line.
     pub(super) fn pdf_float(&mut self, share: f32) -> Option<Float> {
         let p = self.page_at(share);
-        let (r, _) = self.pdf_parts()?;
-        let image = r.thumb(p, PAGE.0, PAGE.1)?;
-        let mut page = kit::page();
-        let at = kit::Rect::new(
-            (W - image.w as i32) / 2,
-            (H - image.h as i32) / 2,
-            image.w as i32,
-            image.h as i32,
-        );
-        crate::pdf_reader::paste(&mut page, &image, at.x.max(0) as u32, at.y.max(0) as u32);
+        let (r, fonts) = self.pdf_parts()?;
+        let image = r.thumb(fonts, p, W as u32, H as u32)?;
+        let name = r.page_name(p);
         Some(Float {
-            page,
+            page: on_a_page(&image),
             title: String::new(),
-            number: format!("Page {}", p + 1),
+            number: match name.parse::<usize>() {
+                Ok(n) => format!("Page {n}"),
+                Err(_) => name,
+            },
         })
     }
 
-    /// Between messages: a tap that waited for a second one, and the next
-    /// page drawn ahead.
+    /// Between messages: a tap that waited for a second one, and work ahead.
     pub(super) fn pdf_idle(&mut self) -> io::Result<()> {
-        if !self.reading() || self.write.on {
+        if !self.reading() || self.pen_is_near() {
             return Ok(());
         }
-        let now = std::time::Instant::now();
-        let Some((r, fonts)) = self.pdf_parts() else {
+        let Some(e) = self.pdf_parts().map(|(r, _)| r.poll(Instant::now())) else {
             return Ok(());
         };
-        let e = r.poll(fonts, PAGE.0, PAGE.1, now);
         self.pdf_effect(e)?;
-        let still = !self.touch.is_active() && !self.presenter.has_outstanding();
-        if still && self.reading() {
-            if let Some((r, _)) = self.pdf_parts() {
-                r.prefetch_next(PAGE.0, PAGE.1);
+        let still = self.pdf().is_some_and(|r| !r.is_touched());
+        if still && self.reading() && !self.presenter.has_outstanding() {
+            let known = self.pdf_parts().is_some_and(|(r, _)| r.work_ahead());
+            if known {
+                // The margins are found: the page takes its size.
+                return self.update();
             }
         }
         Ok(())
@@ -218,8 +226,8 @@ impl<L: Link> App<L> {
     /// STOP or the end of the link: a tap just before it still counts.
     pub(super) fn flush_taps(&mut self) {
         let on_page = self.screen == Screen::Read && !matches!(self.sheet, Some(Sheet::Tools));
-        if let Some((r, fonts)) = self.pdf_parts().filter(|_| on_page) {
-            if let TouchEffect::Present { .. } = r.flush_pending(fonts, PAGE.0, PAGE.1) {
+        if let Some(OpenBook::Pdf(r)) = self.open.as_mut().filter(|_| on_page) {
+            if let TouchEffect::Show { .. } = r.flush_pending() {
                 self.note_place();
             }
         }

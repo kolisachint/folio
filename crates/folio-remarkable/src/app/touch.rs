@@ -123,7 +123,7 @@ impl<L: Link> App<L> {
     }
 
     /// The touch area under a point: of the sheet when there is one.
-    fn hit(&self, x: i32, y: i32) -> Option<Hit> {
+    pub(super) fn hit(&self, x: i32, y: i32) -> Option<Hit> {
         let hits = match self.sheet {
             Some(_) => &self.sheet_hits,
             None => &self.base_hits,
@@ -149,7 +149,7 @@ impl<L: Link> App<L> {
         }
         match self.screen {
             Screen::Rest => self.wake(),
-            Screen::Read if self.write.on || self.read.tip => Ok(()),
+            Screen::Read if self.read.tip => Ok(()),
             Screen::Read => match self.pdf().is_some() {
                 true => self.pdf_tap(x, y),
                 false => self.read_tap(x, y),
@@ -231,15 +231,20 @@ impl<L: Link> App<L> {
     // ------------------------------------------------------------------ pen
 
     /// One PEN message.
-    pub fn on_pen(&mut self, phase: i32, x: i32, y: i32, pressure: i32, ms: i32) -> io::Result<()> {
+    pub fn on_pen(&mut self, phase: i32, x: i32, y: i32, _pressure: i32, ms: i32) -> io::Result<()> {
         let (x, y) = self.on_page(x, y);
         let ms = ms.max(0) as u64;
-        if self.reading() && self.write.on {
-            // The bar and the buttons are for tapping; the rest is paper.
-            let busy = self.write_pen_busy();
-            if busy || self.hit(x, y).is_none() {
-                return self.write_pen(phase, x, y, pressure, ms);
+        let on_page = self.reading() && self.pdf().is_some_and(|r| !r.is_picture_book());
+        if on_page {
+            // The bar, the buttons and the map are for tapping; the rest is
+            // paper.
+            let paper = self.touch.pen_down.is_none()
+                && self.hit(x, y).is_none()
+                && !self.pdf().is_some_and(|r| r.map_holds(x, y));
+            if paper || self.write_pen_busy() {
+                return self.write_pen(phase, x, y);
             }
+            self.ink_at(x, y);
         } else if self.reading() && self.pdf().is_none() {
             let on_button = !self.pen.is_active() && self.hit(x, y).is_some();
             if self.touch.pen_down.is_none() && !(on_button && phase == PHASE_DOWN) {
@@ -260,8 +265,12 @@ impl<L: Link> App<L> {
             PHASE_UP => {
                 if let Some((x0, y0)) = self.touch.pen_down.take() {
                     if (x - x0).abs() <= PEN_TAP && (y - y0).abs() <= PEN_TAP {
-                        return self.on_tap(x0, y0);
+                        self.on_tap(x0, y0)?;
                     }
+                }
+                if on_page {
+                    // Its live ink over a button goes.
+                    return self.clear_ink();
                 }
             }
             PHASE_CANCEL => self.touch.pen_down = None,

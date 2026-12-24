@@ -12,6 +12,7 @@ mod check;
 mod disk;
 mod http;
 mod names;
+mod out;
 #[cfg(test)]
 mod tests;
 
@@ -29,6 +30,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use names::Kind;
+pub use out::OutFile;
 
 /// Why a book was not added, in the words both screens show.
 pub mod reason {
@@ -70,6 +72,8 @@ pub struct Config {
     pub addr: Ipv4Addr,
     /// Tried first; any free port is used when it is taken.
     pub port: u16,
+    /// Give out this file and take none.
+    pub out: Option<OutFile>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +101,8 @@ pub enum Event {
         name: String,
         reason: String,
     },
+    /// The phone has the whole of [`Config::out`].
+    Sent,
     /// The server stopped by itself.
     Closed { reason: String },
 }
@@ -177,6 +183,7 @@ fn start_with(cfg: Config, free: Free, times: http::Times) -> Result<Session, St
         tmp,
         addr,
         secrets,
+        out: cfg.out,
         free,
         times,
         tx,
@@ -212,11 +219,20 @@ pub struct Session {
 impl Session {
     /// The address for the QR code. It holds the key.
     pub fn url(&self) -> String {
-        format!("http://{}/?k={}", self.shared.addr, self.shared.secrets.key)
+        let page = self.page();
+        format!("http://{}{page}?k={}", self.shared.addr, self.shared.secrets.key)
     }
 
     pub fn address(&self) -> String {
-        self.shared.addr.to_string()
+        let page = self.page();
+        format!("{}{}", self.shared.addr, page.trim_end_matches('/'))
+    }
+
+    fn page(&self) -> &'static str {
+        match self.shared.out {
+            Some(_) => out::PATH,
+            None => "/",
+        }
     }
 
     /// Four digits, to type on the phone.
@@ -337,6 +353,7 @@ struct Shared {
     tmp: PathBuf,
     addr: SocketAddr,
     secrets: Secrets,
+    out: Option<OutFile>,
     free: Free,
     times: http::Times,
     tx: Sender<Event>,
@@ -508,6 +525,9 @@ fn answer(s: &TcpStream, sh: &Shared) {
     let own = req
         .header("origin")
         .is_none_or(|o| o.strip_prefix("http://") == Some(host.as_str()));
+    if let Some(file) = &sh.out {
+        return out::answer(s, sh, file, &req, &mut body, (known, own));
+    }
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/") => {
             let by_key = matches!(req.param("k"), Ok(Some(k)) if same(&k, &sh.secrets.key));
@@ -515,7 +535,7 @@ fn answer(s: &TcpStream, sh: &Shared) {
             if known || by_key {
                 sh.active();
             }
-            page(s, sh, known || by_key, by_key);
+            page(s, sh, PAGE, known || by_key, by_key);
         }
         ("POST", "/api/code") if own => code(s, sh, &req, &mut body),
         ("GET", "/api/shelves" | "/api/alive") | ("PUT", "/api/book") if !known || !own => {
@@ -547,13 +567,13 @@ fn cookie(sh: &Shared) -> String {
     )
 }
 
-/// The phone page. Without the cookie, only its code form.
-fn page(s: &TcpStream, sh: &Shared, known: bool, by_key: bool) {
+/// A phone page. Without the cookie, only its code form.
+fn page(s: &TcpStream, sh: &Shared, text: &str, known: bool, by_key: bool) {
     let Ok(nonce) = token() else {
         return http::reply(s, 500, TEXT, "", "");
     };
-    let mut html = String::with_capacity(PAGE.len() + 256);
-    let mut rest = PAGE;
+    let mut html = String::with_capacity(text.len() + 256);
+    let mut rest = text;
     while let Some((before, after)) = rest.split_once("<!--known-->") {
         let (inside, after) = after.split_once("<!--/known-->").unwrap_or((after, ""));
         html.push_str(before);

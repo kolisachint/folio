@@ -1,195 +1,122 @@
-//! The page map of a zoomed PDF: geometry and view-frame mapping. Pure
-//! functions; the PDF reader draws the thumbnail and frame.
-//!
-//! The outline box is 196 px wide, 28 px from the right and bottom edges,
-//! and takes the page's own shape. Around it is an 8 px white halo so the
-//! map reads over page text; the thumbnail is inset inside the outline and
-//! the view frame stays inside it. `layout` returns the whole footprint
-//! (halo included) and the thumbnail rect.
+//! The page map of an enlarged PDF page: the whole page, small, in the bottom
+//! right corner, with a frame around what is on the glass.
 
-use crate::kit::Rect;
+use folio_layout::{Canvas, GrayImage};
+use folio_pdf::{Placement, PAGE_UNITS};
 
-/// Width of the outline box at full size (1404 px), and the most it may be
-/// high.
-pub const CELL_W: f32 = 196.0;
-pub const CELL_H: f32 = 330.0;
-/// Gap to the right and bottom edges, before the halo.
-pub const GAP: f32 = 28.0;
-/// Black outline thickness, at full width.
-pub const OUTLINE_PX: f32 = 4.0;
-/// White halo width outside the outline, at full width.
-pub const HALO_PX: f32 = 8.0;
+use crate::kit::{block, Rect, H, INK, PAPER, W};
 
-/// Outline thickness in px on a `w`-wide screen.
-pub fn outline_px(w: u32) -> i32 {
-    (OUTLINE_PX * s(w)).round() as i32
-}
+/// Width of the small page. A very tall page gets a narrower one.
+const WIDTH: i32 = 196;
+const HIGHEST: i32 = 420;
+/// From the right and bottom edges of the screen.
+const GAP: i32 = 28;
+/// The black line around it, and the white around that.
+const LINE: i32 = 5;
+const HALO: i32 = 14;
+/// The frame around the view, and the white inside it.
+const FRAME: i32 = 7;
+const FRAME_LIGHT: i32 = 3;
 
-/// Halo width in px on a `w`-wide screen.
-pub fn halo_px(w: u32) -> i32 {
-    (HALO_PX * s(w)).round() as i32
-}
-
-/// `r` shrunk by `by` px on every side (at least 1×1).
-pub fn inset(r: Rect, by: i32) -> Rect {
-    Rect::new(
-        r.x + by,
-        r.y + by,
-        (r.w - 2 * by).max(1),
-        (r.h - 2 * by).max(1),
-    )
-}
-/// Scale for chrome sizes on a `w`-wide screen (1.0 at 1404 px).
-fn s(w: u32) -> f32 {
-    (w as f32 / 1404.0).clamp(0.25, 1.25)
-}
-
-/// Layout of the map for a page of aspect `page_aspect` (w/h):
-/// `(footprint, thumb)`. The footprint is the outline box plus the white
-/// halo on every side; the thumb is the box inside its outline.
-pub fn layout(w: u32, h: u32, page_aspect: f32) -> (Rect, Rect) {
-    let s = s(w);
-    let aspect = if page_aspect > 0.0 && page_aspect.is_finite() {
-        page_aspect
-    } else {
-        CELL_W / 253.0
+/// Where the small page of a page `height` units high lies.
+pub fn place(height: f32) -> Rect {
+    let tall = (WIDTH as f32 * height / PAGE_UNITS).round() as i32;
+    let (w, h) = match tall > HIGHEST {
+        true => ((HIGHEST as f32 * PAGE_UNITS / height) as i32, HIGHEST),
+        false => (WIDTH, tall),
     };
-    let line = outline_px(w);
-    // The width gives the height; a very tall page gets a narrower box.
-    let most = (CELL_H * s).round() as i32 - 2 * line;
-    let mut tw = (CELL_W * s).round() as i32 - 2 * line;
-    let mut th = (tw as f32 / aspect).round() as i32;
-    if th > most {
-        th = most;
-        tw = (th as f32 * aspect).round() as i32;
-    }
-    let (tw, th) = (tw.max(1), th.max(1));
-    let edge = (GAP * s).round() as i32 + line;
-    let thumb = Rect::new(w as i32 - edge - tw, h as i32 - edge - th, tw, th);
-    (thumb.grow(line + halo_px(w)), thumb)
+    let (w, h) = (w.max(24), h.max(24));
+    Rect::new(W - GAP - w, H - GAP - h, w, h)
 }
 
-/// The visible-view frame inside `thumb`: the view rectangle
-/// (`view_pos` top-left in zoomed page pixels, `view_size` in the
-/// same pixels, of a page box `box_px` px) mapped into thumb
-/// coordinates. Clamped to the thumb.
-pub fn view_frame(
-    thumb: Rect,
-    box_px: (f32, f32),
-    view_pos: (f32, f32),
-    view_size: (f32, f32),
-) -> Rect {
-    if box_px.0 <= 0.0 || box_px.1 <= 0.0 {
-        return thumb;
-    }
-    let fx0 = (view_pos.0 / box_px.0).clamp(0.0, 1.0);
-    let fy0 = (view_pos.1 / box_px.1).clamp(0.0, 1.0);
-    let fx1 = ((view_pos.0 + view_size.0) / box_px.0).clamp(0.0, 1.0);
-    let fy1 = ((view_pos.1 + view_size.1) / box_px.1).clamp(0.0, 1.0);
-    let x = thumb.x + (fx0 * thumb.w as f32).round() as i32;
-    let y = thumb.y + (fy0 * thumb.h as f32).round() as i32;
-    let x1 = thumb.x + (fx1 * thumb.w as f32).round() as i32;
-    let y1 = thumb.y + (fy1 * thumb.h as f32).round() as i32;
-    Rect::new(x, y, (x1 - x).max(1), (y1 - y).max(1))
+/// The part of the small page `map` that `view` shows of the page at `at`.
+pub fn frame(map: Rect, at: &Placement, view: Rect, height: f32) -> Rect {
+    let k = map.w as f32 / PAGE_UNITS;
+    let x = |v: i32| (((v as f32 - at.x) / at.scale).clamp(0.0, PAGE_UNITS) * k).round() as i32;
+    let y = |v: i32| (((v as f32 - at.y) / at.scale).clamp(0.0, height) * k).round() as i32;
+    let (x0, x1) = (x(view.x), x(view.right()));
+    let (y0, y1) = (y(view.y), y(view.bottom()).min(map.h));
+    Rect::new(map.x + x0, map.y + y0, (x1 - x0).max(1), (y1 - y0).max(1))
 }
 
-/// Inverse of [`view_frame`]: the view top-left (zoomed page px)
-/// that centres the view on thumb point `(px, py)`, clamped to
-/// `[0, box_px - view_size]` per axis. Points outside the thumb
-/// clamp to its edges first.
-pub fn pos_for_point(
-    thumb: Rect,
-    box_px: (f32, f32),
-    view_size: (f32, f32),
-    px: i32,
-    py: i32,
-) -> (f32, f32) {
-    if thumb.w <= 0 || thumb.h <= 0 {
-        return (0.0, 0.0);
+pub fn draw(c: &mut Canvas, map: Rect, page: Option<&GrayImage>, frame: Rect) {
+    block(c, map.grow(HALO), PAPER);
+    block(c, map.grow(LINE), INK);
+    block(c, map, PAPER);
+    if let Some(p) = page {
+        let n = (p.w as i32).min(map.w) as usize;
+        for row in 0..(p.h as i32).min(map.h) as usize {
+            let from = row * p.w as usize;
+            let to = (map.y as usize + row) * c.width as usize + map.x as usize;
+            c.pixels[to..to + n].copy_from_slice(&p.pixels[from..from + n]);
+        }
     }
-    let fx = ((px - thumb.x) as f32 / thumb.w as f32).clamp(0.0, 1.0);
-    let fy = ((py - thumb.y) as f32 / thumb.h as f32).clamp(0.0, 1.0);
-    let max_x = (box_px.0 - view_size.0).max(0.0);
-    let max_y = (box_px.1 - view_size.1).max(0.0);
-    (
-        (fx * box_px.0 - view_size.0 / 2.0).clamp(0.0, max_x),
-        (fy * box_px.1 - view_size.1 / 2.0).clamp(0.0, max_y),
-    )
+    ring(c, frame, FRAME, INK);
+    ring(c, frame.grow(-FRAME), FRAME_LIGHT, PAPER);
+}
+
+/// A line `t` wide just inside `r`.
+fn ring(c: &mut Canvas, r: Rect, t: i32, gray: u8) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    let t = t.min(r.w).min(r.h);
+    block(c, Rect::new(r.x, r.y, r.w, t), gray);
+    block(c, Rect::new(r.x, r.bottom() - t, r.w, t), gray);
+    block(c, Rect::new(r.x, r.y, t, r.h), gray);
+    block(c, Rect::new(r.right() - t, r.y, t, r.h), gray);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn layout_is_bottom_right_and_takes_the_pages_shape() {
-        for (w, h) in [(1404, 1872), (700, 900)] {
-            for aspect in [612.0 / 792.0, 792.0 / 612.0, 0.2] {
-                let (cell, thumb) = layout(w, h, aspect);
-                let (gap, halo) = ((GAP * s(w)).round() as i32, halo_px(w));
-                assert_eq!(cell.right(), w as i32 - gap + halo);
-                assert_eq!(cell.bottom(), h as i32 - gap + halo);
-                assert_eq!(thumb, inset(cell, halo + outline_px(w)));
-                let got = thumb.w as f32 / thumb.h as f32;
-                assert!((got - aspect).abs() < 0.03, "{got} for {aspect}");
-            }
+    fn at(scale: f32, x: f32, y: f32) -> Placement {
+        Placement {
+            scale,
+            x,
+            y,
+            cx: 0.5,
+            cy: 0.5,
         }
-        assert_eq!(layout(1404, 1872, 0.77).0.w, 196 + 16);
     }
 
     #[test]
-    fn view_frame_maps_view_to_thumb() {
-        let thumb = Rect::new(100, 100, 200, 260);
-        // Whole page visible.
-        let f = view_frame(thumb, (1000.0, 1000.0), (0.0, 0.0), (1000.0, 1000.0));
-        assert_eq!(f, Rect::new(100, 100, 200, 260));
-        // Top-left quarter view.
-        let f = view_frame(thumb, (1000.0, 1000.0), (0.0, 0.0), (500.0, 500.0));
-        assert_eq!(f, Rect::new(100, 100, 100, 130));
-        // Bottom-right quarter.
-        let f = view_frame(thumb, (1000.0, 1000.0), (500.0, 500.0), (500.0, 500.0));
-        assert_eq!(f, Rect::new(200, 230, 100, 130));
-        // Out-of-range clamps to the thumb.
-        let f = view_frame(thumb, (1000.0, 1000.0), (-200.0, 900.0), (500.0, 500.0));
-        assert!(thumb.x <= f.x && f.x + f.w <= thumb.x + thumb.w);
-        assert!(thumb.y <= f.y && f.y + f.h <= thumb.y + thumb.h);
+    fn the_map_has_the_shape_of_the_page_and_stays_in_the_corner() {
+        let a4 = place(1754.0);
+        assert_eq!((a4.w, a4.h), (196, 277));
+        assert_eq!((W - a4.right(), H - a4.bottom()), (GAP, GAP));
+        let tall = place(PAGE_UNITS * 6.0);
+        assert_eq!((tall.w, tall.h), (70, HIGHEST));
+        assert!(place(100.0).h >= 24);
     }
 
     #[test]
-    fn pos_for_point_is_the_inverse_of_view_frame() {
-        let thumb = Rect::new(100, 100, 200, 260);
-        let box_px = (2000.0, 3000.0);
-        let view = (800.0, 600.0);
-        // Centre of the thumb -> view centred on the page middle.
-        let pos = pos_for_point(thumb, box_px, view, 200, 230);
-        assert_eq!(pos, (600.0, 1200.0));
-        // Round-trip: frame centre of that view is the tapped point.
-        let f = view_frame(thumb, box_px, pos, view);
-        assert_eq!(f.centre(), (200, 230));
-        // Corners clamp.
-        assert_eq!(pos_for_point(thumb, box_px, view, 100, 100), (0.0, 0.0));
-        assert_eq!(
-            pos_for_point(thumb, box_px, view, 300, 360),
-            (1200.0, 2400.0)
-        );
-        assert_eq!(pos_for_point(thumb, box_px, view, -50, 9999), (0.0, 2400.0));
+    fn the_frame_is_what_the_view_shows() {
+        let map = place(1754.0);
+        let view = Rect::new(0, 0, W, H);
+        // The whole page, with room around it.
+        assert_eq!(frame(map, &at(1.0, 80.0, 60.0), view, 1754.0), map);
+        // Twice the size, from the middle on: the right lower part.
+        let f = frame(map, &at(2.0, -1076.0, -1636.0), view, 1754.0);
+        assert_eq!((f.right(), f.bottom()), (map.right(), map.bottom()));
+        assert!((f.w - 111).abs() <= 1 && (f.h - 148).abs() <= 1, "{f:?}");
     }
 
     #[test]
-    fn view_larger_than_page_clamps_to_thumb_and_origin() {
-        let thumb = Rect::new(100, 100, 200, 260);
-        // View bigger than the page: frame is the whole thumb.
-        let f = view_frame(thumb, (100.0, 100.0), (0.0, 0.0), (500.0, 500.0));
-        assert_eq!(f, thumb);
-        // And no tap point can move the view off the page.
-        assert_eq!(
-            pos_for_point(thumb, (1000.0, 1000.0), (2000.0, 2000.0), 200, 230),
-            (0.0, 0.0)
-        );
-        // Degenerate box: pos_for_point stays at the origin.
-        assert_eq!(
-            pos_for_point(thumb, (0.0, 0.0), (0.0, 0.0), 200, 230),
-            (0.0, 0.0)
-        );
+    fn the_map_reads_over_print() {
+        let mut c = Canvas::new(W as u32, H as u32);
+        c.pixels.fill(120);
+        let map = place(1754.0);
+        draw(&mut c, map, None, Rect::new(map.x, map.y, 60, 80));
+        let px = |x: i32, y: i32| c.pixels[(y * W + x) as usize];
+        assert_eq!(px(map.x - HALO - 1, map.y), 120);
+        assert_eq!(px(map.x - HALO, map.y), 255);
+        assert_eq!(px(map.x - LINE, map.y), 0);
+        assert_eq!((px(map.x + 3, map.y + 3), px(map.x + 8, map.y + 40)), (0, 255));
+        assert_eq!(px(map.x + 30, map.y + 40), 255);
+        // A frame smaller than its own lines does not leave the map.
+        draw(&mut c, map, None, Rect::new(map.right() - 1, map.bottom() - 1, 1, 1));
+        assert_eq!(px(map.right() + LINE, map.bottom()), 255);
     }
 }

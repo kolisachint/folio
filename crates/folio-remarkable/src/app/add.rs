@@ -128,6 +128,7 @@ impl<L: Link> App<L> {
                     root: self.root.clone(),
                     addr,
                     port: PORT,
+                    out: None,
                 }),
                 None => Err(StartError::NoWifi),
             };
@@ -155,7 +156,7 @@ impl<L: Link> App<L> {
         for e in events {
             a.last_active = now;
             match e {
-                Event::Active => {}
+                Event::Active | Event::Sent => {}
                 Event::Progress { id, name, percent } => {
                     let percent = percent.min(100);
                     match a.rows.iter_mut().find(|r| r.id == id) {

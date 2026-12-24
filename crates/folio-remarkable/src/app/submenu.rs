@@ -15,6 +15,8 @@ use crate::screens::submenu::{ToolsData, ZOOMS};
 use crate::screens::{Hits, Screen, Tab};
 use crate::state::{Bookmark, Face, Settings, Weight};
 
+/// A strip of a page around a highlight.
+const STRIP: (i32, i32) = (1076, 140);
 /// Small PDF pages kept for the lists.
 const THUMBS_KEPT: usize = 24;
 /// More chapters than this get no ticks on the scrub line.
@@ -29,7 +31,8 @@ pub(super) struct Menu {
     words: Vec<(Bookmark, String)>,
     /// Small pages of the open PDF: `(page, width)`.
     thumbs: VecDeque<((usize, i32), Option<GrayImage>)>,
-    thumbs_of: String,
+    /// The PDF, and how often its pages had changed.
+    thumbs_of: (String, u64),
     wanted: Vec<(usize, i32)>,
 }
 
@@ -244,7 +247,11 @@ impl<L: Link> App<L> {
 
     /// How many highlights the open book has.
     fn quotes(&self) -> usize {
-        self.text().map_or(0, |r| r.highlights.highlights.len())
+        match &self.open {
+            Some(OpenBook::Text(r)) => r.highlights.highlights.len(),
+            Some(OpenBook::Pdf(r)) => r.highlights().len(),
+            None => 0,
+        }
     }
 
     fn book_name(&self) -> String {
@@ -481,7 +488,18 @@ impl<L: Link> App<L> {
                 });
             }
         }
-        // CALL SITE: strips of the highlights in a PDF (`Mine::Strip`).
+        if let Some(r) = self.pdf() {
+            let all = r.highlights().into_iter().enumerate();
+            let on: Vec<_> = all
+                .skip(page * per)
+                .take(per)
+                .map(|(i, (p, _))| (i, p, r.page_name(p)))
+                .collect();
+            for (i, page, name) in on {
+                let image = self.thumb(i, STRIP.0);
+                rows.push(Mine::Strip { image, name, page });
+            }
+        }
         List {
             book: self.book_name(),
             rows,
@@ -502,8 +520,7 @@ impl<L: Link> App<L> {
         for p in (0..all).skip(page * per).take(per) {
             rows.push(Thumb {
                 page: p,
-                // CALL SITE: "Question 1", "Answer 2" in a worksheet.
-                name: (p + 1).to_string(),
+                name: self.pdf().map_or(String::new(), |r| r.page_name(p)),
                 here: p == here,
                 image: self.thumb(p, submenu::THUMB_W),
             });
@@ -516,9 +533,11 @@ impl<L: Link> App<L> {
         }
     }
 
-    /// A small page if it has been drawn; else the idle work draws it.
+    /// A small page if it has been drawn; else the idle work draws it. With
+    /// the width of [`STRIP`], `page` is the number of a highlight instead.
     fn thumb(&mut self, page: usize, width: i32) -> Option<GrayImage> {
-        let rel = self.rel().unwrap_or_default();
+        let of = self.pdf().map_or(0, |r| r.revision());
+        let rel = (self.rel().unwrap_or_default(), of);
         if self.menu.thumbs_of != rel {
             self.menu.thumbs.clear();
             self.menu.wanted.clear();
@@ -549,9 +568,14 @@ impl<L: Link> App<L> {
             return Ok(());
         }
         let (page, width) = self.menu.wanted.remove(0);
-        let image = self
-            .pdf_parts()
-            .and_then(|(r, _)| r.thumb(page, width as u32, width as u32 * 2));
+        let size = (STRIP.0 as u32, STRIP.1 as u32);
+        let image = self.pdf_parts().and_then(|(r, fonts)| {
+            if width == STRIP.0 {
+                let at = *r.highlights().get(page)?;
+                return r.strip(fonts, at, size);
+            }
+            r.thumb(fonts, page, width as u32, width as u32 * 2)
+        });
         if self.menu.thumbs.len() >= THUMBS_KEPT {
             self.menu.thumbs.pop_front();
         }
