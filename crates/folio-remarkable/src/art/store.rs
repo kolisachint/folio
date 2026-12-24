@@ -74,7 +74,11 @@ fn file(state: &Path, rel: &str, (w, h): (u32, u32)) -> PathBuf {
 
 /// The cover of `rel` made for the box `size`.
 pub fn read(state: &Path, rel: &str, stamp: Stamp, size: (u32, u32)) -> Found {
-    let known = |size| fs::read(file(state, rel, size)).ok().and_then(|b| parse(&b, rel, stamp));
+    let known = |size| {
+        fs::read(file(state, rel, size))
+            .ok()
+            .and_then(|b| parse(&b, rel, stamp))
+    };
     match known(size) {
         Some(Some(p)) => Found::Picture(p),
         Some(None) => Found::Unknown,
@@ -176,7 +180,11 @@ fn tidy(dir: &Path, max_bytes: u64, max_files: usize) {
             continue;
         }
         if ext == "g4" {
-            files.push((m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len(), path));
+            files.push((
+                m.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                m.len(),
+                path,
+            ));
         } else if ext == "gray" || ext.starts_with("tmp") {
             let _ = fs::remove_file(path);
         }
@@ -223,7 +231,10 @@ mod tests {
         }
         // Another size, another book, a changed book: not known.
         let other = Stamp { len: 11, ..STAMP };
-        assert_eq!(read(d.path(), "Hindi/a.epub", STAMP, (9, 9)), Found::Unknown);
+        assert_eq!(
+            read(d.path(), "Hindi/a.epub", STAMP, (9, 9)),
+            Found::Unknown
+        );
         assert_eq!(read(d.path(), "b.epub", STAMP, sizes[0]), Found::Unknown);
         assert_eq!(
             read(d.path(), "Hindi/a.epub", other, sizes[0]),

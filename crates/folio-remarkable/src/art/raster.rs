@@ -269,12 +269,7 @@ impl Path {
     }
 
     fn quad(&mut self, a: P, c: P, b: P) {
-        let mid = |p: P| {
-            (
-                p.0 + (c.0 - p.0) * 2.0 / 3.0,
-                p.1 + (c.1 - p.1) * 2.0 / 3.0,
-            )
-        };
+        let mid = |p: P| (p.0 + (c.0 - p.0) * 2.0 / 3.0, p.1 + (c.1 - p.1) * 2.0 / 3.0);
         self.cmds.push(Cmd::Cubic(mid(a), mid(b), b));
     }
 
@@ -397,9 +392,8 @@ impl Path {
                 Cmd::Line(p) => cur.push(p),
                 Cmd::Cubic(a, b, q) => {
                     let Some(&p) = cur.last() else { continue };
-                    let bend = |p: P, a: P, b: P| {
-                        (p.0 - 2.0 * a.0 + b.0).hypot(p.1 - 2.0 * a.1 + b.1)
-                    };
+                    let bend =
+                        |p: P, a: P, b: P| (p.0 - 2.0 * a.0 + b.0).hypot(p.1 - 2.0 * a.1 + b.1);
                     let dd = bend(p, a, b).max(bend(a, b, q));
                     let n = (0.75 * dd / tol.max(1e-6)).sqrt().ceil().clamp(1.0, 96.0) as usize;
                     for i in 1..=n {
@@ -853,13 +847,7 @@ mod tests {
     fn a_stroke_is_one_shape_without_holes_or_doubling() {
         // A ring, a sharp corner and a crossing: ink is the union.
         let (mut c, r) = page(120, 120);
-        Pen::new(&mut c, r).stroke(
-            &Path::circle(60.0, 60.0, 40.0),
-            10.0,
-            0,
-            Ends::Sharp,
-            &[],
-        );
+        Pen::new(&mut c, r).stroke(&Path::circle(60.0, 60.0, 40.0), 10.0, 0, Ends::Sharp, &[]);
         let want = std::f32::consts::PI * (45.0f32.powi(2) - 35.0f32.powi(2));
         assert!((ink(&c) - want).abs() < 12.0, "{} {want}", ink(&c));
 
@@ -893,13 +881,7 @@ mod tests {
     #[test]
     fn dashes_and_clipping() {
         let (mut c, r) = page(100, 10);
-        Pen::new(&mut c, r).stroke(
-            &Path::svg("M0 5H100"),
-            2.0,
-            0,
-            Ends::Sharp,
-            &[10.0, 10.0],
-        );
+        Pen::new(&mut c, r).stroke(&Path::svg("M0 5H100"), 2.0, 0, Ends::Sharp, &[10.0, 10.0]);
         assert!((ink(&c) - 100.0).abs() < 1.0);
         // Only inside the pen's box, whatever the shape does.
         let (mut c, _) = page(100, 100);

@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use folio_layout::{Canvas, Fonts, GrayImage};
 use folio_remarkable::art::cover::{draw_made, look, Drawing};
-use folio_remarkable::art::{self, moves, photo, ArtBook, Arrival, DayPart, Rect};
+use folio_remarkable::art::{self, moves, photo, Arrival, ArtBook, DayPart, Rect};
 
 const fn book(title: &'static str, author: &'static str, thick: f32) -> ArtBook<'static> {
     ArtBook {
@@ -97,7 +97,11 @@ fn picture(w: u32, h: u32) -> GrayImage {
         let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
         n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
         let sun = (1.0 - (x - 0.6).hypot((y - 0.35) * 1.4) * 2.2).max(0.0) * 120.0;
-        let hill = if y > 0.7 + (x * 9.0).sin() * 0.05 { -50.0 } else { 0.0 };
+        let hill = if y > 0.7 + (x * 9.0).sin() * 0.05 {
+            -50.0
+        } else {
+            0.0
+        };
         (70.0 + y * 50.0 + sun + hill + (n >> 28) as f32) as u8
     });
     GrayImage {
@@ -116,14 +120,28 @@ fn main() {
     };
     let night = DayPart::Night;
 
-    home(&mut o, "home", ALICE, &[SHEET, EIDGAH, TIME, MANU, PRINCE], night, 1.0);
+    home(
+        &mut o,
+        "home",
+        ALICE,
+        &[SHEET, EIDGAH, TIME, MANU, PRINCE],
+        night,
+        1.0,
+    );
     let hindi = [ALICE, SHEET, TIME, MANU, PRINCE];
     home(&mut o, "home.hindi", EIDGAH, &hindi, night, 1.0);
     let sheet = [ALICE, EIDGAH, TIME, MANU, PRINCE];
     home(&mut o, "home.sheet", SHEET, &sheet, night, 1.0);
     home(&mut o, "home.one", ALICE, &[], night, 1.0);
     let others = [SHEET, EIDGAH, TIME, MANU, PRINCE];
-    home(&mut o, "home.morning", TIDES, &others, DayPart::Morning, 1.0);
+    home(
+        &mut o,
+        "home.morning",
+        TIDES,
+        &others,
+        DayPart::Morning,
+        1.0,
+    );
     home(&mut o, "home.evening", BOAT, &others, DayPart::Evening, 1.0);
     o.page("home.first", |c, _| art::first_book_card(c, night, 1.0));
     let all = [ALICE, SHEET, EIDGAH, TIME, MANU, PRINCE];

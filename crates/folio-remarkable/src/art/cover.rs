@@ -180,7 +180,10 @@ pub fn draw_cover(c: &mut Canvas, fonts: &mut Fonts, book: &ArtBook, r: Rect) ->
     if r.w <= 0 || r.h <= 0 {
         return Rect::new(r.x, r.y, 0, 0);
     }
-    match book.photo.filter(|p| p.w > 0 && p.h > 0 && p.pixels.len() >= (p.w * p.h) as usize) {
+    match book
+        .photo
+        .filter(|p| p.w > 0 && p.h > 0 && p.pixels.len() >= (p.w * p.h) as usize)
+    {
         Some(p) => draw_photo(c, p, r),
         None => {
             let (drawing, tone) = look(book.title);
@@ -432,10 +435,7 @@ fn draw_art(p: &mut Pen, drawing: Drawing, t: Tone) {
                 let (y, w) = (404.0 - i as f32 * 46.0, 112.0 - i as f32 * 14.0);
                 let (a, b) = if i % 2 == 1 { (m, f) } else { (f, m) };
                 let k = w * 0.45;
-                p.d(
-                    &format!("M150 {y}q{k} -66 {w} -52 -14 52 {} 52z", -w),
-                    a,
-                );
+                p.d(&format!("M150 {y}q{k} -66 {w} -52 -14 52 {} 52z", -w), a);
                 p.d(
                     &format!("M150 {}q{} -66 {} -52 14 52 {w} 52z", y - 18.0, -k, -w),
                     b,
@@ -570,10 +570,7 @@ fn draw_art(p: &mut Pen, drawing: Drawing, t: Tone) {
             p.fill(&Path::circle(222.0, 206.0, 34.0), f);
             p.fill(&Path::circle(236.0, 196.0, 31.0), g);
             p.with(Mat::place(56.0, 24.0, 0.8, 0.8), |p| {
-                p.d(
-                    "M196 172l4 11 11 1-9 7 3 11-9-6-10 6 3-11-9-7 11-1z",
-                    f,
-                )
+                p.d("M196 172l4 11 11 1-9 7 3 11-9-6-10 6 3-11-9-7 11-1z", f)
             });
             p.d(
                 "M0 420V356H30V262H24V252H31L42 222 53 252H60V262H54V356H92C84 316 108 292 150 262 \
@@ -666,7 +663,11 @@ fn clock(p: &mut Pen, f: u8, m: u8) {
     let (cx, cy) = (150.0, 290.0);
     for i in 0..60 {
         let (s, c) = (i as f32 * 6.0).to_radians().sin_cos();
-        let (r, width) = if i % 5 != 0 { (118.0, 3.0) } else { (104.0, 8.0) };
+        let (r, width) = if i % 5 != 0 {
+            (118.0, 3.0)
+        } else {
+            (104.0, 8.0)
+        };
         let mut tick = Path::new();
         tick.move_to((cx + c * r, cy + s * r));
         tick.line_to((cx + c * 128.0, cy + s * 128.0));

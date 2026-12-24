@@ -236,7 +236,12 @@ mod tests {
         assert_eq!(row[199], 255);
         // The mean of a dithered patch stays the gray it stands for.
         let mid: u32 = (100..180)
-            .map(|y| p.pixels[y * 200 + 95..][..10].iter().map(|v| *v as u32).sum::<u32>())
+            .map(|y| {
+                p.pixels[y * 200 + 95..][..10]
+                    .iter()
+                    .map(|v| *v as u32)
+                    .sum::<u32>()
+            })
             .sum();
         let mid = mid as f32 / 800.0;
         assert!((mid - 127.0).abs() < 8.0, "{mid}");

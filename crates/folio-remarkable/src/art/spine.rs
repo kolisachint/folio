@@ -98,9 +98,9 @@ pub fn draw_spine(c: &mut Canvas, fonts: &mut Fonts, book: &ArtBook, r: Rect) {
         None => ellipsis(fonts, Face::Serif, 27.0, book.author, 288.0),
     };
     let author_w = fonts.measure_text(Face::Serif, 27.0, &author);
-    let with_author =
-        !author.is_empty() && title_w + author_w + 12.0 + PAD * 2.0 + 30.0 < w;
-    let room = w - PAD * 2.0
+    let with_author = !author.is_empty() && title_w + author_w + 12.0 + PAD * 2.0 + 30.0 < w;
+    let room = w
+        - PAD * 2.0
         - match book.note {
             Some(_) => 230.0,
             None if with_author => author_w + 42.0,
