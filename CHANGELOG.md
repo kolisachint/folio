@@ -10,6 +10,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- **reMarkable 2: a kit to download.** Each release also holds
+  `folio-remarkable-kit-<version>.tar.gz`: unpack it, `bash install.sh`,
+  `bash run.sh`. It needs neither the repo nor `gh`. Its README says how to add
+  books, start Folio with five fingers and go back to the stock UI. The Kindle
+  kit and binary are unchanged; `SHA256SUMS` covers all three.
+- **reMarkable 2: live ink with tools.** The pen's width, the highlighter and
+  the eraser, in up to four areas of the page. A stroke drawn while the page is
+  being redrawn no longer disappears for a moment.
+- **reMarkable 2: Folio on a computer.** `host_run.py` runs the core with
+  touches, pen strokes and screenshots, `make_fixtures.py` makes the
+  prototype's library, `compare.py` compares pictures. The shell itself can
+  also be built and tested on a computer.
 - **Wi-Fi battery saving on Get books.** A failed start (no address in
   30 s, Wi-Fi would not turn on, server would not start) turns Wi-Fi off
   at once instead of leaving it on; Try again retries with a fresh wait.

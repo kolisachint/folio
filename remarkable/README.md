@@ -1,14 +1,17 @@
 # Folio on the reMarkable 2
 
-Status: a display and pen test (`probe/`) runs on the tablet. The app itself
-is being written; the shell draws live ink (`shell/`), not verified on the
-device yet.
+Status: Folio runs on the tablet (reading, highlights, PDF). The v6 design
+(`prototype/`) is being built; what only the tablet can show is marked (verify)
+in the docs until it has been seen there.
 
 - `docs/FACTS.md`: facts read from the actual tablet.
 - `docs/ARCHITECTURE.md`: the two programs and the messages between them.
 - `probe/`: the display and pen test.
 - `shell/`: the Qt display program. The Rust half is `../crates/folio-remarkable`.
-- `scripts/`: Mac-side scripts to fetch a build, install it, and add books.
+- `scripts/`: Mac-side scripts to fetch a build, install it, and add books, and
+  the tools that run Folio on a computer.
+- `launch/`: starts Folio with five fingers, without a computer.
+- `kit/`: the README of the release kit.
 
 ## Rules
 
@@ -23,6 +26,19 @@ device yet.
 - reMarkable's own libraries are proprietary. Use the copies on the tablet;
   do not commit them.
 
+## Install a release
+
+Download `folio-remarkable-kit-<version>.tar.gz` from the release, then on the
+Mac, with the tablet on USB:
+
+    tar xzf folio-remarkable-kit-*.tar.gz && cd folio-remarkable-kit-*/
+    bash install.sh
+    bash run.sh
+
+The kit's own `README.md` (`kit/README.md` here) has the rest: the ssh key,
+books, the five-finger start, and going back to the stock UI. It needs neither
+this repo nor `gh`. How a release is made: `../kindle/docs/RELEASE.md`.
+
 ## Mac scripts (`scripts/`)
 
 Bash, macOS. Each script takes `--help`. All use the USB key `~/.ssh/remarkable`
@@ -31,11 +47,12 @@ must already be in `~/.ssh/known_hosts` (connect once by hand to accept it).
 
 | Script | What it does |
 |---|---|
-| `fetch-build.sh [--run ID]` | Takes the newest successful `remarkable-probe.yml` run on `folio-remarkable` (or the given successful run) with `gh`, and stages `target/remarkable-kit/`: `bin/folio-remarkable`, `bin/folio-shell`, `run-on-tablet.sh` and `BUILD.txt` (run, commit, sha256). Refuses unless both binaries are 32-bit ARM. `target/` is git-ignored; `dist/` is not, so it is not used. |
-| `install.sh [--host 10.11.99.1]` | Copies the kit to `/home/root/folio` (`scp -O`, temporary names, sha256 compared on both sides, then renamed). Refuses unless the model is `reMarkable 2`, `/home` has 50 MB free and the `folio` unit is not active. Never touches `books/` or `state/`, and starts and stops nothing. |
+| `fetch-build.sh [--run ID]` | Takes the newest successful `remarkable-probe.yml` run on `main` (`RM_BRANCH` names another branch; never a pull request's run), or the given successful run, with `gh`, and stages `target/remarkable-kit/`: `bin/folio-remarkable`, `bin/folio-shell`, `run-on-tablet.sh` and `BUILD.txt` (run, commit, sha256). Refuses unless both binaries are 32-bit ARM. `target/` is git-ignored; `dist/` is not, so it is not used. |
+| `install.sh [--host 10.11.99.1]` | Copies the kit (the folder it is in, or `target/remarkable-kit/`) to `/home/root/folio` (`scp -O`, temporary names, sha256 compared on both sides, then renamed). Refuses unless the model is `reMarkable 2`, `/home` has 50 MB free and the `folio` unit is not active. Never touches `books/` or `state/`, and starts and stops nothing. |
 | `add-books.sh [--replace] [--host H] FILE...` | Copies `.epub`, `.md`, `.txt` and `.pdf` (PDF up to 128 MB) into `books/` the same way. A different file with the same name is kept unless `--replace` is given. |
 | `run.sh [--host H] [-- OPTIONS...]` | Runs `run-on-tablet.sh` over ssh (OPTIONS go to it, one argument each). When it ends, prints whether `xochitl` is active and the last 20 lines of `state/folio.log`. Exit status is the script's. |
 | `stop.sh [--host H]` | `systemctl stop folio`, then waits up to 25 s for `xochitl` to be active. If it is not, runs `systemctl reset-failed xochitl` and `systemctl start xochitl`, and reports again. Exit 0 only if `xochitl` is active at the end. |
+| `stage-kit.sh` | Makes the release kit from the two CI artifacts. CI runs it on every push (artifact `folio-remarkable-kit`) and for a release. |
 | `lib-ssh.sh` | Shared by the scripts above, not run. One ssh connection per run (ControlMaster, ControlPersist=30) in a private `/tmp` socket directory, removed on exit. Connection failures (ssh exit 255, any scp failure) are retried up to 3 times with 1 s and 3 s pauses; refusals are not. |
 | `test-scripts.sh` | Tests all of them with fake `ssh`, `scp`, `gh`, `systemctl`, `df` and `sha256sum` (`test-fakes.sh`). No tablet, no network. CI runs it in the `core` job. |
 
@@ -72,8 +89,34 @@ Disable it again with:
 An OS update removes the watcher (its units live on the root partition).
 Run enable.sh again after an update. Books and notes in /home stay.
 
+## Try it on a computer
+
+The core runs on any Linux or macOS computer. `scripts/host_run.py` plays the
+shell: it starts the core, sends touches and pen strokes, and writes what is on
+the screen, live ink included, as PNG. Python 3 and Pillow.
+
+    cargo build --release -p folio-remarkable
+    python3 remarkable/scripts/make_fixtures.py /tmp/rm        # the prototype's library
+    python3 remarkable/scripts/host_run.py --root /tmp/rm \
+        "shot home.png" "tap 1030 1114 read.png" "pen 200 460 1000 462 pen.png"
+    python3 remarkable/scripts/compare.py proto.png read.png diff.png
+
+Each step prints the time to the next PRESENT, or `NO PRESENT`. The verbs are
+those of `drive.py`, plus `hold`, `palm`, `pendown` and `penup`. `--help` lists
+them; as a module, `Host(root)` has the same as methods. The battery (82 %) and
+the clock are fixed, so pictures can be compared. `make_fixtures.py` needs
+Playwright with Chromium for the PDFs. The core reads and writes in `--root`:
+make the fixtures again for a fresh start.
+
+The times are of the computer, not of the tablet, and the picture is the frame,
+not the panel. The whole shell runs on a computer too: `shell/README.md`.
+
 ## Tests
 
     bash remarkable/scripts/test-scripts.sh
+    bash remarkable/launch/tests/test-launch-scripts.sh
+    sh remarkable/shell/tests/run-on-tablet-test.sh
+    sh remarkable/shell/tests/ink-test.sh
 
-Runs on bash 3.2 (macOS) and on the CI runner. shellcheck runs when installed.
+`test-scripts.sh` also makes a release kit, unpacks it where there is no repo
+and installs from it. Runs on bash 3.2 (macOS) and on the CI runner. shellcheck runs when installed.

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Install the reMarkable 2 kit (target/remarkable-kit/, see fetch-build.sh)
-# to /home/root/folio on the tablet, over USB ssh (Mac side).
+# Install the reMarkable 2 kit to /home/root/folio on the tablet, over USB ssh
+# (Mac side). The kit is the folder this script is in (a downloaded release
+# kit), or target/remarkable-kit/ in the repo (see fetch-build.sh).
 #
 #   remarkable/scripts/install.sh [--host 10.11.99.1] [--help]
 #
@@ -50,9 +51,13 @@ trap ssh_close EXIT
 REMOTE=/home/root/folio
 MIN_FREE_KB=51200  # 50 MB
 
-ROOT=$(cd "$(dirname "$0")/../.." && pwd -P)
-KIT="$ROOT/target/remarkable-kit"
-[ -f "$KIT/BUILD.txt" ] || die "no kit at $KIT; run remarkable/scripts/fetch-build.sh first"
+HERE=$(cd "$(dirname "$0")" && pwd -P)
+if [ -f "$HERE/BUILD.txt" ]; then
+    KIT=$HERE
+else
+    KIT="$(cd "$HERE/../.." && pwd -P)/target/remarkable-kit"
+    [ -f "$KIT/BUILD.txt" ] || die "no kit at $KIT; run remarkable/scripts/fetch-build.sh first"
+fi
 FILES="bin/folio-remarkable bin/folio-shell run-on-tablet.sh BUILD.txt"
 
 # --- Check the local kit against BUILD.txt -----------------------------------
@@ -72,6 +77,7 @@ for rel in $SUMS; do
     got=$(shasum -a 256 "$KIT/$rel" | awk '{ print $1 }')
     [ "$want" = "$got" ] || die "local $rel does not match BUILD.txt"
 done
+echo "kit: $KIT"
 echo "kit ok: $(sed -n 's/^run: //p' "$KIT/BUILD.txt") commit $(sed -n 's/^commit: //p' "$KIT/BUILD.txt")"
 
 # --- Preflight on the tablet (nothing is written yet) ------------------------
@@ -157,6 +163,7 @@ fi
 echo
 echo "Run (on the tablet, as root, over ssh):"
 echo "  ssh -i ~/.ssh/remarkable root@$HOST 'cd $REMOTE && sh run-on-tablet.sh'"
+echo "or, on this computer: bash $(dirname "$0")/run.sh"
 echo
 echo "Restore the stock UI if it is ever left down:"
 echo "  systemctl reset-failed xochitl && systemctl start xochitl"

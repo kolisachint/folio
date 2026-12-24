@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for the reMarkable 2 Mac scripts: fetch-build.sh, install.sh, add-books.sh,
-# run.sh and stop.sh (lib-ssh.sh is their shared ssh helper).
+# run.sh, stop.sh and stage-kit.sh, and the kit it makes, unpacked with no repo
+# around it (lib-ssh.sh is their shared ssh helper).
 #
 #   bash remarkable/scripts/test-scripts.sh
 #
@@ -99,7 +100,7 @@ for s in "$HERE"/*.sh "$SRC_ROOT/remarkable/shell/run-on-tablet.sh"; do
 done
 if command -v shellcheck >/dev/null 2>&1; then
     if shellcheck -S warning -e SC2120 "$HERE"/fetch-build.sh "$HERE"/install.sh "$HERE"/add-books.sh \
-        "$HERE"/lib-ssh.sh "$HERE"/run.sh "$HERE"/stop.sh "$HERE"/test-scripts.sh "$HERE"/test-fakes.sh; then
+        "$HERE"/lib-ssh.sh "$HERE"/run.sh "$HERE"/stop.sh "$HERE"/stage-kit.sh "$HERE"/test-scripts.sh "$HERE"/test-fakes.sh; then
         ok "shellcheck"
     else
         bad "shellcheck"
@@ -119,11 +120,16 @@ make_artifacts
 run_fetch
 expect_rc "latest good run is fetched" 0
 expect_out "reports the run and commit" "run: 42 commit: abc1234"
-if grep -q -- '--status success' "$FAKE_LOG" && grep -q -- '--branch folio-remarkable' "$FAKE_LOG"; then
-    ok "gh asks for successful runs on the folio-remarkable branch"
+if grep -q -- '--status success' "$FAKE_LOG" && grep -q -- '--branch main' "$FAKE_LOG"; then
+    ok "gh asks for successful runs on main"
 else
-    bad "gh asks for successful runs on the folio-remarkable branch" "$(cat "$FAKE_LOG")"
+    bad "gh asks for successful runs on main" "$(cat "$FAKE_LOG")"
 fi
+grep -q 'select(.event != "pull_request")' "$FAKE_LOG" && ok "a pull request's run is never taken" || bad "a pull request's run is never taken"
+: > "$FAKE_LOG"
+RM_BRANCH=other run_fetch
+grep -q -- '--branch other' "$FAKE_LOG" && ok "RM_BRANCH chooses the branch" || bad "RM_BRANCH chooses the branch" "$(cat "$FAKE_LOG")"
+run_fetch
 for f in bin/folio-remarkable bin/folio-shell run-on-tablet.sh BUILD.txt; do
     [ -f "$KIT/$f" ] && ok "kit has $f" || bad "kit has $f"
 done
@@ -463,6 +469,98 @@ new_tablet install-app-live
 FAKE_APP_STATE=activating run_install
 expect_rc "install refuses while folio-app is activating" 1
 expect_out "install names folio-app" "folio-app unit is activating"
+
+echo "== release kit"
+# A cargo that knows two crates, so the licence list needs no registry.
+cat > "$WORK/cargo" <<'EOS'
+#!/bin/sh
+echo '{"workspace_members":["w"],"packages":[{"id":"w","name":"folio","version":"1.0.0","source":null},{"id":"a","name":"acrate","version":"0.1.0","source":"registry","license":"MIT"}]}'
+EOS
+chmod +x "$WORK/cargo"
+export CARGO="$WORK/cargo"
+REL="$WORK/release"
+run_stage() {
+    OUT=$(bash "$HERE/stage-kit.sh" --core "$FAKE_ART/core" --shell "$FAKE_ART/shell" \
+        --out "$REL" --version 1.2.3 --commit abc1234 --run 42 "$@" 2>&1); RC=$?
+}
+make_artifacts
+run_stage
+expect_rc "stage-kit refuses without folio-launch" 1
+cp "$WORK/arm.bin" "$FAKE_ART/core/folio-launch"
+cp "$SRC_ROOT/remarkable/shell/run-on-tablet.sh" "$FAKE_ART/shell/run-on-tablet.sh"
+run_stage
+expect_rc "stage-kit refuses a shell artifact that does not match its sums" 1
+(cd "$FAKE_ART/shell" && shasum -a 256 folio-shell run-on-tablet.sh > SHA256SUMS)
+run_stage --version v1.2
+expect_rc "stage-kit refuses a version that is not X.Y.Z" 1
+cp "$WORK/x86.bin" "$FAKE_ART/core/folio-launch"
+run_stage
+expect_rc "stage-kit refuses an x86-64 binary" 1
+expect_absent "nothing is staged after a refusal" "$REL"
+cp "$WORK/arm.bin" "$FAKE_ART/core/folio-launch"
+chmod 644 "$FAKE_ART/core"/* "$FAKE_ART/shell"/*
+run_stage
+expect_rc "stage-kit makes the kit" 0
+run_stage
+expect_rc "stage-kit does not write over a kit" 1
+
+# Unpacked where there is no repo, in a folder with a space.
+UNPACKED="$WORK/My Downloads/folio-remarkable-kit-1.2.3"
+mkdir -p "$WORK/My Downloads"
+tar -xzf "$REL/folio-remarkable-kit-1.2.3.tar.gz" -C "$WORK/My Downloads"
+want="BUILD.txt README.md add-books.sh bin/folio-launch bin/folio-remarkable bin/folio-shell disable.sh enable.sh folio-app.service folio-launch.service install.sh lib-ssh.sh licenses/LICENSE licenses/OFL.txt licenses/THIRD_PARTY_LICENSES run-on-tablet.sh run.sh stop.sh"
+got=$(cd "$UNPACKED" && find . -type f | sed 's#^\./##' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')
+[ "$got" = "$want" ] && ok "the kit holds exactly its files" || bad "the kit holds exactly its files" "$got"
+grep -q '^acrate .*MIT' "$UNPACKED/licenses/THIRD_PARTY_LICENSES" && ok "the kit has the licence list" || bad "the kit has the licence list"
+for f in "$UNPACKED"/bin/* "$UNPACKED"/*.sh; do
+    [ -x "$f" ] || bad "executable: $(basename "$f")"
+done
+if grep -rn 'remarkable/scripts/\|remarkable/launch/' "$UNPACKED"/*.sh "$UNPACKED/README.md" | grep -v 'fetch-build.sh'; then
+    bad "the kit names no repo folder"
+else
+    ok "the kit names no repo folder"
+fi
+for w in $(sed -n 's/^ *bash \([a-z-]*\.sh\).*/\1/p' "$UNPACKED/README.md"); do
+    [ -f "$UNPACKED/$w" ] || bad "README.md names $w, which is not in the kit"
+done
+in_kit() { local s=$1; shift; OUT=$(cd "$UNPACKED" && bash "$s" "$@" 2>&1); RC=$?; }
+for s in install add-books run stop enable disable; do
+    in_kit "$s.sh" --help
+    expect_rc "kit: $s.sh --help" 0
+done
+expect_out "kit: help names the script as it lies there" "  disable.sh [--host"
+
+new_tablet kit-install
+echo state > "$FAKE_ROOT/folio/state/keep.txt"
+in_kit install.sh
+expect_rc "kit: install" 0
+expect_out "kit: install says which kit it took" "kit: $UNPACKED"
+for f in bin/folio-remarkable bin/folio-shell run-on-tablet.sh BUILD.txt; do
+    expect_same "kit: installed $f" "$UNPACKED/$f" "$FAKE_ROOT/folio/$f"
+done
+[ "$(cat "$FAKE_ROOT/folio/state/keep.txt")" = state ] && ok "kit: state/ untouched" || bad "kit: state/ untouched"
+expect_no_leftovers "kit: no temporary files left"
+in_kit add-books.sh "$SRC/Plain Book.txt"
+expect_rc "kit: add-books" 0
+expect_same "kit: the book is there" "$SRC/Plain Book.txt" "$FAKE_ROOT/folio/books/Plain Book.txt"
+FAKE_XOCHITL_STATE=active in_kit stop.sh
+expect_rc "kit: stop" 0
+printf 'echo "tablet run $*"\n' > "$FAKE_ROOT/folio/run-on-tablet.sh"
+in_kit run.sh -- --x
+expect_out "kit: run" "tablet run --x"
+printf 'Kindle 5\000' > "$FAKE_ROOT/model"
+in_kit install.sh
+expect_rc "kit: another model is refused" 1
+printf x >> "$UNPACKED/bin/folio-shell"
+new_tablet kit-tamper
+in_kit install.sh
+expect_rc "kit: a file that does not match BUILD.txt is refused" 1
+expect_absent "kit: nothing copied then" "$FAKE_ROOT/folio/bin/folio-shell"
+if grep -rn 'suspend\|poweroff\|/sys/power\|systemctl reboot' "$UNPACKED"/*.sh "$UNPACKED"/*.service | grep -v ':[0-9]*:#'; then
+    bad "kit: no power commands"
+else
+    ok "kit: no power commands"
+fi
 
 echo
 echo "passed $PASS, failed $FAIL"

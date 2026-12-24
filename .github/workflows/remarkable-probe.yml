@@ -1,24 +1,48 @@
 name: remarkable-probe
 
 # Builds the reMarkable 2 probe (remarkable/probe/) and the folio shell
-# (remarkable/shell/) with the official SDK.
-# Only folio-probe and run-on-tablet.sh (probe), and folio-shell and
-# run-on-tablet.sh (shell), are uploaded. No reMarkable library is ever
-# uploaded or committed: those are proprietary.
-# Not verified on a device yet.
+# (remarkable/shell/) with the official SDK, and the core and the watcher with
+# the pinned Rust toolchain, then puts the kit the owner installs together
+# (remarkable/scripts/stage-kit.sh). release.yml calls this for a tag.
+# No reMarkable library is ever uploaded or committed: those are proprietary.
 
 on:
   workflow_dispatch:
+  workflow_call:
   push:
-    branches: [folio-remarkable]
+    branches: [main, "folio-*", "claude/**"]
     paths:
-      - "remarkable/launch/**"
-      - "remarkable/probe/**"
-      - "remarkable/shell/**"
-      - "remarkable/scripts/**"
+      - "remarkable/**"
+      - "!remarkable/docs/**"
+      - "!remarkable/prototype/**"
       - "crates/**"
+      - "assets/**"
+      - "scripts/third-party-licenses.sh"
+      - "kindle/scripts/verify-arm-binary.sh"
+      - ".cargo/**"
+      - "Cargo.toml"
       - "Cargo.lock"
+      - "rust-toolchain.toml"
       - ".github/workflows/remarkable-probe.yml"
+  pull_request:
+    paths:
+      - "remarkable/**"
+      - "!remarkable/docs/**"
+      - "!remarkable/prototype/**"
+      - "crates/**"
+      - "assets/**"
+      - "scripts/third-party-licenses.sh"
+      - "kindle/scripts/verify-arm-binary.sh"
+      - ".cargo/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/remarkable-probe.yml"
+
+# As in ci.yml: github.workflow is the caller's name under workflow_call.
+concurrency:
+  group: remarkable-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -46,6 +70,7 @@ jobs:
         run: |
           bash remarkable/scripts/test-scripts.sh
           sh remarkable/shell/tests/run-on-tablet-test.sh
+          sh remarkable/shell/tests/ink-test.sh
           bash remarkable/launch/tests/test-launch-scripts.sh
 
       - name: Install pinned toolchain
@@ -223,4 +248,48 @@ jobs:
         with:
           name: folio-shell-rm2
           path: dist-shell/
+          if-no-files-found: error
+
+  # Everything the owner needs, for a computer with neither this repo nor gh.
+  kit:
+    name: put the kit together
+    needs: [core, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: folio-core-rm2
+          path: art/core
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: folio-shell-rm2
+          path: art/shell
+
+      # The licence list reads cargo metadata offline.
+      - name: Fetch crates
+        run: |
+          rustup toolchain install
+          cargo fetch --locked
+
+      - name: Stage the kit
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          remarkable/scripts/stage-kit.sh --core art/core --shell art/shell --out dist \
+            --version "$version" --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID"
+          {
+            echo "## folio-remarkable-kit $version"
+            echo
+            echo '```'
+            cat "dist/folio-remarkable-kit-$version/BUILD.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: folio-remarkable-kit
+          path: dist/folio-remarkable-kit-*.tar.gz
           if-no-files-found: error

@@ -324,6 +324,20 @@ run_enable --help
 expect_rc "enable --help exits 0" 0
 expect_out "help shows usage" "remarkable/launch/enable.sh"
 
+echo "== enable from an unpacked kit"
+KITDIR="$WORK/a kit"
+mkdir -p "$KITDIR/bin"
+cp "$LAUNCH_DIR"/enable.sh "$LAUNCH_DIR"/disable.sh "$LAUNCH_DIR"/*.service "$KITDIR/"
+cp "$FAKE_BIN" "$KITDIR/bin/folio-launch"
+new_tablet enable-kit
+OUT=$(bash "$KITDIR/enable.sh" --yes 2>&1); RC=$?
+expect_rc "enable finds bin/folio-launch beside itself" 0
+expect_same "the kit's binary is installed" "$KITDIR/bin/folio-launch" "$FAKE_ROOT/folio/bin/folio-launch"
+expect_same "the kit's unit is installed" "$KITDIR/folio-app.service" "$FAKE_ROOT/etc/systemd/system/folio-app.service"
+OUT=$(bash "$KITDIR/disable.sh" --yes 2>&1); RC=$?
+expect_rc "disable from the kit" 0
+expect_absent "the watcher is removed" "$FAKE_ROOT/folio/bin/folio-launch"
+
 echo "== disable"
 new_tablet disable-ok
 run_enable --yes

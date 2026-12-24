@@ -3,9 +3,9 @@
 #
 #   remarkable/scripts/fetch-build.sh [--run ID] [--help]
 #
-# Takes the newest SUCCESSFUL run of remarkable-probe.yml on branch
-# folio-remarkable, or the run ID given (which must have succeeded), and
-# downloads the artifacts folio-core-rm2 and folio-shell-rm2 with gh. The kit
+# Takes the newest SUCCESSFUL run of remarkable-probe.yml on branch main (never
+# a pull request's run: a fork can have a branch of the same name), or the run
+# ID given (which must have succeeded), and downloads the artifacts folio-core-rm2 and folio-shell-rm2 with gh. The kit
 # is staged in target/remarkable-kit/ (target/ is git-ignored; dist/ is not):
 #
 #   bin/folio-remarkable   (folio-core-rm2)
@@ -21,7 +21,7 @@
 # Needs: gh (logged in), file, shasum.
 #
 # Env:
-#   RM_BRANCH   branch to read (default folio-remarkable)
+#   RM_BRANCH   branch to read (default main)
 
 set -euo pipefail
 
@@ -50,7 +50,7 @@ if [ -n "$RUN" ]; then
     esac
 fi
 
-BRANCH=${RM_BRANCH:-folio-remarkable}
+BRANCH=${RM_BRANCH:-main}
 WORKFLOW=remarkable-probe.yml
 
 for tool in gh file shasum; do
@@ -66,8 +66,8 @@ git -C "$ROOT" check-ignore -q -- target/remarkable-kit/BUILD.txt \
 
 if [ -z "$RUN" ]; then
     line=$(gh run list --workflow "$WORKFLOW" --branch "$BRANCH" --status success \
-        --limit 1 --json databaseId,headSha \
-        --jq '.[]? | "\(.databaseId) \(.headSha)"') \
+        --limit 30 --json databaseId,headSha,event \
+        --jq '[.[] | select(.event != "pull_request")][0] // empty | "\(.databaseId) \(.headSha)"') \
         || die "gh run list failed (is gh logged in?)"
     [ -n "$line" ] || die "no successful $WORKFLOW run on branch $BRANCH"
     read -r RUN_ID SHA <<< "$line"
