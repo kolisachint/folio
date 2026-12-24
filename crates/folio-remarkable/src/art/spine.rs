@@ -237,7 +237,7 @@ pub fn draw_shelf_row(c: &mut Canvas, books: &[ArtBook], r: Rect) -> f32 {
         let body = Path::rect(x + 1.5, high - h, w, h);
         pen.fill(&body, tone.ground);
         pen.stroke(&body, 3.0, 0, Ends::Sharp, &[]);
-        if k % 3 != 0 {
+        if !k.is_multiple_of(3) {
             for y in [high - h + 16.0, high - 18.0] {
                 pen.fill(&Path::rect(x + 2.0, y - 1.5, w - 2.0, 3.0), tone.figure);
             }
