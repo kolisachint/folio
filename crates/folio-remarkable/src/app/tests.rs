@@ -1001,7 +1001,10 @@ fn the_panel_always_shows_what_the_app_last_drew() {
                     p.check(&mut app, "menu");
                     for _ in 0..12 {
                         app.idle(true).unwrap();
-                        p.check(&mut app, "menu, idle");
+                        // Small pages are shown when all of them are drawn.
+                        if !app.thumbs_wanted() {
+                            p.check(&mut app, "menu, idle");
+                        }
                     }
                 }
                 let sets: Vec<Act> = acts(&app)

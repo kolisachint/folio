@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use folio_layout::{PageTextLine, Pos};
 
 use super::zones::{zone, Zone};
-use super::{App, Float, OpenBook, Sheet};
+use super::{LiveInk, App, Float, OpenBook, Sheet};
 use crate::book::{Book, Format};
 use crate::gesture::PhaseKind;
 use crate::highlights::{self, ChapterText, Highlight, HighlightStore};
@@ -195,10 +195,10 @@ impl<L: Link> App<L> {
     }
 
     /// Where the highlighter leaves ink: over the text.
-    pub(super) fn read_ink(&self) -> Option<(Rect, i32)> {
+    pub(super) fn read_ink(&self) -> Option<LiveInk> {
         self.text()?;
         let look = Look::new(&self.state.set);
-        Some((look.text_box().grow(20), INK_STYLE_HIGHLIGHTER))
+        Some((vec![look.text_box().grow(20)], INK_STYLE_HIGHLIGHTER, 0))
     }
 
     /// Pages are counted between messages, whatever is on screen. What can

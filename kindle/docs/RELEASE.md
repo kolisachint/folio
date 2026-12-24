@@ -5,13 +5,14 @@ There are two halves and they are deliberately separate:
 
 1. **CI makes a draft.** Pushing a `vX.Y.Z` tag runs
    `.github/workflows/release.yml`, which runs the full CI gate, builds the
-   ARM binary, stages the device kit, and creates a **draft** GitHub
-   release with the kit attached.
+   Kindle and the reMarkable 2 programs, stages a kit for each, and creates a
+   **draft** GitHub release with both kits attached.
 2. **The owner publishes it by hand**, only after the kit has been through
    a device session that passes the on-device acceptance checklist
    (RUNBOOK §7.4). A release is only ever marked **device-verified** after
    that session — CI going green does not mean the binary ran on the
-   Kindle, and nothing in this flow auto-publishes or auto-installs.
+   Kindle, and nothing in this flow auto-publishes or auto-installs. The
+   reMarkable 2 kit needs its own session on the tablet (§8).
 
 > Hard rule (AGENTS.md): the power button is physically broken. Every step
 > below must keep `preventScreenSaver` at 1 and must never let the device
@@ -63,14 +64,19 @@ Pushing the tag starts `.github/workflows/release.yml`, which:
 3. builds `folio` for `armv7-unknown-linux-musleabihf` and verifies it with
    `kindle/scripts/verify-arm-binary.sh` (static ARM EABI5 hard-float, no INTERP);
 4. stages the device kit with `kindle/scripts/stage-device-kit.sh --no-build`;
-5. creates a **draft** release titled `Folio X.Y.Z` with the changelog
+5. builds and stages the reMarkable 2 kit with `remarkable-probe.yml`
+   (`workflow_call`), the same jobs that run on every push;
+6. creates a **draft** release titled `Folio X.Y.Z` with the changelog
    section as notes, and uploads:
    - `folio-kit-<ver>.tar.gz` — `documents/` (scriptlets),
      `folio/folio.new` + `folio/folio.new.sha256`, `folio/books/`
      (fixtures), `licenses/` (`LICENSE`, `OFL.txt` for the embedded Noto
      fonts, `THIRD_PARTY_LICENSES`), `MANIFEST.txt`;
    - `folio-armv7-<ver>` — the bare binary;
-   - `SHA256SUMS` — sha256 of both files above.
+   - `folio-remarkable-kit-<ver>.tar.gz` — for the reMarkable 2: `bin/`, the
+     install, add-books, run, stop, enable and disable scripts, `BUILD.txt`,
+     `README.md`, `licenses/`. It needs neither this repo nor `gh`;
+   - `SHA256SUMS` — sha256 of the three files above.
 
 Leave the draft unpublished until step 7 passes.
 
@@ -81,14 +87,32 @@ Leave the draft unpublished until step 7 passes.
     (cd ~/folio-vX.Y.Z && shasum -a 256 -c --ignore-missing SHA256SUMS)
     tar xzf ~/folio-vX.Y.Z/folio-kit-X.Y.Z.tar.gz -C ~/folio-vX.Y.Z/kit
 
-`SHA256SUMS` covers both the kit and the bare binary; `--ignore-missing`
-skips the binary, which this download does not fetch. The kit extracts
+`SHA256SUMS` covers both kits and the bare binary; `--ignore-missing`
+skips the files that this download does not fetch. The kit extracts
 into `~/folio-vX.Y.Z/kit` with the same layout as a locally staged kit
 (`~/kindle-stage/latest`), so point the copy script at it with
 `KINDLE_STAGE=~/folio-vX.Y.Z/kit`. The binary's `folio --version` output is
 `folio <version> (<short sha>, <build date>)`; the same line is the first
 thing Folio logs on start, so `log.txt` after the session proves which
 build actually ran.
+
+### By hand, without this repo
+
+Download `folio-kit-X.Y.Z.tar.gz` from the release page, plug the Kindle in,
+then:
+
+    mkdir -p ~/Downloads/folio-kit
+    tar xzf ~/Downloads/folio-kit-X.Y.Z.tar.gz -C ~/Downloads/folio-kit
+    cd ~/Downloads/folio-kit
+    mkdir -p /Volumes/Kindle/folio/books
+    cp documents/*.sh /Volumes/Kindle/documents/
+    cp folio/folio.new folio/folio.new.sha256 /Volumes/Kindle/folio/
+    diskutil eject /Volumes/Kindle
+
+Do not drag the `folio` folder over in Finder: "Replace" would delete the
+books and reading places on the Kindle. On the Kindle, tap **Folio install**,
+which checks the checksum and must print `INSTALLED`, then **Folio**. The rules
+of §6 stay the same.
 
 ## 6. Device session (no SSH)
 
@@ -125,6 +149,23 @@ If anything fails: **do not publish.** Leave the draft as a draft, fix on
 the branch, and cut a new version (the failed tag stays untagged-by-
 release; its draft can be deleted). A suspended/dark device is a stop
 everything event: follow the recovery procedure in RUNBOOK §7.5 exactly.
+
+## 8. The reMarkable 2 kit
+
+Download `folio-remarkable-kit-X.Y.Z.tar.gz`, unpack it and follow its
+`README.md`: `bash install.sh`, then `bash run.sh`. The scripts refuse another
+tablet, a running Folio and a file that does not match `BUILD.txt`, and they
+never touch books or state.
+
+Check on the tablet before publishing (nothing in CI shows these): the first
+screen, page turns, pen ink in each width, the highlighter, the eraser, pinch,
+a palm on the page while writing, the five-finger start and quit, and that the
+stock UI comes back each time. Publish only when both kits have had their
+session, or say in the release notes which one has not.
+
+To try a build before any tag, take the artifact `folio-remarkable-kit` from a
+`remarkable-probe` run on the Actions page (it is the same `.tar.gz`, inside a
+zip), or use `remarkable/scripts/fetch-build.sh`.
 
 ## Local iterations are not releases
 

@@ -43,8 +43,9 @@ public:
     void shutdown(int code);
 
 signals:
-    void presentRequested(int seq, int x, int y, int w, int h, int mode);
-    void inkChanged(bool on, int x, int y, int w, int h, int style);
+    void helloReceived(int flags);
+    void presentRequested(int seq, int x, int y, int w, int h, int mode, int penUps);
+    void inkChanged(int on, int x, int y, int w, int h, int style, int width);
     void done(int code);
 
 private:

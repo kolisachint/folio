@@ -18,13 +18,13 @@ constexpr int kPageH = 1872;
 constexpr int kPagePpi = 226;
 
 enum MsgType : uint32_t {
-    kHello = 1,      // core -> shell: version
+    kHello = 1,      // core -> shell: version, flags
     kReady = 2,      // shell -> core: version, width, height, ppi
-    kPresent = 3,    // core -> shell: seq, x, y, w, h, mode
+    kPresent = 3,    // core -> shell: seq, x, y, w, h, mode, pen ups
     kPresented = 4,  // shell -> core: seq
     kTouch = 5,      // shell -> core: phase, id, x, y, time ms
     kPen = 6,        // shell -> core: phase, x, y, pressure, time ms
-    kInk = 7,        // core -> shell: enabled, x, y, w, h
+    kInk = 7,        // core -> shell: InkOn, x, y, w, h, InkStyle, width
     kQuit = 8,       // core -> shell
     kStop = 9,       // shell -> core: save and exit; the shell waits up to 5 s
 };
@@ -37,11 +37,29 @@ enum Phase : int32_t {
     kCancel = 3,
 };
 
-// PRESENT modes. The shell only logs them for now.
+// PRESENT modes.
 enum PresentMode : int32_t {
     kModeContent = 0,
     kModeFullClean = 1,
     kModeFastUi = 2,
+    kModeAnimation = 3,  // one step of movement; a content or full one follows
+};
+
+// HELLO field 2: PRESENT field 7 counts the PEN ups its picture holds.
+constexpr int32_t kHelloPenUps = 1;
+
+// INK field 1.
+enum InkOn : int32_t {
+    kInkOff = 0,
+    kInkOnly = 1,  // this rectangle replaces those set before
+    kInkMore = 2,  // one more rectangle beside them
+};
+
+// INK field 6.
+enum InkStyle : int32_t {
+    kStylePen = 0,
+    kStyleHighlighter = 1,
+    kStyleEraser = 2,  // the pen is reported, nothing is drawn
 };
 
 struct Msg {

@@ -5,11 +5,12 @@ name: Release
 #   1. checks the tag matches the Cargo workspace version and CHANGELOG.md
 #      has a section for it (a small `verify` job both the gates and the
 #      release job need, so a bad tag fails in seconds, not after the build),
-#   2. re-runs the full CI gate via ci.yml (workflow_call),
-#   3. builds the ARM binary, verifies it, and stages the device kit with
+#   2. re-runs the full CI gate via ci.yml (workflow_call), and builds and
+#      stages the reMarkable 2 kit via remarkable-probe.yml (workflow_call),
+#   3. builds the Kindle binary, verifies it, and stages the device kit with
 #      kindle/scripts/stage-device-kit.sh --no-build,
 #   4. creates a DRAFT GitHub release with the CHANGELOG section as notes
-#      and uploads the kit, the bare binary and SHA256SUMS.
+#      and uploads both kits, the bare Kindle binary and SHA256SUMS.
 #
 # The draft stays a draft until the owner publishes it by hand after a
 # device session passes the RUNBOOK acceptance checklist
@@ -82,9 +83,16 @@ jobs:
     permissions:
       contents: read
 
+  remarkable:
+    name: reMarkable 2 kit
+    needs: verify
+    uses: ./.github/workflows/remarkable-probe.yml
+    permissions:
+      contents: read
+
   release:
     name: Draft release ${{ github.ref_name }}
-    needs: [verify, gates]
+    needs: [verify, gates, remarkable]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -133,6 +141,13 @@ jobs:
       - name: Stage the device kit
         run: kindle/scripts/stage-device-kit.sh --no-build
 
+      # After staging: dist/ is not git-ignored and staging wants a clean tree.
+      - name: Get the reMarkable 2 kit
+        uses: actions/download-artifact@v4
+        with:
+          name: folio-remarkable-kit
+          path: dist
+
       - name: Package kit, binary and SHA256SUMS
         id: pkg
         env:
@@ -146,17 +161,21 @@ jobs:
             documents folio/folio.new folio/folio.new.sha256 folio/books licenses MANIFEST.txt
           cp target/armv7-unknown-linux-musleabihf/release/folio "dist/folio-armv7-$VERSION"
           chmod +x "dist/folio-armv7-$VERSION"
-          (cd dist && sha256sum "folio-kit-$VERSION.tar.gz" "folio-armv7-$VERSION" > SHA256SUMS)
+          rm_kit="folio-remarkable-kit-$VERSION.tar.gz"
+          [ -s "dist/$rm_kit" ] || { echo "::error::no $rm_kit"; ls -l dist; exit 1; }
+          tar -xzOf "dist/$rm_kit" "folio-remarkable-kit-$VERSION/BUILD.txt" | grep -Fx "commit: $GITHUB_SHA"
+          (cd dist && sha256sum "folio-kit-$VERSION.tar.gz" "folio-armv7-$VERSION" "$rm_kit" > SHA256SUMS)
           cat dist/SHA256SUMS
           {
             echo "## folio $VERSION (draft)"
             echo
             echo "- commit: \`$GITHUB_SHA\`"
-            echo "- kit: \`folio-kit-$VERSION.tar.gz\` (documents/, folio/folio.new + .sha256, folio/books/, licenses/, MANIFEST.txt)"
-            echo "- binary: \`folio-armv7-$VERSION\` — see SHA256SUMS"
+            echo "- Kindle kit: \`folio-kit-$VERSION.tar.gz\` (documents/, folio/folio.new + .sha256, folio/books/, licenses/, MANIFEST.txt)"
+            echo "- Kindle binary: \`folio-armv7-$VERSION\` — see SHA256SUMS"
+            echo "- reMarkable 2 kit: \`$rm_kit\` (binaries, install scripts, README.md)"
             echo "- draft only: publish after the on-device acceptance checklist passes (kindle/docs/RELEASE.md)"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "files=dist/folio-kit-$VERSION.tar.gz dist/folio-armv7-$VERSION dist/SHA256SUMS" >> "$GITHUB_OUTPUT"
+          echo "files=dist/folio-kit-$VERSION.tar.gz dist/folio-armv7-$VERSION dist/$rm_kit dist/SHA256SUMS" >> "$GITHUB_OUTPUT"
 
       # Idempotent: a re-run of a failed workflow reuses the existing draft
       # instead of failing on "release already exists". An existing release
@@ -191,7 +210,7 @@ jobs:
           esac
 
       # Retry transient GitHub API errors (pattern from hoocode binaries.yml).
-      - name: Upload kit, binary and SHA256SUMS
+      - name: Upload kits, binary and SHA256SUMS
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}

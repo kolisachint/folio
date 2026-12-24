@@ -16,9 +16,14 @@
 #include <cstdint>
 #include <vector>
 
+#include "ink.h"
 #include "pen_reader.h"
+#include "screen_modes.h"
 
 class CoreLink;
+#ifdef FOLIO_HOST_TEST
+class HostDriver;
+#endif
 
 class PageView : public QQuickPaintedItem {
     Q_OBJECT
@@ -35,6 +40,9 @@ public:
     // Connects the core's PRESENT and INK messages and sends PRESENTED and TOUCH/PEN.
     void attachCore(CoreLink *core);
 
+    // --screen-modes: see screen_modes.h.
+    void useScreenModes();
+
     // Milliseconds (monotonic) since the last touch or pen contact. Hover does
     // not count, and neither does a finger that lies still and sends nothing.
     qint64 idleMs() const;
@@ -47,8 +55,11 @@ signals:
     void exitRequested();
 
 private:
-    void onPresent(int seq, int x, int y, int w, int h, int mode);
-    void onInk(bool on, int x, int y, int w, int h, int style);
+#ifdef FOLIO_HOST_TEST
+    friend class HostDriver;  // tests/host_driver.cpp
+#endif
+    void onPresent(int seq, int x, int y, int w, int h, int mode, int penUps);
+    void onInk(int on, int x, int y, int w, int h, int style, int width);
     void onPenBatch(const std::vector<PenSnapshot> &batch);
     void onPen(const PenSnapshot &s);
     void penDownAt(const PenSnapshot &s);
@@ -56,11 +67,6 @@ private:
     void penUpAt();
     void cancelTouches();
     bool penNear(qint64 nowMs) const;  // in range, or left under 500 ms ago
-    void drawInk(QPoint from, QPoint to);
-    void stampHighlight(int cx, int cy);  // one 36 px disc, darken-only, clipped to inkRect_
-    // The one place where the epaper refresh mode will be set (EPScreenModeItem).
-    // Not known yet: only logs for now.
-    void refreshFor(int mode, const QRect &r);
 
     CoreLink *core_ = nullptr;
     QImage page_;
@@ -82,9 +88,7 @@ private:
     QHash<int, QPoint> touches_;
     QTimer fiveTimer_;
 
-    // Live ink, off by default. Drawn only inside inkRect_. inkStyle_: 0 pen, 1 highlighter.
-    bool inkOn_ = false;
-    int inkStyle_ = 0;
-    QRect inkRect_;
-    QRect inkDirty_;  // joined box of the ink drawn in this batch, painted once
+    folio::LiveInk ink_;   // off until the core sends INK
+    folio::Box inkDirty_;  // joined box of the ink drawn in this batch, painted once
+    ScreenModes modes_;    // does nothing unless enabled
 };

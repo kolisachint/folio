@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use folio_layout::Canvas;
 
-use crate::proto::{decode, encode, Msg};
+use crate::proto::{decode, encode, Msg, PEN, PHASE_UP};
 
 /// Set by the SIGTERM handler; the run loop polls it (and recv slices are
 /// short) so it can save and exit within 2 s.
@@ -54,6 +54,16 @@ pub trait Link {
     fn init_frame(&mut self, w: usize, h: usize) -> io::Result<()>;
     fn frame_mut(&mut self) -> &mut [u8];
     fn frame_len(&self) -> usize;
+    /// PEN ups handed out by `recv_msg_timeout` so far. A PRESENT carries
+    /// it, so the shell knows which strokes the picture already holds and
+    /// draws the later ones over it again.
+    fn pen_ups(&self) -> u32 {
+        0
+    }
+}
+
+fn is_pen_up(m: &Msg) -> bool {
+    m.ty == PEN && m.f[0] == PHASE_UP
 }
 
 /// In-memory link for tests: queued incoming messages, recorded sends,
@@ -62,6 +72,7 @@ pub struct MemoryLink {
     pub incoming: VecDeque<Msg>,
     pub sent: Vec<Msg>,
     frame: Vec<u8>,
+    pen_ups: u32,
 }
 
 impl MemoryLink {
@@ -70,6 +81,7 @@ impl MemoryLink {
             incoming: VecDeque::new(),
             sent: Vec::new(),
             frame: vec![255; w * h],
+            pen_ups: 0,
         }
     }
     pub fn push(&mut self, m: Msg) {
@@ -84,7 +96,10 @@ impl Link for MemoryLink {
     }
     fn recv_msg_timeout(&mut self, _timeout: Duration) -> io::Result<Recv> {
         Ok(match self.incoming.pop_front() {
-            Some(m) => Recv::Msg(m),
+            Some(m) => {
+                self.pen_ups = self.pen_ups.wrapping_add(is_pen_up(&m) as u32);
+                Recv::Msg(m)
+            }
             None => Recv::Timeout,
         })
     }
@@ -100,6 +115,9 @@ impl Link for MemoryLink {
     }
     fn frame_len(&self) -> usize {
         self.frame.len()
+    }
+    fn pen_ups(&self) -> u32 {
+        self.pen_ups
     }
 }
 
@@ -121,6 +139,7 @@ pub struct UnixLink {
     frame: FrameBuf,
     /// Bytes read from the socket but not yet a whole message.
     read_buf: Vec<u8>,
+    pen_ups: u32,
 }
 
 impl UnixLink {
@@ -137,7 +156,17 @@ impl UnixLink {
             frame_path: frame_path.into(),
             frame: FrameBuf::Mem(Vec::new()),
             read_buf: Vec::new(),
+            pen_ups: 0,
         }
+    }
+
+    /// The next whole message already read from the socket.
+    fn take_msg(&mut self) -> Option<Msg> {
+        let b: [u8; 32] = self.read_buf.get(..32)?.try_into().ok()?;
+        self.read_buf.drain(..32);
+        let m = decode(&b);
+        self.pen_ups = self.pen_ups.wrapping_add(is_pen_up(&m) as u32);
+        Some(m)
     }
 }
 
@@ -147,11 +176,8 @@ impl Link for UnixLink {
     }
 
     fn recv_msg_timeout(&mut self, timeout: Duration) -> io::Result<Recv> {
-        if self.read_buf.len() >= 32 {
-            let mut b = [0u8; 32];
-            b.copy_from_slice(&self.read_buf[..32]);
-            self.read_buf.drain(..32);
-            return Ok(Recv::Msg(decode(&b)));
+        if let Some(m) = self.take_msg() {
+            return Ok(Recv::Msg(m));
         }
         let fd = self.stream.as_raw_fd();
         let mut pfd = libc::pollfd {
@@ -180,17 +206,10 @@ impl Link for UnixLink {
             Ok(0) => Ok(Recv::Eof),
             Ok(n) => {
                 self.read_buf.extend_from_slice(&chunk[..n]);
-                if self.read_buf.len() >= 32 {
-                    let mut b = [0u8; 32];
-                    b.copy_from_slice(&self.read_buf[..32]);
-                    self.read_buf.drain(..32);
-                    Ok(Recv::Msg(decode(&b)))
-                } else {
-                    // A partial message: report timeout and keep the bytes;
-                    // the next call polls again. EOF mid-message is Eof
-                    // above on the following read.
-                    Ok(Recv::Timeout)
-                }
+                // A partial message: report timeout and keep the bytes; the
+                // next call polls again. EOF mid-message is Eof above on
+                // the following read.
+                Ok(self.take_msg().map_or(Recv::Timeout, Recv::Msg))
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(Recv::Timeout),
             // Linux reports a reset, not EOF, when the shell closes with
@@ -264,6 +283,10 @@ impl Link for UnixLink {
         }
     }
 
+    fn pen_ups(&self) -> u32 {
+        self.pen_ups
+    }
+
     fn poll_ready(&mut self) -> bool {
         if self.read_buf.len() >= 32 {
             return true;
@@ -335,6 +358,8 @@ pub struct Presenter<L: Link> {
     seq: u32,
     outstanding: Option<(u32, Instant)>,
     pending: Option<PendingScreen>,
+    /// PEN ups received when the pending screen was made.
+    pending_ups: u32,
 }
 
 impl<L: Link> Presenter<L> {
@@ -344,6 +369,7 @@ impl<L: Link> Presenter<L> {
             seq: 0,
             outstanding: None,
             pending: None,
+            pending_ups: 0,
         }
     }
 
@@ -368,8 +394,10 @@ impl<L: Link> Presenter<L> {
     /// merges into the union rectangle, so no skipped rectangle is lost;
     /// a full screen (or a partial behind a full one) is sent whole.
     pub fn present(&mut self, screen: PendingScreen) -> io::Result<()> {
+        let ups = self.link.pen_ups();
         match self.outstanding {
             Some(_) => {
+                self.pending_ups = ups;
                 self.pending = Some(match (self.pending.take(), screen) {
                     (Some(mut old), new)
                         if old.rect.is_some()
@@ -392,7 +420,7 @@ impl<L: Link> Presenter<L> {
                 });
                 Ok(())
             }
-            None => self.send_now(screen),
+            None => self.send_now(screen, ups),
         }
     }
 
@@ -405,7 +433,7 @@ impl<L: Link> Presenter<L> {
         self.present(PendingScreen::partial(canvas, rect))
     }
 
-    fn send_now(&mut self, screen: PendingScreen) -> io::Result<()> {
+    fn send_now(&mut self, screen: PendingScreen, pen_ups: u32) -> io::Result<()> {
         let (w, h) = (screen.canvas.width, screen.canvas.height);
         let (px, py, pw, ph) = match screen.rect {
             Some((x, y, rw, rh)) => {
@@ -435,14 +463,9 @@ impl<L: Link> Presenter<L> {
             self.seq = 1;
         }
         let seq = self.seq;
-        self.link.send_msg(&crate::proto::Msg::present(
-            seq as i32,
-            px,
-            py,
-            pw,
-            ph,
-            screen.mode,
-        ))?;
+        self.link.send_msg(
+            &Msg::present(seq as i32, px, py, pw, ph, screen.mode).with_pen_ups(pen_ups),
+        )?;
         self.outstanding = Some((seq, Instant::now()));
         Ok(())
     }
@@ -456,7 +479,7 @@ impl<L: Link> Presenter<L> {
         }
         self.outstanding = None;
         if let Some(screen) = self.pending.take() {
-            self.send_now(screen)?;
+            self.send_now(screen, self.pending_ups)?;
         }
         Ok(())
     }
@@ -536,6 +559,26 @@ mod tests {
         .unwrap();
         p.on_presented(seq1).unwrap();
         assert_eq!(p.link.frame_mut(), &[3u8; 12][..], "newest pending wins");
+    }
+
+    #[test]
+    fn a_present_says_how_many_strokes_its_picture_holds() {
+        let mut p = Presenter::new(MemoryLink::new(4, 3));
+        let mut up = Msg::new(PEN);
+        up.f[0] = PHASE_UP;
+        let stroke = |p: &mut Presenter<MemoryLink>| {
+            p.link.push(up);
+            p.link.recv_msg_timeout(Duration::ZERO).unwrap();
+        };
+        stroke(&mut p);
+        p.present(PendingScreen::full(canvas(1), 0)).unwrap();
+        assert_eq!(p.link.sent[0].f[6], 1);
+        // Drawn after the second stroke, sent only after the third.
+        stroke(&mut p);
+        p.present(PendingScreen::full(canvas(2), 0)).unwrap();
+        stroke(&mut p);
+        p.on_presented(p.link.sent[0].f[0]).unwrap();
+        assert_eq!(p.link.sent[1].f[6], 2);
     }
 
     #[test]

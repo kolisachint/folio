@@ -84,8 +84,8 @@ Then check the binary with `readelf` and `sha256sum`. See RUNBOOK §4 and §5.2.
 
 ## CI and releases
 
-CI is `.github/workflows/ci.yml`. On pull requests and pushes to `main` and
-`folio-*` it runs host fmt, clippy and tests, the launcher guards
+CI is `.github/workflows/ci.yml`. On pull requests and pushes to `main`,
+`folio-*` and `claude/**` it runs host fmt, clippy and tests, the launcher guards
 (`kindle/scripts/check-scriptlets.sh`), the ARM build (checked static and hard-float
 by `kindle/scripts/verify-arm-binary.sh`) and cargo deny, behind one required
 `ci-ok` check.
@@ -93,7 +93,8 @@ by `kindle/scripts/verify-arm-binary.sh`) and cargo deny, behind one required
 A `vX.Y.Z` tag, cut locally with `scripts/release.sh` (it prints the push
 commands, it never pushes), runs `.github/workflows/release.yml`. It re-runs
 CI, builds the ARM binary, stages the device kit and drafts a GitHub release
-with `folio-kit-<ver>.tar.gz`, `folio-armv7-<ver>` and `SHA256SUMS`. The draft
+with `folio-kit-<ver>.tar.gz`, `folio-armv7-<ver>`, the reMarkable 2 kit
+`folio-remarkable-kit-<ver>.tar.gz` and `SHA256SUMS`. The draft
 is published by hand only after the on-device acceptance checklist passes.
 Full flow: [kindle/docs/RELEASE.md](kindle/docs/RELEASE.md).
 

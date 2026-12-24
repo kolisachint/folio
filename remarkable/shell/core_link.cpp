@@ -217,17 +217,18 @@ void CoreLink::handle(const uint8_t *raw)
         }
         helloSeen_ = true;
         helloTimer_.stop();
-        qInfo() << "core: hello";
+        qInfo() << "core: hello, flags" << m.f[1];
+        emit helloReceived(m.f[1]);
         send(wire(folio::makeMsg(folio::kReady, int32_t(folio::kProtocolVersion),
                                  folio::kPageW, folio::kPageH, folio::kPagePpi))
                  .data(),
              32);
         break;
     case folio::kPresent:
-        emit presentRequested(m.f[0], m.f[1], m.f[2], m.f[3], m.f[4], m.f[5]);
+        emit presentRequested(m.f[0], m.f[1], m.f[2], m.f[3], m.f[4], m.f[5], m.f[6]);
         break;
     case folio::kInk:
-        emit inkChanged(m.f[0] != 0, m.f[1], m.f[2], m.f[3], m.f[4], m.f[5]);
+        emit inkChanged(m.f[0], m.f[1], m.f[2], m.f[3], m.f[4], m.f[5], m.f[6]);
         break;
     case folio::kQuit:
         qInfo() << "core: quit requested by core";

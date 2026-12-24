@@ -140,6 +140,9 @@ python3 remarkable/scripts/drive.py pen 200 460 1000 462 c.png  # pen stroke
 python3 remarkable/scripts/drive.py log 40
 ```
 
+- Without the tablet: `remarkable/scripts/host_run.py` runs the core on the host
+  with the same verbs (remarkable/README.md, "Try it on a computer"). Do that
+  first; the tablet still has the last word.
 - Loop: screenshot, look at it (read the PNG), tap, look again, fix, rebuild
   in CI, install, repeat. Compare with `remarkable/prototype/` and its SPEC.
 - A screenshot is the shared frame (`/run/folio-*/frame`): what Folio drew. It

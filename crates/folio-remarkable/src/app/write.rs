@@ -10,7 +10,7 @@ use std::io;
 
 use folio_layout::Canvas;
 
-use super::{App, Sheet};
+use super::{LiveInk, App, Sheet};
 use crate::kit::{Rect, H, W};
 use crate::link::{rect_union, Link};
 use crate::proto::{INK_STYLE_HIGHLIGHTER, INK_STYLE_PEN, MODE_CONTENT, PHASE_UP};
@@ -171,10 +171,13 @@ impl<L: Link> App<L> {
     }
 
     /// Where the pen leaves ink now, and how it looks.
-    pub(super) fn write_ink(&self) -> Option<(Rect, i32)> {
+    ///
+    /// CALL SITE: the width of the chosen pen times the zoom; one place for
+    /// each half when an answer page is beside the page.
+    pub(super) fn write_ink(&self) -> Option<LiveInk> {
         match self.write.bar.tool {
-            Tool::Pen => Some((self.paper(), INK_STYLE_PEN)),
-            Tool::Highlight => Some((self.paper(), INK_STYLE_HIGHLIGHTER)),
+            Tool::Pen => Some((vec![self.paper()], INK_STYLE_PEN, 0)),
+            Tool::Highlight => Some((vec![self.paper()], INK_STYLE_HIGHLIGHTER, 0)),
             // Rubbing out leaves no ink.
             Tool::Eraser => None,
         }

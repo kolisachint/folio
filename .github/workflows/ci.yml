@@ -11,7 +11,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, "folio-*"]
+    branches: [main, "folio-*", "claude/**"]
   workflow_dispatch:
   workflow_call:
 

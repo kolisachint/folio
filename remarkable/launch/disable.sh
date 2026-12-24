@@ -152,4 +152,4 @@ case "$stock" in
         esac
         ;;
 esac
-echo "Reinstall any time with: remarkable/launch/enable.sh"
+echo "Reinstall any time with: bash $(dirname "$0")/enable.sh"

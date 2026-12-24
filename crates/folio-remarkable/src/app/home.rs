@@ -65,14 +65,8 @@ impl<L: Link> App<L> {
 
 /// The date as Home writes it, and the part of the day.
 fn today() -> (String, Tod) {
-    // SAFETY: `tm` is plain data and both pointers are valid for the call.
-    let tm = unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&now, &mut tm).is_null() {
-            return (String::new(), Tod::Morning);
-        }
-        tm
+    let Some(now) = crate::device::local_now() else {
+        return (String::new(), Tod::Morning);
     };
     let days = [
         "Sunday",
@@ -97,12 +91,12 @@ fn today() -> (String, Tod) {
         "November",
         "December",
     ];
-    let name = |l: &[&'static str], i: i32| l.get(i.max(0) as usize).copied().unwrap_or("");
+    let name = |l: &[&'static str], i: u32| l.get(i as usize).copied().unwrap_or("");
     let date = format!(
         "{} {} {}",
-        name(&days, tm.tm_wday),
-        tm.tm_mday,
-        name(&months, tm.tm_mon)
+        name(&days, now.weekday),
+        now.day,
+        name(&months, now.month.wrapping_sub(1))
     );
-    (date, tod(tm.tm_hour.max(0) as u32 % 24))
+    (date, tod(now.hour))
 }

@@ -10,9 +10,9 @@
 # must only ever be started on demand by the watcher). Shows the plan
 # and asks for "yes" before writing anything.
 #
-# The binary comes from the folio-core-rm2 CI artifact (see
-# fetch-build.sh): by default target/remarkable-kit/bin/folio-launch
-# is used; --bin overrides it. Safe to run twice: files are replaced
+# The binary is bin/folio-launch beside this script (a downloaded
+# release kit), or target/remarkable-kit/bin/folio-launch in the repo
+# (see fetch-build.sh); --bin overrides it. Safe to run twice: files are replaced
 # (each is sha256-compared on the tablet before being renamed into
 # place) and enable/start are idempotent.
 #
@@ -91,7 +91,8 @@ grep -q 'folio-launch' "$UNIT_LAUNCH" || die "$UNIT_LAUNCH does not run folio-la
 BIN=$BIN_ARG
 [ -z "$BIN" ] && BIN=${FOLIO_LAUNCH_BIN:-}
 if [ -z "$BIN" ]; then
-    for cand in "$ROOT/target/remarkable-kit/bin/folio-launch" \
+    for cand in "$SCRIPT_DIR/bin/folio-launch" \
+                "$ROOT/target/remarkable-kit/bin/folio-launch" \
                 "$ROOT/target/remarkable-kit/folio-launch" \
                 "$ROOT/target/folio-launch/folio-launch"; do
         if [ -f "$cand" ]; then BIN=$cand; break; fi
@@ -225,4 +226,4 @@ echo "     approach for this OS version -- tell the repo notes."
 echo "  3. after an OS update the units are gone by design (root partition is"
 echo "     replaced; books/notes in /home stay): run enable.sh again."
 echo
-echo "Stop and remove everything: remarkable/launch/disable.sh"
+echo "Stop and remove everything: bash $(dirname "$0")/disable.sh"

@@ -170,6 +170,10 @@ pub struct App<L: Link> {
 }
 
 /// `(x, y, w, h)` on the page.
+/// Where the pen leaves live ink: the places, the style, and the width in
+/// screen pixels (0: the style's own).
+type LiveInk = (Vec<kit::Rect>, i32, i32);
+
 type Box4 = (i32, i32, i32, i32);
 
 /// A small page over the screen.
@@ -458,20 +462,22 @@ impl<L: Link> App<L> {
 
     /// Tells the shell where the pen leaves ink. Only a page with nothing
     /// over it takes any; its area says where and how.
+    /// Tells the shell where the pen leaves ink now, and how it looks.
     fn sync_ink(&mut self) {
         let msg = match self.reading() {
             true if self.write.on => self.write_ink(),
             true => self.read_ink(),
             false => None,
         };
-        let _ = self.presenter.link.send_msg(&match msg {
-            Some((r, style)) => {
-                let (w, h) = self.panel;
-                let (x, y, w, h) = to_panel((r.x, r.y, r.w, r.h), w, h);
-                Msg::ink(true, x, y, w, h, style)
-            }
-            None => Msg::ink_off(),
-        });
+        let (w, h) = self.panel;
+        let (rects, style, width) = msg.unwrap_or_default();
+        let rects: Vec<Box4> = rects
+            .iter()
+            .map(|r| to_panel((r.x, r.y, r.w, r.h), w, h))
+            .collect();
+        for m in Msg::ink_tool(&rects, style, width * w as i32 / W) {
+            let _ = self.presenter.link.send_msg(&m);
+        }
     }
 
     // -------------------------------------------------------------- screens
