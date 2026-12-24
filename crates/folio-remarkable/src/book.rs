@@ -185,6 +185,13 @@ impl Book {
     /// for text books and for any damaged, encrypted or failing
     /// file (the caller generates a cover).
     pub fn cover_image(&mut self) -> Option<GrayImage> {
+        self.cover_source(560, 462)
+    }
+
+    /// Like [`Book::cover_image`], with a PDF's first page drawn to fit
+    /// `w` x `h`: the source for `art::store::make`. EPUB pictures come at
+    /// their own size.
+    pub fn cover_source(&mut self, w: u32, h: u32) -> Option<GrayImage> {
         match &mut self.store {
             Store::Epub(ep) => {
                 let src = ep.cover_path()?;
@@ -195,7 +202,7 @@ impl Book {
                 // or encrypted PDF has already failed to open, and a
                 // render failure is just "no cover".
                 let rendered = catch_unwind(AssertUnwindSafe(|| {
-                    pdf.render_fit(0, 560, 462, false).map(|v| v.image.clone())
+                    pdf.render_fit(0, w, h, false).map(|v| v.image.clone())
                 }));
                 match rendered {
                     Ok(Ok(img)) if img.w > 0 && img.h > 0 => Some(img),

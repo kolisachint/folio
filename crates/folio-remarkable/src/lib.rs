@@ -8,6 +8,7 @@
 //! unix socket. It reads the battery charge from sysfs (`device`).
 
 pub mod app;
+pub mod art;
 pub mod book;
 pub mod device;
 pub mod draw;
