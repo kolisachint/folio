@@ -6,19 +6,33 @@
 // copy of the rules; pen-tune.py `replay` compiles and runs this program, so
 // the Mac figures can never drift from the shell.
 //
-//   pen_replay FILE.bin [KEY VALUE...]
+//   pen_replay FILE.bin [--touch TOUCH.bin] [KEY VALUE...]
 //
 // FILE.bin is raw 16-byte little-endian input_event records `<IIHHi` from
 // the 32-bit tablet (evdev as read from /dev/input/event*). KEY VALUE pairs
 // are pen.conf settings over the defaults, parsed by pen_config.h; a bad
 // pair is an error exit, not a silent ignore. Output is key=value lines.
+//
+// With --touch TOUCH.bin (the pair pen-tune.py `record` writes, pen and
+// pt_mt together), the touch stream is also run through the palm filter
+// (palm.h) on the pen's range timeline, and every touch contact is
+// printed with the verdict its down got: let through, or ignored for
+// pen-near / size / beside-a-large-one, with the sizes it showed. The
+// recording does not know the core's INK areas, so every touch is
+// judged as if it began on the writing surface; its raw major axis is
+// scaled to page pixels by the axis ranges the recording shows (the
+// same shape as Qt's sizeRatio, approximately). Both streams carry
+// kernel CLOCK_MONOTONIC times, so they merge by timestamp.
 #include "../contact.h"
+#include "../palm.h"
 #include "../pen_config.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -44,14 +58,24 @@ struct Stroke {
 
 int main(int argc, char *argv[])
 {
-    if (argc < 2 || argc % 2 != 0) {
-        fprintf(stderr, "usage: pen_replay FILE.bin [KEY VALUE...]\n");
+    if (argc < 2) {
+        fprintf(stderr, "usage: pen_replay FILE.bin [--touch TOUCH.bin] [KEY VALUE...]\n");
+        return 2;
+    }
+    const char *touchPath = nullptr;
+    int firstPair = 2;
+    if (argc > 3 && std::string(argv[2]) == "--touch") {
+        touchPath = argv[3];
+        firstPair = 4;
+    }
+    if ((argc - firstPair) % 2 != 0) {
+        fprintf(stderr, "usage: pen_replay FILE.bin [--touch TOUCH.bin] [KEY VALUE...]\n");
         return 2;
     }
     PenConfig cfg;
-    if (argc > 2) {
+    if (argc > firstPair) {
         std::string text;
-        for (int i = 2; i < argc; i += 2)
+        for (int i = firstPair; i < argc; i += 2)
             text += std::string(argv[i]) + " = " + argv[i + 1] + "\n";
         std::vector<std::string> errors;
         parsePenConfig(text, cfg, errors);
@@ -127,8 +151,144 @@ int main(int argc, char *argv[])
     }
     const int64_t t0 = samples.front().tMs;
 
+    // The touch recording, decoded to contacts (protocol B: slots and
+    // tracking ids, what Qt's evdev handler reads). Raw values here;
+    // scaling to page pixels happens once the ranges are known.
+    struct TouchEvent {
+        int64_t tMs = 0;
+        int phase = 0; // 0 down, 1 move, 2 up
+        int id = -1;
+        int xRaw = 0, yRaw = 0;
+        int majorRaw = -1, minorRaw = -1, pressureRaw = 0;
+        int x = 0, y = 0;
+        double majorPx = 0;
+    };
+    std::vector<TouchEvent> touches;
+    if (touchPath) {
+        FILE *tf = fopen(touchPath, "rb");
+        if (!tf) {
+            fprintf(stderr, "pen_replay: cannot open %s\n", touchPath);
+            return 2;
+        }
+        std::vector<uint8_t> tdata;
+        while ((n = fread(buf, 1, sizeof buf, tf)) > 0)
+            tdata.insert(tdata.end(), buf, buf + n);
+        fclose(tf);
+        struct Slot {
+            int trackingId = -1, lastId = -1, x = 0, y = 0, major = -1, minor = -1, pressure = 0;
+            bool active = false;
+        };
+        std::map<int, Slot> slots;
+        std::set<int> changed;
+        int currentSlot = 0;
+        for (size_t off = 0; off + 16 <= tdata.size(); off += 16) {
+            const uint8_t *r = tdata.data() + off;
+            const uint32_t sec = le32(r), usec = le32(r + 4);
+            const uint16_t type = le16(r + 8), code = le16(r + 10);
+            const int32_t value = int32_t(le32(r + 12));
+            const int64_t tMs = int64_t(sec) * 1000 + int64_t(usec) / 1000;
+            if (type == 0 && code == 0) { // SYN_REPORT
+                for (int sl : changed) {
+                    Slot &s = slots[sl];
+                    TouchEvent e;
+                    e.tMs = tMs;
+                    e.id = s.active ? s.trackingId : s.lastId; // the lifted id on an up
+                    e.xRaw = s.x;
+                    e.yRaw = s.y;
+                    e.majorRaw = s.major;
+                    e.minorRaw = s.minor;
+                    e.pressureRaw = s.pressure;
+                    e.phase = !s.active ? 2 : e.id < 0 ? 2 : 0;
+                    touches.push_back(e);
+                }
+                changed.clear();
+                continue;
+            }
+            if (type != 3) // EV_ABS only
+                continue;
+            Slot &s = slots[currentSlot];
+            switch (code) {
+            case 47: // ABS_MT_SLOT
+                currentSlot = value;
+                break;
+            case 57: // ABS_MT_TRACKING_ID
+                s.trackingId = value;
+                s.active = value >= 0;
+                if (value >= 0)
+                    s.lastId = value;
+                changed.insert(currentSlot);
+                break;
+            case 53: s.x = value; changed.insert(currentSlot); break;
+            case 54: s.y = value; changed.insert(currentSlot); break;
+            case 48: s.major = value; changed.insert(currentSlot); break;
+            case 49: s.minor = value; changed.insert(currentSlot); break;
+            case 58: s.pressure = value; changed.insert(currentSlot); break;
+            default: break;
+            }
+        }
+        // Down/move/up per tracking id: a slot's first report with an
+        // id is a down, its report with id -1 an up, the rest moves.
+        // (Rebuild phase from the stream order: up events above carry
+        // the lifted id, so walk and fix the phases ends-first.)
+        std::map<int, bool> downNow;
+        for (TouchEvent &e : touches) {
+            if (e.id < 0)
+                continue;
+            const bool isDown = !downNow[e.id];
+            // An up is the event whose slot just lost the id: the
+            // decoder tagged it by the slot going inactive, kept in
+            // phase=2; moves keep phase 0 here and become 1 below.
+            if (e.phase == 2) {
+                downNow[e.id] = false;
+            } else {
+                e.phase = isDown ? 0 : 1;
+                downNow[e.id] = true;
+            }
+        }
+        touches.erase(std::remove_if(touches.begin(), touches.end(),
+                                     [](const TouchEvent &e) { return e.id < 0; }),
+                      touches.end());
+        int xLo = touches.empty() ? 0 : touches[0].xRaw, xHi = xLo;
+        int yLo = touches.empty() ? 0 : touches[0].yRaw, yHi = yLo;
+        for (const TouchEvent &e : touches) {
+            xLo = std::min(xLo, e.xRaw);
+            xHi = std::max(xHi, e.xRaw);
+            yLo = std::min(yLo, e.yRaw);
+            yHi = std::max(yHi, e.yRaw);
+        }
+        const double denom = double(xHi - xLo) + double(yHi - yLo);
+        const double scale = denom > 0 ? double(kPageW + kPageH) / denom : 0.0;
+        for (TouchEvent &e : touches) {
+            e.x = xHi > xLo ? int(double(e.xRaw - xLo) / double(xHi - xLo) * (kPageW - 1)) : 0;
+            e.y = yHi > yLo ? int(double(e.yRaw - yLo) / double(yHi - yLo) * (kPageH - 1)) : 0;
+            e.majorPx = e.majorRaw > 0 ? double(e.majorRaw) * scale : 0.0;
+        }
+    }
+
     ContactDetector det;
     det.configure(cfg.contact);
+    PalmFilter palm;
+    palm.configure({cfg.palmMs, cfg.palmSizePx, cfg.penQuietMs});
+    palm.setInkAreas({kPageBox}); // the recording cannot know the real areas
+    struct LiveTouch {
+        int64_t startRel = 0;
+        int majorRawMax = -1, pressureRawMax = 0;
+        double majorPxMax = 0;
+        const char *verdict = "?";
+    };
+    std::map<int, LiveTouch> live;
+    int touchDowns = 0, touchLetThrough = 0, touchPenNear = 0, touchSize = 0, touchBeside = 0;
+    const auto closeTouch = [&](int id, int64_t endMs) {
+        const auto it = live.find(id);
+        if (it == live.end())
+            return;
+        printf("touch id=%d start_ms=%lld end_ms=%lld verdict=%s major_raw_max=%d "
+               "major_px_max=%d pressure_raw_max=%d\n",
+               id, (long long)it->second.startRel, (long long)(endMs - t0),
+               it->second.verdict, it->second.majorRawMax, int(it->second.majorPxMax + 0.5),
+               it->second.pressureRawMax);
+        live.erase(it);
+    };
     std::vector<Stroke> strokes;
     std::vector<char> ink(count, 0);
     bool open = false;
@@ -139,7 +299,69 @@ int main(int argc, char *argv[])
             ink[size_t(i)] = 1;
         open = false;
     };
-    for (const PenSample &s : samples) {
+    // One loop in timestamp order: pen samples (detector and the palm
+    // filter's clock) and touch events (the palm filter) interleaved.
+    size_t si = 0, ti = 0;
+    while (si < count || ti < touches.size()) {
+        const bool takeTouch =
+            ti < touches.size() && (si >= count || touches[ti].tMs < samples[si].tMs);
+        if (takeTouch) {
+            const TouchEvent &e = touches[ti++];
+            TouchContact c;
+            c.id = e.id;
+            c.x = e.x;
+            c.y = e.y;
+            c.majorPx = e.majorPx;
+            c.hasSize = e.majorRaw > 0;
+            if (e.phase == 0) {
+                const PalmDecision d = palm.onDown(c, e.tMs);
+                ++touchDowns;
+                LiveTouch lt;
+                lt.startRel = e.tMs - t0;
+                lt.majorRawMax = e.majorRaw;
+                lt.majorPxMax = e.majorPx;
+                lt.pressureRawMax = e.pressureRaw;
+                switch (d.verdict) {
+                case PalmVerdict::Accepted:
+                    lt.verdict = "let-through";
+                    ++touchLetThrough;
+                    break;
+                case PalmVerdict::RejectedPenNear:
+                    lt.verdict = "ignored-pen-near";
+                    ++touchPenNear;
+                    break;
+                case PalmVerdict::RejectedSize:
+                    lt.verdict = "ignored-size";
+                    ++touchSize;
+                    break;
+                case PalmVerdict::RejectedBesideLarge:
+                    lt.verdict = "ignored-beside-large";
+                    ++touchBeside;
+                    break;
+                default:
+                    lt.verdict = "ignored";
+                    break;
+                }
+                live[e.id] = lt;
+            } else if (e.phase == 1) {
+                palm.onMove(c);
+                const auto it = live.find(e.id);
+                if (it != live.end()) {
+                    it->second.majorRawMax = std::max(it->second.majorRawMax, e.majorRaw);
+                    it->second.majorPxMax = std::max(it->second.majorPxMax, e.majorPx);
+                    it->second.pressureRawMax =
+                        std::max(it->second.pressureRawMax, e.pressureRaw);
+                }
+            } else {
+                palm.onUp(e.id);
+                closeTouch(e.id, e.tMs);
+            }
+            continue;
+        }
+        const PenSample &s = samples[si++];
+        palm.onPenNear(s.inRange, s.tMs);
+        if (s.inRange)
+            palm.cancelAll(); // as the shell does when the pen arrives
         const ContactEvent ev = det.feed(s);
         switch (ev.type) {
         case ContactEvent::Down:
@@ -160,6 +382,18 @@ int main(int argc, char *argv[])
     }
     if (open)
         closeStroke();
+    if (touchPath) {
+        const int64_t lastT = touches.empty() ? t0 : touches.back().tMs;
+        for (const auto &kv : live)
+            closeTouch(kv.first, lastT);
+        printf("touch_note=all touches judged inside the INK areas; major scaled by "
+               "the axis ranges in the recording (approx)\n");
+        printf("touch_contacts=%d\n", touchDowns);
+        printf("touch_let_through=%d\n", touchLetThrough);
+        printf("touch_ignored_pen_near=%d\n", touchPenNear);
+        printf("touch_ignored_size=%d\n", touchSize);
+        printf("touch_ignored_beside_large=%d\n", touchBeside);
+    }
 
     const auto inkSeconds = [&](int64_t aMs, int64_t bMs) {
         double sec = 0;

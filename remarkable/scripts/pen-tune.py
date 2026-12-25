@@ -5,14 +5,19 @@
   pen-tune.py set KEY VALUE [KEY VALUE...]
                                          change keys (re-read live by Folio)
   pen-tune.py reset                      write all-defaults pen.conf
-  pen-tune.py record OUT.bin [SECONDS]   record raw pen events (default 30 s)
-  pen-tune.py replay FILE [KEY VALUE...] run the recording through the real
+  pen-tune.py record OUT.bin [SECONDS]   record raw pen events (default 30 s),
+                                         plus the touch device (pt_mt) to
+                                         OUT.touch.bin beside it
+  pen-tune.py replay PEN.bin [TOUCH.bin] [KEY VALUE...]
+                                         run the recording through the real
                                          detector (shell/pen/tests/pen_replay.cpp,
                                          compiled here) and print the figures:
                                          ink seconds (overall and per period,
                                          73-100 s looks like pure hovering),
                                          strokes, short gaps, firm samples
-                                         missed, rise-to-down delay median/p90
+                                         missed, rise-to-down delay median/p90.
+                                         With a touch recording too, also the
+                                         palm filter's verdict per touch
 
 The settings file is <root>/state/pen.conf on the tablet (root =
 /home/root/folio, override with FOLIO_RM_ROOT). Folio reads it at start-up
@@ -24,9 +29,11 @@ ignores anything invalid, keeping the last good value.
 `replay` needs no tablet: it compiles the host program over shell/pen/contact.h
 with the system c++, so its figures are the shell's own rules, not a copy.
 
-`record` reads the pen device while Folio runs and xochitl does not (the
-same guard as drive.py), polling every second, and stops when either
-changes or the time is up. Never run it against the stock UI.
+`record` reads the pen device and the touch device (pt_mt, found by
+name) while Folio runs and xochitl does not (the same guard as drive.py),
+polling every second, and stops when either changes or the time is up.
+Never run it against the stock UI. Recordings hold handwriting:
+never commit them.
 
 Needs python3 and ssh only. Key: ~/.ssh/remarkable, no passwords.
 """
@@ -64,6 +71,8 @@ FIND = (
     '[ -n "$D" ] || { echo "no pen device" >&2; exit 4; }; '
 )
 PEN_DEVICE = "Wacom I2C Digitizer"
+FIND_TOUCH = FIND.replace(PEN_DEVICE, "pt_mt")
+TOUCH_DEVICE = "pt_mt"
 
 # key -> (kind, lo, hi, default). Mirrors penKeySpecs() in
 # remarkable/shell/pen/pen_config.h; keep in step when a key is added there.
@@ -233,54 +242,82 @@ def folio_on_screen():
     return r.returncode == 0
 
 
+def touch_path_for(out_path):
+    return out_path[:-4] + ".touch.bin" if out_path.endswith(".bin") else out_path + ".touch.bin"
+
+
 def record(out_path, seconds):
     if not folio_on_screen():
         die("Folio is not on screen (or xochitl is running); refusing to record", 1)
-    cmd = GUARD + FIND + 'cat "$D"'
-    p = subprocess.Popen(SSH + [cmd], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    total = 0
+    # The touch stream is next to Qt's: pt_mt by name, opened read-only
+    # like pen_reader does, so a pair of recordings shares one clock.
+    touch_path = touch_path_for(out_path)
+    probe = subprocess.run(SSH + [GUARD + FIND_TOUCH + "true"], capture_output=True, timeout=15)
+    have_touch = probe.returncode == 0
+    if not have_touch:
+        print("pen-tune: no %s device; recording the pen only" % TOUCH_DEVICE, file=sys.stderr)
+    streams = []  # (process, file, total-getter)
+    procs = {}
+    totals = {}
+    for name, find, path in (("pen", FIND, out_path), ("touch", FIND_TOUCH, touch_path)):
+        if name == "touch" and not have_touch:
+            continue
+        p = subprocess.Popen(SSH + [GUARD + find + 'cat "$D"'], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        procs[name] = p
+        totals[name] = 0
+        streams.append((name, p, path))
     started = time.time()
     next_check = started + 1.0
     reason = "time is up"
+    files = {name: open(path, "wb") for name, _, path in streams}
     try:
-        with open(out_path, "wb") as f:
-            while True:
-                now = time.time()
-                if now - started >= seconds:
+        while True:
+            now = time.time()
+            if now - started >= seconds:
+                break
+            if now >= next_check:
+                next_check = now + 1.0
+                if not folio_on_screen():
+                    reason = "Folio stopped (or xochitl came back)"
                     break
-                if now >= next_check:
-                    next_check = now + 1.0
-                    if not folio_on_screen():
-                        reason = "Folio stopped (or xochitl came back)"
-                        break
-                ready, _, _ = select.select([p.stdout], [], [], 0.25)
-                if ready:
-                    chunk = os.read(p.stdout.fileno(), 65536)
-                    if not chunk:
-                        reason = "the tablet ended the stream"
-                        break
-                    f.write(chunk)
-                    total += len(chunk)
+            ready, _, _ = select.select([p.stdout for _, p, _ in streams], [], [], 0.25)
+            for name, p, _ in streams:
+                if p.stdout not in ready:
+                    continue
+                chunk = os.read(p.stdout.fileno(), 65536)
+                if not chunk:
+                    continue
+                files[name].write(chunk)
+                totals[name] += len(chunk)
     finally:
-        p.terminate()
-        try:
-            err = p.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            err = p.wait()
-        if err and total == 0:
-            die(p.stderr.read().decode(errors="replace").strip() or "record failed", 1)
-    print("recorded %d bytes (%d samples) to %s; stopped: %s"
-          % (total, total // 16, out_path, reason))
+        for f in files.values():
+            f.close()
+        for p in procs.values():
+            p.terminate()
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+    if totals.get("pen", 0) == 0:
+        die("record failed (no pen bytes)", 1)
+    print("recorded %d bytes (%d samples) to %s" % (totals["pen"], totals["pen"] // 16, out_path))
+    if have_touch:
+        print("recorded %d bytes (%d samples) to %s" % (totals["touch"], totals["touch"] // 16, touch_path))
+    print("stopped: %s" % reason)
 
 
-def replay(path, changes):
+def replay(path, touch_path, changes):
     if not os.path.isfile(path):
         die("no such recording: %s" % path, 1)
+    if touch_path and not os.path.isfile(touch_path):
+        die("no such touch recording: %s" % touch_path, 1)
     shell = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shell")
     src = os.path.join(shell, "pen", "tests", "pen_replay.cpp")
-    headers = [os.path.join(shell, "pen", "contact.h"), os.path.join(shell, "pen", "pen_config.h")]
+    headers = [os.path.join(shell, "pen", name) for name in
+               ("contact.h", "palm.h", "pen_config.h", "ink.h")]
+    headers.append(os.path.join(shell, "protocol.h"))
     if not os.path.isfile(src):
         die("pen_replay.cpp not found under %s" % shell, 1)
     stamp = hashlib.sha256()
@@ -292,12 +329,14 @@ def replay(path, changes):
     if not os.path.exists(binary):
         tmp = binary + ".tmp%d" % os.getpid()
         r = subprocess.run(["c++", "-std=c++17", "-O1", "-Wall", "-Wextra",
-                            "-o", tmp, src], capture_output=True)
+                            "-I", shell, "-o", tmp, src], capture_output=True)
         if r.returncode:
             sys.stderr.write(r.stderr.decode(errors="replace"))
             die("compiling pen_replay.cpp failed", 1)
         os.replace(tmp, binary)
     argv = [binary, path]
+    if touch_path:
+        argv += ["--touch", touch_path]
     for key, value in changes:
         argv += [key, value]
     r = subprocess.run(argv)
@@ -324,7 +363,11 @@ def main(a):
     elif cmd == "replay":
         if not rest:
             sys.exit(__doc__)
-        replay(rest[0], pairs(rest[1:], "replay FILE") if len(rest) > 1 else [])
+        touch_path = None
+        args = rest[1:]
+        if args and args[0] not in KEYS and os.path.isfile(args[0]):
+            touch_path, args = args[0], args[1:]
+        replay(rest[0], touch_path, pairs(args, "replay FILE [TOUCH]") if args else [])
     else:
         sys.exit(__doc__)
 
