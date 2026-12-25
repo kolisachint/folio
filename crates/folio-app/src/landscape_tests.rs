@@ -387,6 +387,15 @@ fn old_default_margins_are_migrated_at_start() {
 }
 
 #[test]
+fn the_text_contrast_is_read_again_with_the_config() {
+    let (_dir, mut app) = setup("[reader]\ncontrast = 0\n");
+    assert_eq!(app.fonts.contrast(), 0);
+    fs::write(&app.paths.config, "[reader]\ncontrast = 3\n").unwrap();
+    app.reload_config();
+    assert_eq!(app.fonts.contrast(), 3);
+}
+
+#[test]
 fn landscape_menu_open_and_close_ten_times_keeps_the_exact_page() {
     // The menu narrows the text to make room for its rail; closing restores
     // the full width at the same place, so nothing drifts over cycles.
