@@ -34,6 +34,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 - **reMarkable 2: format.** Writing is stored in a finer format. Older files
   open as before; a file saved by this version cannot be read by 0.2.0.
 
+### Known issues
+
+- **reMarkable 2: a small mark can still show now and then when the pen is
+  lifted.** Much rarer than in 0.2.0; to be looked at in a later version.
+
 ## [0.2.0] - 2026-12-25
 
 ### Added
