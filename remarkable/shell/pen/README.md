@@ -270,7 +270,9 @@ From `contact.h`, `../docs/ARCHITECTURE.md` and `../docs/FACTS.md`
 - Changing a screen-mode item's geometry or mode damages its old and
   new rectangles (measured, `rm.*` logs): placements must stay boring
   — ink items lie over the INK areas in Pen and stay through strokes,
-  and a clean PRESENT takes them off inside its own damage.
+  and a clean PRESENT takes them off inside its own damage. INK off
+  suspends them the same way, so INK coming back on is placed by the
+  next hover, never by a small PRESENT in between.
 - Qt's update gathering (5 ms by default) was costing live ink about
   5 ms: drawing 1.5 ms after the pen's event instead of 6.5 ms with
   `QT_QPA_UPDATE_IDLE_TIME=0`.
