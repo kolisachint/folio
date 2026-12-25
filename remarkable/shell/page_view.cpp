@@ -55,10 +55,12 @@ PageView::PageView(QQuickItem *parent)
         if (frameWindow_ == w)
             return;
         if (frameWindow_)
-            disconnect(frameWindow_, &QQuickWindow::frameSwapped, this, &PageView::onFrameSwapped);
+            disconnect(frameWindow_.data(), &QQuickWindow::frameSwapped, this,
+                       &PageView::onFrameSwapped);
         frameWindow_ = w;
         if (frameWindow_)
-            connect(frameWindow_, &QQuickWindow::frameSwapped, this, &PageView::onFrameSwapped);
+            connect(frameWindow_.data(), &QQuickWindow::frameSwapped, this,
+                    &PageView::onFrameSwapped);
     });
 
     pen_.startReader();
