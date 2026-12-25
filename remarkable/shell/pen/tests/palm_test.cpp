@@ -233,6 +233,25 @@ static void testLostPalmRelease()
     CHECK(g.onDown(touch(2, 500, 500, 30), 10).send);
 }
 
+static void testRestingPalmNeverSends()
+{
+    // The idle quit counts only let-through touches (pen_surface.cpp
+    // keys off PalmDecision::send): a resting palm keeps sending
+    // moves, and none of them may send - so none reset the idle timer.
+    PalmFilter f = inked();
+    f.onPenNear(true, 1000);
+    CHECK(!f.onDown(touch(1, 500, 500, 60), 1010).send); // palm-sized, INK
+    for (int i = 0; i < 50; ++i)
+        CHECK(!f.onMove(touch(1, 500 + i, 500, 60)).send);
+    f.onPenNear(false, 2000);
+    CHECK(!f.onMove(touch(1, 560, 500, 60)).send); // still rejected, latched
+    CHECK(!f.onUp(1).send);
+    // A let-through touch sends down, moves and up - those count.
+    CHECK(f.onDown(touch(2, 500, 500, 30), 5000).send);
+    CHECK(f.onMove(touch(2, 520, 500, 30)).send);
+    CHECK(f.onUp(2).send);
+}
+
 static void testConfig()
 {
     // The settings ride in pen.conf beside pen_quiet_ms; an old file
@@ -265,6 +284,7 @@ int main()
     testLatchedAcceptance();
     testFloatingButtons();
     testLostPalmRelease();
+    testRestingPalmNeverSends();
     testConfig();
     if (failures) {
         printf("palm test: %d failures\n", failures);

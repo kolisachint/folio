@@ -133,12 +133,15 @@ void PenSurface::sendTouch(int phase, const folio::TouchContact &c, qint64 now)
         touchSink_(phase, c.id, c.x, c.y, timeField(now));
 }
 
-void PenSurface::cancelAcceptedTouches(const char *why, qint64 now)
+int PenSurface::cancelAcceptedTouches(const char *why, qint64 now)
 {
+    int n = 0;
     for (const folio::TouchContact &c : palm_.cancelAll()) {
         qInfo() << "touch: cancel id" << c.id << "(" << why << ")";
         sendTouch(folio::kCancel, c, now);
+        ++n;
     }
+    return n;
 }
 
 // ---------------------------------------------------------------- config
@@ -597,9 +600,11 @@ void PenSurface::penUpAt()
 
 void PenSurface::onTouchDown(const folio::TouchContact &c, qint64 now)
 {
-    lastContactMs_ = now;
+    // Idle counts only touches let through: a rejected (resting palm)
+    // touch keeps sending events and must not hold off the idle quit.
     const folio::PalmDecision d = palm_.onDown(c, now);
     if (d.send) {
+        lastContactMs_ = now;
         sendTouch(folio::kDown, c, now);
     } else if (palm_.accepted(c.id)) {
         // A repeated down for a contact already through: nothing sent,
@@ -613,26 +618,30 @@ void PenSurface::onTouchDown(const folio::TouchContact &c, qint64 now)
 
 void PenSurface::onTouchMove(const folio::TouchContact &c, qint64 now)
 {
-    lastContactMs_ = now;
     for (const folio::TouchContact &p : palm_.grown(c)) {
         qInfo() << "touch: cancel id" << p.id << "(a palm of" << int(c.major()) << "px)";
         sendTouch(folio::kCancel, p, now);
     }
-    if (palm_.onMove(c).send)
+    if (palm_.onMove(c).send) {
+        lastContactMs_ = now;
         sendTouch(folio::kMove, c, now);
+    }
 }
 
 void PenSurface::onTouchUp(const folio::TouchContact &c, qint64 now)
 {
-    lastContactMs_ = now;
-    if (palm_.onUp(c.id).send)
+    if (palm_.onUp(c.id).send) {
+        lastContactMs_ = now;
         sendTouch(folio::kUp, c, now);
+    }
 }
 
 void PenSurface::onTouchCancel(qint64 now)
 {
-    lastContactMs_ = now;
-    cancelAcceptedTouches("touch cancelled", now);
+    // A system cancel of let-through touches is contact ending;
+    // cancelling nothing (rejected palms only) is not activity.
+    if (cancelAcceptedTouches("touch cancelled", now) > 0)
+        lastContactMs_ = now;
     palm_.dropAll();
 }
 

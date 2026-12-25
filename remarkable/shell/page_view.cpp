@@ -179,7 +179,9 @@ void PageView::touchEvent(QTouchEvent *event)
     }
     event->accept();
     const qint64 now = pen_.nowMs();
-    pen_.noteTouchActivity(now);
+    // No idle credit for the raw event: a resting palm that the filter
+    // rejects must not hold off the idle quit (pen_surface.cpp counts
+    // only touches let through).
     if (event->type() == QEvent::TouchCancel) {
         pen_.onTouchCancel(now);
         fiveTimer_.stop();
