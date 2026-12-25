@@ -191,7 +191,9 @@ void PageView::onPenBatch(const std::vector<PenSnapshot> &batch)
         // Place the Pen rectangle before update(): the plugin's mode node
         // reads its geometry at the next sync. Tight around all the ink
         // since the last settled stroke, plus a small margin (verify).
-        if (!inkBox_.empty()) {
+        // Pen tool only: what Pen mode does to a gray highlighter stroke
+        // is not known (verify).
+        if (!inkBox_.empty() && ink_.style() == folio::kStylePen) {
             const QRect r =
                 toRect(inkBox_).adjusted(-2, -2, 2, 2).intersected(page_.rect());
             if (r != modes_.inkRect())
