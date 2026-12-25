@@ -716,6 +716,59 @@ static void testGlassHoldNearGate()
     }
 }
 
+static void testSubPixelCarried()
+{
+    // xf/yf ride in PenSample: backfill and glass-hold replay samples
+    // keep the places they were fed with (the shell used to look them
+    // up by time, giving every equal-time sample the first place).
+    Rig r;
+    r.det.configure(ContactConfig{});
+    r.hover(50, 3650, 30); // above distDown: outside the backfill low search
+    ContactEvent down;
+    double lastXf = 0;
+    for (int i = 0; i < 12 && down.type != ContactEvent::Down; ++i) {
+        PenSample s;
+        s.inRange = s.touch = true;
+        s.pressure = 3600 + 40 * i; // lowest point is the first approach sample
+        s.distance = 2;
+        s.x = 100 + i;
+        s.xf = 100.5 + 0.25 * i;
+        s.yf = 200.75;
+        lastXf = s.xf;
+        down = r.feed(s);
+    }
+    CHECK(down.type == ContactEvent::Down);
+    CHECK(!down.backfill.empty());
+    CHECK(down.backfill.back().xf == lastXf);          // the down sample itself
+    CHECK(down.backfill.front().xf == 101.25);         // the quarter-rise point
+    CHECK(down.backfill.front().yf == 200.75);
+    // Glass-hold replay carries xf too.
+    r.press(3, 4095, 2);
+    for (int i = 0; i < 8; ++i) {
+        PenSample s;
+        s.inRange = s.touch = true;
+        s.pressure = 3720;
+        s.distance = 1;
+        s.x = 500 + i;
+        s.xf = 500.25 + i;
+        r.feed(s);
+    }
+    ContactEvent rec;
+    for (int i = 0; i < 8 && rec.type != ContactEvent::Move; ++i) {
+        PenSample s;
+        s.inRange = s.touch = true;
+        s.pressure = 4095;
+        s.distance = 2;
+        rec = r.feed(s);
+    }
+    CHECK(rec.type == ContactEvent::Move && !rec.replay.empty());
+    // (the first dip sample still reads saturated through the median
+    // filter, so the held run starts at the second dip sample; the
+    // first recovery sample is held for the same reason and closes
+    // the replay)
+    CHECK(rec.replay.front().xf == 501.25 && rec.replay[rec.replay.size() - 2].xf == 507.25);
+}
+
 static void testConfig()
 {
     PenConfig cfg;
@@ -913,6 +966,7 @@ int main()
     testEarlyDown();
     testGlassHoldSatNear();
     testGlassHoldNearGate();
+    testSubPixelCarried();
     testConfig();
     printf(failures ? "contact test: %d failed\n" : "contact test: all passed\n", failures);
     return failures ? 1 : 0;

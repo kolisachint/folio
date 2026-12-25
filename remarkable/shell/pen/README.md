@@ -94,7 +94,9 @@ and palm behaviour come with it, unchanged.
   with — a later INK change never redraws it). Pen black, highlighter gray 187
   (darkens only), eraser draws nothing (PEN still goes to the core).
   Places arrive sub-pixel (1/256 px, PEN fields 6/7 when the core's
-  HELLO asks) and pass through the same one-euro filter the core keeps
+  HELLO asks), carried through the detector in `PenSample` xf/yf so
+  backfilled and replayed samples keep their own places even at equal
+  kernel times, and pass through the same one-euro filter the core keeps
   its points with, drawn as anti-aliased segments with the core's
   capsule coverage; on lifting the line ends at the pen's true last
   place. The live line and the finished stroke are the same shape.

@@ -52,8 +52,8 @@ PenSnapshot toSnapshot(const folio::PenSample &p)
     s.resync = p.resync;
     s.x = p.x;
     s.y = p.y;
-    s.xf = p.x;  // whole pixels; the sub-pixel place is patched in onPen
-    s.yf = p.y;
+    s.xf = p.xf; // carried in PenSample since the reader (pen_reader.h)
+    s.yf = p.yf;
     s.pressure = p.pressure;
     s.distance = p.distance;
     s.tiltX = p.tiltX;
@@ -550,47 +550,32 @@ void PenSurface::onPen(const PenSnapshot &s)
     ps.resync = s.resync;
     ps.x = s.x;
     ps.y = s.y;
+    ps.xf = s.xf;
+    ps.yf = s.yf;
     ps.pressure = s.pressure;
     ps.distance = s.distance;
     ps.tiltX = s.tiltX;
     ps.tiltY = s.tiltY;
     ps.tMs = s.tMs;
-    // Remember this sample's sub-pixel place by its kernel time: the
-    // detector's backfilled samples carry whole pixels only, and a
-    // stroke that starts there should still begin at its true place.
-    recent_.push_back({s.tMs, fixedOf(s)});
-    // A glass hold hands back up to 300 ms, about 160 samples.
-    if (recent_.size() > 1024)
-        recent_.erase(recent_.begin(), recent_.begin() + 512);
-    const auto subOf = [this](const folio::PenSample &p) {
-        PenSnapshot b = toSnapshot(p);
-        int64_t bestDt = 4;
-        for (const auto &r : recent_) {
-            const int64_t dt = r.first >= p.tMs ? r.first - p.tMs : p.tMs - r.first;
-            if (dt < bestDt) {
-                bestDt = dt;
-                b.xf = r.second.x / 256.0;
-                b.yf = r.second.y / 256.0;
-            }
-        }
-        return b;
-    };
+    // Sub-pixel places ride in PenSample (xf/yf), so backfilled and
+    // replayed samples keep their own places - no lookup by time,
+    // which gave every equal-time sample the first one's place.
     const folio::ContactEvent ev = detector_.feed(ps);
     switch (ev.type) {
     case folio::ContactEvent::Down:
         if (ev.backfill.empty()) {
             penDownAt(s);
         } else {
-            penDownAt(subOf(ev.backfill.front()));
+            penDownAt(toSnapshot(ev.backfill.front()));
             for (size_t i = 1; i < ev.backfill.size(); ++i)
-                penMoveTo(subOf(ev.backfill[i]));
+                penMoveTo(toSnapshot(ev.backfill[i]));
         }
         break;
     case folio::ContactEvent::Move:
         // Held while the hand pressed less on the glass (glass_hold): it was
         // writing after all, so its true path is drawn first.
         for (const folio::PenSample &held : ev.replay)
-            penMoveTo(subOf(held));
+            penMoveTo(toSnapshot(held));
         penMoveTo(s);
         break;
     case folio::ContactEvent::Up:

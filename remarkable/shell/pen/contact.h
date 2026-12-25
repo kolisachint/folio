@@ -126,6 +126,10 @@ struct PenSample {
     bool rubber = false;   // the rubber end, not the pen end
     bool resync = false;   // first sample after SYN_DROPPED: state was re-read
     int x = 0, y = 0;      // page pixels (raw units are fine for replay)
+    double xf = 0, yf = 0; // the same place, sub-pixel (page px when the
+                           // caller has them; carried untouched through
+                           // backfill/replay so equal-time samples keep
+                           // their own places)
     int pressure = 0;      // ABS_PRESSURE, raw (0..4095)
     int distance = 0;      // ABS_DISTANCE, raw (0..255)
     int tiltX = 0, tiltY = 0;  // ABS_TILT_X/Y, raw (verify)

@@ -173,9 +173,6 @@ private:
 
     folio::LiveInk ink_;   // off until the core sends INK
     bool subpixel_ = false;  // the core reads PEN fields 6/7 (HELLO flag)
-    // Recent snapshots' sub-pixel places by kernel time, so a stroke the
-    // contact detector backfills keeps them (its samples carry whole px).
-    std::vector<std::pair<qint64, folio::FPoint>> recent_;
     std::vector<folio::Box> touchAreas_; // as last set by the core
     folio::Box inkDirty_;  // joined box of the ink drawn in this batch, painted once
     ScreenModes modes_;    // does nothing unless enabled
