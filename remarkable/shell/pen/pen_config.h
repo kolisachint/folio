@@ -42,8 +42,9 @@ struct PenConfig {
     int nib2Milli = 600;         // nib_2_mm
     int nib3Milli = 800;         // nib_3_mm
     int highlighterMilli = 6100; // highlighter_mm
-    // Stored now, used by the ink-latency work (another branch) later.
-    // Nothing reads these three yet.
+    // All three are used (pen_surface.cpp applyPenConfig): screenModes
+    // enables the EPScreenModeItems, settleMs arms the settle timer,
+    // traceInk turns on ink timing logs.
     bool screenModes = true;   // screen_modes: map PRESENT modes to refresh modes
     int settleMs = 1500;       // settle_ms: pen away this long before a slow clean refresh
     bool traceInk = false;     // trace_ink: log ink timing

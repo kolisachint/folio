@@ -53,17 +53,22 @@ with garbled style and width.
 
 ### PRESENT modes
 
-| Mode | Use | With `--screen-modes` (verify) |
+| Mode | Use | With screen modes on (verify) |
 |---|---|---|
 | 0 content | page turns, text, pictures | Content |
 | 1 full clean | first screen, a new book, a screen full of ghosts | Content, then clear ghosting |
 | 2 fast UI | sheets, buttons, highlights, a sweep's changed lines | Ui |
 | 3 animation | a step of movement (a slider, a drag). Always end with 0 or 2 | Animation |
 
-By default the shell only logs the mode and Qt's e-paper plugin chooses the
-refresh. `folio-shell --screen-modes` maps them as above through
-`EPScreenModeItem`, which reMarkable does not document. Nobody has seen it on
-the panel yet, so it stays off (verify).
+Screen modes are **on by default**: pen.conf `screen_modes = 1` (the
+default written on first run) turns them on at start-up, and
+`folio-shell --screen-modes` forces them on from the command line.
+They map the modes above through `EPScreenModeItem`, which
+reMarkable does not document (verify on the panel). Setting
+`screen_modes = 0` in pen.conf counts from the next start; setting
+it to 1 while Folio runs enables them at once (the plan replays its
+placements). With screen modes off, the shell only logs the mode and
+Qt's e-paper plugin chooses the refresh.
 
 ### Live ink
 
@@ -145,8 +150,9 @@ PEN is sent only for real contact, decided by
   neither absolute pressure nor height says contact. The shell tracks the
   hovering pressure baseline (falls fast, rises slowly, not in contact) and
   calls down at +130 over it, or at once at saturation (4000+); up under +60,
-  under 15% of the stroke's peak rise, or past the distance gate. Median-of-3
-  filtering, a 40 ms gap bridge and backfill to the start of the rise keep
+  under 25% (`peak_fall_pct`) of the stroke's peak rise, or past the distance
+  gate. Median-of-3 filtering, a 15 ms (`bridge_ms`) gap bridge and backfill
+  to the start of the rise keep
   light strokes whole. A pen landing saturated before any baseline exists
   still goes down; a light first touch with no baseline cannot be told from
   hover until the pressure changes.
