@@ -584,6 +584,138 @@ static void testGlassHoldSatNear()
     }
 }
 
+static void testGlassHoldNearGate()
+{
+    // The light-hand failure: a firm start (peak rise ~395, so the
+    // normal fall line is 25% of it, ~99), then 400 ms at +85 on the
+    // glass. At/above the near gate (earlyRise 80) at distance 1 every
+    // sample is a normal Move - nothing held, nothing dropped, no cut.
+    {
+        Rig r;
+        r.det.configure(ContactConfig{});
+        r.hover(50, 3650, 10);
+        r.press(10, 4045, 2); // +395 over the 3650 baseline
+        CHECK(r.det.contact());
+        int moves = 0, ups = 0, nones = 0;
+        for (int i = 0; i < 200; ++i) { // 400 ms at +85, moving
+            PenSample s;
+            s.inRange = s.touch = true;
+            s.pressure = 3735;
+            s.distance = 1;
+            s.x = 100 + i;
+            const ContactEvent ev = r.feed(s);
+            moves += ev.type == ContactEvent::Move;
+            ups += ev.type == ContactEvent::Up;
+            nones += ev.type == ContactEvent::None;
+        }
+        CHECK(moves == 200 && ups == 0 && nones == 0 && r.det.contact());
+    }
+    // Recovery by saturation goes through the ok branch, which must
+    // reset the hold clock: a second dip after a saturated recovery
+    // gets its own glassHoldMs, not the first dip's spent cap.
+    {
+        Rig r;
+        r.det.configure(ContactConfig{}); // glassHoldMs 300
+        r.hover(50, 3650, 10);
+        r.press(10, 4095, 2);
+        const auto dip = [&](int n) {
+            bool up = false;
+            for (int i = 0; i < n; ++i) {
+                PenSample s;
+                s.inRange = s.touch = true;
+                s.pressure = 3720; // +70: below the near gate, held
+                s.distance = 2;
+                s.x = i;
+                up = up || r.feed(s).type == ContactEvent::Up;
+            }
+            return up;
+        };
+        CHECK(!dip(50));            // 100 ms held
+        r.press(5, 4095, 2);        // saturated recovery (ok branch)
+        CHECK(r.det.contact());
+        CHECK(!dip(140));           // 280 ms more held: cap re-armed
+        CHECK(r.det.contact());
+    }
+    // A long hold at a lift replays trimmed on the Up (last 40 ms,
+    // the decay, stays undrawn); a short hold drops whole (no tail).
+    {
+        Rig r;
+        r.det.configure(ContactConfig{});
+        r.hover(50, 3650, 10);
+        r.press(10, 4095, 2);
+        int heldNones = 0;
+        for (int i = 0; i < 60; ++i) { // 120 ms at +70, moving (the
+            // first sample or two still read saturated through the
+            // median filter, so not every one is held)
+            PenSample s;
+            s.inRange = s.touch = true;
+            s.pressure = 3720;
+            s.distance = 1;
+            s.x = 200 + i;
+            const ContactEvent ev = r.feed(s);
+            heldNones += ev.type == ContactEvent::None;
+            CHECK(ev.type != ContactEvent::Up);
+        }
+        CHECK(heldNones >= 55);
+        ContactEvent up;
+        for (int i = 0; i < 30 && up.type != ContactEvent::Up; ++i) {
+            PenSample s;
+            s.inRange = s.touch = true;
+            s.pressure = 3650;
+            s.distance = 10;
+            s.x = 300 + i;
+            up = r.feed(s);
+        }
+        CHECK(up.type == ContactEvent::Up);
+        CHECK(!up.replay.empty() && up.replay.size() < 60); // trimmed
+        CHECK(up.replay.back().x < 259);                    // decay tail cut
+        // Short hold: nothing replayed at the up.
+        Rig r2;
+        r2.det.configure(ContactConfig{});
+        r2.hover(50, 3650, 10);
+        r2.press(10, 4095, 2);
+        for (int i = 0; i < 10; ++i) {
+            PenSample s;
+            s.inRange = s.touch = true;
+            s.pressure = 3720;
+            s.distance = 1;
+            s.x = 200 + i;
+            r2.feed(s);
+        }
+        ContactEvent up2;
+        for (int i = 0; i < 30 && up2.type != ContactEvent::Up; ++i) {
+            PenSample s;
+            s.inRange = s.touch = true;
+            s.pressure = 3650;
+            s.distance = 10;
+            up2 = r2.feed(s);
+        }
+        CHECK(up2.type == ContactEvent::Up && up2.replay.empty());
+    }
+    // At the cap, a moved hold flushes as replay instead of cutting
+    // (the stationary resting pen still ends - testGlassHoldSatNear).
+    {
+        Rig r;
+        ContactConfig cfg;
+        cfg.glassHoldMs = 40;
+        r.det.configure(cfg);
+        r.hover(50, 3650, 10);
+        r.press(10, 4095, 2);
+        bool up = false, flushed = false;
+        for (int i = 0; i < 80 && !up; ++i) { // 160 ms at +70, moving
+            PenSample s;
+            s.inRange = s.touch = true;
+            s.pressure = 3720;
+            s.distance = 1;
+            s.x = 400 + i;
+            const ContactEvent ev = r.feed(s);
+            up = up || ev.type == ContactEvent::Up;
+            flushed = flushed || (ev.type == ContactEvent::Move && !ev.replay.empty());
+        }
+        CHECK(!up && flushed && r.det.contact());
+    }
+}
+
 static void testConfig()
 {
     PenConfig cfg;
@@ -780,6 +912,7 @@ int main()
     testBridge();
     testEarlyDown();
     testGlassHoldSatNear();
+    testGlassHoldNearGate();
     testConfig();
     printf(failures ? "contact test: %d failed\n" : "contact test: all passed\n", failures);
     return failures ? 1 : 0;

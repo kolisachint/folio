@@ -175,8 +175,8 @@ Keys (range, default):
 | `peak_fall_pct` (0..90, 25) | contact also ends under this % of the stroke's peak rise |
 | `glass_fall` (0..2000, 0) | on the glass a stroke ends only under this rise; 0 = off, 30 to try: fewer cut letters, longer stroke ends |
 | `glass_dist` (0..255, 3) | ABS_DISTANCE at or under this is "on the glass" for `glass_fall` |
-| `glass_hold` (0..2000, 30) | on the glass, samples under the normal fall line but at/above this are held (alive, not drawn): light dips survive, lift-off decays draw no tail; 0 = off, 30 to try |
-| `glass_hold_ms` (0..60000, 300) | a glass hold lasts at most this long |
+| `glass_hold` (0..2000, 30) | on the glass, samples under the normal fall line but at/above this are held (alive, not drawn) — below the near-gate line only (see `near_rise`): at/above it at distance <= `near_dist` samples are normal Moves; light dips survive, lift-off decays draw no tail; 0 = off, 30 to try |
+| `glass_hold_ms` (0..60000, 300) | a glass hold lasts at most this long before a moved hold is flushed as replay (a resting pen's hold still ends the stroke); a long hold at a lift replays trimmed of its last 40 ms |
 | `sat_dist` (0..255, 14) | `saturated_pressure` alone means contact only at ABS_DISTANCE at/under this; 16 = off |
 | `near_rise` (0..2000, 0) | the on-the-glass early gate needs this rise; 0 = `early_rise` |
 | `saturated_pressure` (0..4095, 4000) | filtered pressure that alone means contact at once |

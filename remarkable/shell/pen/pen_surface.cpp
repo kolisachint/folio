@@ -594,6 +594,11 @@ void PenSurface::onPen(const PenSnapshot &s)
         penMoveTo(s);
         break;
     case folio::ContactEvent::Up:
+        // A long glass hold that moved is replayed (trimmed by the
+        // detector) before the up, so light writing is drawn instead
+        // of dropped at the lift.
+        for (const folio::PenSample &held : ev.replay)
+            penMoveTo(toSnapshot(held));
         penUpAt();
         break;
     case folio::ContactEvent::None:
