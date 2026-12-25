@@ -31,6 +31,14 @@ struct PenConfig {
     int penQuietMs = 500;            // no new touch downs this long after the pen left
     int penWidthDefault = 0;         // INK width 0 for the pen; 0 = the core's 4
     int highlighterWidthDefault = 0; // INK width 0 for the highlighter; 0 = 36
+    // Nib widths in thousandths of a millimetre. Read by the Rust core,
+    // which owns the same file; the shell only carries these through (it
+    // neither uses them nor logs them as unknown). Missing keys in an older
+    // pen.conf simply stay at these defaults.
+    int nib1Milli = 300;         // nib_1_mm
+    int nib2Milli = 500;         // nib_2_mm
+    int nib3Milli = 800;         // nib_3_mm
+    int highlighterMilli = 6100; // highlighter_mm
     // Stored now, used by the ink-latency work (another branch) later.
     // Nothing reads these three yet.
     bool screenModes = false;  // screen_modes: map PRESENT modes to refresh modes
@@ -38,7 +46,9 @@ struct PenConfig {
     bool traceInk = false;     // trace_ink: log ink timing
 };
 
-enum class PenKeyKind { Int, Bool, ContactMode };
+enum class PenKeyKind { Int, Bool, ContactMode, Decimal };
+// Decimal values are stored in thousandths (the Int accessors carry them);
+// lo/hi in the spec are thousandths too.
 
 struct PenKeySpec {
     const char *key;
@@ -103,6 +113,14 @@ inline const std::vector<PenKeySpec> &penKeySpecs()
          "Widths the core sends (e.g. after zoom) are not touched"},
         {"highlighter_width_default", PenKeyKind::Int, 0, 200,
          "highlighter_width_default: like pen_width_default for the highlighter; 0 = 36"},
+        {"nib_1_mm", PenKeyKind::Decimal, 100, 3000,
+         "nib_1_mm: nib width for tool 1 in mm, read by the core (the shell does not use it)"},
+        {"nib_2_mm", PenKeyKind::Decimal, 100, 3000,
+         "nib_2_mm: nib width for tool 2 in mm, read by the core"},
+        {"nib_3_mm", PenKeyKind::Decimal, 100, 3000,
+         "nib_3_mm: nib width for tool 3 in mm, read by the core"},
+        {"highlighter_mm", PenKeyKind::Decimal, 500, 30000,
+         "highlighter_mm: highlighter width in mm, read by the core"},
         {"screen_modes", PenKeyKind::Bool, 0, 1,
          "screen_modes: parsed and stored now; nothing uses it yet (ink-latency work)"},
         {"settle_ms", PenKeyKind::Int, 0, 60000,
@@ -145,6 +163,10 @@ inline bool penConfigGetInt(const PenConfig &c, const std::string &key, int &out
     else if (key == "pen_quiet_ms") out = c.penQuietMs;
     else if (key == "pen_width_default") out = c.penWidthDefault;
     else if (key == "highlighter_width_default") out = c.highlighterWidthDefault;
+    else if (key == "nib_1_mm") out = c.nib1Milli;
+    else if (key == "nib_2_mm") out = c.nib2Milli;
+    else if (key == "nib_3_mm") out = c.nib3Milli;
+    else if (key == "highlighter_mm") out = c.highlighterMilli;
     else if (key == "settle_ms") out = c.settleMs;
     else return false;
     return true;
@@ -172,6 +194,10 @@ inline bool penConfigSetInt(PenConfig &c, const std::string &key, int v)
     else if (key == "pen_quiet_ms") c.penQuietMs = v;
     else if (key == "pen_width_default") c.penWidthDefault = v;
     else if (key == "highlighter_width_default") c.highlighterWidthDefault = v;
+    else if (key == "nib_1_mm") c.nib1Milli = v;
+    else if (key == "nib_2_mm") c.nib2Milli = v;
+    else if (key == "nib_3_mm") c.nib3Milli = v;
+    else if (key == "highlighter_mm") c.highlighterMilli = v;
     else if (key == "settle_ms") c.settleMs = v;
     else return false;
     return true;
@@ -197,8 +223,31 @@ inline bool penConfigSetBool(PenConfig &c, const std::string &key, bool v)
     return true;
 }
 
+// Thousandths to a plain decimal: 300 -> "0.3", 6100 -> "6.1", 3000 -> "3".
+inline std::string formatMilli(int milli)
+{
+    std::string sign;
+    if (milli < 0) {
+        sign = "-";
+        milli = -milli;
+    }
+    std::string frac = std::to_string(milli % 1000);
+    frac = std::string(3 - frac.size(), '0') + frac;
+    while (!frac.empty() && frac.back() == '0')
+        frac.pop_back();
+    std::string out = sign + std::to_string(milli / 1000);
+    if (!frac.empty())
+        out += "." + frac;
+    return out;
+}
+
 inline std::string penConfigValueText(const PenConfig &c, const PenKeySpec &sp)
 {
+    if (sp.kind == PenKeyKind::Decimal) {
+        int v = 0;
+        penConfigGetInt(c, sp.key, v);
+        return formatMilli(v);
+    }
     if (sp.kind == PenKeyKind::ContactMode)
         return c.contact.mode == ContactMode::Height ? "height" : "rise";
     if (sp.kind == PenKeyKind::Bool) {
@@ -288,6 +337,49 @@ inline bool parseInt(const std::string &s, int &out)
     return true;
 }
 
+// Plain decimal ("0.3", "3", "3.0", ".5") to thousandths. At most three
+// fractional digits; anything else is malformed.
+inline bool parseDecimalMilli(const std::string &s, int &out)
+{
+    size_t i = 0;
+    bool neg = false;
+    if (i < s.size() && (s[i] == '-' || s[i] == '+')) {
+        neg = s[i] == '-';
+        ++i;
+    }
+    long long whole = 0;
+    size_t digits = 0;
+    while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) {
+        whole = whole * 10 + (s[i] - '0');
+        if (whole > 1000000)
+            return false;
+        ++i;
+        ++digits;
+    }
+    long long frac = 0;
+    int fracDigits = 0;
+    if (i < s.size() && s[i] == '.') {
+        ++i;
+        while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) {
+            if (fracDigits == 3)
+                return false;
+            frac = frac * 10 + (s[i] - '0');
+            ++fracDigits;
+            ++i;
+            ++digits;
+        }
+    }
+    if (digits == 0 || i != s.size())
+        return false;
+    while (fracDigits < 3) {
+        frac *= 10;
+        ++fracDigits;
+    }
+    const long long milli = whole * 1000 + frac;
+    out = int(neg ? -milli : milli);
+    return true;
+}
+
 inline bool parseBool(const std::string &s, bool &out)
 {
     const std::string v = lower(s);
@@ -365,6 +457,17 @@ inline void parsePenConfig(const std::string &text, PenConfig &cfg,
             else
                 errors.push_back("pen.conf line " + std::to_string(lineNo) + ": '" + key +
                                  "' needs 0 or 1, got '" + val + "', ignored");
+        } else if (sp->kind == PenKeyKind::Decimal) {
+            int v = 0;
+            if (!penconf_detail::parseDecimalMilli(val, v))
+                errors.push_back("pen.conf line " + std::to_string(lineNo) + ": '" + key +
+                                 "' needs a number like 0.3, got '" + val + "', ignored");
+            else if (v < sp->lo || v > sp->hi)
+                errors.push_back("pen.conf line " + std::to_string(lineNo) + ": '" + key +
+                                 "' = " + val + " is outside " + formatMilli(sp->lo) + ".." +
+                                 formatMilli(sp->hi) + ", ignored");
+            else
+                penConfigSetInt(cfg, key, v);
         } else {
             int v = 0;
             if (!penconf_detail::parseInt(val, v))

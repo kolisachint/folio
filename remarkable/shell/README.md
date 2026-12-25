@@ -18,6 +18,11 @@ first run on the tablet is the test.
   Touch, pen contact and live ink.
 - `ink.h`: live ink: areas, tools, and which strokes go back on top of a
   PRESENT. No Qt, tested on the host.
+- `contact.h`: the pen contact decision (down/move/up from pressure,
+  distance and BTN_TOUCH), in rise and height modes. No Qt, tested on the
+  host and run over recordings by `tests/pen_replay.cpp`.
+- `pen_config.h`: `state/pen.conf` (every pen/writing setting, defaults,
+  ranges, parser). No Qt, tested on the host.
 - `screen_modes.h/.cpp`: refresh modes through `EPScreenModeItem`. Off unless
   `--screen-modes` is given (verify).
 - `pen_reader.h/.cpp`: evdev reader on its own thread (`Wacom I2C Digitizer`,
@@ -33,7 +38,36 @@ first run on the tablet is the test.
 - `--core`: default `folio-remarkable` next to the shell binary.
 - `--root`: data folder, default `/home/root/folio`.
 - `--pen-down` (200) and `--pen-up` (100): raw ABS_PRESSURE thresholds, 0..4095,
-  with `pen-up < pen-down`.
+  with `pen-up < pen-down`. These, and the other pen settings, normally come
+  from `pen.conf` (next); either option, when given, wins over the file.
+
+## pen.conf (tuning without a rebuild)
+
+`state/pen.conf` under `--root`, written with all keys and defaults when
+missing, read at start-up and re-read whenever it changes (about once a
+second, never mid-stroke). One `key = value` per line, `#` comments. Bad
+lines are logged once per load and the last good value is kept. Change it
+with `remarkable/scripts/pen-tune.py` (`show`, `set KEY VALUE...`, `reset`)
+or any text editor; no restart needed.
+
+Keys (range, default): `contact` (rise|height, rise), `rise_threshold`
+(1..2000, 130), `fall_threshold` (0..2000, 60), `peak_fall_pct` (0..90, 15),
+`saturated_pressure` (0..4095, 4000), `rise_dist_down` (0..255, 16),
+`rise_dist_up` (0..255, 24), `reset_distance` (0..255, 45), `height_corr`
+(-20..20, 0), `baseline_fall_ms` (1..1000, 8), `baseline_rise_ms`
+(1..20000, 400), `bridge_ms` (0..500, 40), `confirm_samples` (1..20, 1),
+`median_filter` (0..1, 1), `require_touch` (0..1, 1), `pen_down` (0..4095,
+200), `pen_up` (0..4095, 100), `dist_down` (0..255, 12), `dist_up`
+(0..255, 20), `pen_quiet_ms` (0..5000, 500), `pen_width_default` (0..200, 0
+= core's 4), `highlighter_width_default` (0..200, 0 = 36), and the core's nib widths
+`nib_1_mm`/`nib_2_mm`/`nib_3_mm` (0.1..3.0, 0.3/0.5/0.8) and `highlighter_mm`
+(0.5..30.0, 6.1), which the Rust core reads from this same file and the shell
+only carries through. The stored-only
+`screen_modes` (0..1, 0), `settle_ms` (0..60000, 2000), `trace_ink` (0..1, 0)
+— parsed and logged now, nothing uses those three yet (ink-latency work).
+`pen-tune.py replay FILE [KEY VALUE...]` runs a recording through the same
+`contact.h` on the Mac; `record OUT.bin [SECONDS]` records raw pen events
+while Folio runs.
 - `--idle-minutes` (30): quit normally after N minutes with no touch or pen
   contact, 0 to 1440, 0 = never. Hover does not count. Other values are refused.
 
@@ -44,10 +78,18 @@ first run on the tablet is the test.
 
 ## Behaviour
 
-- Pen: mapping is swap-xy plus invert-y. Contact is down when BTN_TOUCH is 1,
-  the tool is in range and pressure >= pen-down; up when pressure < pen-up,
-  BTN_TOUCH is 0, or the tool leaves. Only contact sends PEN. Hover is not
-  trusted alone. SYN_DROPPED ends the stroke and re-reads the state.
+- Pen: mapping is swap-xy plus invert-y. What counts as contact is
+  `contact.h` in one of two modes (pen.conf `contact`): `rise` (default)
+  tracks a hover pressure baseline and calls contact when the pressure
+  rises 130 over it (or saturates at 4000), which is what the owner's pen
+  does — it reports ~3700 and BTN_TOUCH in the air; `height` is the old
+  rule (BTN_TOUCH, pressure >= pen-down, distance <= dist-down; up below
+  pen-up/dist-up). Only contact sends PEN. A rise-mode down is backfilled
+  to the start of the rise, gaps under `bridge_ms` do not end a stroke
+  (a real lift shorter than that merges two strokes into one; a tap's up
+  is sent `bridge_ms` late, with the tap's own last point), and leaving
+  range (or passing `reset_distance`) ends it at once.
+  SYN_DROPPED ends the stroke and re-reads the state.
 - Palm rejection: while the pen is in range and for 500 ms after, no new touch
   downs. A touch active when the pen arrives gets TOUCH cancel.
 - Touch: only touch-screen devices are accepted. Pen-made mouse events never
@@ -95,6 +137,7 @@ Nothing is enabled at boot. Nothing here touches power management.
 ## Tests on a computer
 
     sh remarkable/shell/tests/ink-test.sh          # live ink; needs only c++
+    sh remarkable/shell/tests/contact-test.sh      # pen contact + pen.conf; only c++
     sh remarkable/shell/tests/run-on-tablet-test.sh
 
 The whole shell runs on a computer too, with no window. It needs Qt 6.5 or

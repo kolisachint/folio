@@ -158,12 +158,25 @@ void PageView::loadPenConfig(bool initial)
             // First run (or the file was removed): write every key with its
             // default and a one-line explanation.
             QDir().mkpath(info.absolutePath());
-            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-                f.write(folio::penConfigFileText(filePenCfg_).c_str());
-                f.close();
-                qInfo() << "pen.conf: wrote defaults to" << penConfPath_;
+            // Temporary name in the same folder, then rename: a reader (the
+            // core reads this file too) never sees half of it.
+            const QString tmpPath = penConfPath_ + ".tmp";
+            QFile tmp(tmpPath);
+            if (tmp.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                tmp.write(folio::penConfigFileText(filePenCfg_).c_str());
+                tmp.close();
+                if (QFile::rename(tmpPath, penConfPath_)) {
+                    qInfo() << "pen.conf: wrote defaults to" << penConfPath_;
+                } else {
+                    QFile::remove(penConfPath_);
+                    if (QFile::rename(tmpPath, penConfPath_))
+                        qInfo() << "pen.conf: wrote defaults to" << penConfPath_;
+                    else
+                        qWarning() << "pen.conf: cannot rename" << tmpPath << "into place,"
+                                      " using defaults in memory";
+                }
             } else {
-                qWarning() << "pen.conf: cannot write" << penConfPath_ << f.errorString()
+                qWarning() << "pen.conf: cannot write" << penConfPath_ << tmp.errorString()
                            << ", using defaults in memory";
             }
         } else if (!penConfMissingLogged_) {

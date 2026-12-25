@@ -34,7 +34,11 @@
 // - A gap of under `bridgeMs` below the fall threshold does not end the
 //   stroke: brief dropouts in firm writing (distance and pressure both wobble)
 //   stay one stroke. The up is emitted late, at the end of the gap, and the
-//   gap samples themselves are sent nowhere.
+//   gap samples themselves are sent nowhere. A real lift shorter than the
+//   bridge therefore merges the two strokes into one (the next down is a
+//   move, and ink joins the two ends with a straight segment); a quick tap
+//   still ends, just with its up sent bridgeMs late. Leaving range always
+//   ends the stroke at once, bridge or not.
 // - When Down is emitted, the samples since the excess first rose above a
 //   quarter of `rise` are handed back as backfill, so the stroke starts at
 //   its true beginning, not at the threshold crossing. The core still gets
@@ -89,7 +93,8 @@ struct ContactConfig {
     int baselineFallMs = 8;      // baseline time constant falling to a lower value
     int baselineRiseMs = 400;    // ... rising to a higher one (not in contact)
     int bridgeMs = 40;           // gaps under this do not end a stroke
-    int confirmSamples = 2;      // consecutive hits before Down (saturation skips)
+    int confirmSamples = 1;      // consecutive hits before Down (saturation skips);
+                                 // 1: the median-of-3 already needs 2 of 3 raw high
     bool median = true;          // median-of-3 pressure filter
     bool requireTouch = true;    // BTN_TOUCH must be set (healthy pens need it;
                                  // the owner's pen always sets it)

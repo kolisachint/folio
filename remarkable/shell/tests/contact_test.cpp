@@ -386,6 +386,27 @@ static void testConfig()
     CHECK(!c2.contact.median && !c2.contact.requireTouch);
     CHECK(c2.screenModes && c2.settleMs == 3500 && c2.traceInk);
 
+    // The core's nib widths: decimals, carried through but not used here.
+    // An older pen.conf without them stays valid at the defaults.
+    errs.clear();
+    parsePenConfig("rise_threshold = 140\n", c2, errs);
+    CHECK(errs.empty());
+    CHECK(c2.nib1Milli == 300 && c2.nib2Milli == 500 && c2.nib3Milli == 800 &&
+          c2.highlighterMilli == 6100);
+    errs.clear();
+    parsePenConfig("nib_1_mm = 0.35\nnib_2_mm = 3\nnib_3_mm = 0.80\nhighlighter_mm = 6.1\n",
+                   c2, errs);
+    CHECK(errs.empty());
+    CHECK(c2.nib1Milli == 350 && c2.nib2Milli == 3000 && c2.nib3Milli == 800 &&
+          c2.highlighterMilli == 6100);
+    CHECK(penConfigSummary(c2).find("nib_1_mm=0.35") != std::string::npos);
+    errs.clear();
+    parsePenConfig("nib_1_mm = 3.5\nnib_2_mm = soon\nhighlighter_mm = 0.1\nnib_3_mm = 0.1234\n",
+                   c2, errs);
+    CHECK(errs.size() == 4);
+    CHECK(c2.nib1Milli == 350 && c2.nib2Milli == 3000 && c2.highlighterMilli == 6100 &&
+          c2.nib3Milli == 800);
+
     // Negative and boundary values.
     errs.clear();
     parsePenConfig("height_corr = -3\nsaturated_pressure = 4095\n", c2, errs);
@@ -398,6 +419,89 @@ static void testConfig()
           c2.penQuietMs == 500);
 }
 
+static void testBridge()
+{
+    // A quick tap (20 ms down): the up is held for the bridge, then sent;
+    // nothing is sent for the held samples, and no second stroke appears.
+    Rig r;
+    r.det.configure(ContactConfig{});
+    r.hover(50, 3650, 10);
+    int downs = 0, ups = 0, moves = 0;
+    const auto count = [&](ContactEvent ev) {
+        if (ev.type == ContactEvent::Down)
+            ++downs;
+        else if (ev.type == ContactEvent::Up)
+            ++ups;
+        else if (ev.type == ContactEvent::Move)
+            ++moves;
+    };
+    for (int i = 0; i < 10; ++i)
+        count(r.press(1, 4095, 3));
+    CHECK(downs == 1 && r.det.contact());
+    int liftMoves = 0;
+    for (int i = 0; i < 15; ++i) {  // 30 ms of lift: inside the 40 ms bridge
+        PenSample s;
+        s.inRange = true;
+        s.touch = true;
+        s.pressure = 3650;
+        s.distance = 10;
+        ContactEvent ev = r.feed(s);
+        count(ev);
+        if (ev.type == ContactEvent::Move)
+            ++liftMoves;
+    }
+    // No up yet. At most one move: the median tail of the last contact
+    // sample. The held samples themselves are sent nowhere.
+    CHECK(ups == 0 && liftMoves <= 1 && r.det.contact());
+    for (int i = 0; i < 15 && ups == 0; ++i) {
+        PenSample s;
+        s.inRange = true;
+        s.touch = true;
+        s.pressure = 3650;
+        s.distance = 10;
+        count(r.feed(s));
+    }
+    CHECK(ups == 1 && !r.det.contact());
+
+    // Two strokes with a real lift of only 20 ms between them merge into
+    // one: no up/down between, the next sample is a move (so ink joins the
+    // two ends). That is the bridge's known cost.
+    Rig r2;
+    r2.det.configure(ContactConfig{});
+    r2.hover(50, 3650, 10);
+    r2.press(10, 4095, 3);
+    for (int i = 0; i < 10; ++i) {  // 20 ms lifted (first sample: median tail)
+        PenSample s;
+        s.inRange = true;
+        s.touch = true;
+        s.pressure = 3650;
+        s.distance = 10;
+        const ContactEvent ev = r2.feed(s);
+        CHECK(ev.type == ContactEvent::None || ev.type == ContactEvent::Move);
+    }
+    CHECK(r2.press(2, 4095, 3).type == ContactEvent::Move);
+    CHECK(r2.det.contact());
+
+    // Leaving range inside the bridge window ends the stroke at once.
+    Rig r3;
+    r3.det.configure(ContactConfig{});
+    r3.hover(50, 3650, 10);
+    r3.press(10, 4095, 3);
+    for (int i = 0; i < 5; ++i) {
+        PenSample s;
+        s.inRange = true;
+        s.touch = true;
+        s.pressure = 3650;
+        s.distance = 10;
+        r3.feed(s);
+    }
+    PenSample away;
+    away.inRange = false;
+    away.pressure = 3650;
+    away.distance = 80;
+    CHECK(r3.feed(away).type == ContactEvent::Up);
+}
+
 int main()
 {
     testHealthyPen();
@@ -408,6 +512,7 @@ int main()
     testResyncAndRange();
     testHeightModeIsTheOldRule();
     testRubberAndTouchGate();
+    testBridge();
     testConfig();
     printf(failures ? "contact test: %d failed\n" : "contact test: all passed\n", failures);
     return failures ? 1 : 0;
