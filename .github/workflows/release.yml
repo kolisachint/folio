@@ -133,6 +133,11 @@ jobs:
       - name: Verify static ARM hard-float binary
         run: kindle/scripts/verify-arm-binary.sh target/armv7-unknown-linux-musleabihf/release/folio
 
+      # Staging writes the licence list from cargo metadata, offline and for the
+      # whole workspace. The build above fetched only what folio-app needs.
+      - name: Fetch crates
+        run: cargo fetch --locked
+
       # Reuses the Mac staging script unchanged: documents/, folio/folio.new
       # (+ .sha256), folio/books/ fixtures, licenses/ (LICENSE, OFL.txt,
       # THIRD_PARTY_LICENSES) and MANIFEST.txt under
