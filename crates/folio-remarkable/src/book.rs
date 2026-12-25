@@ -526,13 +526,19 @@ fn decode_luma(bytes: &[u8]) -> Option<GrayImage> {
     if u64::from(w) * u64::from(h) > MAX_PIXELS {
         return None;
     }
-    let luma = image_reader(bytes)?.decode().ok()?.to_luma8();
-    let (w, h) = luma.dimensions();
-    Some(GrayImage {
-        w,
-        h,
-        pixels: luma.into_raw(),
-    })
+    let image = image_reader(bytes)?.decode().ok()?;
+    let pixels = match &image {
+        // `to_luma8` goes through floating point and a function call for
+        // every pixel, which the tablet feels on a cover of 4 megapixels.
+        image::DynamicImage::ImageRgb8(rgb) => rgb.as_chunks::<3>().0.iter().map(luma).collect(),
+        other => other.to_luma8().into_raw(),
+    };
+    Some(GrayImage { w, h, pixels })
+}
+
+/// Rec. 709 luma, as `to_luma8` rounds it.
+fn luma(&[r, g, b]: &[u8; 3]) -> u8 {
+    ((13_933 * u32::from(r) + 46_871 * u32::from(g) + 4_732 * u32::from(b) + 32_768) >> 16) as u8
 }
 
 fn image_reader(bytes: &[u8]) -> Option<image::ImageReader<Cursor<&[u8]>>> {
@@ -563,23 +569,29 @@ fn fit(src: GrayImage) -> GrayImage {
 /// Box-average resample to `dw` x `dh` (both at least 1).
 fn resample(src: &GrayImage, dw: u32, dh: u32) -> GrayImage {
     let (dw, dh) = (dw.max(1), dh.max(1));
-    let mut out = vec![0u8; (dw * dh) as usize];
-    for y in 0..dh {
-        let y0 = u64::from(y) * u64::from(src.h) / u64::from(dh);
-        let y1 = ((u64::from(y) + 1) * u64::from(src.h) / u64::from(dh)).max(y0 + 1);
-        for x in 0..dw {
-            let x0 = u64::from(x) * u64::from(src.w) / u64::from(dw);
-            let x1 = ((u64::from(x) + 1) * u64::from(src.w) / u64::from(dw)).max(x0 + 1);
-            let mut sum = 0u64;
-            let mut n = 0u64;
-            for sy in y0..y1.min(u64::from(src.h)) {
-                let row = (sy * u64::from(src.w)) as usize;
-                for sx in x0..x1.min(u64::from(src.w)) {
-                    sum += u64::from(src.pixels[row + sx as usize]);
-                    n += 1;
-                }
+    // Where the box of each output place begins and ends. Found once a side:
+    // the processor has no 64-bit division.
+    let boxes = |out: u32, src: u32| -> Vec<(usize, usize)> {
+        let edge = |i: u32| u64::from(i) * u64::from(src) / u64::from(out);
+        (0..out)
+            .map(|i| (edge(i) as usize, edge(i + 1).max(edge(i) + 1) as usize))
+            .map(|(a, z)| (a, z.min(src as usize)))
+            .collect()
+    };
+    let (cols, rows) = (boxes(dw, src.w), boxes(dh, src.h));
+    let mut out = Vec::with_capacity(dw as usize * dh as usize);
+    // MAX_PIXELS white pixels still fit in 32 bits.
+    let mut sums = vec![0u32; dw as usize];
+    for (y0, y1) in rows {
+        sums.fill(0);
+        for row in src.pixels.chunks_exact(src.w as usize).take(y1).skip(y0) {
+            for (sum, &(x0, x1)) in sums.iter_mut().zip(&cols) {
+                *sum += row[x0..x1].iter().map(|p| u32::from(*p)).sum::<u32>();
             }
-            out[(y * dw + x) as usize] = sum.checked_div(n).unwrap_or(255) as u8;
+        }
+        for (sum, (x0, x1)) in sums.iter().zip(&cols) {
+            let n = ((x1 - x0) * (y1 - y0)) as u32;
+            out.push(sum.checked_div(n).unwrap_or(255) as u8);
         }
     }
     GrayImage {
@@ -636,6 +648,40 @@ mod tests {
             fs::create_dir_all(parent).unwrap();
         }
         fs::write(p, data).unwrap();
+    }
+
+    #[test]
+    fn colours_become_the_same_grays_as_in_the_image_crate() {
+        let mut rgb = image::RgbImage::new(256, 64);
+        for (x, y, p) in rgb.enumerate_pixels_mut() {
+            *p = image::Rgb([x as u8, (y * 4 + 3) as u8, (x * 7 + y * 31) as u8]);
+        }
+        let want = image::DynamicImage::ImageRgb8(rgb.clone()).to_luma8();
+        for (p, want) in rgb.pixels().zip(want.pixels()) {
+            assert!(luma(&p.0).abs_diff(want.0[0]) <= 1, "{p:?} {want:?}");
+        }
+        assert_eq!((luma(&[0; 3]), luma(&[255; 3])), (0, 255));
+    }
+
+    #[test]
+    fn a_shrunk_picture_is_the_average_of_its_boxes() {
+        let (w, h) = (61u32, 47u32);
+        let pixels = (0..w * h).map(|i| (i * 37 % 251) as u8).collect();
+        let src = GrayImage { w, h, pixels };
+        for (dw, dh) in [(20, 15), (61, 47), (1, 1), (60, 7)] {
+            let got = resample(&src, dw, dh);
+            for (y, x) in (0..dh).flat_map(|y| (0..dw).map(move |x| (y, x))) {
+                let side = |i: u32, of: u32, out: u32| i * of / out..(i + 1) * of / out;
+                let mut all = Vec::new();
+                for sy in side(y, h, dh) {
+                    all.extend(
+                        side(x, w, dw).map(|sx| u32::from(src.pixels[(sy * w + sx) as usize])),
+                    );
+                }
+                let want = all.iter().sum::<u32>() / all.len() as u32;
+                assert_eq!(u32::from(got.pixels[(y * dw + x) as usize]), want);
+            }
+        }
     }
 
     #[test]
