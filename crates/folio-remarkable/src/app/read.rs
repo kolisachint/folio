@@ -183,6 +183,10 @@ impl<L: Link> App<L> {
             let (canvas, hits) = read::tip(&mut self.fonts);
             return Drawn { canvas, hits };
         }
+        // Which bookmarks lie on the page is known once it is laid out.
+        if let Some((r, fonts, set)) = self.text_parts() {
+            r.page(fonts, &set);
+        }
         let undo = self.read.undo.is_some();
         let marks = self.marks();
         let kept = self.bookmark_here().is_some();

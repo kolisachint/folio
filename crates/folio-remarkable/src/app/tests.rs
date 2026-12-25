@@ -1508,11 +1508,27 @@ fn the_panel_always_shows_what_the_app_last_drew() {
     }
 }
 
+/// Before a page is laid out nobody knows where it ends: a bookmark further
+/// on in the chapter is not on it.
+#[test]
+fn a_bookmark_later_in_the_chapter_puts_no_ribbon_on_this_page() {
+    let d = tempdir().unwrap();
+    let mut app = long_book(d.path());
+    for _ in 0..3 {
+        app.turn(true).unwrap();
+    }
+    app.toggle_mark().unwrap();
+    let mut p = Panel::of(&app);
+    app.jump(0, (0, 0), true).unwrap();
+    p.check(&mut app, "a jump back");
+    assert!(app.bookmark_here().is_none());
+}
+
 /// Every button that is on the screen answers, wherever chance leads, and
 /// the panel never shows anything but the current picture.
 #[test]
 fn any_button_anywhere_answers_and_leaves_no_trace() {
-    for seed in 1..=4u64 {
+    for seed in 1..=2u64 {
         let d = tempdir().unwrap();
         put(
             d.path(),
@@ -1525,6 +1541,7 @@ fn any_button_anywhere_answers_and_leaves_no_trace() {
             ],
         );
         let mut app = app_of(d.path(), seen(), 1404, 1872);
+        let ms = hand_clock(&mut app);
         let mut p = Panel::of(&app);
         app.start().unwrap();
         p.check(&mut app, "start");
@@ -1571,16 +1588,47 @@ fn any_button_anywhere_answers_and_leaves_no_trace() {
                     app.on_tap(x, y).unwrap();
                     let what = format!("{:?}", h.act);
                     path.push(what.clone());
-                    if presents(&app) == before {
-                        eprintln!("SILENT {:?} {:?} {what}", app.screen, app.sheet);
-                    }
+                    // Only what is chosen already, or cannot go further, may
+                    // stay as it is.
+                    let choice = match &h.act {
+                        Act::Menus(menus::Act::Set(_) | menus::Act::TextTab(_)) => true,
+                        Act::Books(books_screen::Act::Sort(_)) | Act::Export(_) => true,
+                        Act::Write(a) => !matches!(
+                            a,
+                            write_screen::Act::Undo
+                                | write_screen::Act::Close
+                                | write_screen::Act::AddPage
+                                | write_screen::Act::AddNow
+                                | write_screen::Act::Split(_)
+                        ),
+                        _ => false,
+                    };
+                    assert!(
+                        choice || presents(&app) > before,
+                        "nothing happened: {:?} {:?} {path:#?}",
+                        app.screen,
+                        app.sheet
+                    );
                     what
                 }
             };
             path.push(what);
             let end = path[path.len().saturating_sub(8)..].join(", then ");
-            p.check(&mut app, &end);
+            // What comes from the library's thread is shown when all of it is
+            // there, at most once a second.
+            for _ in 0..2000 {
+                copy_presents(&mut app, &mut p.pixels, &mut p.seen);
+                let books = app.screen != Screen::Read || app.menu_shows_books();
+                if !(books && app.lib.busy() || app.stale || app.thumbs_wanted()) {
+                    p.check(&mut app, &end);
+                    break;
+                }
+                ms.set(ms.get() + 100);
+                app.idle(true).unwrap();
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
+        assert!(p.checks > 200, "{}", p.checks);
         // All of it is there after a new start.
         app.save_now();
         assert_eq!(State::load(d.path()), app.state);

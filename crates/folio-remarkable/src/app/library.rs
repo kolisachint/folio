@@ -284,7 +284,7 @@ impl<L: Link> App<L> {
     }
 
     /// The Home menu lies over a page.
-    fn menu_shows_books(&self) -> bool {
+    pub(super) fn menu_shows_books(&self) -> bool {
         self.screen == Screen::Read && self.sheet == Some(Sheet::Menu(Tab::Home))
     }
 
