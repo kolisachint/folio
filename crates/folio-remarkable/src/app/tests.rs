@@ -2645,6 +2645,29 @@ fn a_pdf_page_sweeps_in_but_not_while_writing() {
 }
 
 #[test]
+fn a_pdf_scrub_lift_saves_the_place_it_lands_on() {
+    // The quiet go to a scrubbed page notes the place; the lift's
+    // show must save it sometime after, as `pdf_go` does, or a crash
+    // brings back the page before the scrub.
+    let d = tempdir().unwrap();
+    let mut app = pdf_app(d.path());
+    confirm(&mut app);
+    let ms = hand_clock(&mut app);
+    app.open_tools().unwrap();
+    confirm(&mut app);
+    let line = app.sheet_hits.of(&Act::Menus(menus::Act::Scrub)).unwrap();
+    let y = line.centre().1;
+    app.on_touch(PHASE_DOWN, 1, 200, y, 0).unwrap();
+    app.on_touch(PHASE_MOVE, 1, 1250, y, 300).unwrap();
+    ms.set(10_000);
+    app.on_touch(PHASE_UP, 1, 1250, y, 1500).unwrap();
+    confirm(&mut app);
+    assert_eq!(page_of(&app), 2, "the scrub landed on the last page");
+    let p = State::load(d.path()).place("doc.pdf");
+    assert_eq!(p.spine, 2, "saved: {p:?}");
+}
+
+#[test]
 fn the_pen_taps_on_a_page_that_is_read_and_dots_after_a_stroke() {
     let d = tempdir().unwrap();
     let mut app = pdf_app(d.path());

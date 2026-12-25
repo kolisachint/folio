@@ -760,7 +760,13 @@ impl<L: Link> App<L> {
             && self
                 .text()
                 .is_some_and(|r| r.turns() > 0 && r.turns().is_multiple_of(FULL_EVERY));
-        self.show(if clean { MODE_FULL } else { MODE_CONTENT })
+        self.show(if clean { MODE_FULL } else { MODE_CONTENT })?;
+        // As `pdf_go` does: the quiet go noted the place, and the
+        // picture is up, so sometime now is when it is saved.
+        if self.pdf().is_some() {
+            self.save_sometimes();
+        }
+        Ok(())
     }
 
     // ------------------------------------------------------------ bookmarks
