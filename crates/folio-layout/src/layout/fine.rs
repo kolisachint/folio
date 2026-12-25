@@ -47,6 +47,9 @@ const INITIAL_LINES: usize = 3;
 const CAP_EM: f32 = 0.714;
 const INITIAL_DROP_EM: f32 = 0.388;
 const SOFT_HYPHEN: char = '\u{ad}';
+/// A "word" of more bytes than this is no word, but text without spaces: it
+/// is not searched for hyphens again at every line it fills.
+const WORD_MAX: usize = 2000;
 
 /// Size of a chapter's title for a body size.
 pub fn title_size(size_px: f32) -> f32 {
@@ -367,7 +370,7 @@ fn break_text(
 /// never in a word with a capital, as in the prototype.
 fn word_cuts(text: &str, a: usize, b: usize, hyphenate: bool) -> Vec<usize> {
     let word = &text[a..b];
-    if has_devanagari(word) {
+    if word.len() > WORD_MAX || has_devanagari(word) {
         return Vec::new();
     }
     if word.contains(SOFT_HYPHEN) {
