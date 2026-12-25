@@ -635,6 +635,8 @@ impl<L: Link> App<L> {
         }
         match self.read.knob_at {
             Some(at) if at == share => None,
+            // No picture to change: idle work could not advance this.
+            _ if self.shown.is_none() => None,
             _ => match self.sheet {
                 Some(Sheet::Tools) => Some(self.read.moved),
                 None if self.edge_knob() => Some(self.read.moved),

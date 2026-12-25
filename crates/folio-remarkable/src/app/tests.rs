@@ -1476,6 +1476,40 @@ fn the_small_page_never_meets_the_knob_strips() {
 }
 
 #[test]
+fn a_past_due_step_never_waits_zero() {
+    // The run loop's wait (`due_wait`) must never be 0: a due step that
+    // idle work has not advanced yet would spin the core at full CPU.
+    // Nothing due, and a step outstanding, both wait a whole slice;
+    // an already-due resting scrub waits the 1 ms floor, and the idle
+    // work it wakes then draws its small page and clears the due.
+    let d = tempdir().unwrap();
+    let mut app = long_book(d.path());
+    confirm(&mut app);
+    let ms = hand_clock(&mut app);
+    assert_eq!(app.due_wait(), run::RECV_SLICE, "nothing due");
+    app.open_tools().unwrap();
+    confirm(&mut app);
+    let line = app.sheet_hits.of(&Act::Menus(menus::Act::Scrub)).unwrap();
+    let y = line.centre().1;
+    app.on_touch(PHASE_DOWN, 1, 200, y, 0).unwrap();
+    app.on_touch(PHASE_MOVE, 1, 700, y, 300).unwrap();
+    assert!(app.presenter.has_outstanding());
+    assert_eq!(app.due_wait(), run::RECV_SLICE, "outstanding");
+    confirm(&mut app);
+    ms.set(60_000);
+    assert_eq!(
+        app.due_wait(),
+        Duration::from_millis(1),
+        "past due: the floor, never zero"
+    );
+    app.idle(true).unwrap();
+    assert!(app.float.is_some(), "the idle work it woke drew the page");
+    confirm(&mut app);
+    app.on_touch(PHASE_UP, 1, 700, y, 400).unwrap();
+    assert_eq!(app.due_wait(), run::RECV_SLICE, "nothing due again");
+}
+
+#[test]
 fn two_fingers_change_the_text_size_once() {
     let d = tempdir().unwrap();
     let mut app = long_book(d.path());
@@ -1562,7 +1596,26 @@ impl Panel {
         let mut have = Canvas::new(w, h);
         have.pixels.copy_from_slice(&self.pixels);
         let bad = diff_rect(&have, &want);
-        assert_eq!(bad, None, "after {what}, {:?}, {:?}", app.rel(), app.sheet);
+        let mut first = None;
+        if let Some((x, y, w, h)) = bad {
+            'outer: for yy in y..y + h {
+                for xx in x..x + w {
+                    let i = (yy * W + xx) as usize;
+                    if have.pixels[i] != want.pixels[i] {
+                        first = Some((xx, yy, have.pixels[i], want.pixels[i]));
+                        break 'outer;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            bad, None,
+            "after {what}, {:?}, {:?}, first={first:?} sweeping={} moving={}",
+            app.rel(),
+            app.sheet,
+            app.turns.sweeping(),
+            app.is_moving()
+        );
         self.checks += 1;
     }
 }

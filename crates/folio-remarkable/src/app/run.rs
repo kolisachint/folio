@@ -139,6 +139,26 @@ impl<L: Link> App<L> {
         })
     }
 
+    /// How long the next recv may wait: until the next timed step is
+    /// due, a whole slice when nothing is due (or a step is
+    /// outstanding, whose PRESENTED wakes the wait at once). A step
+    /// already due gets a 1 ms floor, never 0, so a state idle work
+    /// cannot advance (none is known; this is the belt to that
+    /// braces) cannot spin the loop at full CPU.
+    pub(super) fn due_wait(&self) -> Duration {
+        match (self.presenter.has_outstanding(), self.next_due()) {
+            (false, Some(due)) => {
+                let left = due.saturating_duration_since(self.now());
+                if left.is_zero() {
+                    Duration::from_millis(1)
+                } else {
+                    left.min(RECV_SLICE)
+                }
+            }
+            _ => RECV_SLICE,
+        }
+    }
+
     /// One message, or one slice of idle work. `Some` ends the run.
     pub(super) fn step(&mut self) -> Option<i32> {
         if stopped_by_signal() || self.closed() {
@@ -150,11 +170,21 @@ impl<L: Link> App<L> {
         // whole slice; with nothing due (or a step still outstanding,
         // whose PRESENTED wakes the wait at once) it is a full slice,
         // and the loop sleeps through it as before.
+        // `due_wait` looks at the clock outside any guard (a recv wait
+        // has to be chosen before there is a message to guard); a
+        // panic there is handled here and now, as the guarded idle
+        // work below handles one: the book ends on Home.
         let wait = match self.counting() {
             true => Duration::from_millis(1),
-            false => match (self.presenter.has_outstanding(), self.next_due()) {
-                (false, Some(due)) => due.saturating_duration_since(self.now()).min(RECV_SLICE),
-                _ => RECV_SLICE,
+            false => match catch_unwind(AssertUnwindSafe(|| self.due_wait())) {
+                Ok(d) => d,
+                Err(_) => {
+                    eprintln!("folio-remarkable: internal error choosing a wait; showing Home");
+                    return match self.guarded(|app| app.after_panic()) {
+                        Ok(()) => None,
+                        Err(e) => self.fail("present failed", e),
+                    };
+                }
             },
         };
         let next = match self.motion.later.pop_front() {
@@ -197,10 +227,25 @@ impl<L: Link> App<L> {
 
     fn message(&mut self, m: &Msg) -> Option<i32> {
         match m.ty {
-            PRESENTED => match self.on_presented(m.f[0]).and_then(|()| self.sweep_on()) {
-                Ok(()) => None,
-                Err(e) => self.fail("present failed", e),
-            },
+            // The knob catch-up and the sweep look at the clock here,
+            // outside `input`'s guard; a panic in them is a book's,
+            // like a touch's, and ends on Home the same way.
+            PRESENTED => {
+                let done = catch_unwind(AssertUnwindSafe(|| {
+                    self.on_presented(m.f[0]).and_then(|()| self.sweep_on())
+                }));
+                match done {
+                    Ok(Ok(())) => None,
+                    Ok(Err(e)) => self.fail("present failed", e),
+                    Err(_) => {
+                        eprintln!("folio-remarkable: internal error on a PRESENTED; showing Home");
+                        match self.after_panic() {
+                            Ok(()) => None,
+                            Err(e) => self.fail("present failed", e),
+                        }
+                    }
+                }
+            }
             STOP => {
                 self.flush_taps();
                 self.leave(0, true)
