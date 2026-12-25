@@ -106,11 +106,12 @@ fn print_of(path: &Path) -> io::Result<(u64, u64)> {
     Ok((len, hash))
 }
 
-/// Gives books that came back what waited for them. True when any did.
+/// Gives books that came back what waited for them: the names it waited
+/// under, each with the book's.
 /// Only a file of a length that is waited for is read.
-pub fn come_back(root: &Path, state: &mut State, books: &[LibEntry]) -> bool {
+pub fn come_back(root: &Path, state: &mut State, books: &[LibEntry]) -> Vec<(String, String)> {
     let waits: Vec<String> = state.books.keys().filter(|k| is_away(k)).cloned().collect();
-    let mut any = false;
+    let mut came_back = Vec::new();
     for name in waits {
         let Some((len, _)) = name[AWAY.len()..].split_once('-') else {
             continue;
@@ -130,10 +131,10 @@ pub fn come_back(root: &Path, state: &mut State, books: &[LibEntry]) -> bool {
             state.books.remove(&e.rel);
             rename(root, state, &name, &e.rel);
             state.book_mut(&e.rel).came = came;
-            any = true;
+            came_back.push((name, e.rel.clone()));
         }
     }
-    any
+    came_back
 }
 
 #[cfg(test)]
@@ -195,14 +196,14 @@ mod tests {
         // Next week's sheet: the same name and length, another text.
         book(root, "School/sheet.txt", "sums, other week");
         let l = listed(root, &state);
-        assert!(!come_back(root, &mut state, &l));
+        assert!(come_back(root, &mut state, &l).is_empty());
         assert!(state.bookmarks("School/sheet.txt").is_empty());
 
         // The first one again, on another shelf.
         book(root, "Old/first.txt", "sums, first week");
         state.record_came(&["Old/first.txt".into()]);
         let l = listed(root, &state);
-        assert!(come_back(root, &mut state, &l));
+        assert_eq!(come_back(root, &mut state, &l).len(), 1);
         assert_eq!(state.bookmarks("Old/first.txt").len(), 1);
         assert_eq!(state.place("Old/first.txt").label, "Page 7");
         assert_eq!(

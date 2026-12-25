@@ -227,6 +227,13 @@ fn words_are_cut_where_the_patterns_allow() {
 }
 
 #[test]
+fn a_page_long_word_is_not_searched_for_hyphens() {
+    let word = "hyphenation".repeat(WORD_MAX);
+    assert_eq!(word_cuts(&word, 0, word.len(), true), []);
+    assert!(!word_cuts(&word, 0, 40, true).is_empty());
+}
+
+#[test]
 fn pages_do_not_part_one_line_from_its_paragraph() {
     // Paragraphs of 1 to 7 lines, so breaks fall everywhere. Only three
     // lines may be parted 2 and 1.

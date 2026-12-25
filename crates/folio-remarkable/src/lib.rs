@@ -13,7 +13,6 @@ pub mod book;
 pub mod book_page;
 pub mod counts;
 pub mod device;
-pub mod draw;
 pub mod gesture;
 pub mod highlights;
 pub mod ink;

@@ -306,14 +306,14 @@ impl State {
     }
 
     /// Loads `root/state/state.json`. Missing means defaults. A file that
-    /// does not parse (or has the wrong version) is renamed aside to
-    /// `state.json.corrupt` and defaults are returned; this never fails.
+    /// cannot be read, does not parse or has the wrong version is renamed
+    /// aside to `state.json.corrupt` and defaults are returned; this never
+    /// fails.
     pub fn load(root: &Path) -> Self {
         cleanup_stale_tmp(&root.join("state"));
         let path = Self::file_path(root);
-        let bytes = match fs::read(&path) {
-            Ok(b) => b,
-            Err(_) => return Self::default(),
+        let Some(bytes) = read_or_set_aside(&path) else {
+            return Self::default();
         };
         match serde_json::from_slice::<StateFile>(&bytes) {
             Ok(f) if f.v == 1 => {
@@ -332,12 +332,7 @@ impl State {
                 }
             }
             Ok(_) | Err(_) => {
-                eprintln!(
-                    "folio-remarkable: {} is unreadable; setting it aside",
-                    path.display()
-                );
-                let aside = path.with_extension("json.corrupt");
-                let _ = fs::rename(&path, &aside);
+                set_aside(&path);
                 Self::default()
             }
         }
@@ -492,15 +487,49 @@ impl State {
     }
 }
 
-/// Removes leftover `state.json.tmp*` files from a save that was
-/// killed mid-write. Their contents were never renamed into place,
-/// so dropping them loses nothing.
-pub fn cleanup_stale_tmp(dir: &Path) {
-    let Ok(rd) = fs::read_dir(dir) else { return };
-    for entry in rd.filter_map(|e| e.ok()) {
-        let name = entry.file_name();
-        if name.to_string_lossy().starts_with("state.json.tmp") {
-            let _ = fs::remove_file(entry.path());
+/// The bytes of a file of ours; `None` when it is not there. One that is
+/// there and cannot be read is set aside, or the next save would replace it.
+pub(crate) fn read_or_set_aside(path: &Path) -> Option<Vec<u8>> {
+    match fs::read(path) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => {
+            eprintln!("folio-remarkable: reading {}: {e}", path.display());
+            set_aside(path);
+            None
+        }
+    }
+}
+
+/// Renames a `.json` file that is no use to `.json.corrupt`, or to
+/// `.json.corrupt-2` and so on: one set aside before stays.
+pub(crate) fn set_aside(path: &Path) {
+    let first = path.with_extension("json.corrupt");
+    let more = (2..1000).map(|n| path.with_extension(format!("json.corrupt-{n}")));
+    let free = std::iter::once(first).chain(more).find(|p| !p.exists());
+    eprintln!(
+        "folio-remarkable: {} is unreadable; setting it aside",
+        path.display()
+    );
+    if let Some(aside) = free {
+        let _ = fs::rename(path, aside);
+    }
+}
+
+/// Removes what a save that was killed mid-write left: files that end in
+/// `.tmp` and a number. Their contents were never renamed into place, so
+/// dropping them loses nothing.
+pub fn cleanup_stale_tmp(state: &Path) {
+    let dirs = ["", "highlights", "worksheets", "margins", "pages"];
+    for dir in dirs.map(|d| state.join(d)) {
+        let Ok(rd) = fs::read_dir(dir) else { continue };
+        for entry in rd.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let number = name.rsplit_once(".tmp").map_or("", |n| n.1);
+            if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) {
+                let _ = fs::remove_file(entry.path());
+            }
         }
     }
 }
@@ -575,6 +604,42 @@ mod tests {
         // And saving again works, producing a loadable file.
         s.save(d.path()).unwrap();
         assert_eq!(State::load(d.path()), State::default());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_kept_and_so_is_one_set_aside_before() {
+        let d = tempdir().unwrap();
+        let dir = d.path().join("state");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("state.json"), "first").unwrap();
+        State::load(d.path());
+        // Reading a folder fails, as a bad disk does.
+        fs::create_dir(dir.join("state.json")).unwrap();
+        fs::write(dir.join("state.json/inside"), "second").unwrap();
+        State::load(d.path()).save(d.path()).unwrap();
+        let read = |n: &str| fs::read_to_string(dir.join(n)).unwrap();
+        assert_eq!(read("state.json.corrupt"), "first");
+        assert_eq!(read("state.json.corrupt-2/inside"), "second");
+        assert!(dir.join("state.json").is_file());
+    }
+
+    #[test]
+    fn half_written_files_go_at_the_start() {
+        let d = tempdir().unwrap();
+        let state = d.path().join("state");
+        for dir in ["highlights", "worksheets"] {
+            fs::create_dir_all(state.join(dir)).unwrap();
+        }
+        let (gone, stays) = (
+            ["worksheets/a.pdf.ink.tmp12", "highlights/b.epub.json.tmp3"],
+            ["worksheets/a.tmp12.ink", "highlights/b.tmp.json"],
+        );
+        for f in gone.iter().chain(&stays) {
+            fs::write(state.join(f), "x").unwrap();
+        }
+        State::load(d.path());
+        assert!(gone.iter().all(|f| !state.join(f).exists()));
+        assert!(stays.iter().all(|f| state.join(f).exists()));
     }
 
     #[test]

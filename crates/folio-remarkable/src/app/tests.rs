@@ -526,6 +526,32 @@ fn close_folio_does_not_wait_for_a_dead_panel() {
 
 // ----------------------------------------------------------- start, library
 
+/// The next look at the clock panics, as a hostile book may.
+fn panic_soon(app: &mut Mem) {
+    let armed = Cell::new(true);
+    app.clock = Box::new(move || {
+        assert!(!armed.replace(false), "a test of a panic");
+        Instant::now()
+    });
+}
+
+#[test]
+fn a_book_that_panics_at_the_start_or_between_touches_ends_on_home() {
+    let d = tempdir().unwrap();
+    drop(pdf_app(d.path()));
+    let mut app = app_of(d.path(), State::load(d.path()), 1404, 1872);
+    assert_eq!(app.state.last_opened().as_deref(), Some("doc.pdf"));
+    panic_soon(&mut app);
+    app.start_guarded().unwrap();
+    assert!(app.screen == Screen::Home && matches!(app.sheet, Some(Sheet::Trouble { .. })));
+    confirm(&mut app);
+    app.act(Act::Open("doc.pdf".into())).unwrap();
+    confirm(&mut app);
+    panic_soon(&mut app);
+    assert_eq!(app.step(), None);
+    assert!(app.open.is_none() && app.screen == Screen::Home);
+}
+
 #[test]
 fn folio_starts_at_home_and_continue_opens_the_last_book() {
     let d = tempdir().unwrap();
@@ -1967,6 +1993,96 @@ fn writing_that_could_not_be_saved_follows_a_moved_file() {
     app.flush_ink();
     app.act(Act::Open("School/doc.pdf".into())).unwrap();
     assert_eq!(strokes(&app, 0), 1);
+}
+
+/// The folder of the worksheets cannot be written; undone by `disk_heals`.
+fn disk_fails(d: &Path) -> PathBuf {
+    let dir = d.join("state/worksheets");
+    let _ = fs::remove_dir_all(&dir);
+    fs::write(&dir, "in the way").unwrap();
+    dir
+}
+
+#[test]
+fn writing_that_could_not_be_saved_outlives_other_books() {
+    let d = tempdir().unwrap();
+    let (mut app, _) = writing(d.path());
+    put(d.path(), &[("a.txt", "Some words")]);
+    let dir = disk_fails(d.path());
+    draw(&mut app, &[(300, 900), (500, 900)], 0);
+    app.act(Act::Open("a.txt".into())).unwrap();
+    // Opened again while the disk still fails: it is on the page.
+    app.act(Act::Open("doc.pdf".into())).unwrap();
+    assert_eq!(strokes(&app, 0), 1);
+    draw(&mut app, &[(300, 600), (500, 600)], 100);
+    app.act(Act::Open("a.txt".into())).unwrap();
+    fs::remove_file(&dir).unwrap();
+    app.act(Act::Open("doc.pdf".into())).unwrap();
+    assert_eq!(strokes(&app, 0), 2);
+    // A panic takes the book away, not what was written on it.
+    let dir = disk_fails(d.path());
+    draw(&mut app, &[(300, 300), (500, 300)], 200);
+    app.after_panic().unwrap();
+    fs::remove_file(&dir).unwrap();
+    app.flush_ink();
+    let mut again = app_of(d.path(), State::load(d.path()), 1404, 1872);
+    again.act(Act::Open("doc.pdf".into())).unwrap();
+    assert_eq!(strokes(&again, 0), 3);
+}
+
+#[test]
+fn highlights_that_could_not_be_saved_outlive_other_books() {
+    let d = tempdir().unwrap();
+    let mut app = long_book(d.path());
+    put(d.path(), &[("a.txt", "Some words")]);
+    let dir = d.path().join("state/highlights");
+    let _ = fs::remove_dir_all(&dir);
+    fs::write(&dir, "in the way").unwrap();
+    let (x1, x2, y) = over_words(&mut app);
+    stroke(&mut app, x1, x2, y, 0);
+    assert_eq!(marks(&app), 1);
+    app.act(Act::Open("a.txt".into())).unwrap();
+    app.act(Act::Open("long.txt".into())).unwrap();
+    assert_eq!(marks(&app), 1);
+    app.act(Act::Open("a.txt".into())).unwrap();
+    fs::remove_file(&dir).unwrap();
+    app.save_marks();
+    assert_eq!(
+        HighlightStore::load(d.path(), "long.txt").highlights.len(),
+        1
+    );
+}
+
+#[test]
+fn unsaved_writing_waits_for_a_removed_file_too() {
+    let d = tempdir().unwrap();
+    let (mut app, _) = writing(d.path());
+    let file = d.path().join("books/doc.pdf");
+    let bytes = fs::read(&file).unwrap();
+    let dir = disk_fails(d.path());
+    draw(&mut app, &[(300, 900), (500, 900)], 0);
+    app.act(Act::Books(books_screen::Act::Remove("doc.pdf".into())))
+        .unwrap();
+    fs::write(d.path().join("books/again.pdf"), bytes).unwrap();
+    app.rescan();
+    fs::remove_file(&dir).unwrap();
+    app.flush_ink();
+    app.act(Act::Open("again.pdf".into())).unwrap();
+    assert_eq!(strokes(&app, 0), 1);
+}
+
+#[test]
+fn cleared_writing_does_not_come_back_from_a_save_that_failed() {
+    let d = tempdir().unwrap();
+    let (mut app, _) = writing(d.path());
+    put(d.path(), &[("a.txt", "Some words")]);
+    let dir = disk_fails(d.path());
+    draw(&mut app, &[(300, 900), (500, 900)], 0);
+    app.act(Act::Open("a.txt".into())).unwrap();
+    app.clear_writing("doc.pdf");
+    fs::remove_file(&dir).unwrap();
+    app.flush_ink();
+    assert!(!app.has_writing("doc.pdf"));
 }
 
 #[test]

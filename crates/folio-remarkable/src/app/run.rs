@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -52,7 +52,7 @@ fn run<L: Link>(mut link: L, root: &Path, clock: Clock, lively: bool) -> i32 {
     let state = State::load(root);
     let mut app = App::with_clock(link, root, w, h, state, clock);
     app.motion.on = lively;
-    if let Err(e) = app.start() {
+    if let Err(e) = app.start_guarded() {
         eprintln!("folio-remarkable: cannot present the first screen: {e}");
         app.save_now();
         return 1;
@@ -167,7 +167,7 @@ impl<L: Link> App<L> {
                 if self.presenter.timed_out_after(PRESENT_TIMEOUT, waiting) {
                     return self.fail("PRESENTED did not arrive within", "5 s");
                 }
-                match self.idle(!waiting) {
+                match self.guarded(|app| app.idle(!waiting)) {
                     Ok(()) => None,
                     Err(e) => self.fail("present failed", e),
                 }
@@ -179,7 +179,7 @@ impl<L: Link> App<L> {
                     return end;
                 }
                 // The last of some quick turns: now the page is drawn.
-                match self.settle() {
+                match self.guarded(|app| app.settle()) {
                     Ok(()) => None,
                     Err(e) => self.fail("present failed", e),
                 }
@@ -244,11 +244,32 @@ impl<L: Link> App<L> {
         (self.screen, self.sheet.clone())
     }
 
+    /// The first screen. A last book that brings Folio down must not do so at
+    /// every start: then nobody could get to another one.
+    pub(super) fn start_guarded(&mut self) -> io::Result<()> {
+        catch_unwind(AssertUnwindSafe(|| self.start())).unwrap_or_else(|_| {
+            eprintln!("folio-remarkable: internal error at the start; showing Home");
+            self.after_panic()
+        })
+    }
+
+    /// Work between messages. A panic with a book open is that book's.
+    fn guarded(&mut self, work: impl FnOnce(&mut Self) -> io::Result<()>) -> io::Result<()> {
+        match catch_unwind(AssertUnwindSafe(|| work(self))) {
+            Ok(r) => r,
+            Err(_) if self.open.is_some() => {
+                eprintln!("folio-remarkable: internal error between touches; showing Home");
+                self.after_panic()
+            }
+            Err(e) => resume_unwind(e),
+        }
+    }
+
     pub(super) fn after_panic(&mut self) -> io::Result<()> {
         // What was written in the last second is still there.
         let _ = catch_unwind(AssertUnwindSafe(|| self.flush_ink()));
         // The book that did it is not trusted again.
-        self.open = None;
+        self.put_book(None);
         self.go(Screen::Home)?;
         self.open_sheet(Sheet::Trouble {
             title: "Something went wrong".into(),

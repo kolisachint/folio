@@ -348,14 +348,16 @@ impl<L: Link> App<L> {
         if x.wanted.is_empty() {
             return false;
         }
+        // `wanted` holds the pages of the last places.
+        let place = x.data.pages.len().checked_sub(x.wanted.len());
         let page = x.wanted.remove(0);
         let gray = x.what.gray_print;
         let size = (THUMB.0 as u32, THUMB.1 as u32);
         let image = self
             .pdf_parts()
             .and_then(|(r, fonts)| r.thumb_with(fonts, page, size, gray));
-        let next = self.export.data.pages.iter_mut().find(|p| p.0.is_none());
-        if let (Some(p), Some(i)) = (next, image) {
+        let place = place.and_then(|i| self.export.data.pages.get_mut(i));
+        if let (Some(p), Some(i)) = (place, image) {
             p.0 = Some(i);
             return true;
         }
