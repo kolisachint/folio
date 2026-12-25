@@ -498,11 +498,22 @@ impl<L: Link> App<L> {
         // take it clean (see `end_float`).
         self.read.knobbed = true;
         let c = self.compose();
-        self.shown = Some(c);
-        if self.edge_knob() {
+        if self.edge_scrub() {
+            // The composed picture carries the ring at the page's
+            // place, the panel the finger's: presenting only the
+            // small page's rectangle would record the page's ring as
+            // shown while the finger's ring stays up beside where the
+            // next step draws its own. Present everything that differs.
             self.ring_home();
+            return self.present_changes(c, crate::proto::MODE_UI);
         }
+        self.shown = Some(c);
         self.present_shown(crate::screens::read::preview_rect(), crate::proto::MODE_UI)
+    }
+
+    /// An edge scrub is under way: no sheet stands over the page.
+    fn edge_scrub(&self) -> bool {
+        self.sheet.is_none() && self.edge_knob()
     }
 
     /// Whether the ring at the page's edge can be moved by itself.
@@ -666,7 +677,7 @@ impl<L: Link> App<L> {
             // The sheet drawn with the page puts the tools' knob
             // right, but the edge ring back at the page's place: the
             // catch-up then moves it to the finger's share.
-            match self.edge_knob() {
+            match self.edge_scrub() {
                 true => self.ring_home(),
                 false => self.read.knob_at = Some(share),
             }
