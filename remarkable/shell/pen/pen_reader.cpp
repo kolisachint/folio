@@ -1,5 +1,6 @@
 #include "pen_reader.h"
 
+#include "pen_thin.h"
 #include "protocol.h"
 
 #include <QDebug>
@@ -21,7 +22,10 @@
 namespace {
 
 constexpr const char *kPenName = "Wacom I2C Digitizer";
-// Past this many pending samples, the middle of contact runs is dropped.
+// Past this many pending samples, the backlog is thinned (pen_thin.h):
+// what changed much survives, every nth of the rest. Dropping whole
+// contact interiors would lose whole strokes on this pen, whose
+// BTN_TOUCH is always set.
 constexpr size_t kMaxPending = 2000;
 
 // The pen's state, kept between events; a SYN_REPORT emits it.
@@ -32,17 +36,6 @@ struct PenState {
     bool penTool = false;     // BTN_TOOL_PEN
     bool rubberTool = false;  // BTN_TOOL_RUBBER
 };
-
-// A sample inside a contact run whose neighbours are in contact too, in the same
-// range state, and not a resync: dropping it only shortens the stroke's polyline.
-bool interior(const std::vector<PenSnapshot> &v, size_t i)
-{
-    if (i == 0 || i + 1 >= v.size())
-        return false;
-    const PenSnapshot &p = v[i - 1], &s = v[i], &n = v[i + 1];
-    return p.touch && s.touch && n.touch && p.inRange == s.inRange && s.inRange == n.inRange &&
-           !s.resync && !n.resync;
-}
 
 // Finds the pen by its EVIOCGNAME string, never by event number.
 bool findPen(std::string &path)
@@ -165,15 +158,11 @@ void PenReader::drain()
         sink_(batch);
 }
 
-// Keeps contact and range changes, resync and the first and last samples.
+// Thins the backlog (pen_thin.h): pressure/distance/range changes and
+// every nth of the unchanged rest survive; first and last always.
 void PenReader::dropMiddle()
 {
-    std::vector<PenSnapshot> kept;
-    kept.reserve(pending_.size());
-    for (size_t i = 0; i < pending_.size(); ++i)
-        if (!interior(pending_, i))
-            kept.push_back(pending_[i]);
-    pending_.swap(kept);
+    folio::thinBacklog(pending_);
 }
 
 void PenReader::run(std::string path)
