@@ -50,7 +50,7 @@ with `remarkable/scripts/pen-tune.py` (`show`, `set KEY VALUE...`, `reset`)
 or any text editor; no restart needed.
 
 Keys (range, default): `contact` (rise|height, rise), `rise_threshold`
-(1..2000, 130), `fall_threshold` (0..2000, 60), `peak_fall_pct` (0..90, 40),
+(1..2000, 130), `fall_threshold` (0..2000, 60), `peak_fall_pct` (0..90, 25),
 `saturated_pressure` (0..4095, 4000), `rise_dist_down` (0..255, 16),
 `rise_dist_up` (0..255, 24), `reset_distance` (0..255, 45), `height_corr`
 (-20..20, 0), `baseline_fall_ms` (1..1000, 8), `baseline_rise_ms`
@@ -58,7 +58,7 @@ Keys (range, default): `contact` (rise|height, rise), `rise_threshold`
 `median_filter` (0..1, 1), `require_touch` (0..1, 1), `pen_down` (0..4095,
 200), `pen_up` (0..4095, 100), `dist_down` (0..255, 12), `dist_up`
 (0..255, 20), `pen_quiet_ms` (0..5000, 500), `palm_ms` (0..10000, 2000),
-`palm_size` (0..1000, 200, 0 = off; verify), `pen_width_default` (0..200, 0
+`palm_size` (0..1000, 48, 0 = off), `pen_width_default` (0..200, 0
 = core's 4), `highlighter_width_default` (0..200, 0 = 36), and the core's nib widths
 `nib_1_mm`/`nib_2_mm`/`nib_3_mm` (0.1..3.0, 0.3/0.5/0.8) and `highlighter_mm`
 (0.5..30.0, 6.1), which the Rust core reads from this same file and the shell

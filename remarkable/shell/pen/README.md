@@ -113,7 +113,7 @@ as two contacts and pinch-zoom the page, blinking, while he wrote.
   before, with `pen_quiet_ms`: while the pen is in range and for that
   long after, no new touch downs. The bars and buttons always work.
 - Contact size, inside the INK areas only: a contact whose major
-  diameter exceeds `palm_size` page pixels (default 200, 0 = off) is
+  diameter exceeds `palm_size` page pixels (default 48, 0 = off) is
   ignored, and so is any second contact beside a live one. Qt's evdev
   handler passes `ABS_MT_TOUCH_MAJOR` on as a square
   `ellipseDiameters` (screen pixels, scaled here to page pixels) and
@@ -150,7 +150,7 @@ Keys (range, default):
 | `contact` (rise\|height, rise) | contact rule (above) |
 | `rise_threshold` (1..2000, 130) | rise over baseline that means down |
 | `fall_threshold` (0..2000, 60) | rise under this ends contact |
-| `peak_fall_pct` (0..90, 40) | contact also ends under this % of the stroke's peak rise |
+| `peak_fall_pct` (0..90, 25) | contact also ends under this % of the stroke's peak rise |
 | `saturated_pressure` (0..4095, 4000) | filtered pressure that alone means contact at once |
 | `rise_dist_down` (0..255, 16) | ABS_DISTANCE at/under for a rise-mode down |
 | `rise_dist_up` (0..255, 24) | ABS_DISTANCE at/under keeps rise-mode contact |
@@ -169,7 +169,7 @@ Keys (range, default):
 | `dist_up` (0..255, 20) | height mode ABS_DISTANCE that keeps contact |
 | `pen_quiet_ms` (0..5000, 500) | outside INK areas: no new touch downs while the pen is near, and this long after |
 | `palm_ms` (0..10000, 2000) | inside INK areas: a touch beginning while the pen is near, or within this long after, is ignored for its whole life |
-| `palm_size` (0..1000, 200) | inside INK areas: major diameter over this many page px is a palm (and a second contact beside it is ignored); 0 = off (verify) |
+| `palm_size` (0..1000, 48) | inside INK areas: major diameter over this many page px is a palm (and a second contact beside it is ignored); 0 = off (verify) |
 | `pen_width_default` (0..200, 0) | pen width when the core sends INK width 0; 0 = core default (4) |
 | `highlighter_width_default` (0..200, 0) | as above for the highlighter; 0 = 36 |
 | `nib_1_mm` (0.1..3.0, 0.3), `nib_2_mm` (0.5), `nib_3_mm` (0.8), `highlighter_mm` (0.5..30.0, 6.1) | nib widths read by the Rust core from this same file; the shell carries them through unused |

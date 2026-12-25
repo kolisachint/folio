@@ -30,7 +30,7 @@ struct PenConfig {
     ContactConfig contact;
     int penQuietMs = 500;            // no new touch downs this long after the pen left
     int palmMs = 2000;               // in an INK area: pen near this long, no touch downs (palm.h)
-    int palmSizePx = 200;            // in an INK area: major diameter over this (page px) is a palm;
+    int palmSizePx = 48;             // in an INK area: major diameter over this (page px) is a palm;
                                      // 0 = off. (verify: no fingertip/palm recording yet)
     int penWidthDefault = 0;         // INK width 0 for the pen; 0 = the core's 4
     int highlighterWidthDefault = 0; // INK width 0 for the highlighter; 0 = 36
@@ -94,6 +94,16 @@ inline const std::vector<PenKeySpec> &penKeySpecs()
         {"backfill_ms", PenKeyKind::Int, 0, 200,
          "backfill_ms: a stroke starts at most this long before its down was sure (more = "
          "fuller starts, less = fewer hooks from the air)"},
+        {"early_rise", PenKeyKind::Int, 0, 2000,
+         "early_rise: a smaller rise that already means contact, only right after a stroke or on the glass (0 = off)"},
+        {"early_after_up_ms", PenKeyKind::Int, 0, 5000,
+         "early_after_up_ms: early_rise counts this long after the last stroke"},
+        {"early_dist", PenKeyKind::Int, 0, 255,
+         "early_dist: ... with ABS_DISTANCE at or under this"},
+        {"near_dist", PenKeyKind::Int, 0, 255,
+         "near_dist: early_rise also counts with ABS_DISTANCE at or under this"},
+        {"near_ms", PenKeyKind::Int, 0, 500,
+         "near_ms: ... for at least this long"},
         {"bridge_ms", PenKeyKind::Int, 0, 500,
          "bridge_ms: contact gaps under this do not end the stroke"},
         {"confirm_samples", PenKeyKind::Int, 1, 20,
@@ -170,6 +180,11 @@ inline bool penConfigGetInt(const PenConfig &c, const std::string &key, int &out
     else if (key == "baseline_fall_ms") out = k.baselineFallMs;
     else if (key == "baseline_rise_ms") out = k.baselineRiseMs;
     else if (key == "bridge_ms") out = k.bridgeMs;
+    else if (key == "early_rise") out = k.earlyRise;
+    else if (key == "early_after_up_ms") out = k.earlyAfterUpMs;
+    else if (key == "early_dist") out = k.earlyDist;
+    else if (key == "near_dist") out = k.nearDist;
+    else if (key == "near_ms") out = k.nearMs;
     else if (key == "backfill_ms") out = k.backfillMs;
     else if (key == "confirm_samples") out = k.confirmSamples;
     else if (key == "pen_down") out = k.heightPenDown;
@@ -204,6 +219,11 @@ inline bool penConfigSetInt(PenConfig &c, const std::string &key, int v)
     else if (key == "baseline_fall_ms") k.baselineFallMs = v;
     else if (key == "baseline_rise_ms") k.baselineRiseMs = v;
     else if (key == "bridge_ms") k.bridgeMs = v;
+    else if (key == "early_rise") k.earlyRise = v;
+    else if (key == "early_after_up_ms") k.earlyAfterUpMs = v;
+    else if (key == "early_dist") k.earlyDist = v;
+    else if (key == "near_dist") k.nearDist = v;
+    else if (key == "near_ms") k.nearMs = v;
     else if (key == "backfill_ms") k.backfillMs = v;
     else if (key == "confirm_samples") k.confirmSamples = v;
     else if (key == "pen_down") k.heightPenDown = v;

@@ -116,7 +116,7 @@ gets its PRESENTED.
 Palm rejection (`shell/pen/palm.h`, no Qt; zoom only when the pen is away):
 inside an INK area a touch that begins while the pen is in range, or within
 `palm_ms` (2000) after, is ignored for its whole life; a contact larger than
-`palm_size` (200 page px by default, 0 = off, verify) and any second contact
+`palm_size` (48 page px by default, 0 = off) and any second contact
 beside one are ignored there too. Outside the INK areas (bars, buttons,
 sheets) the old rule stands: while the pen is in range, and for
 `pen_quiet_ms` (500) after, no new touch downs. Either way a touch in

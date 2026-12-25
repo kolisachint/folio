@@ -580,6 +580,10 @@ void PenSurface::onTouchDown(const folio::TouchContact &c, qint64 now)
 void PenSurface::onTouchMove(const folio::TouchContact &c, qint64 now)
 {
     lastContactMs_ = now;
+    for (const folio::TouchContact &p : palm_.grown(c)) {
+        qInfo() << "touch: cancel id" << p.id << "(a palm of" << int(c.major()) << "px)";
+        sendTouch(folio::kCancel, p, now);
+    }
     if (palm_.onMove(c).send)
         sendTouch(folio::kMove, c, now);
 }

@@ -30,11 +30,9 @@
 //   ABS_MT_TOUCH_MINOR, ABS_MT_ORIENTATION and ABS_MT_TOOL_TYPE, and
 //   reports an 8x8 ellipse when the device sends no major at all. The
 //   major diameter alone is what a palm rule needs; pressure is
-//   carried for logging and replay, not used for a verdict. Whether
-//   pt_mt sends a major axis at all, and what a fingertip and a palm
-//   each measure on this glass, is (verify): palm_size is a setting
-//   with a cautious default until the owner's recording of fingers
-//   and palm says otherwise (see pen/README.md).
+//   carried for logging and replay, not used for a verdict. Measured
+//   with the owner's hand: a fingertip is 8 to 44, a palm grows to 52 to
+//   79, and starts as small as a fingertip (grown()).
 // - When the pen comes into range, touches in progress are cancelled
 //   (as before): cancelAll hands back the accepted ones for the caller
 //   to cancel with the core, and they stay rejected until they lift,
@@ -55,7 +53,8 @@ namespace folio {
 
 struct PalmConfig {
     int64_t palmMs = 2000;   // pen near this long after range: no INK touch downs
-    int palmSizePx = 200;    // major diameter over this (page px) is a palm; 0 = off (verify)
+    int palmSizePx = 48;     // major diameter over this (page px) is a palm; 0 = off
+                             // (owner's hand: fingertips 8 to 44, palm 52 to 79)
     int64_t penQuietMs = 500; // outside the INK areas: the old pen_quiet_ms rule
 };
 
@@ -131,7 +130,7 @@ public:
         } else if (penInRange_ || nearWithin(nowMs, cfg_.penQuietMs)) {
             v = PalmVerdict::RejectedPenNear;
         }
-        contacts_.emplace(c.id, Held{c, v});
+        contacts_.emplace(c.id, Held{c, v, inInk(c.x, c.y)});
         if (v != PalmVerdict::Accepted)
             return {PalmAction::None, v, false};
         return {PalmAction::Down, v, true};
@@ -146,6 +145,31 @@ public:
         if (held->second.verdict != PalmVerdict::Accepted)
             return {PalmAction::None, held->second.verdict, false};
         return {PalmAction::Move, PalmVerdict::Accepted, true};
+    }
+
+    // A palm comes down small, like a fingertip, and grows while it settles.
+    // Call with every move, before onMove(): once an accepted touch of an INK
+    // area is larger than palm_size, it and every other accepted touch there
+    // are handed back for the caller to cancel, and stay rejected.
+    std::vector<TouchContact> grown(const TouchContact &c)
+    {
+        std::vector<TouchContact> out;
+        const auto held = contacts_.find(c.id);
+        if (held == contacts_.end() || !held->second.ink || cfg_.palmSizePx <= 0 ||
+            !c.hasSize || c.major() <= double(cfg_.palmSizePx) ||
+            held->second.verdict == PalmVerdict::RejectedSize)
+            return out;
+        const bool was = held->second.verdict == PalmVerdict::Accepted;
+        held->second.verdict = PalmVerdict::RejectedSize;
+        if (was)
+            out.push_back(held->second.contact);
+        for (auto &kv : contacts_) {
+            if (kv.second.ink && kv.second.verdict == PalmVerdict::Accepted) {
+                kv.second.verdict = PalmVerdict::RejectedBesideLarge;
+                out.push_back(kv.second.contact);
+            }
+        }
+        return out;
     }
 
     PalmDecision onUp(int id)
@@ -196,6 +220,7 @@ private:
     struct Held {
         TouchContact contact;
         PalmVerdict verdict;
+        bool ink = false;  // began where the pen can write
     };
 
     bool nearWithin(int64_t nowMs, int64_t windowMs) const
