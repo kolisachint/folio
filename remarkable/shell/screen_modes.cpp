@@ -59,13 +59,13 @@ bool ScreenModes::enable(QQuickItem *page)
         Item *item;
         int z;
     };
-    const Slot slots[] = {{&present_, 1010},
+    const Slot table[] = {{&present_, 1010},
                           {&ink_[0], 1000},
                           {&ink_[1], 1001},
                           {&ink_[2], 1002},
                           {&ink_[3], 1003},
                           {&settle_, 1020}};
-    for (const Slot &slot : slots) {
+    for (const Slot &slot : table) {
         // ::operator new, so that the deleting destructor (run by the parent
         // item) matches it.
         void *mem = ::operator new(kItemBytes);
