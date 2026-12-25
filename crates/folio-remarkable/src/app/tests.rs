@@ -2331,6 +2331,39 @@ fn as_drawn_new(app: &mut Mem) {
 }
 
 #[test]
+fn a_pen_conf_change_under_a_stroke_updates_the_live_width_at_pen_up() {
+    // The stroke is written with the sizes it started with; at pen up
+    // the new sizes are read, and the shell's live width (INK) and
+    // the bar follow them at once, not at some later present.
+    let d = tempdir().unwrap();
+    let (mut app, _) = writing(d.path());
+    let before = last(&app, INK).f[6];
+    app.on_pen(PHASE_DOWN, 300, 900, 2000, 0).unwrap();
+    app.on_pen(PHASE_MOVE, 450, 900, 2000, 10).unwrap();
+    let state = d.path().join("state");
+    fs::create_dir_all(&state).unwrap();
+    fs::write(state.join("pen.conf"), "nib_1_mm = 2.0\n").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(state.join("pen.conf"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(2))
+        .unwrap();
+    app.on_pen(PHASE_UP, 600, 900, 0, 20).unwrap();
+    assert_eq!(strokes(&app, 0), 1, "the stroke was kept");
+    let after = last(&app, INK);
+    assert_eq!(after.f[0], 1, "ink on: {after:?}");
+    assert!(
+        after.f[6] > before,
+        "live width followed: {} -> {}",
+        before,
+        after.f[6]
+    );
+    // And the bar stands redrawn with the new widths.
+    as_drawn_new(&mut app);
+}
+
+#[test]
 fn strokes_are_drawn_kept_rubbed_out_and_taken_back() {
     let d = tempdir().unwrap();
     let (mut app, _) = writing(d.path());
