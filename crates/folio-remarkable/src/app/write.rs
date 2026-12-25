@@ -70,9 +70,15 @@ pub(super) struct Write {
 struct Stroke {
     pane: Pane,
     view: InkView,
-    /// Added to the pen's place: the live line of an odd width lies half a
-    /// pixel further on.
+    /// Added to the pen's whole-pixel place: the live line of an odd width
+    /// lies half a pixel further on. Unused when the shell sends
+    /// sub-pixel places (the live line is then centred on the place).
     nudge: f32,
+    /// Smoothing of the pen's place, in panel pixels: the same filter the
+    /// shell draws its live line with, fed the same places and times.
+    smooth: ink::Smooth,
+    /// Kernel time of the last pen message of this stroke.
+    last_ms: i64,
     what: What,
     from: (i32, i32),
     /// Furthest the pen has been from there.
@@ -583,21 +589,29 @@ impl<L: Link> App<L> {
         self.write_pen_busy() || self.write.near.is_some_and(near)
     }
 
-    /// The pen on the paper.
-    pub(super) fn write_pen(&mut self, phase: i32, x: i32, y: i32) -> io::Result<()> {
+    /// The pen on the paper. `sub` is its sub-pixel place in panel pixels
+    /// when the shell sends one; `t_ms` its kernel time.
+    pub(super) fn write_pen(
+        &mut self,
+        phase: i32,
+        x: i32,
+        y: i32,
+        t_ms: i64,
+        sub: Option<(f32, f32)>,
+    ) -> io::Result<()> {
         self.write.near = Some(self.now());
         self.ink_at(x, y);
         match phase {
             PHASE_DOWN => {
-                self.pen_down(x, y);
+                self.pen_down(x, y, t_ms, sub);
                 Ok(())
             }
             PHASE_UP => {
-                self.pen_moved(x, y)?;
+                self.pen_moved(x, y, t_ms, sub)?;
                 self.pen_up()
             }
             PHASE_CANCEL => self.pen_up(),
-            _ => self.pen_moved(x, y),
+            _ => self.pen_moved(x, y, t_ms, sub),
         }
     }
 
@@ -615,7 +629,7 @@ impl<L: Link> App<L> {
         self.ink_box = Some((x0, y0, (x1 - x0).max(1), (y1 - y0).max(1)));
     }
 
-    fn pen_down(&mut self, x: i32, y: i32) {
+    fn pen_down(&mut self, x: i32, y: i32, t_ms: i64, sub: Option<(f32, f32)>) {
         let (tool, pen) = (self.tool(), self.write.bar.pen);
         // The sizes this stroke is written with, taken now: `pen.conf` is
         // looked at again when the bar opens and after the stroke.
@@ -638,44 +652,64 @@ impl<L: Link> App<L> {
             // it live (see `on_glass` in `crate::ink`), so the line the
             // core draws when the pen lifts is the line that was there.
             let line = |kind, px: i32| {
-                let nudge = if px % 2 == 1 { 0.5 } else { 0.0 };
-                let at = view.to_page(x as f32 + nudge, y as f32 + nudge);
-                let l = LiveStroke::new(kind, px as f32 / view.scale, at);
-                (What::Line(l), nudge)
+                // A sub-pixel place is centred as it comes; a whole-pixel
+                // place keeps the nudge the shell's disc line needs.
+                let nudge = if sub.is_some() {
+                    0.0
+                } else if px % 2 == 1 {
+                    0.5
+                } else {
+                    0.0
+                };
+                let here = sub.unwrap_or((x as f32 + nudge, y as f32 + nudge));
+                let at = view.to_page(here.0, here.1);
+                let mut l = LiveStroke::new(kind, px as f32 / view.scale, at);
+                l.stamp(t_ms);
+                let mut smooth = ink::Smooth::new();
+                smooth.push(here, t_ms);
+                (What::Line(l), nudge, smooth)
             };
-            let (what, nudge) = match tool {
+            let (what, nudge, smooth) = match tool {
                 Tool::Pen => line(ink::Kind::Pen, ink::pen_glass(sizes.nibs, live)[pen]),
                 Tool::Highlight => line(ink::Kind::Highlight, on_glass(sizes.highlighter, live)),
                 Tool::Eraser => {
                     let last = view.to_page(x as f32, y as f32);
                     let (lost, shown) = (None, None);
-                    (What::Rub { last, lost, shown }, 0.0)
+                    (What::Rub { last, lost, shown }, 0.0, ink::Smooth::new())
                 }
             };
             Stroke {
                 pane,
                 view,
                 nudge,
+                smooth,
+                last_ms: t_ms,
                 what,
                 from: (x, y),
                 far: 0,
             }
         });
         if tool == Tool::Eraser {
-            self.rub(x, y);
+            self.rub(x, y, sub);
         }
     }
 
-    fn pen_moved(&mut self, x: i32, y: i32) -> io::Result<()> {
+    fn pen_moved(&mut self, x: i32, y: i32, t_ms: i64, sub: Option<(f32, f32)>) -> io::Result<()> {
         let Some(s) = &mut self.write.stroke else {
             return Ok(());
         };
         s.far = s.far.max((x - s.from.0).abs()).max((y - s.from.1).abs());
-        if let What::Line(l) = &mut s.what {
-            l.add(s.view.to_page(x as f32 + s.nudge, y as f32 + s.nudge));
+        s.last_ms = t_ms;
+        if matches!(s.what, What::Line(_)) {
+            let here = sub.unwrap_or((x as f32 + s.nudge, y as f32 + s.nudge));
+            let smoothed = s.smooth.push(here, t_ms);
+            let at = s.view.to_page(smoothed.0, smoothed.1);
+            if let What::Line(l) = &mut s.what {
+                l.add_t(at, Some(t_ms));
+            }
             return Ok(());
         }
-        self.rub(x, y);
+        self.rub(x, y, sub);
         let now = self.now();
         if let Some(Stroke {
             what: What::Rub { lost, shown, .. },
@@ -697,7 +731,7 @@ impl<L: Link> App<L> {
     }
 
     /// The eraser goes on to a place: whole strokes it meets are gone.
-    fn rub(&mut self, x: i32, y: i32) {
+    fn rub(&mut self, x: i32, y: i32, sub: Option<(f32, f32)>) {
         let Some(Stroke {
             what: What::Rub { last, .. },
             pane,
@@ -707,7 +741,10 @@ impl<L: Link> App<L> {
         else {
             return;
         };
-        let to = view.to_page(x as f32, y as f32);
+        let to = sub.map_or_else(
+            || view.to_page(x as f32, y as f32),
+            |p| view.to_page(p.0, p.1),
+        );
         let from = std::mem::replace(last, to);
         let page = pane.page;
         let gone = self.pdf_parts().and_then(|(r, _)| r.erase(page, from, to));
@@ -738,7 +775,7 @@ impl<L: Link> App<L> {
         // The stroke is done: `pen.conf` may be looked at again, so the
         // next one is written with new sizes.
         self.refresh_pens();
-        let live = match s.what {
+        let mut live = match s.what {
             What::Line(l) => l,
             What::Rub { lost, .. } => {
                 if let Some((r, _)) = self.pdf_parts() {
@@ -760,6 +797,10 @@ impl<L: Link> App<L> {
         }
         self.write.inked = Some(now);
         let kind = live.kind();
+        // The stroke ends where the pen really lifted: the unfiltered
+        // last place, past the <1-unit step test that governs the rest.
+        let end = s.view.to_page(s.smooth.last_raw().0, s.smooth.last_raw().1);
+        live.add_end(end, Some(s.last_ms));
         let stroke = live.finish();
         let (b, r) = (stroke.bounds(), stroke.width() / 2.0);
         let bounds = [b[0] - r, b[1] - r, b[2] + r, b[3] + r];

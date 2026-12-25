@@ -2234,6 +2234,44 @@ fn as_drawn_new(app: &mut Mem) {
 }
 
 #[test]
+fn sub_pixel_pen_places_are_kept_through_to_the_stroke() {
+    let d = tempdir().unwrap();
+    let (mut app, _) = writing(d.path());
+    // The same stroke twice: whole pixels, then the same with a place
+    // 0.4 px further right sent in the sub-pixel fields.
+    let draw = |app: &mut Mem, off: i32, t: i32| {
+        app.on_pen_sub(PHASE_DOWN, 300, 900, 2000, t, 300 * 256 + off, 900 * 256)
+            .unwrap();
+        app.on_pen_sub(
+            PHASE_MOVE,
+            400,
+            900,
+            2000,
+            t + 50,
+            400 * 256 + off,
+            900 * 256,
+        )
+        .unwrap();
+        app.on_pen_sub(PHASE_UP, 500, 900, 0, t + 100, 500 * 256 + off, 900 * 256)
+            .unwrap();
+        confirm(app);
+    };
+    draw(&mut app, 0, 0);
+    draw(&mut app, 102, 1000); // 102/256 = 0.4 px
+    let r = app.pdf().unwrap();
+    let w = r.worksheet();
+    let ink = &w.pages()[r.page()].ink;
+    assert_eq!(ink.len(), 2);
+    let drift = ink[1].points()[0].0 - ink[0].points()[0].0;
+    assert!(
+        (0.2..0.6).contains(&drift),
+        "sub-pixel place kept: {drift} units"
+    );
+    assert_eq!(ink[0].span(), Some((0, 100)));
+    assert_eq!(ink[1].span(), Some((1000, 1100)));
+}
+
+#[test]
 fn strokes_are_drawn_kept_rubbed_out_and_taken_back() {
     let d = tempdir().unwrap();
     let (mut app, _) = writing(d.path());

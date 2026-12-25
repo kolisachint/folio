@@ -138,6 +138,10 @@ enum Step {
         before: Arc<Strokes>,
         /// An eraser on its way: the same step goes on.
         open: bool,
+        /// The step ends with a highlight a following piece may extend
+        /// (see `joined_highlight`): extending it stays this step, so
+        /// one Undo takes the whole sweep back.
+        joined: bool,
     },
     Added {
         at: usize,
@@ -305,6 +309,11 @@ impl Worksheet {
     }
 
     /// Puts a finished stroke on page `i`. `false`: no such page, or full.
+    /// A highlight piece that continues the page's last stroke (the
+    /// contact detector cut one sweep in two) replaces it instead of
+    /// following it: one stroke on the page, and one Undo step takes
+    /// the whole sweep back, as the owner saw it written. The step's
+    /// `before` is the list before either piece, so Undo is exact.
     pub fn add_stroke(&mut self, i: usize, s: Stroke) -> bool {
         let Some(p) = self.pages.get(i) else {
             return false;
@@ -314,13 +323,41 @@ impl Worksheet {
         }
         let before = p.ink.clone();
         let mut now = Strokes::clone(&before);
-        now.push(Arc::new(s));
-        self.pages[i].ink = Arc::new(now);
-        self.step(Step::Ink {
-            page: i,
-            before,
-            open: false,
-        });
+        let whole = now.last().and_then(|last| ink::joined_highlight(last, &s));
+        let highlight = s.kind() == ink::Kind::Highlight;
+        match whole {
+            Some(whole) => {
+                *now.last_mut().expect("the stroke there") = Arc::new(whole);
+                self.pages[i].ink = Arc::new(now);
+                // Still the step that began the sweep, if that is the
+                // last thing that happened: its `before` is the list
+                // before the first piece. Otherwise a new step.
+                let extends = matches!(
+                    self.history.last(),
+                    Some(Step::Ink { page, open: false, joined: true, .. }) if *page == i
+                );
+                if extends {
+                    self.changed = true;
+                } else {
+                    self.step(Step::Ink {
+                        page: i,
+                        before,
+                        open: false,
+                        joined: true,
+                    });
+                }
+            }
+            None => {
+                now.push(Arc::new(s));
+                self.pages[i].ink = Arc::new(now);
+                self.step(Step::Ink {
+                    page: i,
+                    before,
+                    open: false,
+                    joined: highlight,
+                });
+            }
+        }
         true
     }
 
@@ -361,6 +398,7 @@ impl Worksheet {
                     page: i,
                     before,
                     open: true,
+                    joined: false,
                 });
             }
         }
@@ -624,7 +662,7 @@ impl Worksheet {
                 }
                 a => put_answer(&mut b, a),
             }
-            ink::encode(&mut b, strokes);
+            ink::encode(&mut b, strokes, ink::GRID, true);
             record(&mut o, b'I', &b);
         }
         record(&mut o, b'E', &[]);
@@ -635,12 +673,21 @@ impl Worksheet {
     fn from_bytes(bytes: &[u8], sources: usize) -> (Worksheet, bool) {
         let mut w = Worksheet::new(sources);
         let head = MAGIC.len() + 2;
-        if bytes.len() < head
-            || bytes[..MAGIC.len()] != MAGIC[..]
-            || bytes[MAGIC.len()..head] != VERSION.to_le_bytes()
-        {
+        // Version 1: an 8-step grid, no stroke times. Version 2 (below):
+        // the 32-step grid and spans. Both read; only 2 is written.
+        let version = if bytes.len() >= head && bytes[..MAGIC.len()] == MAGIC[..] {
+            u16::from_le_bytes([bytes[MAGIC.len()], bytes[MAGIC.len() + 1]])
+        } else {
+            0
+        };
+        if version != 1 && version != VERSION {
             return (w, false);
         }
+        let (grid, times) = if version == 1 {
+            (ink::GRID_OLD, false)
+        } else {
+            (ink::GRID, true)
+        };
         let mut rest = &bytes[head..];
         let (mut whole, mut ended) = (true, false);
         let mut list: Option<Vec<Kind>> = None;
@@ -672,7 +719,7 @@ impl Worksheet {
                 },
                 b'I' => match read_key(&mut b) {
                     Some(kind) => {
-                        let (s, all) = ink::decode(&mut b);
+                        let (s, all) = ink::decode(&mut b, grid, times);
                         whole &= all;
                         if !s.is_empty() {
                             inks.push((kind, s));
@@ -970,7 +1017,11 @@ fn short_title(title: &str) -> &str {
 }
 
 const MAGIC: &[u8; 8] = b"FOLIOINK";
-const VERSION: u16 = 1;
+/// File version written now. Version 1 (8-step grid, no stroke spans)
+/// still reads; its strokes keep their look, and only the overlap and
+/// joining rules that need no stored times apply to them (overlaps are
+/// drawn once from the first read on).
+const VERSION: u16 = 2;
 
 fn record(o: &mut Vec<u8>, tag: u8, body: &[u8]) {
     o.push(tag);
@@ -1414,7 +1465,7 @@ mod tests {
         };
         let mut b = Vec::new();
         put_answer(&mut b, answer(u32::MAX));
-        ink::encode(&mut b, &[Arc::new(stroke(1.0, 1.0))]);
+        ink::encode(&mut b, &[Arc::new(stroke(1.0, 1.0))], ink::GRID, true);
         record(&mut o, b'I', &b);
         let (mut w, _) = Worksheet::from_bytes(&o, 1);
         assert_eq!((w.len(), w.pages()[1].ink.len()), (2, 1));
@@ -1586,6 +1637,66 @@ mod tests {
             assert!(h.ends_with(", answer page 12"), "{h}");
             assert!(f.measure_text(Face::Sans, HEAD_SIZE, &h) <= 1161.0);
         }
+    }
+
+    fn hi(pts: &[(f32, f32)], t0: i64) -> Stroke {
+        let mut l = ink::LiveStroke::new(Tool::Highlight, ink::HIGHLIGHT_WIDTH, pts[0]);
+        l.stamp(t0);
+        for (i, p) in pts.iter().enumerate().skip(1) {
+            l.add_t(*p, Some(t0 + i as i64 * 100));
+        }
+        l.finish()
+    }
+
+    #[test]
+    fn highlight_pieces_join_on_the_page_and_undo_takes_both_back() {
+        let mut w = Worksheet::new(1);
+        w.add_stroke(
+            0,
+            hi(&[(100.0, 100.0), (200.0, 106.0), (300.0, 100.0)], 1000),
+        );
+        w.add_stroke(
+            0,
+            hi(&[(318.0, 103.0), (420.0, 98.0), (520.0, 104.0)], 1450),
+        );
+        assert_eq!(w.pages()[0].ink.len(), 1, "one highlight, as written");
+        assert_eq!(w.pages()[0].ink[0].points().len(), 2, "straight, no step");
+        assert_eq!(w.undo(&mut Vec::new()), Some(0));
+        assert!(w.pages()[0].ink.is_empty(), "one Undo takes the sweep back");
+        assert!(!w.can_undo());
+    }
+
+    #[test]
+    fn a_version_1_file_still_opens_with_its_look() {
+        // Hand-built the way version 1 wrote: 8-step grid, no spans.
+        let mut o = MAGIC.to_vec();
+        o.extend(1u16.to_le_bytes());
+        let mut b = Vec::new();
+        ink::put_var(&mut b, 1);
+        ink::put_var(&mut b, 1);
+        record(&mut o, b'H', &b);
+        b.clear();
+        b.push(0);
+        ink::put_var(&mut b, 0);
+        ink::put_var(&mut b, 1);
+        record(&mut o, b'L', &b);
+        b.clear();
+        b.push(0);
+        ink::put_var(&mut b, 0);
+        let inked: Strokes = vec![
+            Arc::new(stroke(10.0, 20.0)),
+            Arc::new(
+                Stroke::new(Tool::Highlight, 36.0, vec![(100.0, 100.0), (300.0, 100.0)]).unwrap(),
+            ),
+        ];
+        ink::encode(&mut b, &inked, ink::GRID_OLD, false);
+        record(&mut o, b'I', &b);
+        record(&mut o, b'E', &[]);
+        let (w, whole) = Worksheet::from_bytes(&o, 1);
+        assert!(whole);
+        assert_eq!(w.pages()[0].ink.len(), 2);
+        assert_eq!(w.pages()[0].ink[0].points(), stroke(10.0, 20.0).points());
+        assert_eq!(w.pages()[0].ink[1].span(), None);
     }
 
     #[test]

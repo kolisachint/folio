@@ -270,19 +270,37 @@ impl<L: Link> App<L> {
         }
     }
 
-    /// One PEN message.
-    pub fn on_pen(
+    /// One PEN message, whole pixels (an older shell, or a test).
+    pub fn on_pen(&mut self, phase: i32, x: i32, y: i32, pressure: i32, ms: i32) -> io::Result<()> {
+        self.on_pen_sub(phase, x, y, pressure, ms, 0, 0)
+    }
+
+    #[allow(clippy::too_many_arguments)] // a wire message's fields, as they arrive
+    /// One PEN message. `fx`/`fy` are the place in 1/256 pixel when the
+    /// shell sends sub-pixel places (HELLO flag), else 0: the whole
+    /// pixels in `x`/`y` are the place then, as they always were.
+    pub fn on_pen_sub(
         &mut self,
         phase: i32,
         x: i32,
         y: i32,
         _pressure: i32,
         ms: i32,
+        fx: i32,
+        fy: i32,
     ) -> io::Result<()> {
         if phase == PHASE_DOWN {
             self.finish_sweep()?;
         }
         let (x, y) = self.on_page(x, y);
+        // The sub-pixel place, on the same scaling as `on_page`.
+        let sub = (fx != 0 || fy != 0).then(|| {
+            let (w, h) = self.panel;
+            (
+                fx as f32 / 256.0 * W as f32 / w.max(1) as f32,
+                fy as f32 / 256.0 * H as f32 / h.max(1) as f32,
+            )
+        });
         let ms = ms.max(0) as u64;
         // The pen marks what is seen.
         self.settle()?;
@@ -293,7 +311,7 @@ impl<L: Link> App<L> {
             let paper =
                 self.touch.pen_down.is_none() && self.hit(x, y).is_none() && !self.on_map(x, y);
             if paper || self.write_pen_busy() {
-                return self.write_pen(phase, x, y);
+                return self.write_pen(phase, x, y, ms as i64, sub);
             }
             self.ink_at(x, y);
         } else if self.reading() && self.pdf().is_none() {

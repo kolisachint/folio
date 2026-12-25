@@ -264,7 +264,7 @@ impl<L: Link> App<L> {
         let before = self.what_is_up();
         let done = catch_unwind(AssertUnwindSafe(|| match m.ty {
             TOUCH => self.on_touch(m.f[0], m.f[1], m.f[2], m.f[3], i64::from(m.f[4])),
-            _ => self.on_pen(m.f[0], m.f[1], m.f[2], m.f[3], m.f[4]),
+            _ => self.on_pen_sub(m.f[0], m.f[1], m.f[2], m.f[3], m.f[4], m.f[5], m.f[6]),
         }));
         let result = done.unwrap_or_else(|_| {
             eprintln!("folio-remarkable: internal error on a touch; showing Home");
