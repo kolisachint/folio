@@ -282,8 +282,16 @@ impl Bookmark {
     }
 }
 
-/// The words kept with a bookmark at `at`.
+/// The words kept with a bookmark at `at`. At the opening of a chapter
+/// they are those of its text: the list has the title already.
 pub fn bookmark_words(ch: &Chapter, at: Pos) -> String {
+    let text = folio_layout::opening_headings(ch) as u32;
+    if at.0 < text {
+        let words = words_from(ch, (text, 0), BOOKMARK_WORDS);
+        if !words.is_empty() {
+            return words;
+        }
+    }
     words_from(ch, at, BOOKMARK_WORDS)
 }
 

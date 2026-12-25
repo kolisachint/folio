@@ -1170,8 +1170,12 @@ impl Reader {
     /// The highlights in the chapter on screen, by their index in the
     /// store.
     pub fn highlight_ranges(&self) -> Vec<(usize, (Pos, Pos))> {
+        // Those of chapters seen before are still resolved.
+        let spine = self.text.spine as u32;
         let l = self.highlights.highlights.iter().enumerate();
-        l.filter_map(|(i, h)| Some((i, h.resolved?))).collect()
+        l.filter(|(_, h)| h.spine == spine)
+            .filter_map(|(i, h)| Some((i, h.resolved?)))
+            .collect()
     }
 
     /// The body of the book is in Hindi or Marathi.
@@ -1705,6 +1709,23 @@ mod tests {
             );
         }
         z.finish().unwrap();
+    }
+
+    #[test]
+    fn a_highlight_shows_in_its_own_chapter_only() {
+        use crate::highlights::Highlight;
+        let d = tempdir().unwrap();
+        big_epub(&d.path().join("b.epub"), 2);
+        let (mut r, mut fonts, set) = open_reader(d.path(), "b.epub", &Place::default());
+        let quote = "The table was a large one,".to_string();
+        let h = Highlight::new(0, ((1, 0), (1, 26)), quote, 1);
+        r.highlights.highlights.push(h);
+        r.resolve_current_spine();
+        assert_eq!(r.highlight_ranges(), [(0, ((1, 0), (1, 26)))]);
+        r.go_to(&mut fonts, &set, 1, (0, 0)).unwrap();
+        assert_eq!(r.highlight_ranges(), []);
+        r.go_to(&mut fonts, &set, 0, (0, 0)).unwrap();
+        assert_eq!(r.highlight_ranges().len(), 1);
     }
 
     #[test]

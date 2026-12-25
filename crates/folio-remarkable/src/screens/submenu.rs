@@ -515,7 +515,9 @@ pub fn bookmarks(f: &mut Fonts, c: &mut Canvas, kind: Kind, kept: bool, d: &List
     let mut hits = Hits::new();
     let at = panel(f, c, &mut hits, kind, Tab::Bookmarks, &d.frame("Bookmarks")).body;
     let b = match kept {
-        true => Button::new("Take the bookmark out").icon(Icon::MarkOn),
+        true => Button::new("Take the bookmark out")
+            .icon(Icon::MarkOn)
+            .pad(8.0),
         false => Button::new("Bookmark this page").icon(Icon::Mark).main(),
     };
     hits.add(b.wide(480).draw(f, c, 64, at.y + 28), All::Mark);

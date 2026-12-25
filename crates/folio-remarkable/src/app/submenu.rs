@@ -285,7 +285,7 @@ impl<L: Link> App<L> {
         }
     }
 
-    fn tools_data(&mut self) -> ToolsData {
+    pub(super) fn tools_data(&mut self) -> ToolsData {
         let marks = self.marks();
         let back = self.read.back;
         let back = back.map(|(s, p)| (self.number_of(s, p), s, p));

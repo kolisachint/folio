@@ -888,6 +888,74 @@ fn a_slip_of_the_pen_marks_nothing_unless_it_joins() {
 }
 
 #[test]
+fn a_dot_of_the_pen_is_a_tap_and_ink_stays_on_the_text() {
+    let d = tempdir().unwrap();
+    let mut app = long_book(d.path());
+    let first = place(&app);
+    stroke(&mut app, 900, 903, 900, 0);
+    let second = place(&app);
+    assert!(second > first, "a dot turns as a finger does");
+    stroke(&mut app, 700, 702, 60, 1000);
+    assert_eq!(app.sheet, Some(Sheet::Tools));
+    app.shut().unwrap();
+    // From the edge of the page into the words.
+    let (_, x2, y) = over_words(&mut app);
+    stroke(&mut app, 20, x2, y, 3000);
+    assert_eq!((marks(&app), place(&app)), (0, second));
+}
+
+#[test]
+fn the_tools_show_the_four_nearest_bookmarks_without_this_page() {
+    let d = tempdir().unwrap();
+    let mut app = long_book(d.path());
+    while app.counting() {
+        app.count_idle();
+    }
+    let n = |app: &Mem| app.text().unwrap().page_numbers().unwrap().0;
+    let mut t = 0;
+    while n(&app) < 9 {
+        if [1, 2, 4, 6, 7].contains(&n(&app)) {
+            app.toggle_mark().unwrap();
+        }
+        app.turn(true).unwrap();
+        t += 1;
+        assert!(t < 20);
+    }
+    let near = |app: &mut Mem| -> Vec<String> {
+        let l = app.tools_data().near;
+        l.into_iter().map(|(_, n)| n).collect()
+    };
+    assert_eq!(near(&mut app), ["2", "4", "6", "7"]);
+    app.turn(false).unwrap();
+    app.turn(false).unwrap();
+    assert_eq!(n(&app), 7);
+    assert_eq!(near(&mut app), ["1", "2", "4", "6"], "7 is this page");
+}
+
+#[test]
+fn a_worksheet_names_its_pages_and_lists_its_highlights() {
+    use crate::ink::{Kind, Stroke};
+    use crate::worksheet::{Paper, Place, Worksheet};
+    let d = tempdir().unwrap();
+    let mut app = pdf_app(d.path());
+    app.read_papers();
+    assert_eq!((app.paper_name(1), app.strips().len()), ("2".into(), 0));
+    let mut w = Worksheet::new(3);
+    let new = w.add_answers(Paper::Lined, 1, Place::AtEnd, 0, 1872.0, &mut []);
+    let line = |kind| Stroke::new(kind, 5.0, vec![(200.0, 700.0), (600.0, 700.0)]).unwrap();
+    assert!(w.add_stroke(0, line(Kind::Pen)));
+    assert!(w.add_stroke(new.unwrap(), line(Kind::Highlight)));
+    w.save(&Worksheet::file_path(d.path(), "doc.pdf")).unwrap();
+    app.read_papers();
+    let names: Vec<_> = app.pages_data().rows.into_iter().map(|t| t.name).collect();
+    assert_eq!(
+        names,
+        ["Question 1", "Question 2", "Question 3", "Answer 1"]
+    );
+    assert_eq!(app.strips(), [(3, 700)]);
+}
+
+#[test]
 fn undo_takes_a_highlight_back_until_the_next_turn() {
     let d = tempdir().unwrap();
     let mut app = long_book(d.path());
@@ -967,7 +1035,10 @@ fn the_ribbon_keeps_a_page_through_a_new_size() {
     finger(&mut app, 1340, 70, 0);
     assert_eq!(app.bubble.as_ref().unwrap().text, "Page bookmarked");
     let mark: Bookmark = app.bookmark_here().unwrap();
-    assert_eq!(State::load(d.path()).bookmarks("long.txt"), [mark.clone()]);
+    assert_eq!(
+        State::load(d.path()).bookmarks("long.txt"),
+        std::slice::from_ref(&mark)
+    );
     assert!(mark.words.split(' ').count() == 14, "{}", mark.words);
     for size in [7, 0, 2] {
         let now = app.state.set.size;

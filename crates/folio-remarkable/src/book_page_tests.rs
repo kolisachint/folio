@@ -302,3 +302,21 @@ fn a_name_from_outside_the_text_looks_like_one_inside() {
     let differ = a.pixels.iter().zip(&b.pixels).filter(|(a, b)| a != b);
     assert_eq!(differ.count(), 0);
 }
+
+#[test]
+fn a_bookmark_at_a_chapter_opening_keeps_words_of_the_text() {
+    let head = Block::Heading {
+        level: 1,
+        text: vec![Run::plain("Chapter Seven\nA Mad Tea-Party")],
+    };
+    let ch = Chapter {
+        blocks: vec![
+            head,
+            Block::Paragraph(vec![Run::plain("There was a table set out.")]),
+        ],
+        ..Default::default()
+    };
+    let m = Bookmark::new(&ch, 6, (0, 0), (1, 5));
+    assert_eq!(m.words, "There was a table set out.");
+    assert_eq!((m.pos(), m.find(&ch)), ((0, 0), (0, 0)));
+}
