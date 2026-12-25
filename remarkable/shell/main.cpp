@@ -5,7 +5,7 @@
 // Usage (run-on-tablet.sh passes these):
 //   folio-shell [-platform epaper] [--core PATH] [--root DIR]
 //               [--pen-down N] [--pen-up N] [--dist-down N] [--dist-up N]
-//               [--idle-minutes N] [--screen-modes]
+//               [--idle-minutes N] [--screen-modes] [--trace-ink]
 // Defaults: core = folio-remarkable next to this binary, root = /home/root/folio,
 // pen-down 200, pen-up 100 (raw ABS_PRESSURE), dist-down 12, dist-up 20 (raw
 // ABS_DISTANCE), idle-minutes 30 (0 = never quit when idle). --screen-modes asks the
@@ -86,7 +86,7 @@ void usage()
     fprintf(stderr,
             "usage: folio-shell [--core PATH] [--root DIR] [--pen-down N] [--pen-up N]\n"
             "                   [--dist-down N] [--dist-up N] [--idle-minutes N]\n"
-            "                   [--screen-modes]\n");
+            "                   [--screen-modes] [--trace-ink]\n");
 }
 
 } // namespace
@@ -108,6 +108,7 @@ int main(int argc, char *argv[])
     int distUp = 20;
     int idleMinutes = 30;
     bool screenModes = false;
+    bool traceInk = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         const bool hasNext = i + 1 < argc;
@@ -127,6 +128,8 @@ int main(int argc, char *argv[])
             idleMinutes = hasNext ? parseIdleMinutes(argv[++i]) : -1;
         else if (a == "--screen-modes")
             screenModes = true;
+        else if (a == "--trace-ink")
+            traceInk = true;
         else if (a == "-h" || a == "--help") {
             usage();
             return 0;
@@ -212,6 +215,7 @@ int main(int argc, char *argv[])
         return 1;
     }
     page->setPenThresholds(penDown, penUp, distDown, distUp);
+    page->setTraceInk(traceInk);
     page->attachCore(&link);
     if (screenModes)
         page->useScreenModes();

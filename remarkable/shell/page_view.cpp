@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <ctime>
 
 namespace {
 
@@ -34,6 +35,15 @@ qint64 nowMs()
 {
     using namespace std::chrono;
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+// CLOCK_MONOTONIC in nanoseconds: the clock of the kernel pen times, at
+// full resolution for --trace-ink.
+qint64 nowNs()
+{
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return qint64(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
 }
 
 // Times go out as i32; the clock wraps after about 24 days, which is harmless here.
@@ -94,6 +104,13 @@ void PageView::useScreenModes()
     modes_.enable(this);
 }
 
+void PageView::setTraceInk(bool on)
+{
+    traceInk_ = on;
+    if (on)
+        qInfo() << "trace-ink: on (summary at each pen up)";
+}
+
 qint64 PageView::idleMs() const
 {
     return nowMs() - lastContactMs_;
@@ -101,6 +118,8 @@ qint64 PageView::idleMs() const
 
 void PageView::paint(QPainter *painter)
 {
+    if (traceInk_)
+        tracePainted();
     const QRect all = page_.rect();
     const QRect dirty = painter->hasClipping()
         ? painter->clipBoundingRect().toAlignedRect().intersected(all) : all;
@@ -123,8 +142,18 @@ void PageView::onPresent(int seq, int x, int y, int w, int h, int mode, int penU
         // Strokes the core had not seen when it drew this go back on top.
         ink_.presented(page_.bits(), toBox(r), uint32_t(penUps));
         qInfo() << "present: mode" << mode << "rect" << r;
-        if (!contact_)
+        // The Pen rectangle (ink_) is above the present rectangle in the
+        // scene, so where they overlap the plugin takes Pen, last wins.
+        // Keep it tight around the stroke and keep it through the PRESENT
+        // that settles the last stroke, so that frame refreshes the stroke
+        // the same fast way as the live ink instead of flashing it in the
+        // PRESENT's mode; drop it in this same frame once the core holds
+        // every finished stroke (verify).
+        if (!contact_ && ink_.waiting() == 0) {
+            inkBox_ = {};
+            inkSettling_ = false;
             modes_.ink(QRect());
+        }
         modes_.present(mode, r);
         update(r);
     }
@@ -135,18 +164,96 @@ void PageView::onPresent(int seq, int x, int y, int w, int h, int mode, int penU
 void PageView::onInk(int on, int x, int y, int w, int h, int style, int width)
 {
     ink_.set(on, x, y, w, h, style, width);
+    if (!ink_.on()) {  // no tool any more: no Pen rectangle either
+        inkBox_ = {};
+        inkSettling_ = false;
+        modes_.ink(QRect());
+    }
     qInfo() << "ink: set" << on << "rect" << QRect(x, y, w, h) << "style" << ink_.style()
             << "width" << ink_.width() << "areas" << ink_.rects().size();
 }
 
 void PageView::onPenBatch(const std::vector<PenSnapshot> &batch)
 {
+    // One sample per batch, taken before any work: the oldest snapshot's
+    // kernel time against now is the hand-over cost (reader thread, queued
+    // call, GUI backlog). Only when tracing; off costs nothing here.
+    size_t traceAt = size_t(-1);
+    if (traceInk_ && !batch.empty()) {
+        traceAt = tracePending_.size();
+        tracePending_.push_back({batch.front().tMs * 1000000, nowNs(), -1, int(batch.size()), {}});
+    }
     for (const PenSnapshot &s : batch)
         onPen(s);
     if (!inkDirty_.empty()) {
+        if (traceAt != size_t(-1))
+            tracePending_[traceAt].dirty = toRect(inkDirty_);
+        // Place the Pen rectangle before update(): the plugin's mode node
+        // reads its geometry at the next sync. Tight around all the ink
+        // since the last settled stroke, plus a small margin (verify).
+        if (!inkBox_.empty()) {
+            const QRect r =
+                toRect(inkBox_).adjusted(-2, -2, 2, 2).intersected(page_.rect());
+            if (r != modes_.inkRect())
+                modes_.ink(r);
+        }
         update(toRect(inkDirty_));
         inkDirty_ = {};
     }
+}
+
+void PageView::tracePainted()
+{
+    if (tracePending_.empty())
+        return;
+    const qint64 now = nowNs();
+    // paint() runs on this thread, so every pending batch went into this
+    // frame or was coalesced into it by update().
+    for (TraceBatch &b : tracePending_) {
+        b.paintNs = now;
+        traceDone_.push_back(b);
+    }
+    tracePending_.clear();
+    if (traceSummaryPending_)
+        traceSummary();
+}
+
+void PageView::traceSummary()
+{
+    traceSummaryPending_ = false;
+    if (traceDone_.empty()) {
+        tracePending_.clear();
+        return;
+    }
+    const auto stats = [](std::vector<double> v, double &med, double &p95, double &top) {
+        std::sort(v.begin(), v.end());
+        const size_t n = v.size();
+        med = n % 2 ? v[n / 2] : (v[n / 2 - 1] + v[n / 2]) / 2.0;
+        p95 = v[std::min(n - 1, size_t(double(n) * 0.95))];
+        top = v.back();
+    };
+    std::vector<double> queue, paintWait, total;
+    int maxSamples = 0;
+    qlonglong maxArea = 0;
+    for (const TraceBatch &b : traceDone_) {
+        queue.push_back(double(b.handledNs - b.kernelNs) / 1e6);
+        paintWait.push_back(double(b.paintNs - b.handledNs) / 1e6);
+        total.push_back(double(b.paintNs - b.kernelNs) / 1e6);
+        maxSamples = std::max(maxSamples, b.samples);
+        maxArea = std::max(maxArea, qlonglong(b.dirty.width()) * b.dirty.height());
+    }
+    double qm, q9, qx, pm, p9, px, tm, t9, tx;
+    stats(queue, qm, q9, qx);
+    stats(paintWait, pm, p9, px);
+    stats(total, tm, t9, tx);
+    // Queue is measured to the batch's oldest sample; paint wait is frame
+    // coalescing plus the render loop up to paint(), not the panel itself.
+    qInfo() << "trace-ink: batches" << traceDone_.size() << "queue ms median" << qm << "p95"
+            << q9 << "max" << qx << "| handled->paint ms median" << pm << "p95" << p9 << "max"
+            << px << "| kernel->paint ms median" << tm << "p95" << t9 << "max" << tx
+            << "| batch max" << maxSamples << "dirty area max px" << maxArea;
+    traceDone_.clear();
+    tracePending_.clear();
 }
 
 void PageView::onPen(const PenSnapshot &s)
@@ -181,9 +288,12 @@ void PageView::penDownAt(const PenSnapshot &s)
     qInfo() << "pen: down" << s.x << s.y << "pressure" << s.pressure << "distance" << s.distance;
     if (core_)
         core_->sendPen(folio::kDown, s.x, s.y, s.pressure, timeField(s.tMs));
-    inkDirty_ = inkDirty_.join(ink_.down(page_.bits(), {s.x, s.y}));
-    if (!inkDirty_.empty())
-        modes_.ink(page_.rect());
+    const folio::Box box = ink_.down(page_.bits(), {s.x, s.y});
+    inkDirty_ = inkDirty_.join(box);
+    // A stroke that starts before the last one's PRESENT landed joins its
+    // Pen rectangle; onPresent() drops the rectangle when nothing waits.
+    if (!box.empty())
+        inkBox_ = inkSettling_ ? inkBox_.join(box) : box;
 }
 
 void PageView::penMoveTo(const PenSnapshot &s)
@@ -191,7 +301,10 @@ void PageView::penMoveTo(const PenSnapshot &s)
     lastContactMs_ = nowMs();
     if (core_)
         core_->sendPen(folio::kMove, s.x, s.y, s.pressure, timeField(s.tMs));
-    inkDirty_ = inkDirty_.join(ink_.move(page_.bits(), {s.x, s.y}));
+    const folio::Box box = ink_.move(page_.bits(), {s.x, s.y});
+    inkDirty_ = inkDirty_.join(box);
+    if (!box.empty())
+        inkBox_ = inkBox_.join(box);
     last_ = s;
 }
 
@@ -201,6 +314,13 @@ void PageView::penUpAt()
     lastContactMs_ = nowMs();
     qInfo() << "pen: up" << last_.x << last_.y;
     ink_.up();
+    // Keep the Pen rectangle up: onPresent() drops it once its picture
+    // holds this stroke. The trace summary waits for paint() (this batch
+    // has not been painted yet) and logs there.
+    if (!inkBox_.empty())
+        inkSettling_ = true;
+    if (traceInk_)
+        traceSummaryPending_ = true;
     if (core_)
         core_->sendPen(folio::kUp, last_.x, last_.y, 0, timeField(last_.tMs));
 }

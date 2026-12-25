@@ -28,7 +28,7 @@ first run on the tablet is the test.
 
 ## Options
 
-`folio-shell [--core PATH] [--root DIR] [--pen-down N] [--pen-up N] [--idle-minutes N] [--screen-modes]`
+`folio-shell [--core PATH] [--root DIR] [--pen-down N] [--pen-up N] [--idle-minutes N] [--screen-modes] [--trace-ink]`
 
 - `--core`: default `folio-remarkable` next to the shell binary.
 - `--root`: data folder, default `/home/root/folio`.
@@ -40,7 +40,14 @@ first run on the tablet is the test.
 - `--screen-modes`: use the refresh modes of PRESENT (ARCHITECTURE.md). It
   calls symbols of reMarkable's own library that no header names. If they are
   missing the shell says so in the log and goes on without. Not seen on the
-  panel yet: try it by hand before it becomes the default (verify).
+  panel yet: try it by hand before it becomes the default (verify). Live ink
+  gets a Pen rectangle tight around the stroke, kept through the PRESENT
+  that settles it, then dropped.
+- `--trace-ink`: at each pen up, log one summary line: for every pen batch,
+  kernel event time to handled on the GUI thread, handled to `paint()`, and
+  kernel to paint (median, p95, max, ms), plus the largest batch and dirty
+  rectangle. Off by default; off costs no clock read and logs nothing.
+  It does not include the panel's own refresh time.
 
 ## Behaviour
 
