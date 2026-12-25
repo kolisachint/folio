@@ -1614,7 +1614,8 @@ impl Panel {
             }
         }
         assert_eq!(
-            bad, None,
+            bad,
+            None,
             "after {what}, {:?}, {:?}, first={first:?} sweeping={} moving={}",
             app.rel(),
             app.sheet,

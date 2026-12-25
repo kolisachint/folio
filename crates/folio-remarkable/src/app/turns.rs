@@ -96,7 +96,7 @@ impl Turns {
 /// every [`STEP`], and the last boundary is the clean page. A sweep that
 /// falls behind jumps straight to the strip that is due.
 fn due_step(elapsed: Duration) -> i64 {
-    (elapsed.as_millis() / STEP.as_millis() as u128 + 1).min(STEPS as u128) as i64
+    (elapsed.as_millis() / STEP.as_millis() + 1).min(STEPS as u128) as i64
 }
 
 impl<L: Link> App<L> {
