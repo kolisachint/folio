@@ -465,6 +465,122 @@ static void testEarlyDown()
     }
 }
 
+// Glass hold, sat_dist and near_rise (contact.h), from the pen-132136
+// faults: strokes cut at a light dip on the glass, saturated-pressure
+// dots in the air, and a resting pen drawing right after a pause.
+static void testGlassHoldSatNear()
+{
+    const auto feedN = [](Rig &r, int n, int p, int d) {
+        ContactEvent ev;
+        for (int i = 0; i < n; ++i) {
+            PenSample s;
+            s.inRange = s.touch = true;
+            s.pressure = p;
+            s.distance = d;
+            ev = r.feed(s);
+        }
+        return ev;
+    };
+    {   // hold: a dip to +70 on the glass (normal fall line is +111 here)
+        // neither ends the stroke nor draws; recovery is a Move
+        Rig r;
+        ContactConfig cfg;
+        cfg.glassHold = 30;
+        r.det.configure(cfg);
+        r.hover(50, 3650, 10);
+        r.press(10, 4095, 2);
+        CHECK(r.det.contact());
+        bool up = false, held = false;
+        for (int i = 0; i < 10; ++i) {
+            PenSample s;
+            s.inRange = s.touch = true;
+            s.pressure = 3720;  // +70: under the fall line, over glassHold
+            s.distance = 2;
+            const ContactEvent ev = r.feed(s);
+            up = up || ev.type == ContactEvent::Up;
+            held = held || (ev.type == ContactEvent::None && r.det.contact());
+        }
+        CHECK(!up && held && r.det.contact());
+        // recovery: a Move, carrying the held samples to replay in order
+        bool recovered = false, replayed = false;
+        for (int i = 0; i < 3; ++i) {
+            PenSample s;
+            s.inRange = s.touch = true;
+            s.pressure = 4095;
+            s.distance = 2;
+            const ContactEvent ev = r.feed(s);
+            recovered = recovered || ev.type == ContactEvent::Move;
+            replayed = replayed || !ev.replay.empty();
+        }
+        CHECK(recovered && replayed);
+        // a real lift out of a hold still ends the stroke
+        feedN(r, 3, 3720, 2);
+        bool lifted = false;
+        for (int i = 0; i < 12 && !lifted; ++i)
+            lifted = feedN(r, 1, 3650, 10).type == ContactEvent::Up;
+        CHECK(lifted);
+    }
+    {   // hold off (the default): the same dip ends the stroke
+        Rig r;
+        r.det.configure(ContactConfig{});
+        r.hover(50, 3650, 10);
+        r.press(10, 4095, 2);
+        bool up = false;
+        for (int i = 0; i < 12 && !up; ++i)
+            up = feedN(r, 1, 3720, 2).type == ContactEvent::Up;
+        CHECK(up);
+    }
+    {   // the hold cap: a pen resting at +70 cannot hold the stroke open
+        Rig r;
+        ContactConfig cfg;
+        cfg.glassHold = 30;
+        cfg.glassHoldMs = 40;
+        r.det.configure(cfg);
+        r.hover(50, 3650, 10);
+        r.press(10, 4095, 2);
+        bool up = false;
+        for (int i = 0; i < 60 && !up; ++i)
+            up = feedN(r, 1, 3720, 2).type == ContactEvent::Up;
+        CHECK(up);
+    }
+    {   // sat_dist: pressure at saturation in the air (+55 over a 4040
+        // baseline) is not contact at distance 16, is at 14
+        Rig r;
+        ContactConfig cfg;
+        cfg.satDist = 14;
+        r.det.configure(cfg);
+        r.hover(50, 4040, 20);
+        CHECK(feedN(r, 3, 4095, 16).type != ContactEvent::Down);
+        CHECK(!r.det.contact());
+        bool down = false;
+        for (int i = 0; i < 3 && !down; ++i)
+            down = feedN(r, 1, 4095, 14).type == ContactEvent::Down;
+        CHECK(down);
+        Rig r2;
+        ContactConfig cfg2;
+        cfg2.satDist = 16;  // the old rule fires at distance 16
+        r2.det.configure(cfg2);
+        r2.hover(50, 4040, 20);
+        bool down2 = false;
+        for (int i = 0; i < 3 && !down2; ++i)
+            down2 = feedN(r2, 1, 4095, 16).type == ContactEvent::Down;
+        CHECK(down2);
+    }
+    {   // near_rise: gate (b) needs its own rise when set; 0 = earlyRise
+        Rig r;
+        ContactConfig cfg;
+        cfg.nearRise = 110;
+        r.det.configure(cfg);
+        r.hover(50, 3650, 10);
+        CHECK(feedN(r, 8, 3740, 2).type != ContactEvent::Down);  // +90 < 110
+        CHECK(!r.det.contact());
+        bool down = false;
+        for (int i = 0; i < 6 && !down; ++i)
+            down = feedN(r, 1, 3770, 2).type == ContactEvent::Down;  // +120
+        CHECK(down);
+    }
+}
+
 static void testConfig()
 {
     PenConfig cfg;
@@ -660,6 +776,7 @@ int main()
     testRubberAndTouchGate();
     testBridge();
     testEarlyDown();
+    testGlassHoldSatNear();
     testConfig();
     printf(failures ? "contact test: %d failed\n" : "contact test: all passed\n", failures);
     return failures ? 1 : 0;

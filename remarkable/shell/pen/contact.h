@@ -62,6 +62,33 @@
 //   delay is measured from the last dip in the noisy rise, so it understates
 //   the whole rise; the early down still fire at the same excess crossing
 //   either way.) `earlyRise` 0, or >= `rise`, turns both gates off.
+// - Glass hold (`glassHold`, try 30 once the shell replays held samples):
+//   on the glass, a dip under the normal fall line neither ends the stroke
+//   nor is drawn yet; the samples are buffered and handed back in
+//   `ContactEvent::replay` on recovery, so a light mid-stroke dip (most
+//   cuts in pen-132136: 87 -> 30 with the hold, at distance 0-3, excess
+//   still 25-110) keeps its true path, while the decay at a real lift is
+//   dropped with the up and draws no tail (tails >6 px: 266 for the plain
+//   glass_fall=30, 109 for the hold, 80 with neither, on pen-132136).
+//   Without the shell consuming `replay` the same hold joins straight
+//   chords across dips (126 joins >6 px) - better than cuts, worse paths.
+//   A hold lasts at most `glassHoldMs` (300), so a pen resting on the
+//   glass cannot hold a stroke open.
+// - Saturation alone (`satDist`, default 14) needs the pen near the glass:
+//   in pen-132136's first seconds and after long pauses the hovering
+//   pressure itself reaches 4000-4095 at distance 16, and the old rule
+//   drew dots there (no rise at all: peak excess -38..+50). At 14 those
+//   strokes shrink or vanish and firm-sample misses do not change on any
+//   recording; at 12 they explode on pen-125505, whose baseline creeps up
+//   to ~4030 for tens of seconds (hover pressure ~4095 sustained, baseline
+//   rising at tau 400 between strokes) so writing there lives off
+//   saturation alone. That creep is also why no baseline-tau change is
+//   taken: faster rise/fall taus all cost down delay on some recording.
+// - `nearRise` (0 = `earlyRise`): gate (b) at its own threshold. A pen
+//   resting on the glass after a pause sits at +80..100 for seconds
+//   (pen-132136 t=518-520 s: isolated dabs peaking at +88..96, ~1 s from
+//   any writing); near_rise 100 removes those at a cost of 1-3 ms on the
+//   replay delay p90, so it stays a pen.conf choice, not the default.
 // - Leaving range, or a distance past `resetDistance`, ends any stroke at
 //   once and drops the baseline: the next approach starts a fresh one.
 // - SYN_DROPPED (resync sample): any stroke ends, the baseline and the filter
@@ -107,7 +134,17 @@ struct ContactConfig {
     int glassFall = 0;           // excess under which contact ends while the pen is on the
                                  // glass (0 = off: the two rules above, at any height)
     int glassDist = 3;           // ABS_DISTANCE at or under this is on the glass
+    int glassHold = 0;           // on the glass, samples with excess under the normal
+                                 // fall line but at/above this are held (alive, not
+                                 // drawn) instead of ending the stroke: a light dip
+                                 // mid-stroke is replayed on recovery, the decay at
+                                 // a real lift is never drawn (0 = off; try 30 once
+                                 // the shell consumes ContactEvent::replay)
+    int glassHoldMs = 300;       // a hold lasts at most this long, then the normal
+                                 // rules take over (pen resting on the glass)
     int saturated = 4000;        // filtered pressure that alone means contact
+    int satDist = 14;            // ... but only at distance <= this (16 = off, the
+                                 // old rule; the pen in the air can reach 4000+)
     int distDown = 16;           // down needs distance <= this
     int distUp = 24;             // contact holds while distance <= this
     int resetDistance = 45;      // past this, the baseline is dropped
@@ -124,6 +161,8 @@ struct ContactConfig {
     int earlyDist = 8;           // gate (a): ... and at distance <= this
     int nearDist = 2;            // gate (b): distance <= this ...
     int nearMs = 10;             // gate (b): ... held this long means on the glass
+    int nearRise = 0;            // gate (b) excess (0 = earlyRise; a pen resting on
+                                 // the glass after a pause can sit at +80..100)
     bool median = true;          // median-of-3 pressure filter
     bool requireTouch = true;    // BTN_TOUCH must be set (healthy pens need it;
                                  // the owner's pen always sets it)
@@ -142,6 +181,12 @@ struct ContactEvent {
     // Down only: the samples the stroke starts with, oldest first, ending with
     // the sample fed now. Empty for other events.
     std::vector<PenSample> backfill;
+    // Move only, glass hold: the held samples before this one, oldest first,
+    // to be drawn/sent (in order) before the sample fed now, so a recovered
+    // dip keeps its true path instead of a straight chord. Empty unless a
+    // hold just ended. If the stroke ended during the hold the held samples
+    // are dropped, which is the point: the lift-off decay draws no tail.
+    std::vector<PenSample> replay;
 };
 
 class ContactDetector {
@@ -262,23 +307,27 @@ public:
             // Last sample still near the baseline: the stroke starts after it.
             if (excess < double(cfg_.rise) / 4.0)
                 lowSeq_ = ev.seq;
+            const int nearRise = cfg_.nearRise > 0 ? cfg_.nearRise : cfg_.earlyRise;
             const bool early = cfg_.earlyRise > 0 && cfg_.earlyRise < cfg_.rise &&
-                               touchOk && excess >= cfg_.earlyRise &&
-                               ((s.distance <= cfg_.earlyDist && haveUp_ &&
-                                 now_ - lastUpNow_ <= cfg_.earlyAfterUpMs &&
+                               touchOk &&
+                               ((excess >= cfg_.earlyRise && s.distance <= cfg_.earlyDist &&
+                                 haveUp_ && now_ - lastUpNow_ <= cfg_.earlyAfterUpMs &&
                                  minExcessSinceUp_ < double(cfg_.earlyRise) / 2.0) ||
-                                (s.distance <= cfg_.nearDist && lowDistSince_ >= 0 &&
-                                 now_ - lowDistSince_ >= cfg_.nearMs));
+                                (excess >= nearRise && s.distance <= cfg_.nearDist &&
+                                 lowDistSince_ >= 0 && now_ - lowDistSince_ >= cfg_.nearMs));
+            const bool satHit = sat && s.distance <= cfg_.satDist;
             const bool hit = touchOk && s.distance <= cfg_.distDown &&
-                             (excess >= cfg_.rise || sat || early);
+                             (excess >= cfg_.rise || satHit || early);
             if (!hit) {
                 candCount_ = 0;
                 return ev;
             }
-            if (sat || ++candCount_ >= cfg_.confirmSamples) {
+            if (satHit || ++candCount_ >= cfg_.confirmSamples) {
                 contact_ = true;
                 peak_ = excess;
                 gapSince_ = -1;
+                holdSince_ = -1;
+                held_.clear();
                 candCount_ = 0;
                 ev.type = ContactEvent::Down;
                 // If no baseline existed when this approach began (the pen
@@ -295,17 +344,50 @@ public:
         // lift; falling under a share of the stroke's own peak ends it too.
         if (excess > peak_)
             peak_ = excess;
+        const double normalFall =
+            std::max(double(cfg_.fall), peak_ * double(cfg_.peakFallPct) / 100.0);
+        // Glass hold: on the glass (distance <= glassDist) a light hand is
+        // still writing even when the excess dips under the normal fall
+        // line, so those samples neither end the stroke nor are drawn
+        // (like a bridged gap): if the pressure recovers the next move
+        // joins straight across the dip; if it was a real lift, the decay
+        // was never drawn, so no tail. At most glassHoldMs, so a pen
+        // resting on the glass cannot hold a stroke open for ever.
+        if (cfg_.glassHold > 0 && touchOk && s.distance <= cfg_.glassDist &&
+            excess >= cfg_.glassHold && !sat) {
+            if (excess >= normalFall) {
+                holdSince_ = -1;
+                gapSince_ = -1;
+                ev.type = ContactEvent::Move;
+                ev.replay = held_;
+                held_.clear();
+                return ev;
+            }
+            if (holdSince_ < 0)
+                holdSince_ = now_;
+            if (now_ - holdSince_ <= cfg_.glassHoldMs) {
+                gapSince_ = -1;
+                held_.push_back(s);
+                return ev;  // held: alive, nothing drawn yet
+            }
+            // Cap spent: fall through to the normal rules. holdSince_ stays
+            // in the past (recovery above resets it), so the cap does not
+            // re-arm on the next sample.
+        }
         // On the glass a hand that presses less is still writing; a lift
         // shows in the height within a few samples. So near the glass only
         // `glassFall` ends a stroke, above it the stricter rule does.
         const bool onGlass = cfg_.glassFall > 0 && s.distance <= cfg_.glassDist;
         const double fallNow =
-            onGlass ? double(std::min(cfg_.glassFall, cfg_.fall))
-                    : std::max(double(cfg_.fall), peak_ * double(cfg_.peakFallPct) / 100.0);
+            onGlass ? double(std::min(cfg_.glassFall, cfg_.fall)) : normalFall;
         const bool ok = touchOk && s.distance <= cfg_.distUp && (excess >= fallNow || sat);
         if (ok) {
             gapSince_ = -1;
             ev.type = ContactEvent::Move;
+            if (!held_.empty()) {
+                ev.replay = held_;
+                held_.clear();
+            }
             return ev;
         }
         if (gapSince_ < 0)
@@ -414,6 +496,8 @@ private:
         lastUpNow_ = 0;
         minExcessSinceUp_ = 1e9;
         lowDistSince_ = -1;
+        holdSince_ = -1;
+        held_.clear();
     }
 
     void noteUp()
@@ -421,6 +505,7 @@ private:
         haveUp_ = true;
         lastUpNow_ = now_;
         minExcessSinceUp_ = 1e9;
+        held_.clear();  // a hold that ends in an up drops its samples (no tail)
     }
 
     ContactConfig cfg_;
@@ -439,6 +524,8 @@ private:
     int64_t lastUpNow_ = 0;       // internal clock at that up (gate (a))
     double minExcessSinceUp_ = 1e9;  // lowest excess since that up (gate (a))
     int64_t lowDistSince_ = -1;   // internal clock since distance <= nearDist (gate (b))
+    int64_t holdSince_ = -1;      // internal clock since the current glass hold began
+    std::vector<PenSample> held_;  // glass-hold samples, replayed on recovery
     int64_t now_ = 0;
     int64_t lastRawT_ = 0;
     bool haveT_ = false;
