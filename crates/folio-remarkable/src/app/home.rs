@@ -101,5 +101,16 @@ fn today() -> (String, DayPart) {
         now.day,
         name(&months, now.month.wrapping_sub(1))
     );
+    #[cfg(test)]
+    let now = crate::device::LocalTime {
+        hour: TEST_HOUR.get().unwrap_or(now.hour),
+        ..now
+    };
     (date, DayPart::at_hour(now.hour))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The hour Home takes it to be in a test, in place of the real one.
+    pub(super) static TEST_HOUR: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
