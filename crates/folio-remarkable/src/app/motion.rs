@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use folio_layout::Canvas;
 
-use super::{diff_rect, App, Box4};
+use super::{diff_rect, App, Box4, STEP};
 use crate::art::moves::{book_lands, cover_opens, union, SKY_STEPS};
 use crate::art::store::TILE;
 use crate::art::{sky, sky_rect};
@@ -23,11 +23,6 @@ use crate::proto::{Msg, MODE_ANIMATION, MODE_CONTENT, MODE_UI, PRESENTED};
 use crate::screens::home::Sky;
 use crate::screens::{covers, submenu, Act, Hit};
 
-/// Between two steps of a movement: the panel needs about this long
-/// for one refresh the eye can follow (verify on the panel), and
-/// PRESENTED only says the shell copied the step. The Sweep
-/// (`turns`) is paced by the same step.
-pub(super) const STEP: Duration = Duration::from_millis(160);
 /// A cover is outlined when a finger rests on it this long, so that a swipe
 /// over the covers changes nothing.
 const REST: Duration = Duration::from_millis(120);
@@ -74,6 +69,20 @@ impl Motion {
             _ if self.rising => SKY_STEPS[0],
             _ => 1.0,
         }
+    }
+
+    /// When the next step of a movement, or the outline of a resting
+    /// cover, is due; `None` when nothing is moving.
+    pub(super) fn due_at(&self, now: Instant) -> Option<Instant> {
+        let mut due: Option<Instant> = None;
+        if self.moving.is_some() {
+            due = Some(self.last.map_or(now, |t| t + STEP));
+        }
+        if let Some((_, at)) = self.touched {
+            let t = at + REST;
+            due = Some(due.map_or(t, |d| d.min(t)));
+        }
+        due
     }
 
     fn due(&self, now: Instant) -> bool {

@@ -22,8 +22,7 @@ use std::time::{Duration, Instant};
 
 use folio_layout::Canvas;
 
-use super::motion::STEP;
-use super::App;
+use super::{App, STEP};
 use crate::kit::{self, Rect, H, W};
 use crate::link::Link;
 use crate::proto::{MODE_ANIMATION, MODE_CONTENT, MODE_FULL};
@@ -73,6 +72,10 @@ impl Turns {
     }
     pub(super) fn sweeping(&self) -> bool {
         self.sweep.is_some()
+    }
+    /// When the next strip, or the clean page, of a sweep is due.
+    pub(super) fn sweep_due(&self) -> Option<Instant> {
+        self.sweep.as_ref().map(|s| s.since + STEP * s.step as u32)
     }
     pub(super) fn end_sweep(&mut self) {
         self.sweep = None;
@@ -153,8 +156,10 @@ impl<L: Link> App<L> {
     }
 
     /// The next step of a sweep that is due, once the panel is done with
-    /// the last one. A finger (or anything else) waiting ends it with
-    /// the clean page at once.
+    /// the last one. Only the clock ends it this way: a new finger or
+    /// pen down ends it at once (`finish_sweep`, from `touch`), and
+    /// other input waiting — another finger's lift, a cancel — does
+    /// not cut a step short.
     pub(super) fn sweep_on(&mut self) -> io::Result<()> {
         if self.turns.sweep.is_none() || self.presenter.has_outstanding() {
             return Ok(());
@@ -163,7 +168,7 @@ impl<L: Link> App<L> {
             return Ok(());
         };
         let due = due_step(self.now().saturating_duration_since(s.since));
-        if due >= STEPS || self.presenter.link.poll_ready() {
+        if due >= STEPS {
             return self.present(s.new, None, s.mode);
         }
         if due <= s.step {
@@ -231,7 +236,10 @@ mod tests {
             let mut before = old;
             let mut step = 0;
             while step < STEPS - 1 {
-                let (from, to) = (W * step as i32 / STEPS as i32, W * (step + 1) as i32 / STEPS as i32);
+                let (from, to) = (
+                    W * step as i32 / STEPS as i32,
+                    W * (step + 1) as i32 / STEPS as i32,
+                );
                 let dirty = apply(&mut c, &new, forward, from, to);
                 let (x, y, w, h) = super::super::diff_rect(&before, &c).unwrap();
                 assert_eq!(Rect::new(x, y, w, h), dirty, "step {step}, {forward}");
@@ -261,6 +269,10 @@ mod tests {
             assert_eq!(c.pixels[x as usize], 100, "revealed at {x}");
         }
         assert_eq!(c.pixels[0], 255, "the rest is still the old page");
-        assert_eq!(c.pixels[(W - dirty.w) as usize], 0, "the bar is at the edge");
+        assert_eq!(
+            c.pixels[(W - dirty.w) as usize],
+            0,
+            "the bar is at the edge"
+        );
     }
 }

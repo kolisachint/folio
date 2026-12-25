@@ -61,9 +61,12 @@ impl<L: Link> App<L> {
 
     /// One TOUCH message.
     pub fn on_touch(&mut self, phase: i32, id: i32, x: i32, y: i32, ms: i64) -> io::Result<()> {
-        // A finger ends a sweep at once: the clean page, then the
-        // finger acts on it.
-        self.finish_sweep()?;
+        // A new finger ends a sweep at once: the clean page, then the
+        // finger acts on it. The rest of a gesture already under way
+        // (a move, a lift, a cancel) does not cut it short.
+        if phase == PHASE_DOWN {
+            self.finish_sweep()?;
+        }
         let (x, y) = self.on_page(x, y);
         if self.reading() && self.pdf().is_some() {
             return self.pdf_touch(phase, id, x, y, ms);
@@ -266,7 +269,9 @@ impl<L: Link> App<L> {
         _pressure: i32,
         ms: i32,
     ) -> io::Result<()> {
-        self.finish_sweep()?;
+        if phase == PHASE_DOWN {
+            self.finish_sweep()?;
+        }
         let (x, y) = self.on_page(x, y);
         let ms = ms.max(0) as u64;
         // The pen marks what is seen.

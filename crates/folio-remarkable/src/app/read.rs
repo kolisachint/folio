@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use folio_layout::{Face, PageTextLine, Pos};
 
 use super::zones::{zone, Zone};
-use super::{App, Float, LiveInk, OpenBook, Sheet};
+use super::{App, Float, LiveInk, OpenBook, Sheet, FLOAT_EVERY, SCRUB_REST};
 use crate::book::{Book, Format};
 use crate::book_page::{self, PageInfo};
 use crate::counts;
@@ -25,12 +25,6 @@ use crate::state::{Bookmark, Margin, Settings, SIZE_MAX};
 pub(super) const FULL_EVERY: u64 = 6;
 /// Minutes without a turn are not reading.
 const PAUSE: Duration = Duration::from_secs(180);
-/// The small page under a finger changes at most this often.
-const FLOAT_EVERY: Duration = Duration::from_millis(180);
-/// A finger on the scrub line that has not moved for this long has
-/// rested, or slowed to this: the small page is drawn for where it
-/// is. While it moves, only the knob follows (guess, tune on the panel).
-const SCRUB_REST: Duration = Duration::from_millis(120);
 /// A stroke of the pen that stays within this box is a dot: a tap.
 const DOT: i32 = 24;
 
@@ -58,6 +52,9 @@ pub(super) struct Read {
     preview_at: Option<f32>,
     knob_number: String,
     knob_share: Option<f32>,
+    /// The share the knob last presented stands at, when it has
+    /// presented one since the finger went down.
+    pub(super) knob_at: Option<f32>,
     knobbed: bool,
     /// When the page on screen came up, for the reading time.
     pub since: Instant,
@@ -80,6 +77,7 @@ impl Read {
             preview_at: None,
             knob_number: String::new(),
             knob_share: None,
+            knob_at: None,
             knobbed: false,
             since: now,
             pinch: None,
@@ -452,11 +450,46 @@ impl<L: Link> App<L> {
         if self.presenter.has_outstanding() {
             return Ok(());
         }
+        // A small page drawn for another share comes away cleanly
+        // first, in its own rectangle: it would otherwise stand showing
+        // its old page and number beside a knob that has moved on. It
+        // meets neither strip (the page ends above the tools, well
+        // short of the edge ring), so nothing is cut in it; it is
+        // simply stale. The knob follows when that step is answered.
+        if self.float.is_some() && self.read.preview_at != Some(share) {
+            return self.leave_float();
+        }
         match self.sheet {
             Some(Sheet::Tools) => self.tools_knob(share),
             None if self.edge_knob() => self.edge_step(share),
             _ => Ok(()),
         }
+    }
+
+    /// Presents the knob for the newest share, when the one standing
+    /// is not it: after a move that was only noted, when its step is
+    /// answered (`on_presented`) or between messages (`scrub_idle`).
+    pub(super) fn knob_catchup(&mut self) -> io::Result<()> {
+        let Some(share) = self.read.at else {
+            return Ok(());
+        };
+        if self.read.knob_at == Some(share) {
+            return Ok(());
+        }
+        self.knob_present(share)
+    }
+
+    /// Takes the small page away: the picture without it (its knob and
+    /// number already at the finger's share), its rectangle clean.
+    fn leave_float(&mut self) -> io::Result<()> {
+        self.float = None;
+        self.read.preview_at = None;
+        // The strip was not in that rectangle: a cancel must still
+        // take it clean (see `end_float`).
+        self.read.knobbed = true;
+        let c = self.compose();
+        self.shown = Some(c);
+        self.present_shown(crate::screens::read::preview_rect(), crate::proto::MODE_UI)
     }
 
     /// Whether the ring at the page's edge can be moved by itself.
@@ -475,15 +508,20 @@ impl<L: Link> App<L> {
     }
 
     /// The strip holding the number row and the scrub line.
-    fn tools_strip(&self) -> Rect {
+    pub(super) fn tools_strip(&self) -> Rect {
         let y = self.tools_row();
-        Rect::new(0, y, crate::kit::W, crate::screens::submenu::SCRUB_Y + 128 - y)
+        Rect::new(
+            0,
+            y,
+            crate::kit::W,
+            crate::screens::submenu::SCRUB_Y + 128 - y,
+        )
     }
 
     fn tools_knob(&mut self, share: f32) -> io::Result<()> {
-        let Some(mut c) = self.shown.clone() else {
+        if self.shown.is_none() {
             return Ok(());
-        };
+        }
         let (number, line) = self.scrub_line(share);
         let row = self.tools_row();
         // The number's place, cleared as wide as either number, then the
@@ -491,8 +529,13 @@ impl<L: Link> App<L> {
         let width = |f: &mut folio_layout::Fonts, s: &str| {
             crate::kit::text::measure(f, Face::Sans, 31.0, s).ceil() as i32
         };
-        let wide = width(&mut self.fonts, &self.read.knob_number)
-            .max(width(&mut self.fonts, &number));
+        let wide =
+            width(&mut self.fonts, &self.read.knob_number).max(width(&mut self.fonts, &number));
+        // The picture on the panel changed in place: taken out, changed,
+        // and put straight back — no copy on this hottest path.
+        let Some(mut c) = self.shown.take() else {
+            return Ok(());
+        };
         crate::kit::block(&mut c, Rect::new(1340 - wide - 8, row, wide + 8, 102), 255);
         crate::kit::text::text_right(
             &mut self.fonts,
@@ -505,7 +548,6 @@ impl<L: Link> App<L> {
             &number,
             0,
         );
-        self.read.knob_number = number;
         // The line again on its cleared row: ticks, marks and ring are
         // as the tools drew them, only the knob has moved.
         crate::kit::block(
@@ -515,15 +557,19 @@ impl<L: Link> App<L> {
         );
         crate::kit::shapes::scrub(&mut c, crate::screens::submenu::SCRUB_Y, &line);
         self.shown = Some(c);
+        self.read.knob_number = number;
+        self.read.knob_at = Some(share);
         self.read.knobbed = true;
         let strip = self.tools_strip();
         self.present_shown(strip, crate::proto::MODE_ANIMATION)
     }
 
     fn edge_step(&mut self, share: f32) -> io::Result<()> {
-        let Some(mut c) = self.shown.clone() else {
+        if self.shown.is_none() {
             return Ok(());
-        };
+        }
+        // Everything needed is gathered before the picture is taken
+        // out, so no path can leave it out.
         // The ring as it stands, and where it goes: the old is rubbed
         // out (the edge's leaves and tabs are redrawn over the rub),
         // then the edge is drawn again with the ring at the finger.
@@ -544,10 +590,14 @@ impl<L: Link> App<L> {
             Rect::new(crate::kit::W - 26, y - 26, 26, 52)
         };
         let (a, b) = (ring(was), ring(share));
+        let Some(mut c) = self.shown.take() else {
+            return Ok(());
+        };
         crate::kit::block(&mut c, a, 255);
         crate::kit::shapes::page_edge(&mut c, share, &shares, thin);
         self.shown = Some(c);
         self.read.knob_share = Some(share);
+        self.read.knob_at = Some(share);
         self.read.knobbed = true;
         let (y0, y1) = (a.y.min(b.y), a.bottom().max(b.bottom()));
         self.present_shown(
@@ -571,33 +621,54 @@ impl<L: Link> App<L> {
         }
     }
 
-    /// Draws the small page for the newest share, when the finger
-    /// rests or slows and no input is waiting ahead of it.
+    /// When this scrub next has timed work: its small page at the
+    /// newest share, or a knob still lagging behind it. `None` when
+    /// the finger is not scrubbing, or both stand at its share.
+    pub(super) fn scrub_due(&self) -> Option<Instant> {
+        let share = self.read.at?;
+        if self.read.preview_at != Some(share) {
+            let rest = self.read.moved + SCRUB_REST;
+            return Some(match self.float.is_some() {
+                true => rest.max(self.read.floated + FLOAT_EVERY),
+                false => rest,
+            });
+        }
+        match self.read.knob_at {
+            Some(at) if at == share => None,
+            _ => match self.sheet {
+                Some(Sheet::Tools) => Some(self.read.moved),
+                None if self.edge_knob() => Some(self.read.moved),
+                _ => None,
+            },
+        }
+    }
+
+    /// Between messages: the knob for a move that was only noted, and
+    /// the small page for the newest share when the finger rests or
+    /// slows and no input is waiting ahead of it. The small page, when
+    /// due, draws the knob with it, so it comes first.
     pub(super) fn scrub_idle(&mut self) -> io::Result<()> {
         let Some(share) = self.read.at else {
             return Ok(());
         };
-        if self.read.preview_at == Some(share) {
-            return Ok(());
-        }
         let now = self.now();
-        if now.saturating_duration_since(self.read.moved) < SCRUB_REST {
-            return Ok(());
+        let rested = now.saturating_duration_since(self.read.moved) >= SCRUB_REST;
+        let spaced =
+            self.float.is_none() || now.saturating_duration_since(self.read.floated) >= FLOAT_EVERY;
+        let preview_due = self.read.preview_at != Some(share) && rested && spaced;
+        if preview_due && !self.presenter.has_outstanding() && !self.presenter.link.poll_ready() {
+            self.read.floated = now;
+            self.read.preview_at = Some(share);
+            self.float = match self.open {
+                Some(OpenBook::Pdf(_)) => self.pdf_float(share),
+                _ => self.text_float(share),
+            };
+            // The sheet drawn with the page puts the knob right too.
+            self.read.knob_at = Some(share);
+            self.read.knobbed = true;
+            return self.update_sheet();
         }
-        let due = now.saturating_duration_since(self.read.floated) >= FLOAT_EVERY;
-        if self.float.is_some() && !due {
-            return Ok(());
-        }
-        if self.presenter.has_outstanding() || self.presenter.link.poll_ready() {
-            return Ok(());
-        }
-        self.read.floated = now;
-        self.read.preview_at = Some(share);
-        self.float = match self.open {
-            Some(OpenBook::Pdf(_)) => self.pdf_float(share),
-            _ => self.text_float(share),
-        };
-        self.update_sheet()
+        self.knob_catchup()
     }
 
     fn text_float(&mut self, share: f32) -> Option<Float> {
@@ -636,6 +707,7 @@ impl<L: Link> App<L> {
         self.read.preview_at = None;
         self.read.knob_number.clear();
         self.read.knob_share = None;
+        self.read.knob_at = None;
         self.read.knobbed = false;
         let Some(share) = at.filter(|_| go) else {
             if floating {
@@ -666,9 +738,22 @@ impl<L: Link> App<L> {
             }
         };
         if tools && self.screen == Screen::Read {
+            // What `open_tools` did, in the same picture: undo and the
+            // pen are finished with (the sheet's hits, its top and the
+            // live ink areas come from `compose` and `sync_ink` in
+            // `show`, as they did from `update_sheet`).
+            self.read.undo = None;
+            self.pen.reset();
             self.sheet = Some(Sheet::Tools);
-        }
-        self.show(if moved { MODE_FULL } else { MODE_CONTENT })
+        };
+        // No full clean for a jump the finger made: the count of turns
+        // decides, as it does for a tap. (Jumps from Contents, a
+        // bookmark or a highlight keep theirs in `jump`.)
+        let clean = moved
+            && self
+                .text()
+                .is_some_and(|r| r.turns() > 0 && r.turns().is_multiple_of(FULL_EVERY));
+        self.show(if clean { MODE_FULL } else { MODE_CONTENT })
     }
 
     // ------------------------------------------------------------ bookmarks

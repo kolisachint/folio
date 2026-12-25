@@ -145,9 +145,17 @@ impl<L: Link> App<L> {
             return self.leave(0, true);
         }
         // While pages are counted the pauses between messages are for that.
+        // Otherwise the wait ends when the next timed step is due, so a
+        // sweep, a movement or a resting scrub is not left waiting out a
+        // whole slice; with nothing due (or a step still outstanding,
+        // whose PRESENTED wakes the wait at once) it is a full slice,
+        // and the loop sleeps through it as before.
         let wait = match self.counting() {
             true => Duration::from_millis(1),
-            false => RECV_SLICE,
+            false => match (self.presenter.has_outstanding(), self.next_due()) {
+                (false, Some(due)) => due.saturating_duration_since(self.now()).min(RECV_SLICE),
+                _ => RECV_SLICE,
+            },
         };
         let next = match self.motion.later.pop_front() {
             Some(m) => Ok(Recv::Msg(m)),

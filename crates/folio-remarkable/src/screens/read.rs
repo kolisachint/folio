@@ -129,11 +129,18 @@ pub fn tip(f: &mut Fonts) -> (Canvas, Hits) {
 /// Scale of the page in [`preview`].
 const SMALL: f32 = 0.44;
 
+/// The place [`preview`] covers: so it can be taken away again with
+/// exactly the rectangle it was drawn in.
+pub fn preview_rect() -> Rect {
+    let (w, h) = ((W as f32 * SMALL) as i32, (kit::H as f32 * SMALL) as i32);
+    Rect::new((W - w) / 2 - 30, 120, w + 60, h + 170)
+}
+
 /// The small page under a finger on the scrub line. `page` is a whole
 /// page. Returns the place it covers.
 pub fn preview(f: &mut Fonts, c: &mut Canvas, page: &Canvas, title: &str, number: &str) -> Rect {
     let (w, h) = ((W as f32 * SMALL) as i32, (kit::H as f32 * SMALL) as i32);
-    let r = Rect::new((W - w) / 2 - 30, 120, w + 60, h + 170);
+    let r = preview_rect();
     block(c, r, PAPER);
     outline(c, r, 7, INK);
     let right = r.right() as f32 - 37.0;
