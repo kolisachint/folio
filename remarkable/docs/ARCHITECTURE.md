@@ -109,11 +109,29 @@ on the panel". The shell clips every
 rectangle to the page. A PRESENT that clips to nothing copies nothing but still
 gets its PRESENTED.
 
-While the pen is in range, and for 500 ms after, the shell sends no new touch
-downs and cancels any touch in progress. PEN is sent only for real contact:
-BTN_TOUCH alone is not trusted, so pressure and height above the page must also
-pass thresholds (a worn tip sticks pressed and reports full pressure in the air). Five
-fingers held for 2 s quit the shell, whatever the core does.
+While the pen is in range, and for `pen_quiet_ms` (500) after, the shell sends
+no new touch downs and cancels any touch in progress (palm rejection uses
+inRange, never contact). PEN is sent only for real contact, decided by
+`contact.h` (`shell/`, no Qt) in one of two modes set by `pen.conf`:
+
+- `rise` (default): the owner's pen reports BTN_TOUCH always and ~3300-3900
+  pressure in the air, and its distance while writing overlaps hovering, so
+  neither absolute pressure nor height says contact. The shell tracks the
+  hovering pressure baseline (falls fast, rises slowly, not in contact) and
+  calls down at +130 over it, or at once at saturation (4000+); up under +60,
+  under 15% of the stroke's peak rise, or past the distance gate. Median-of-3
+  filtering, a 40 ms gap bridge and backfill to the start of the rise keep
+  light strokes whole. A pen landing saturated before any baseline exists
+  still goes down; a light first touch with no baseline cannot be told from
+  hover until the pressure changes.
+- `height`: the old rule (BTN_TOUCH, pressure and distance thresholds).
+
+Every number is in `state/pen.conf` under `--root` (`pen_config.h`), re-read
+live between strokes and tunable from the Mac with `scripts/pen-tune.py`,
+whose `replay` runs recordings through the same `contact.h`. The file also
+carries the core's nib widths (`nib_1_mm`, `nib_2_mm`, `nib_3_mm`,
+`highlighter_mm`), which the shell carries through unused. Five fingers
+held for 2 s quit the shell, whatever the core does.
 
 ## Ways out
 

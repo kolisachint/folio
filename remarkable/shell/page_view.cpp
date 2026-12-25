@@ -4,7 +4,10 @@
 #include "protocol.h"
 
 #include <QDebug>
+#include <QDir>
 #include <QEvent>
+#include <QFile>
+#include <QFileInfo>
 #include <QInputDevice>
 #include <QPainter>
 #include <QQuickWindow>
@@ -17,8 +20,7 @@
 
 namespace {
 
-constexpr qint64 kPenQuietMs = 500;     // no new touch downs this long after the pen
-constexpr int kFingersToQuit = 5;
+constexpr int kFingersToQuit = 5;  // penQuietMs lives in pen.conf (pen_config.h)
 constexpr int kHoldToQuitMs = 2000;
 
 QRect toRect(const folio::Box &b)
@@ -45,6 +47,23 @@ qint64 nowNs()
     timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return qint64(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+}
+
+PenSnapshot toSnapshot(const folio::PenSample &p)
+{
+    PenSnapshot s;
+    s.inRange = p.inRange;
+    s.touch = p.touch;
+    s.rubber = p.rubber;
+    s.resync = p.resync;
+    s.x = p.x;
+    s.y = p.y;
+    s.pressure = p.pressure;
+    s.distance = p.distance;
+    s.tiltX = p.tiltX;
+    s.tiltY = p.tiltY;
+    s.tMs = p.tMs;
+    return s;
 }
 
 // Times go out as i32; the clock wraps after about 24 days, which is harmless here.
@@ -80,6 +99,9 @@ PageView::PageView(QQuickItem *parent)
             connect(w, &QQuickWindow::frameSwapped, this, &PageView::onFrameSwappedGhostClear,
                     Qt::UniqueConnection);
     });
+    detector_.configure(penCfg_.contact);
+    penConfTimer_.setInterval(1000);
+    connect(&penConfTimer_, &QTimer::timeout, this, &PageView::checkPenConfig);
 
     if (!pen_.start(this, [this](const std::vector<PenSnapshot> &batch) { onPenBatch(batch); }))
         qWarning() << "pen: no device, touch only";
@@ -90,14 +112,164 @@ PageView::~PageView()
     pen_.stop();  // join the reader thread before the item goes away
 }
 
-void PageView::setPenThresholds(int penDown, int penUp, int distDown, int distUp)
+void PageView::setPenConfigFile(const QString &path)
 {
-    penDown_ = penDown;
-    penUp_ = penUp;
-    distDown_ = distDown;
-    distUp_ = distUp;
-    qInfo() << "pen: pressure down" << penDown_ << "up" << penUp_ << "distance down"
-            << distDown_ << "up" << distUp_;
+    penConfPath_ = path;
+    loadPenConfig(true);
+    penConfTimer_.start();
+}
+
+void PageView::setPenCliOverrides(bool penDownSet, int penDown, bool penUpSet, int penUp,
+                                  bool distDownSet, int distDown, bool distUpSet, int distUp)
+{
+    cliPenDown_ = penDownSet;
+    cliPenDownV_ = penDown;
+    cliPenUp_ = penUpSet;
+    cliPenUpV_ = penUp;
+    cliDistDown_ = distDownSet;
+    cliDistDownV_ = distDown;
+    cliDistUp_ = distUpSet;
+    cliDistUpV_ = distUp;
+    if (cliPenDown_ || cliPenUp_ || cliDistDown_ || cliDistUp_) {
+        penCfg_ = mergedPenConfig(filePenCfg_);
+        detector_.configure(penCfg_.contact);
+        qInfo() << "pen: command-line thresholds win over pen.conf"
+                << QString::fromStdString(folio::penConfigSummary(penCfg_));
+    }
+}
+
+folio::PenConfig PageView::mergedPenConfig(const folio::PenConfig &file) const
+{
+    folio::PenConfig out = file;
+    if (cliPenDown_)
+        out.contact.heightPenDown = cliPenDownV_;
+    if (cliPenUp_)
+        out.contact.heightPenUp = cliPenUpV_;
+    if (cliDistDown_)
+        out.contact.heightDistDown = cliDistDownV_;
+    if (cliDistUp_)
+        out.contact.heightDistUp = cliDistUpV_;
+    // A CLI half-pair can collide with a file half-pair (only --pen-down
+    // given, pen.conf has a higher pen_up). Pairs land together or not at all.
+    if (out.contact.heightPenUp >= out.contact.heightPenDown) {
+        qWarning() << "pen: pen-up/pen-down disagree between command line and pen.conf;"
+                      " file values kept";
+        out.contact.heightPenDown = file.contact.heightPenDown;
+        out.contact.heightPenUp = file.contact.heightPenUp;
+    }
+    if (out.contact.heightDistDown > out.contact.heightDistUp) {
+        qWarning() << "pen: dist-down/dist-up disagree between command line and pen.conf;"
+                      " file values kept";
+        out.contact.heightDistDown = file.contact.heightDistDown;
+        out.contact.heightDistUp = file.contact.heightDistUp;
+    }
+    return out;
+}
+
+void PageView::loadPenConfig(bool initial)
+{
+    const QFileInfo info(penConfPath_);
+    const QString stamp =
+        QString::number(info.lastModified().toMSecsSinceEpoch()) + "/" +
+        QString::number(info.size());
+    QFile f(penConfPath_);
+    if (!info.exists()) {
+        if (initial) {
+            // First run (or the file was removed): write every key with its
+            // default and a one-line explanation.
+            QDir().mkpath(info.absolutePath());
+            // Temporary name in the same folder, then rename: a reader (the
+            // core reads this file too) never sees half of it.
+            const QString tmpPath = penConfPath_ + ".tmp";
+            QFile tmp(tmpPath);
+            if (tmp.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                tmp.write(folio::penConfigFileText(filePenCfg_).c_str());
+                tmp.close();
+                if (QFile::rename(tmpPath, penConfPath_)) {
+                    qInfo() << "pen.conf: wrote defaults to" << penConfPath_;
+                } else {
+                    QFile::remove(penConfPath_);
+                    if (QFile::rename(tmpPath, penConfPath_))
+                        qInfo() << "pen.conf: wrote defaults to" << penConfPath_;
+                    else
+                        qWarning() << "pen.conf: cannot rename" << tmpPath << "into place,"
+                                      " using defaults in memory";
+                }
+            } else {
+                qWarning() << "pen.conf: cannot write" << penConfPath_ << tmp.errorString()
+                           << ", using defaults in memory";
+            }
+        } else if (!penConfMissingLogged_) {
+            qWarning() << "pen.conf:" << penConfPath_ << "is gone, last good settings kept";
+            penConfMissingLogged_ = true;
+        }
+        penConfExisted_ = false;
+        // Re-stat: the defaults just written must not look like a change.
+        const QFileInfo after(penConfPath_);
+        penConfStamp_ = QString::number(after.lastModified().toMSecsSinceEpoch()) + "/" +
+                        QString::number(after.size());
+        penCfg_ = mergedPenConfig(filePenCfg_);
+        applyPenConfig();
+        qInfo() << QString::fromStdString(folio::penConfigSummary(penCfg_));
+        return;
+    }
+    penConfExisted_ = true;
+    penConfMissingLogged_ = false;
+    if (!f.open(QIODevice::ReadOnly)) {
+        qWarning() << "pen.conf: cannot read" << penConfPath_ << f.errorString()
+                   << ", last good settings kept";
+        return;
+    }
+    const std::string text = QString::fromUtf8(f.readAll()).toStdString();
+    f.close();
+    folio::PenConfig next = filePenCfg_;
+    std::vector<std::string> errors;
+    folio::parsePenConfig(text, next, errors);
+    for (const std::string &e : errors)
+        qWarning() << QString::fromStdString(e);
+    filePenCfg_ = next;
+    penCfg_ = mergedPenConfig(filePenCfg_);
+    applyPenConfig();
+    penConfStamp_ = stamp;
+    qInfo() << QString::fromStdString(folio::penConfigSummary(penCfg_));
+}
+
+// Puts penCfg_ to work. Fast modes can be turned on while Folio runs; turning
+// them off waits for the next start (the items stay where they are).
+void PageView::applyPenConfig()
+{
+    detector_.configure(penCfg_.contact);
+    plan_.setSettleMs(penCfg_.settleMs);
+    if (penCfg_.traceInk != traceInk_ && !cliTraceInk_)
+        setTraceInk(penCfg_.traceInk);
+    if (penCfg_.screenModes)
+        useScreenModes();
+    else if (modes_.enabled())
+        qInfo() << "pen.conf: screen_modes = 0 counts from the next start";
+}
+
+void PageView::checkPenConfig()
+{
+    if (penConfPath_.isEmpty())
+        return;
+    const QFileInfo info(penConfPath_);
+    if (!info.exists()) {
+        if (penConfExisted_ && !penConfMissingLogged_) {
+            qWarning() << "pen.conf:" << penConfPath_ << "is gone, last good settings kept";
+            penConfMissingLogged_ = true;
+        }
+        penConfExisted_ = false;
+        return;
+    }
+    const QString stamp =
+        QString::number(info.lastModified().toMSecsSinceEpoch()) + "/" +
+        QString::number(info.size());
+    if (stamp == penConfStamp_)
+        return;
+    if (contact_)
+        return;  // never in the middle of a stroke; a later tick retries
+    penConfStamp_ = stamp;
+    loadPenConfig(false);
 }
 
 void PageView::attachCore(CoreLink *core)
@@ -112,12 +284,8 @@ void PageView::attachCore(CoreLink *core)
 
 void PageView::useScreenModes()
 {
-    modes_.enable(this);
-}
-
-void PageView::setInkSettleMs(int ms)
-{
-    plan_.setSettleMs(ms);
+    if (!modes_.enabled())
+        modes_.enable(this);
 }
 
 void PageView::applyFrame(const folio::Frame &frame)
@@ -206,6 +374,13 @@ void PageView::onPresent(int seq, int x, int y, int w, int h, int mode, int penU
 
 void PageView::onInk(int on, int x, int y, int w, int h, int style, int width)
 {
+    // pen.conf may set the width the core's 0 stands for. Widths the core
+    // actually sends (zoomed) are never touched.
+    if (width == 0 && style == folio::kStylePen && penCfg_.penWidthDefault > 0)
+        width = penCfg_.penWidthDefault;
+    else if (width == 0 && style == folio::kStyleHighlighter &&
+             penCfg_.highlighterWidthDefault > 0)
+        width = penCfg_.highlighterWidthDefault;
     ink_.set(on, x, y, w, h, style, width);
     // Recorded only: the plan places the items at the next PRESENT or
     // pen hover, where the damage is already paid for (mode_plan.h).
@@ -306,18 +481,41 @@ void PageView::onPen(const PenSnapshot &s)
         lastLeftMs_ = now;
     inRange_ = s.inRange;
 
-    // Resync after SYN_DROPPED: the stroke ends; the re-read state may start a new one.
-    if (s.resync && contact_) {
+    if (s.resync && contact_)
         qInfo() << "pen: resync, ending stroke";
-        penUpAt();
-    }
-    if (!contact_) {
-        if (s.inRange && s.touch && s.pressure >= penDown_ && s.distance <= distDown_)
+    // The contact decision (down/move/up, backfill at the true start of a
+    // stroke, bridged gaps) is contact.h's; pen.conf tunes it live.
+    folio::PenSample ps;
+    ps.inRange = s.inRange;
+    ps.touch = s.touch;
+    ps.rubber = s.rubber;
+    ps.resync = s.resync;
+    ps.x = s.x;
+    ps.y = s.y;
+    ps.pressure = s.pressure;
+    ps.distance = s.distance;
+    ps.tiltX = s.tiltX;
+    ps.tiltY = s.tiltY;
+    ps.tMs = s.tMs;
+    const folio::ContactEvent ev = detector_.feed(ps);
+    switch (ev.type) {
+    case folio::ContactEvent::Down:
+        if (ev.backfill.empty()) {
             penDownAt(s);
-    } else if (s.inRange && s.touch && s.pressure >= penUp_ && s.distance <= distUp_) {
+        } else {
+            penDownAt(toSnapshot(ev.backfill.front()));
+            for (size_t i = 1; i < ev.backfill.size(); ++i)
+                penMoveTo(toSnapshot(ev.backfill[i]));
+        }
+        break;
+    case folio::ContactEvent::Move:
         penMoveTo(s);
-    } else {
+        break;
+    case folio::ContactEvent::Up:
         penUpAt();
+        break;
+    case folio::ContactEvent::None:
+        break;
     }
 }
 
@@ -363,7 +561,7 @@ void PageView::penUpAt()
 
 bool PageView::penNear(qint64 t) const
 {
-    return inRange_ || t - lastLeftMs_ < kPenQuietMs;
+    return inRange_ || t - lastLeftMs_ < penCfg_.penQuietMs;
 }
 
 void PageView::cancelTouches()

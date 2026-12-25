@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""Tune Folio's pen settings on the reMarkable 2, and replay recordings.
+
+  pen-tune.py show                       print state/pen.conf from the tablet
+  pen-tune.py set KEY VALUE [KEY VALUE...]
+                                         change keys (re-read live by Folio)
+  pen-tune.py reset                      write all-defaults pen.conf
+  pen-tune.py record OUT.bin [SECONDS]   record raw pen events (default 30 s)
+  pen-tune.py replay FILE [KEY VALUE...] run the recording through the real
+                                         detector (shell/tests/pen_replay.cpp,
+                                         compiled here) and print the figures:
+                                         ink seconds (overall and per period,
+                                         73-100 s looks like pure hovering),
+                                         strokes, short gaps, firm samples
+                                         missed, rise-to-down delay median/p90
+
+The settings file is <root>/state/pen.conf on the tablet (root =
+/home/root/folio, override with FOLIO_RM_ROOT). Folio reads it at start-up
+and again whenever it changes, between strokes, so `set` takes effect with
+no rebuild and no restart. Keys, ranges and defaults mirror
+remarkable/shell/pen_config.h; the shell is authoritative and logs and
+ignores anything invalid, keeping the last good value.
+
+`replay` needs no tablet: it compiles the host program over shell/contact.h
+with the system c++, so its figures are the shell's own rules, not a copy.
+
+`record` reads the pen device while Folio runs and xochitl does not (the
+same guard as drive.py), polling every second, and stops when either
+changes or the time is up. Never run it against the stock UI.
+
+Needs python3 and ssh only. Key: ~/.ssh/remarkable, no passwords.
+"""
+
+import hashlib
+import os
+from decimal import Decimal, InvalidOperation
+import re
+import select
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+
+HOST = os.environ.get("FOLIO_RM_HOST", "10.11.99.1")
+ROOT = os.environ.get("FOLIO_RM_ROOT", "/home/root/folio")
+CONF = ROOT + "/state/pen.conf"
+CONTROL = "/tmp/folio-pentune-%d.sock" % os.getuid()
+SSH = [
+    "ssh", "-i", os.path.expanduser("~/.ssh/remarkable"),
+    "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
+    "-o", "StrictHostKeyChecking=yes", "-o", "ControlMaster=auto",
+    "-o", "ControlPath=" + CONTROL, "-o", "ControlPersist=60",
+    "root@" + HOST,
+]
+GUARD = (
+    '{ [ "$(systemctl is-active folio)" = active ] || [ "$(systemctl is-active folio-app)" = active ]; } && '
+    '[ "$(systemctl is-active xochitl)" != active ] || '
+    '{ echo "Folio is not on screen" >&2; exit 3; }; '
+)
+FIND = (
+    'D=; for e in /sys/class/input/event*; do '
+    '[ "$(cat $e/device/name)" = "Wacom I2C Digitizer" ] && D=/dev/input/${e##*/}; done; '
+    '[ -n "$D" ] || { echo "no pen device" >&2; exit 4; }; '
+)
+PEN_DEVICE = "Wacom I2C Digitizer"
+
+# key -> (kind, lo, hi, default). Mirrors penKeySpecs() in
+# remarkable/shell/pen_config.h; keep in step when a key is added there.
+# kind "int" uses lo..hi, "bool" 0/1, "mode" rise|height, "decimal" a plain
+# decimal checked with Decimal against the lo..hi strings.
+KEYS = {
+    "contact": ("mode", None, None, "rise"),
+    "rise_threshold": ("int", 1, 2000, 130),
+    "fall_threshold": ("int", 0, 2000, 60),
+    "peak_fall_pct": ("int", 0, 90, 15),
+    "saturated_pressure": ("int", 0, 4095, 4000),
+    "rise_dist_down": ("int", 0, 255, 16),
+    "rise_dist_up": ("int", 0, 255, 24),
+    "reset_distance": ("int", 0, 255, 45),
+    "height_corr": ("int", -20, 20, 0),
+    "baseline_fall_ms": ("int", 1, 1000, 8),
+    "baseline_rise_ms": ("int", 1, 20000, 400),
+    "bridge_ms": ("int", 0, 500, 40),
+    "confirm_samples": ("int", 1, 20, 1),
+    "median_filter": ("bool", 0, 1, 1),
+    "require_touch": ("bool", 0, 1, 1),
+    "pen_down": ("int", 0, 4095, 200),
+    "pen_up": ("int", 0, 4095, 100),
+    "dist_down": ("int", 0, 255, 12),
+    "dist_up": ("int", 0, 255, 20),
+    "pen_quiet_ms": ("int", 0, 5000, 500),
+    "pen_width_default": ("int", 0, 200, 0),
+    "highlighter_width_default": ("int", 0, 200, 0),
+    # The next four are read by the Rust core from the same file; the shell
+    # carries them through and does not use them.
+    "nib_1_mm": ("decimal", "0.1", "3.0", "0.3"),
+    "nib_2_mm": ("decimal", "0.1", "3.0", "0.5"),
+    "nib_3_mm": ("decimal", "0.1", "3.0", "0.8"),
+    "highlighter_mm": ("decimal", "0.5", "30.0", "6.1"),
+    "screen_modes": ("bool", 0, 1, 1),
+    "settle_ms": ("int", 0, 60000, 1500),
+    "trace_ink": ("bool", 0, 1, 0),
+}
+BOOLS = {"1": "1", "true": "1", "on": "1", "yes": "1",
+         "0": "0", "false": "0", "off": "0", "no": "0"}
+
+
+def die(msg, code=2):
+    print("pen-tune: " + msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def remote(cmd, ok=(0,)):
+    r = subprocess.run(SSH + [cmd], capture_output=True, timeout=30)
+    if r.returncode not in ok:
+        die(r.stderr.decode(errors="replace").strip() or "ssh failed", 1)
+    return r
+
+
+def validate(key, value):
+    """Local check; returns the normalized value text."""
+    if key not in KEYS:
+        die("unknown key %r (keys: %s)" % (key, ", ".join(KEYS)))
+    kind, lo, hi, _ = KEYS[key]
+    if kind == "mode":
+        if value.lower() not in ("rise", "height"):
+            die("%s needs rise or height, got %r" % (key, value))
+        return value.lower()
+    if kind == "decimal":
+        try:
+            d = Decimal(value)
+        except InvalidOperation:
+            die("%s needs a number like 0.3, got %r" % (key, value))
+        if not d.is_finite() or d < Decimal(lo) or d > Decimal(hi):
+            die("%s = %s is outside %s..%s" % (key, value, lo, hi))
+        return format(d.normalize(), "f")
+    if kind == "bool":
+        if value.lower() not in BOOLS:
+            die("%s needs 0 or 1, got %r" % (key, value))
+        return BOOLS[value.lower()]
+    if not re.fullmatch(r"[+-]?\d+", value):
+        die("%s needs a whole number, got %r" % (key, value))
+    n = int(value)
+    if n < lo or n > hi:
+        die("%s = %d is outside %d..%d" % (key, n, lo, hi))
+    return str(n)
+
+
+def pairs(args, what):
+    """KEY VALUE... -> [(key, normalized value)] with usage errors."""
+    if not args or len(args) % 2:
+        die("usage: pen-tune.py %s KEY VALUE [KEY VALUE...]" % what)
+    return [(args[i], validate(args[i], args[i + 1]))
+            for i in range(0, len(args), 2)]
+
+
+def fetch_conf():
+    r = remote("cat %s 2>/dev/null || true" % shlex.quote(CONF))
+    return r.stdout.decode(errors="replace")
+
+
+def defaults_text(overrides=None):
+    lines = [
+        "# Folio pen settings. Read at start-up and re-read whenever this file",
+        "# changes. One `key = value` per line; # starts a comment. Unknown keys",
+        "# and out-of-range values are logged by Folio and ignored (last good",
+        "# value kept). Command-line options (--pen-down etc.) win over this file.",
+        "# Explanations per key: remarkable/shell/pen_config.h and shell README.",
+    ]
+    overrides = dict(overrides or [])
+    for key, (_, _, _, default) in KEYS.items():
+        value = overrides.get(key, str(default))
+        lines.append("%s = %s" % (key, value))
+    return "\n".join(lines) + "\n"
+
+
+def put_conf_text(text):
+    # Write to a temporary name and rename, so Folio can never read a
+    # half-written file (it would keep the last good values anyway).
+    cmd = ("mkdir -p %s && cat > %s && mv %s %s"
+           % (shlex.quote(os.path.dirname(CONF)), shlex.quote(CONF + ".tmp"),
+              shlex.quote(CONF + ".tmp"), shlex.quote(CONF)))
+    r = subprocess.run(SSH + [cmd], input=text.encode(), capture_output=True, timeout=30)
+    if r.returncode:
+        die(r.stderr.decode(errors="replace").strip() or "ssh write failed", 1)
+
+
+def show():
+    text = fetch_conf()
+    if not text.strip():
+        print("pen-tune: no %s yet (Folio writes defaults on its next start); "
+              "in force: the defaults from `pen-tune.py reset`" % CONF, file=sys.stderr)
+        sys.exit(1)
+    sys.stdout.write(text)
+    if not text.endswith("\n"):
+        sys.stdout.write("\n")
+
+
+def set_keys(changes):
+    text = fetch_conf()
+    if not text.strip():
+        text = defaults_text(changes)
+        print("pen-tune: no pen.conf yet, writing one with the defaults plus "
+              "your changes", file=sys.stderr)
+    else:
+        lines = text.splitlines()
+        for key, value in changes:
+            pat = re.compile(r"^(\s*)" + re.escape(key) + r"\s*=.*$")
+            for i, line in enumerate(lines):
+                if pat.match(line) and not line.lstrip().startswith("#"):
+                    lines[i] = "%s = %s" % (key, value)
+                    break
+            else:
+                lines.append("%s = %s" % (key, value))
+        text = "\n".join(lines) + "\n"
+    put_conf_text(text)
+    for key, value in changes:
+        print("set %s = %s (Folio re-reads between strokes)" % (key, value))
+
+
+def reset():
+    put_conf_text(defaults_text())
+    print("pen.conf reset to defaults (Folio re-reads between strokes; "
+          "command-line --pen-* still win)")
+
+
+def folio_on_screen():
+    r = subprocess.run(SSH + [GUARD + "true"], capture_output=True, timeout=15)
+    return r.returncode == 0
+
+
+def record(out_path, seconds):
+    if not folio_on_screen():
+        die("Folio is not on screen (or xochitl is running); refusing to record", 1)
+    cmd = GUARD + FIND + 'cat "$D"'
+    p = subprocess.Popen(SSH + [cmd], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    total = 0
+    started = time.time()
+    next_check = started + 1.0
+    reason = "time is up"
+    try:
+        with open(out_path, "wb") as f:
+            while True:
+                now = time.time()
+                if now - started >= seconds:
+                    break
+                if now >= next_check:
+                    next_check = now + 1.0
+                    if not folio_on_screen():
+                        reason = "Folio stopped (or xochitl came back)"
+                        break
+                ready, _, _ = select.select([p.stdout], [], [], 0.25)
+                if ready:
+                    chunk = os.read(p.stdout.fileno(), 65536)
+                    if not chunk:
+                        reason = "the tablet ended the stream"
+                        break
+                    f.write(chunk)
+                    total += len(chunk)
+    finally:
+        p.terminate()
+        try:
+            err = p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            err = p.wait()
+        if err and total == 0:
+            die(p.stderr.read().decode(errors="replace").strip() or "record failed", 1)
+    print("recorded %d bytes (%d samples) to %s; stopped: %s"
+          % (total, total // 16, out_path, reason))
+
+
+def replay(path, changes):
+    if not os.path.isfile(path):
+        die("no such recording: %s" % path, 1)
+    shell = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shell")
+    src = os.path.join(shell, "tests", "pen_replay.cpp")
+    headers = [os.path.join(shell, "contact.h"), os.path.join(shell, "pen_config.h")]
+    if not os.path.isfile(src):
+        die("pen_replay.cpp not found under %s" % shell, 1)
+    stamp = hashlib.sha256()
+    for h in [src] + headers:
+        stamp.update(str(os.path.getmtime(h)).encode())
+        stamp.update(str(os.path.getsize(h)).encode())
+    binary = os.path.join(tempfile.gettempdir(),
+                          "folio-pen-replay-%s" % stamp.hexdigest()[:16])
+    if not os.path.exists(binary):
+        tmp = binary + ".tmp%d" % os.getpid()
+        r = subprocess.run(["c++", "-std=c++17", "-O1", "-Wall", "-Wextra",
+                            "-o", tmp, src], capture_output=True)
+        if r.returncode:
+            sys.stderr.write(r.stderr.decode(errors="replace"))
+            die("compiling pen_replay.cpp failed", 1)
+        os.replace(tmp, binary)
+    argv = [binary, path]
+    for key, value in changes:
+        argv += [key, value]
+    r = subprocess.run(argv)
+    sys.exit(r.returncode)
+
+
+def main(a):
+    if not a:
+        sys.exit(__doc__)
+    cmd, rest = a[0], a[1:]
+    if cmd == "show" and not rest:
+        show()
+    elif cmd == "set":
+        set_keys(pairs(rest, "set"))
+    elif cmd == "reset" and not rest:
+        reset()
+    elif cmd == "record":
+        if len(rest) == 1:
+            record(rest[0], 30)
+        elif len(rest) == 2 and re.fullmatch(r"\d+", rest[1]):
+            record(rest[0], int(rest[1]))
+        else:
+            sys.exit(__doc__)
+    elif cmd == "replay":
+        if not rest:
+            sys.exit(__doc__)
+        replay(rest[0], pairs(rest[1:], "replay FILE") if len(rest) > 1 else [])
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -1456,7 +1456,7 @@ fn the_small_page_never_meets_the_knob_strips() {
     // moves (and taking it away cleanly when it would be stale): its
     // rectangle ends above the tools' strip and short of the edge ring.
     let d = tempdir().unwrap();
-    let mut app = long_book(d.path());
+    let app = long_book(d.path());
     let r = crate::screens::read::preview_rect();
     let strip = app.tools_strip();
     assert!(

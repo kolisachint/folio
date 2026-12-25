@@ -236,7 +236,10 @@ impl<L: Link> App<L> {
                     };
                     match shown {
                         true => self.present_shown(all, MODE_CONTENT),
-                        false => self.present(self.compose(), Some(box4(all)), MODE_CONTENT),
+                        false => {
+                            let c = self.compose();
+                            self.present(c, Some(box4(all)), MODE_CONTENT)
+                        }
                     }
                 } else {
                     let step = steps[at];

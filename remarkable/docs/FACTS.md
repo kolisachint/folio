@@ -20,7 +20,7 @@ change these; read them again after one.
 | Pen | `Wacom I2C Digitizer` (event1 at the time) |
 | Pen axes | x 0..20966 (long side), y 0..15725 |
 | Pen height | `ABS_DISTANCE` 0..255: about 2 at contact, 70 to 115 entering or leaving range |
-| Owner's pen | tip sticks pressed after the first contact: BTN_TOUCH on, pressure about 4000 in the air |
+| Owner's pen | faulty: BTN_TOUCH always 1, pressure 3300-3900 in the air (see below) |
 | Refresh modes | `EPScreenModeItem::Mode`: Pen 0, Mono 1, Animation 2, UI 3, Content 4, Sleep 5, Overlay 6 |
 | Drawing | the epaper backend refuses `createImageNode` (then crashes); use `QQuickPaintedItem` |
 | Power key | `30370000.snvs:snvs-powerkey` (event0 at the time) |
@@ -35,6 +35,32 @@ change these; read them again after one.
 
 `/dev/fb0` is the raw LCD controller, not a picture of the screen. The Kindle's
 mxcfb update calls do not apply.
+
+## The owner's pen (measured 2026-12-25, one recording)
+
+The pen is faulty: it reports BTN_TOUCH=1 always, and a pressure of about
+3300-3900 of 4095 in the air — also with a new tip, also in the stock app.
+So the height rule Folio used first (pressure + ABS_DISTANCE) was only a
+height rule in disguise, and height alone cannot work: in firm writing
+ABS_DISTANCE reads anything from 0 to 14, much as while hovering low.
+
+What does change on contact is the pressure relative to a hovering
+baseline: near the glass the hovering pressure is about 3600-3750, drifting
+with height (roughly +4 per distance unit between 5 and 35) and warming up
+by some 300 in its first seconds; on contact it jumps 100-450, usually to
+saturation at 4095, and falls back on lifting. Light strokes may rise only
+100-200, slowly. Tilt axes (ABS_TILT_X/Y) are present in the recording
+(verify ranges on device); the rubber end never appeared in it (verify).
+
+Folio therefore decides contact by the rise over a tracked baseline
+(`shell/contact.h`, mode `rise`; `height` keeps the old rule). On this
+recording (144 s, not committed — it holds handwriting): old rule 8.1 s of
+ink in 73-100 s (looks like pure hovering, owner not yet asked to confirm),
+the new rule 0.13 s, with no firm sample (pressure >= 4000 near the glass)
+missed and a median rise-to-down delay of about 11 ms. Re-record with
+`scripts/pen-tune.py record` and labelled stretches (hover, light, firm,
+saturation-first landing) to settle the light-stroke cases the recording
+leaves ambiguous. (verify)
 
 ## Not known yet (verify)
 

@@ -393,7 +393,7 @@ impl<L: Link> App<L> {
                             .iter()
                             .filter_map(|m| r.share_of(m.spine as usize, m.pos()))
                             .collect(),
-                        back: back.and_then(|(_, s, p)| r.share_of(s, p)),
+                        back: back.and_then(|(s, p)| r.share_of(s, p)),
                     },
                 )
             }
@@ -412,7 +412,7 @@ impl<L: Link> App<L> {
                         },
                         pages: true,
                         bookmarks: marks.iter().map(|m| mid(m.spine as usize)).collect(),
-                        back: back.map(|(_, s, _)| mid(s)),
+                        back: back.map(|(s, _)| mid(s)),
                     },
                 )
             }

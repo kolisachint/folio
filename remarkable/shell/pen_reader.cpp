@@ -27,7 +27,7 @@ constexpr size_t kMaxPending = 2000;
 // The pen's state, kept between events; a SYN_REPORT emits it.
 struct PenState {
     int rawX = 0, rawY = 0;
-    int pressure = 0, distance = 0;
+    int pressure = 0, distance = 0, tiltX = 0, tiltY = 0;
     bool touch = false;
     bool penTool = false;     // BTN_TOOL_PEN
     bool rubberTool = false;  // BTN_TOOL_RUBBER
@@ -99,6 +99,10 @@ void readState(int fd, PenState &st)
         st.pressure = a.value;
     if (ioctl(fd, EVIOCGABS(ABS_DISTANCE), &a) == 0)
         st.distance = a.value;
+    if (ioctl(fd, EVIOCGABS(ABS_TILT_X), &a) == 0)
+        st.tiltX = a.value;
+    if (ioctl(fd, EVIOCGABS(ABS_TILT_Y), &a) == 0)
+        st.tiltY = a.value;
     unsigned char keys[(KEY_MAX + 7) / 8] = {0};
     if (ioctl(fd, EVIOCGKEY(sizeof keys), keys) >= 0) {
         st.touch = keyDown(keys, BTN_TOUCH);
@@ -222,8 +226,11 @@ void PenReader::run(std::string path)
                 s.y = int(ny * (folio::kPageH - 1) + 0.5);
                 s.inRange = st.penTool || st.rubberTool;
                 s.touch = st.touch;
+                s.rubber = st.rubberTool;
                 s.pressure = st.pressure;
                 s.distance = st.distance;
+                s.tiltX = st.tiltX;
+                s.tiltY = st.tiltY;
                 s.tMs = qint64(ev.input_event_sec) * 1000 + qint64(ev.input_event_usec) / 1000;
                 publish(s);
                 continue;
@@ -239,6 +246,10 @@ void PenReader::run(std::string path)
                     st.pressure = ev.value;
                 else if (ev.code == ABS_DISTANCE)
                     st.distance = ev.value;
+                else if (ev.code == ABS_TILT_X)
+                    st.tiltX = ev.value;
+                else if (ev.code == ABS_TILT_Y)
+                    st.tiltY = ev.value;
             } else if (ev.type == EV_KEY) {
                 if (ev.code == BTN_TOUCH)
                     st.touch = ev.value != 0;

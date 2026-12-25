@@ -14,10 +14,12 @@
 #include <QtQml/qqmlregistration.h>
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "ink.h"
 #include "mode_plan.h"
+#include "pen_config.h"
 #include "pen_reader.h"
 #include "screen_modes.h"
 
@@ -34,25 +36,28 @@ public:
     explicit PageView(QQuickItem *parent = nullptr);
     ~PageView() override;
 
-    // Pen contact thresholds on raw ABS_PRESSURE (0..4095) and ABS_DISTANCE
-    // (0..255). Distance matters because a worn tip can stick pressed and then
-    // reports near full pressure in the air.
-    void setPenThresholds(int penDown, int penUp, int distDown, int distUp);
+    // The pen settings file (state/pen.conf under --root, pen_config.h):
+    // written with defaults when missing, read now and re-read on change
+    // (about once a second, never mid-stroke). See loadPenConfig().
+    void setPenConfigFile(const QString &path);
+    // Command-line --pen-down/--pen-up/--dist-down/--dist-up that were
+    // actually given. They win over the file, on every load. Each flag says
+    // whether its option was present (the defaults in main() must not
+    // shadow the file when the option was not given).
+    void setPenCliOverrides(bool penDownSet, int penDown, bool penUpSet, int penUp,
+                            bool distDownSet, int distDown, bool distUpSet, int distUp);
     // Connects the core's PRESENT and INK messages and sends PRESENTED and TOUCH/PEN.
     void attachCore(CoreLink *core);
 
     // --screen-modes: see screen_modes.h.
     void useScreenModes();
 
-    // How long the pen must be out of range before the settled ink is
-    // refreshed once in Content (mode_plan.h). 0 = never. Default 1500;
-    // the config will feed this later.
-    void setInkSettleMs(int ms);
-
     // --trace-ink: time each pen batch (kernel event, handled here, paint),
     // and log a summary at pen up. Off by default; when off there is no
     // clock read and no log line per batch.
     void setTraceInk(bool on);
+    // Given on the command line: pen.conf does not turn it off.
+    void keepTraceInk() { cliTraceInk_ = true; }
     bool traceInk() const { return traceInk_; }
 
     // Milliseconds (monotonic) since the last touch or pen contact. Hover does
@@ -83,15 +88,27 @@ private:
     void penMoveTo(const PenSnapshot &s);
     void penUpAt();
     void cancelTouches();
-    bool penNear(qint64 nowMs) const;  // in range, or left under 500 ms ago
+    bool penNear(qint64 nowMs) const;  // in range, or left under penQuietMs ago
+    void loadPenConfig(bool initial);
+    void checkPenConfig();
+    void applyPenConfig();
+    // file with the command-line overrides applied (and pair-checked).
+    folio::PenConfig mergedPenConfig(const folio::PenConfig &file) const;
 
     CoreLink *core_ = nullptr;
     QImage page_;
     PenReader pen_;
-    int penDown_ = 200;
-    int penUp_ = 100;
-    int distDown_ = 12;
-    int distUp_ = 20;
+    folio::PenConfig penCfg_;  // settings in force (file + CLI overrides)
+    folio::PenConfig filePenCfg_;  // last good settings from the file alone
+    folio::ContactDetector detector_;
+    QString penConfPath_;
+    QString penConfStamp_;  // mtime+size of the file as last read
+    bool penConfExisted_ = false;
+    bool penConfMissingLogged_ = false;
+    QTimer penConfTimer_;
+    // The CLI overrides as given (main.cpp); reapplied on every load.
+    bool cliPenDown_ = false, cliPenUp_ = false, cliDistDown_ = false, cliDistUp_ = false;
+    int cliPenDownV_ = 0, cliPenUpV_ = 0, cliDistDownV_ = 0, cliDistUpV_ = 0;
 
     // Pen contact (GUI thread).
     bool inRange_ = false;
@@ -125,6 +142,7 @@ private:
         QRect dirty;
     };
     bool traceInk_ = false;
+    bool cliTraceInk_ = false;
     bool traceSummaryPending_ = false;
     std::vector<TraceBatch> tracePending_;  // handled, not yet painted
     std::vector<TraceBatch> traceDone_;     // painted, not yet summarised

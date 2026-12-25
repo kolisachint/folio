@@ -37,6 +37,20 @@ void HostDriver::readSteps()
 
 void HostDriver::pen(int x, int y, bool near, bool touch)
 {
+    // A real pen approaches through the air first, which is what the rise
+    // detector measures the touch against: send that hover sample when a
+    // stroke starts (pressure 0, like a healthy pen), never a teleport.
+    if (touch && near && !penTouching_) {
+        PenSnapshot hover;
+        hover.inRange = true;
+        hover.touch = false;
+        hover.x = x;
+        hover.y = y;
+        hover.pressure = 0;
+        hover.distance = 30;
+        page_->onPenBatch({hover});
+    }
+    penTouching_ = touch && near;
     PenSnapshot s;
     s.inRange = near;
     s.touch = touch;
