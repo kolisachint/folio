@@ -67,8 +67,13 @@ PenSurface::PenSurface(QQuickItem *item, uint8_t *pageBits, QObject *parent)
 {
     lastContactMs_ = folioPenNowMs();
     settleTimer_.setSingleShot(true);
-    connect(&settleTimer_, &QTimer::timeout, this,
-            [this] { applyFrame(plan_.onSettleDue(nowMs())); });
+    // Precise, not coarse: a coarse timer may fire early, onSettleDue
+    // then does nothing, and without re-arming no settle ever happens.
+    settleTimer_.setTimerType(Qt::PreciseTimer);
+    connect(&settleTimer_, &QTimer::timeout, this, [this] {
+        applyFrame(plan_.onSettleDue(nowMs()));
+        armSettleTimer(); // still pending (fired early): arm again
+    });
     detector_.configure(penCfg_.contact);
     palm_.configure({penCfg_.palmMs, penCfg_.palmSizePx, penCfg_.penQuietMs});
     penConfTimer_.setInterval(1000);
