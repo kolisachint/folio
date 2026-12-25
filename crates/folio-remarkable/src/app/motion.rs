@@ -18,7 +18,7 @@ use crate::art::moves::{book_lands, cover_opens, union, SKY_STEPS};
 use crate::art::store::TILE;
 use crate::art::{sky, sky_rect};
 use crate::kit::{self, page, Rect, H, PAPER, W};
-use crate::link::{Link, Recv};
+use crate::link::{rect_union, Link, Recv};
 use crate::proto::{Msg, MODE_ANIMATION, MODE_CONTENT, MODE_UI, PRESENTED};
 use crate::screens::home::Sky;
 use crate::screens::{covers, submenu, Act, Hit};
@@ -226,7 +226,15 @@ impl<L: Link> App<L> {
                 } else {
                     MODE_CONTENT
                 };
-                self.present(c, Some(box4(part)), mode)
+                // `shown` becomes this whole picture, so its rectangle
+                // must cover everything in it that the panel has not
+                // got: the disc, and anything that arrived while the
+                // sky was rising (a title, a cover) outside it.
+                let rect = match self.shown.as_ref().and_then(|o| diff_rect(o, &c)) {
+                    Some(d) => rect_union(box4(part), d),
+                    None => box4(part),
+                };
+                self.present(c, Some(rect), mode)
             }
             Some(Moving::Lands { spine, place, at }) => {
                 let steps = book_lands(place);
@@ -246,7 +254,7 @@ impl<L: Link> App<L> {
                         true => self.present_shown(all, MODE_CONTENT),
                         false => {
                             let c = self.compose();
-                            self.present(c, Some(box4(all)), MODE_CONTENT)
+                            self.present(c, None, MODE_CONTENT)
                         }
                     }
                 } else {
@@ -261,7 +269,7 @@ impl<L: Link> App<L> {
                             place,
                             at: at + 1,
                         });
-                        return self.present(c, Some(box4(part)), MODE_ANIMATION);
+                        return self.present(c, None, MODE_ANIMATION);
                     }
                     // The base back where it was, the spine's place
                     // emptied, the spine where it has fallen to: the

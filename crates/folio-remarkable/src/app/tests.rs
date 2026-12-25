@@ -808,6 +808,40 @@ fn a_movement_ends_clean_and_at_once_under_a_finger() {
 }
 
 #[test]
+fn a_cover_arriving_while_the_sky_rises_stays_on_the_panel() {
+    // The sky's last step redraws Home whole and records it in
+    // `shown`; it must present everything that changed, not only the
+    // disc, or a title/cover that arrived meanwhile is in `shown`
+    // but never on the panel (and no later update finds a difference).
+    let d = tempdir().unwrap();
+    fs::create_dir_all(d.path().join("books")).unwrap();
+    let mut app = app_of(d.path(), State::default(), 1404, 1872);
+    app.motion.on = true;
+    let ms = hand_clock(&mut app);
+    let mut p = Panel::of(&app);
+    app.start().unwrap();
+    copy_presents(&mut app, &mut p.pixels, &mut p.seen);
+    assert!(app.is_moving(), "the sky rises");
+    // A book arrives while it rises; the clock stands still, so no
+    // sky step is due, and the stale fresh Home is held behind it.
+    put(d.path(), &[("new.txt", "# Arrived Title\n\nSome text.\n")]);
+    app.rescan();
+    settle(&mut app);
+    copy_presents(&mut app, &mut p.pixels, &mut p.seen);
+    assert!(app.is_moving(), "still rising");
+    for _ in 0..6 {
+        if !app.is_moving() {
+            break;
+        }
+        ms.set(ms.get() + 160);
+        app.idle(true).unwrap();
+        copy_presents(&mut app, &mut p.pixels, &mut p.seen);
+    }
+    assert!(!app.is_moving());
+    p.check(&mut app, "the sky with a late cover");
+}
+
+#[test]
 fn a_sent_book_lands_and_a_cover_comes_nearer() {
     let d = tempdir().unwrap();
     let (mut app, script, ms) = add_app(d.path());
@@ -1507,6 +1541,72 @@ fn a_past_due_step_never_waits_zero() {
     confirm(&mut app);
     app.on_touch(PHASE_UP, 1, 700, y, 400).unwrap();
     assert_eq!(app.due_wait(), run::RECV_SLICE, "nothing due again");
+}
+
+#[test]
+fn edge_scrub_preview_moves_and_cancel_leave_one_ring() {
+    let d = tempdir().unwrap();
+    let mut app = long_book(d.path());
+    // The page numbers land in the footer when counting finishes;
+    // settle them before the panel comparisons.
+    while app.counting() {
+        app.idle(true).unwrap();
+    }
+    confirm(&mut app);
+    let ms = hand_clock(&mut app);
+    ms.set(10_000);
+    let mut p = Panel::of(&app);
+    p.check(&mut app, "the page");
+    let start = place(&app);
+    app.on_touch(PHASE_DOWN, 1, 1380, 900, 0).unwrap();
+    app.on_touch(PHASE_MOVE, 1, 1380, 500, 300).unwrap();
+    confirm(&mut app);
+    assert!(app.float.is_none());
+    // The finger rests: a small page, and the ring back at the
+    // finger's share once the step is answered (not left at the
+    // page's place, and not doubled at the next move).
+    ms.set(10_130);
+    app.idle(true).unwrap();
+    assert!(app.float.is_some(), "a small page at rest");
+    confirm(&mut app);
+    assert_eq!(
+        app.read.knob_at,
+        Some(crate::kit::shapes::edge_share(500)),
+        "the ring at the finger"
+    );
+    app.on_touch(PHASE_MOVE, 1, 1380, 1200, 600).unwrap();
+    assert!(
+        app.float.is_none(),
+        "moved on: the small page is taken away"
+    );
+    confirm(&mut app);
+    assert_eq!(
+        app.read.knob_at,
+        Some(crate::kit::shapes::edge_share(1200)),
+        "one ring, at the finger"
+    );
+    app.on_touch(PHASE_CANCEL, 1, 1380, 1200, 900).unwrap();
+    assert_eq!(place(&app), start, "a cancel goes nowhere");
+    p.check(&mut app, "edge scrub cancelled after a preview");
+}
+
+#[test]
+fn edge_scrub_cancel_before_preview_restores_the_ring() {
+    let d = tempdir().unwrap();
+    let mut app = long_book(d.path());
+    confirm(&mut app);
+    let mut p = Panel::of(&app);
+    p.check(&mut app, "the page");
+    let start = place(&app);
+    app.on_touch(PHASE_DOWN, 1, 1380, 900, 0).unwrap();
+    app.on_touch(PHASE_MOVE, 1, 1380, 400, 300).unwrap();
+    confirm(&mut app);
+    assert!(app.float.is_none(), "no preview yet");
+    app.on_touch(PHASE_CANCEL, 1, 1380, 400, 600).unwrap();
+    assert_eq!(place(&app), start);
+    // The ring the first step rubbed out is back on the panel, not
+    // only in what the app believes is shown.
+    p.check(&mut app, "edge scrub cancelled before a preview");
 }
 
 #[test]
@@ -2234,6 +2334,39 @@ fn as_drawn_new(app: &mut Mem) {
 }
 
 #[test]
+fn a_pen_conf_change_under_a_stroke_updates_the_live_width_at_pen_up() {
+    // The stroke is written with the sizes it started with; at pen up
+    // the new sizes are read, and the shell's live width (INK) and
+    // the bar follow them at once, not at some later present.
+    let d = tempdir().unwrap();
+    let (mut app, _) = writing(d.path());
+    let before = last(&app, INK).f[6];
+    app.on_pen(PHASE_DOWN, 300, 900, 2000, 0).unwrap();
+    app.on_pen(PHASE_MOVE, 450, 900, 2000, 10).unwrap();
+    let state = d.path().join("state");
+    fs::create_dir_all(&state).unwrap();
+    fs::write(state.join("pen.conf"), "nib_1_mm = 2.0\n").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(state.join("pen.conf"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(2))
+        .unwrap();
+    app.on_pen(PHASE_UP, 600, 900, 0, 20).unwrap();
+    assert_eq!(strokes(&app, 0), 1, "the stroke was kept");
+    let after = last(&app, INK);
+    assert_eq!(after.f[0], 1, "ink on: {after:?}");
+    assert!(
+        after.f[6] > before,
+        "live width followed: {} -> {}",
+        before,
+        after.f[6]
+    );
+    // And the bar stands redrawn with the new widths.
+    as_drawn_new(&mut app);
+}
+
+#[test]
 fn strokes_are_drawn_kept_rubbed_out_and_taken_back() {
     let d = tempdir().unwrap();
     let (mut app, _) = writing(d.path());
@@ -2545,6 +2678,29 @@ fn a_pdf_page_sweeps_in_but_not_while_writing() {
         .unwrap();
     app.act(write(write_screen::Act::Turn(1))).unwrap();
     assert_eq!((page_of(&app), app.turns.sweeping()), (2, false));
+}
+
+#[test]
+fn a_pdf_scrub_lift_saves_the_place_it_lands_on() {
+    // The quiet go to a scrubbed page notes the place; the lift's
+    // show must save it sometime after, as `pdf_go` does, or a crash
+    // brings back the page before the scrub.
+    let d = tempdir().unwrap();
+    let mut app = pdf_app(d.path());
+    confirm(&mut app);
+    let ms = hand_clock(&mut app);
+    app.open_tools().unwrap();
+    confirm(&mut app);
+    let line = app.sheet_hits.of(&Act::Menus(menus::Act::Scrub)).unwrap();
+    let y = line.centre().1;
+    app.on_touch(PHASE_DOWN, 1, 200, y, 0).unwrap();
+    app.on_touch(PHASE_MOVE, 1, 1250, y, 300).unwrap();
+    ms.set(10_000);
+    app.on_touch(PHASE_UP, 1, 1250, y, 1500).unwrap();
+    confirm(&mut app);
+    assert_eq!(page_of(&app), 2, "the scrub landed on the last page");
+    let p = State::load(d.path()).place("doc.pdf");
+    assert_eq!(p.spine, 2, "saved: {p:?}");
 }
 
 #[test]

@@ -737,6 +737,7 @@ impl<L: Link> App<L> {
         };
         // The stroke is done: `pen.conf` may be looked at again, so the
         // next one is written with new sizes.
+        let was = self.pen_sizes();
         self.refresh_pens();
         let live = match s.what {
             What::Line(l) => l,
@@ -744,19 +745,23 @@ impl<L: Link> App<L> {
                 if let Some((r, _)) = self.pdf_parts() {
                     r.erase_done();
                 }
-                return match lost {
+                let done = match lost {
                     Some(b) => {
                         self.redraw(&s.pane, &s.view, b, MODE_CONTENT)?;
                         self.undo_shown()
                     }
                     None => self.undo_shown(),
                 };
+                self.pens_changed(was)?;
+                return done;
             }
         };
         let soon = |t: Instant| now.saturating_duration_since(t) < DOTS;
         if !self.write.on && s.far <= STILL && !self.write.inked.is_some_and(soon) {
             self.clear_ink()?;
-            return self.pdf_tap(s.from.0, s.from.1);
+            let tapped = self.pdf_tap(s.from.0, s.from.1);
+            self.pens_changed(was)?;
+            return tapped;
         }
         self.write.inked = Some(now);
         let kind = live.kind();
@@ -769,7 +774,8 @@ impl<L: Link> App<L> {
             .pdf_parts()
             .is_some_and(|(r, _)| r.add_stroke(page, stroke));
         if !added {
-            return self.clear_ink();
+            self.clear_ink()?;
+            return self.pens_changed(was);
         }
         let first = !self.write.on && self.write.wrote_on != Some(page);
         if first {
@@ -790,7 +796,22 @@ impl<L: Link> App<L> {
         self.undo_shown()?;
         self.dirty = true;
         self.save_ink(false);
-        Ok(())
+        self.pens_changed(was)
+    }
+
+    /// `pen.conf` changed sizes under the stroke just finished: the
+    /// shell still draws the old width, so send the new INK now (never
+    /// during a stroke), and redraw the bar, whose buttons show the
+    /// widths. Called only from `pen_up`, stroke already taken.
+    fn pens_changed(&mut self, was: PenSizes) -> io::Result<()> {
+        if was == self.pen_sizes() {
+            return Ok(());
+        }
+        self.sync_ink();
+        match self.write.on {
+            true => self.update(),
+            false => Ok(()),
+        }
     }
 
     /// "Undo" in the bar turns black with the first stroke.

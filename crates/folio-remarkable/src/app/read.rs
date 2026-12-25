@@ -479,6 +479,16 @@ impl<L: Link> App<L> {
         self.knob_present(share)
     }
 
+    /// The edge ring as the base page draws it, and where the knob
+    /// stands from there: a picture composed over the page (a small
+    /// page drawn or taken away) puts the ring back at the page's
+    /// place, so the next step must wipe *that* ring, not the one it
+    /// last presented by itself, and must present the finger's.
+    fn ring_home(&mut self) {
+        self.read.knob_share = self.text().map(|r| r.fraction_read());
+        self.read.knob_at = None;
+    }
+
     /// Takes the small page away: the picture without it (its knob and
     /// number already at the finger's share), its rectangle clean.
     fn leave_float(&mut self) -> io::Result<()> {
@@ -489,6 +499,9 @@ impl<L: Link> App<L> {
         self.read.knobbed = true;
         let c = self.compose();
         self.shown = Some(c);
+        if self.edge_knob() {
+            self.ring_home();
+        }
         self.present_shown(crate::screens::read::preview_rect(), crate::proto::MODE_UI)
     }
 
@@ -606,21 +619,6 @@ impl<L: Link> App<L> {
         )
     }
 
-    /// The part a cancelled scrub has to present clean over its knob.
-    fn knob_rect(&self) -> Option<Rect> {
-        match self.sheet {
-            Some(Sheet::Tools) => Some(self.tools_strip()),
-            None if self.edge_knob() => {
-                let (was, now) = (self.read.knob_share?, self.read.at?);
-                let y = |s: f32| crate::kit::shapes::edge_y(s) as i32 - 26;
-                let (a, b) = (y(was), y(now));
-                let (y0, y1) = (a.min(b), a.max(b) + 52);
-                Some(Rect::new(crate::kit::W - 26, y0, 26, y1 - y0))
-            }
-            _ => None,
-        }
-    }
-
     /// When this scrub next has timed work: its small page at the
     /// newest share, or a knob still lagging behind it. `None` when
     /// the finger is not scrubbing, or both stand at its share.
@@ -665,8 +663,13 @@ impl<L: Link> App<L> {
                 Some(OpenBook::Pdf(_)) => self.pdf_float(share),
                 _ => self.text_float(share),
             };
-            // The sheet drawn with the page puts the knob right too.
-            self.read.knob_at = Some(share);
+            // The sheet drawn with the page puts the tools' knob
+            // right, but the edge ring back at the page's place: the
+            // catch-up then moves it to the finger's share.
+            match self.edge_knob() {
+                true => self.ring_home(),
+                false => self.read.knob_at = Some(share),
+            }
             self.read.knobbed = true;
             return self.update_sheet();
         }
@@ -702,7 +705,6 @@ impl<L: Link> App<L> {
     /// the small page left in the fast mode; the tools stay open to
     /// look further.
     pub(super) fn end_float(&mut self, go: bool) -> io::Result<()> {
-        let clean = self.knob_rect();
         let knobbed = self.read.knobbed;
         let at = self.read.at.take();
         let floating = self.float.take().is_some();
@@ -715,14 +717,17 @@ impl<L: Link> App<L> {
             if floating {
                 return self.update_sheet();
             }
-            // The knob moved in the fast mode; what it drew is taken
-            // clean, even where it came back to rest.
-            return match (knobbed, clean) {
-                (true, Some(r)) => {
+            // The knob moved in the fast mode; everything that differs
+            // from what is shown is taken clean — the moved ring and
+            // the original ring it rubbed out are not in one small
+            // rectangle, and `shown` must not record either as drawn
+            // when the panel has not got it.
+            return match knobbed {
+                true => {
                     let c = self.compose();
-                    self.present(c, Some((r.x, r.y, r.w, r.h)), crate::proto::MODE_UI)
+                    self.present_changes(c, crate::proto::MODE_UI)
                 }
-                _ => Ok(()),
+                false => Ok(()),
             };
         };
         let tools = self.sheet.is_some();
@@ -755,7 +760,13 @@ impl<L: Link> App<L> {
             && self
                 .text()
                 .is_some_and(|r| r.turns() > 0 && r.turns().is_multiple_of(FULL_EVERY));
-        self.show(if clean { MODE_FULL } else { MODE_CONTENT })
+        self.show(if clean { MODE_FULL } else { MODE_CONTENT })?;
+        // As `pdf_go` does: the quiet go noted the place, and the
+        // picture is up, so sometime now is when it is saved.
+        if self.pdf().is_some() {
+            self.save_sometimes();
+        }
+        Ok(())
     }
 
     // ------------------------------------------------------------ bookmarks
