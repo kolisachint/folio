@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "ink.h"
+#include "mode_plan.h"
 #include "pen_reader.h"
 #include "screen_modes.h"
 
@@ -43,6 +44,11 @@ public:
     // --screen-modes: see screen_modes.h.
     void useScreenModes();
 
+    // How long the pen must be out of range before the settled ink is
+    // refreshed once in Content (mode_plan.h). 0 = never. Default 1500;
+    // the config will feed this later.
+    void setInkSettleMs(int ms);
+
     // --trace-ink: time each pen batch (kernel event, handled here, paint),
     // and log a summary at pen up. Off by default; when off there is no
     // clock read and no log line per batch.
@@ -67,6 +73,9 @@ private:
     void onPresent(int seq, int x, int y, int w, int h, int mode, int penUps);
     void onInk(int on, int x, int y, int w, int h, int style, int width);
     void onPenBatch(const std::vector<PenSnapshot> &batch);
+    void applyFrame(const folio::Frame &frame);  // placements + update()s
+    void armSettleTimer();
+    void onFrameSwappedGhostClear();  // deferred ghost blink (mode 1)
     void tracePainted();       // paint() ran: stamp pending batches
     void traceSummary();       // log the samples and clear them
     void onPen(const PenSnapshot &s);
@@ -100,15 +109,11 @@ private:
     folio::Box inkDirty_;  // joined box of the ink drawn in this batch, painted once
     ScreenModes modes_;    // does nothing unless enabled
 
-    // The Pen refresh rectangle (--screen-modes): the joined box of every
-    // stroke since the last PRESENT held them all. Tight on purpose: the
-    // plugin refreshes only this rectangle as pen ink, and the rest of a
-    // frame keeps the mode its PRESENT asked for (verify). It stays up
-    // through the PRESENT that settles the last stroke, so that frame
-    // refreshes the stroke the same fast way the live ink did, and goes
-    // away in that same onPresent() once no stroke is waiting.
-    folio::Box inkBox_;
-    bool inkSettling_ = false;  // a stroke is up, its PRESENT not yet held
+    // Refresh-mode placements (--screen-modes): mode_plan.h decides,
+    // screen_modes.h places. Nothing here touches the items directly.
+    folio::ModePlan plan_;
+    QTimer settleTimer_;  // fires plan_.onSettleDue
+    bool ghostClearPending_ = false;  // mode 1 blink, after the frame lands
 
     // --trace-ink samples (GUI thread only). Times are CLOCK_MONOTONIC ns;
     // the kernel time comes from the snapshot (ms there).

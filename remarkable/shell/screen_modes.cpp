@@ -1,7 +1,5 @@
 #include "screen_modes.h"
 
-#include "protocol.h"
-
 #include <QDebug>
 #include <QMetaObject>
 #include <QObject>
@@ -25,7 +23,7 @@ void *library()
 }
 
 // The slot that cleans the whole panel of ghosts.
-bool clearGhosting()
+bool blinkGhosts()
 {
     void *h = library();
     const auto instance =
@@ -57,7 +55,17 @@ bool ScreenModes::enable(QQuickItem *page)
                    << "), plugin default";
         return false;
     }
-    for (Item *item : {&present_, &ink_}) {
+    struct Slot {
+        Item *item;
+        int z;
+    };
+    const Slot slots[] = {{&present_, 1010},
+                          {&ink_[0], 1000},
+                          {&ink_[1], 1001},
+                          {&ink_[2], 1002},
+                          {&ink_[3], 1003},
+                          {&settle_, 1020}};
+    for (const Slot &slot : slots) {
         // ::operator new, so that the deleting destructor (run by the parent
         // item) matches it.
         void *mem = ::operator new(kItemBytes);
@@ -65,8 +73,8 @@ bool ScreenModes::enable(QQuickItem *page)
         ctor(mem, page);
         auto *q = static_cast<QQuickItem *>(mem);
         q->setSize(QSizeF(0, 0));
-        q->setZ(item == &ink_ ? 1001 : 1000);  // it paints nothing itself
-        item->self = mem;
+        q->setZ(slot.z);  // they paint nothing themselves
+        slot.item->self = mem;
     }
     setMode_ = setMode;
     mode_ = mode;
@@ -77,9 +85,15 @@ bool ScreenModes::enable(QQuickItem *page)
     return true;
 }
 
-void ScreenModes::place(Item &item, Mode mode, const QRect &r)
+void ScreenModes::place(Item &item, int mode, const QRect &r)
 {
     auto *q = static_cast<QQuickItem *>(item.self);
+    if (r.isEmpty()) {  // off: forget the mode too, next placement re-sets it
+        q->setPosition(QPointF(0, 0));
+        q->setSize(QSizeF(0, 0));
+        item.mode = -1;
+        return;
+    }
     // Geometry first, then the mode: setMode() calls update(), and the node
     // reads both at the next sync, so both must be settled before the
     // caller's own update().
@@ -94,31 +108,25 @@ void ScreenModes::place(Item &item, Mode mode, const QRect &r)
     }
 }
 
-void ScreenModes::present(int presentMode, const QRect &r)
+void ScreenModes::setPresent(int mode, const QRect &r)
 {
-    if (!setMode_)
-        return;
-    switch (presentMode) {
-    case folio::kModeAnimation:
-        place(present_, Animation, r);
-        break;
-    case folio::kModeFastUi:
-        place(present_, Ui, r);
-        break;
-    case folio::kModeFullClean:
-        place(present_, Content, r);
-        if (!clearGhosting())
-            qInfo() << "screen modes: no clearGhosting";
-        break;
-    default:
-        place(present_, Content, r);
-        break;
-    }
+    if (setMode_)
+        place(present_, mode, r);
 }
 
-void ScreenModes::ink(const QRect &r)
+void ScreenModes::setInk(int index, const QRect &r)
 {
-    inkRect_ = r;
+    if (setMode_ && index >= 0 && index < 4)
+        place(ink_[index], Pen, r);
+}
+
+void ScreenModes::setSettle(int mode, const QRect &r)
+{
     if (setMode_)
-        place(ink_, Pen, r);
+        place(settle_, mode, r);
+}
+
+bool ScreenModes::clearGhostingNow()
+{
+    return enabled() && blinkGhosts();
 }

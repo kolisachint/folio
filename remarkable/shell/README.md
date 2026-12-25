@@ -18,6 +18,8 @@ first run on the tablet is the test.
   Touch, pen contact and live ink.
 - `ink.h`: live ink: areas, tools, and which strokes go back on top of a
   PRESENT. No Qt, tested on the host.
+- `mode_plan.h`: which screen-mode item gets which rectangle and when.
+  No Qt, host-tested (`tests/mode-plan-test.sh`).
 - `screen_modes.h/.cpp`: refresh modes through `EPScreenModeItem`. Off unless
   `--screen-modes` is given (verify).
 - `pen_reader.h/.cpp`: evdev reader on its own thread (`Wacom I2C Digitizer`,
@@ -39,10 +41,15 @@ first run on the tablet is the test.
 
 - `--screen-modes`: use the refresh modes of PRESENT (ARCHITECTURE.md). It
   calls symbols of reMarkable's own library that no header names. If they are
-  missing the shell says so in the log and goes on without. Not seen on the
-  panel yet: try it by hand before it becomes the default (verify). Live ink
-  gets a Pen rectangle tight around the stroke, kept through the PRESENT
-  that settles it, then dropped.
+  missing the shell says so in the log and goes on without. Placement of
+  every mode item is decided by `mode_plan.h` (host-tested): changing an
+  item damages its old and new rectangles (measured on the tablet), so
+  Pen items lie over the INK areas and stay there through strokes, the
+  present item only carries animation/UI steps as one growing union,
+  a clean PRESENT (full page, or mode 0 covering an ink area) takes the
+  Pen items off inside its own damage, and 1500 ms after the pen leaves
+  range the inked box is refreshed once in Content (`PageView::setInkSettleMs`).
+  The mode 1 ghost blink runs after the frame lands, not before.
 - `--trace-ink`: at each pen up, log one summary line: for every pen batch,
   kernel event time to handled on the GUI thread, handled to `paint()`, and
   kernel to paint (median, p95, max, ms), plus the largest batch and dirty

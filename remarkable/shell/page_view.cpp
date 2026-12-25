@@ -7,6 +7,7 @@
 #include <QEvent>
 #include <QInputDevice>
 #include <QPainter>
+#include <QQuickWindow>
 #include <QTouchEvent>
 
 #include <algorithm>
@@ -70,6 +71,16 @@ PageView::PageView(QQuickItem *parent)
     fiveTimer_.setInterval(kHoldToQuitMs);
     connect(&fiveTimer_, &QTimer::timeout, this, &PageView::exitRequested);
 
+    settleTimer_.setSingleShot(true);
+    connect(&settleTimer_, &QTimer::timeout, this,
+            [this] { applyFrame(plan_.onSettleDue(nowMs())); });
+    // The mode 1 ghost blink must wait until the new picture is drawn.
+    connect(this, &QQuickItem::windowChanged, this, [this](QQuickWindow *w) {
+        if (w)
+            connect(w, &QQuickWindow::frameSwapped, this, &PageView::onFrameSwappedGhostClear,
+                    Qt::UniqueConnection);
+    });
+
     if (!pen_.start(this, [this](const std::vector<PenSnapshot> &batch) { onPenBatch(batch); }))
         qWarning() << "pen: no device, touch only";
 }
@@ -102,6 +113,46 @@ void PageView::attachCore(CoreLink *core)
 void PageView::useScreenModes()
 {
     modes_.enable(this);
+}
+
+void PageView::setInkSettleMs(int ms)
+{
+    plan_.setSettleMs(ms);
+}
+
+void PageView::applyFrame(const folio::Frame &frame)
+{
+    for (const folio::Placement &p : frame.placements) {
+        const QRect r = p.on ? toRect(p.rect) : QRect();
+        if (p.item == folio::kItemPresent)
+            modes_.setPresent(p.mode, r);
+        else if (p.item == folio::kItemSettle)
+            modes_.setSettle(p.mode, r);
+        else
+            modes_.setInk(p.item - folio::kItemInk0, r);
+    }
+    for (const folio::Box &b : frame.updates)
+        update(toRect(b));
+}
+
+void PageView::armSettleTimer()
+{
+    const qint64 at = plan_.settleAtMs();
+    if (at < 0) {
+        settleTimer_.stop();
+        return;
+    }
+    const qint64 left = at - nowMs();
+    settleTimer_.start(left > 0 ? int(left) : 0);
+}
+
+void PageView::onFrameSwappedGhostClear()
+{
+    if (!ghostClearPending_)
+        return;
+    ghostClearPending_ = false;
+    if (!modes_.clearGhostingNow())
+        qInfo() << "screen modes: no clearGhosting";
 }
 
 void PageView::setTraceInk(bool on)
@@ -142,20 +193,12 @@ void PageView::onPresent(int seq, int x, int y, int w, int h, int mode, int penU
         // Strokes the core had not seen when it drew this go back on top.
         ink_.presented(page_.bits(), toBox(r), uint32_t(penUps));
         qInfo() << "present: mode" << mode << "rect" << r;
-        // The Pen rectangle (ink_) is above the present rectangle in the
-        // scene, so where they overlap the plugin takes Pen, last wins.
-        // Keep it tight around the stroke and keep it through the PRESENT
-        // that settles the last stroke, so that frame refreshes the stroke
-        // the same fast way as the live ink instead of flashing it in the
-        // PRESENT's mode; drop it in this same frame once the core holds
-        // every finished stroke (verify).
-        if (!contact_ && ink_.waiting() == 0) {
-            inkBox_ = {};
-            inkSettling_ = false;
-            modes_.ink(QRect());
-        }
-        modes_.present(mode, r);
-        update(r);
+        // Mode placements (mode_plan.h): the frame's own update(r) is in
+        // there too. A mode 1 ghost blink waits for frameSwapped.
+        const folio::Frame frame = plan_.onPresent(mode, toBox(r));
+        if (frame.ghostClear)
+            ghostClearPending_ = true;
+        applyFrame(frame);
     }
     // PRESENTED means "copied", not "on the panel" (ARCHITECTURE.md, frame rule).
     core_->sendPresented(seq);
@@ -164,11 +207,9 @@ void PageView::onPresent(int seq, int x, int y, int w, int h, int mode, int penU
 void PageView::onInk(int on, int x, int y, int w, int h, int style, int width)
 {
     ink_.set(on, x, y, w, h, style, width);
-    if (!ink_.on()) {  // no tool any more: no Pen rectangle either
-        inkBox_ = {};
-        inkSettling_ = false;
-        modes_.ink(QRect());
-    }
+    // Recorded only: the plan places the items at the next PRESENT or
+    // pen hover, where the damage is already paid for (mode_plan.h).
+    plan_.onInkAreas(ink_.style() == folio::kStylePen, ink_.rects());
     qInfo() << "ink: set" << on << "rect" << QRect(x, y, w, h) << "style" << ink_.style()
             << "width" << ink_.width() << "areas" << ink_.rects().size();
 }
@@ -188,17 +229,9 @@ void PageView::onPenBatch(const std::vector<PenSnapshot> &batch)
     if (!inkDirty_.empty()) {
         if (traceAt != size_t(-1))
             tracePending_[traceAt].dirty = toRect(inkDirty_);
-        // Place the Pen rectangle before update(): the plugin's mode node
-        // reads its geometry at the next sync. Tight around all the ink
-        // since the last settled stroke, plus a small margin (verify).
-        // Pen tool only: what Pen mode does to a gray highlighter stroke
-        // is not known (verify).
-        if (!inkBox_.empty() && ink_.style() == folio::kStylePen) {
-            const QRect r =
-                toRect(inkBox_).adjusted(-2, -2, 2, 2).intersected(page_.rect());
-            if (r != modes_.inkRect())
-                modes_.ink(r);
-        }
+        // No mode item moves here: changing one would damage its old
+        // and new rectangles on every segment (measured). The ink items
+        // already lie over the INK areas in Pen.
         update(toRect(inkDirty_));
         inkDirty_ = {};
     }
@@ -261,6 +294,12 @@ void PageView::traceSummary()
 void PageView::onPen(const PenSnapshot &s)
 {
     const qint64 now = nowMs();
+    // Hover edges for the mode plan (ink restore, settle deadline).
+    // This does not touch the contact decision below.
+    if (s.inRange != inRange_) {
+        applyFrame(plan_.onPenInRange(s.inRange, now));
+        armSettleTimer();
+    }
     if (s.inRange)
         cancelTouches();  // the palm: any touch in progress is cancelled
     if (inRange_ && !s.inRange)
@@ -292,10 +331,8 @@ void PageView::penDownAt(const PenSnapshot &s)
         core_->sendPen(folio::kDown, s.x, s.y, s.pressure, timeField(s.tMs));
     const folio::Box box = ink_.down(page_.bits(), {s.x, s.y});
     inkDirty_ = inkDirty_.join(box);
-    // A stroke that starts before the last one's PRESENT landed joins its
-    // Pen rectangle; onPresent() drops the rectangle when nothing waits.
     if (!box.empty())
-        inkBox_ = inkSettling_ ? inkBox_.join(box) : box;
+        plan_.onPenDirty(box);
 }
 
 void PageView::penMoveTo(const PenSnapshot &s)
@@ -306,7 +343,7 @@ void PageView::penMoveTo(const PenSnapshot &s)
     const folio::Box box = ink_.move(page_.bits(), {s.x, s.y});
     inkDirty_ = inkDirty_.join(box);
     if (!box.empty())
-        inkBox_ = inkBox_.join(box);
+        plan_.onPenDirty(box);
     last_ = s;
 }
 
@@ -316,11 +353,8 @@ void PageView::penUpAt()
     lastContactMs_ = nowMs();
     qInfo() << "pen: up" << last_.x << last_.y;
     ink_.up();
-    // Keep the Pen rectangle up: onPresent() drops it once its picture
-    // holds this stroke. The trace summary waits for paint() (this batch
-    // has not been painted yet) and logs there.
-    if (!inkBox_.empty())
-        inkSettling_ = true;
+    // The trace summary waits for paint() (this batch has not been
+    // painted yet) and logs there. No mode item moves at pen up.
     if (traceInk_)
         traceSummaryPending_ = true;
     if (core_)

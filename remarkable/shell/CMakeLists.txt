@@ -22,6 +22,7 @@ qt_add_executable(folio-shell
     pen_reader.h
     pen_reader.cpp
     ink.h
+    mode_plan.h
     screen_modes.h
     screen_modes.cpp
 )

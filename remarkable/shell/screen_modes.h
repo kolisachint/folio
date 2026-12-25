@@ -1,18 +1,18 @@
 #pragma once
 
 // Optional: tells reMarkable's epaper plugin which refresh mode to use for a
-// part of the page, through its EPScreenModeItem (probe/page_item.cpp is where
-// this was first tried). Undocumented, and not seen working in the app yet
-// (verify), so it is off unless the shell runs with --screen-modes. Anything
-// missing in the library leaves the plugin's own choice.
+// part of the page, through its EPScreenModeItems (probe/page_item.cpp is
+// where this was first tried). Undocumented, and not seen working in the app
+// yet (verify), so it is off unless the shell runs with --screen-modes.
+// Anything missing in the library leaves the plugin's own choice.
 //
-// Read in libqsgepaper.so (2026-12-25): the item's paint node carries its
-// mode and its own rectangle; the renderer starts from EPScreenModeMap's
-// uiScreenMode (Content, 4) for the whole damaged region and then lets each
-// screen-mode node's rectangle override, in scene-graph order, last wins.
-// So an ink rectangle placed after (above) a present rectangle wins where
-// they overlap. The ink rectangle must stay tight around the stroke: a
-// full-page Pen item would make the whole damage refresh as pen (verify).
+// The items are dumb: mode_plan.h decides which rectangle and mode each
+// one gets, and when. This class only places them. Stacking (last wins
+// where items overlap, measured on the tablet 2026-12-25): the ink items
+// at the bottom, then the present item, then the settle item on top.
+// An empty rectangle takes an item off; changing geometry or mode
+// damages the old and new rectangles, so placements must stay boring -
+// the plan class exists to keep them that way.
 
 #include <QRect>
 
@@ -23,25 +23,29 @@ public:
     // EPScreenModeItem::Mode, read from the library's enum (docs/FACTS.md).
     enum Mode { Pen = 0, Mono = 1, Animation = 2, Ui = 3, Content = 4 };
 
-    // Makes the two items over `page`. False (logged) if the library has none.
+    // Makes the items over `page`. False (logged) if the library has none.
     bool enable(QQuickItem *page);
+    bool enabled() const { return setMode_ != nullptr; }
 
-    // A PRESENT of rectangle r: its mode, one of protocol.h's PresentMode.
-    void present(int presentMode, const QRect &r);
-    // Where live ink may be drawn; an empty rectangle while there is none.
-    // The rectangle actually placed, so callers need not re-place it.
-    void ink(const QRect &r);
-    const QRect &inkRect() const { return inkRect_; }
+    // Place one item; an empty rectangle takes it off. Modes are
+    // ItemMode values from mode_plan.h (same numbers as Mode above).
+    void setPresent(int mode, const QRect &r);
+    void setInk(int index, const QRect &r);  // Pen over INK area `index` (0..3)
+    void setSettle(int mode, const QRect &r);
+
+    // The whole-panel ghost blink. Call only after the new picture has
+    // been drawn (PageView does, on frameSwapped): called earlier it
+    // blinks the old picture, then the new one again in Content.
+    bool clearGhostingNow();
 
 private:
     struct Item {
         void *self = nullptr;
         int mode = -1;
     };
-    void place(Item &item, Mode mode, const QRect &r);
+    void place(Item &item, int mode, const QRect &r);
 
-    Item present_, ink_;
-    QRect inkRect_;  // last rectangle given to ink(), empty when none
+    Item present_, ink_[4], settle_;
     void (*setMode_)(void *, int) = nullptr;
     int (*mode_)(const void *) = nullptr;  // read-back check, may be null
 };
