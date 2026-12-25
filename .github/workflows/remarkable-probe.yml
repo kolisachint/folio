@@ -73,6 +73,7 @@ jobs:
           sh remarkable/shell/pen/tests/ink-test.sh
           sh remarkable/shell/pen/tests/contact-test.sh
           sh remarkable/shell/pen/tests/mode-plan-test.sh
+          sh remarkable/shell/pen/tests/palm-test.sh
           bash remarkable/launch/tests/test-launch-scripts.sh
 
       - name: Install pinned toolchain

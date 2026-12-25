@@ -66,5 +66,12 @@ leaves ambiguous. (verify)
 
 - Whether the Qt plugin gives usable partial and full refreshes. How to use
   `EPScreenModeItem` is not documented.
-- Touch: axis ranges, direction, slot count, `input_event` size.
+- Touch: axis ranges, direction, slot count, `input_event` size, and whether
+  `pt_mt` sends `ABS_MT_TOUCH_MAJOR`/`ABS_MT_PRESSURE` at all. Qt's evdev
+  handler passes the major axis on as a square `ellipseDiameters` (8x8 when
+  absent) scaled by `(screen w+h)/(hardware x+y ranges)`, pressure
+  normalised over the `ABS_PRESSURE` range, and drops minor, orientation
+  and tool type (Qt 6.8 source; the epaper plugin in front of it on the
+  tablet is verify). `scripts/pen-tune.py record` now records `pt_mt`
+  beside the pen so a fingertip/palm recording can settle `palm_size`.
 - Wi-Fi interface name (Wi-Fi was off or absent in `ip addr`).
