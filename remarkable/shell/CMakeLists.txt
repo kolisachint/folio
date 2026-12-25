@@ -28,6 +28,8 @@ qt_add_executable(folio-shell
     pen/palm.h
     pen/screen_modes.h
     pen/screen_modes.cpp
+    pen/pen_surface.h
+    pen/pen_surface.cpp
 )
 
 # The pen module (pen/) and the shell (here) include each other's headers by

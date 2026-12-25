@@ -175,6 +175,10 @@ public:
         return out;
     }
 
+    // Qt said TouchCancel: every contact is gone at once, accepted or
+    // not, and no release follows for any of them.
+    void dropAll() { contacts_.clear(); }
+
     bool tracked(int id) const { return contacts_.count(id) != 0; }
     bool accepted(int id) const
     {
