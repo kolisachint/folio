@@ -102,7 +102,7 @@ struct ContactConfig {
     // Rise mode.
     int rise = 130;              // excess over baseline that means contact
     int fall = 60;               // excess under which contact ends (< rise)
-    int peakFallPct = 40;        // ...or under this percent of the stroke's peak
+    int peakFallPct = 25;        // ...or under this percent of the stroke's peak
                                  // excess, whichever is higher (0 = off)
     int saturated = 4000;        // filtered pressure that alone means contact
     int distDown = 16;           // down needs distance <= this
