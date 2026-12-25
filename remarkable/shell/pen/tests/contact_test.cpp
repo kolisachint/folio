@@ -369,6 +369,83 @@ static void testRubberAndTouchGate()
     CHECK(!r3.det.contact());
 }
 
+// The early down (contact.h): excess 80 is enough inside the two gates,
+// and only there. Every sample here is +90 over the 3650 hover baseline
+// unless said otherwise; a plain down needs +130.
+static void testEarlyDown()
+{
+    const auto rise90 = [](Rig &r, int n, int d) {
+        bool down = false;
+        for (int i = 0; i < n; ++i) {
+            PenSample s;
+            s.inRange = s.touch = true;
+            s.pressure = 3740;  // +90 over baseline
+            s.distance = d;
+            down = down || r.feed(s).type == ContactEvent::Down;
+        }
+        return down;
+    };
+    const auto strokeThenUp = [](Rig &r) {
+        r.hover(50, 3650, 10);
+        r.press(10, 4095, 3);
+        for (int i = 0; i < 12; ++i) {  // lift past the 15 ms bridge
+            PenSample s;
+            s.inRange = s.touch = true;
+            s.pressure = 3650;
+            s.distance = 10;
+            r.feed(s);
+        }
+    };
+    {   // (a) just after an up, at distance 6: +90 is enough
+        Rig r;
+        r.det.configure(ContactConfig{});
+        strokeThenUp(r);
+        CHECK(!r.det.contact());
+        CHECK(rise90(r, 3, 6));
+    }
+    {   // (a) but not at distance 10, and not after the window
+        Rig r;
+        r.det.configure(ContactConfig{});
+        strokeThenUp(r);
+        CHECK(!rise90(r, 3, 10));
+        r.hover(200, 3650, 10);  // 400 ms: the window is shut
+        CHECK(!rise90(r, 3, 6));
+        CHECK(!r.det.contact());
+    }
+    {   // (b) at the glass (distance 2) held 10 ms: +90 is enough, no
+        // recent up needed; a brief dip to the glass is not
+        Rig r;
+        r.det.configure(ContactConfig{});
+        r.hover(50, 3650, 10);
+        CHECK(rise90(r, 8, 2));
+        Rig r2;
+        r2.det.configure(ContactConfig{});
+        r2.hover(50, 3650, 10);
+        CHECK(!rise90(r2, 3, 2));  // 6 ms at the glass: not held long enough
+        r2.hover(10, 3650, 10);
+        CHECK(!r2.det.contact());
+    }
+    {   // earlyRise 0 (or >= rise) turns both gates off; the plain
+        // threshold still fires
+        Rig r;
+        ContactConfig cfg;
+        cfg.earlyRise = 0;
+        r.det.configure(cfg);
+        strokeThenUp(r);
+        CHECK(!rise90(r, 3, 6));
+        CHECK(!rise90(r, 8, 2));
+        bool down = false;
+        for (int i = 0; i < 6 && !down; ++i) {
+            PenSample s;
+            s.inRange = s.touch = true;
+            s.pressure = 3800;  // +150
+            s.distance = 2;
+            down = r.feed(s).type == ContactEvent::Down;
+        }
+        CHECK(down);
+    }
+}
+
 static void testConfig()
 {
     PenConfig cfg;
@@ -562,6 +639,7 @@ int main()
     testHeightModeIsTheOldRule();
     testRubberAndTouchGate();
     testBridge();
+    testEarlyDown();
     testConfig();
     printf(failures ? "contact test: %d failed\n" : "contact test: all passed\n", failures);
     return failures ? 1 : 0;
