@@ -72,6 +72,16 @@ pub use walk::{run_check, run_screens};
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 
+/// How long the panel must be given between steps, all tuned on the
+/// tablet (verify): `STEP` between two steps of a movement or of the
+/// Sweep — PRESENTED only says the shell copied a step, not that the
+/// panel has shown it; `SCRUB_REST` a finger on the scrub line must
+/// be still before its small page is drawn; `FLOAT_EVERY` the least
+/// time between two small pages.
+pub(super) const STEP: Duration = Duration::from_millis(160);
+pub(super) const SCRUB_REST: Duration = Duration::from_millis(120);
+pub(super) const FLOAT_EVERY: Duration = Duration::from_millis(180);
+
 /// The clock the app measures its own time with. Tests give their own.
 pub type Clock = Box<dyn Fn() -> Instant>;
 
@@ -460,7 +470,39 @@ impl<L: Link> App<L> {
         if self.presenter.waits_for() != before {
             self.view_seen();
         }
-        Ok(())
+        // A scrub move noted while a step was outstanding gets its
+        // knob now, for the newest share, not at the next rest.
+        self.knob_catchup()
+    }
+
+    /// When the next timed piece of work is due: a sweep step, a
+    /// movement step or a resting finger's small page. `None` when
+    /// nothing is moving, so the run loop sleeps undisturbed then.
+    fn next_due(&self) -> Option<Instant> {
+        let now = self.now();
+        [
+            self.turns.sweep_due(),
+            self.motion.due_at(now),
+            self.scrub_due(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    /// Presents `rect` of the picture already shown, in place: the
+    /// caller changed that canvas step by step, so there is nothing to
+    /// clone or compose. Ends no sweep and forgets no pressed button;
+    /// callers that must do either say so themselves. The frame rule
+    /// still holds: [`Presenter::present_ref`] queues a copy while a
+    /// PRESENT is outstanding.
+    fn present_shown(&mut self, rect: kit::Rect, mode: i32) -> io::Result<()> {
+        self.view_presented();
+        let Some(c) = &self.shown else {
+            return Ok(());
+        };
+        self.presenter
+            .present_ref(c, Some((rect.x, rect.y, rect.w, rect.h)), mode)
     }
 
     /// Presents everything that differs from what is shown, as one
@@ -587,6 +629,10 @@ impl<L: Link> App<L> {
     pub(crate) fn idle(&mut self, quiet: bool) -> io::Result<()> {
         self.poll_hold()?;
         self.motion_idle()?;
+        // A finger resting on the scrub line, and a sweep between its
+        // steps, are work that waits for a pause between messages.
+        self.scrub_idle()?;
+        self.sweep_on()?;
         if quiet {
             self.settle()?;
             self.turns.calm();

@@ -239,10 +239,12 @@ impl<L: Link> App<L> {
         self.note_place();
     }
 
-    /// Goes to a page from a list, a bookmark or the scrub line.
-    pub(super) fn pdf_go(&mut self, page: usize, back: bool) -> io::Result<()> {
+    /// Goes to a page, without showing it: the caller presents the
+    /// page, and whatever sheet or float stays over it, in one picture.
+    /// Whether the page changed.
+    fn pdf_go_to(&mut self, page: usize, back: bool) -> bool {
         let Some((r, _)) = self.pdf_parts() else {
-            return Ok(());
+            return false;
         };
         let from = r.page();
         let moved = r.go_to_page(page);
@@ -253,18 +255,26 @@ impl<L: Link> App<L> {
         }
         self.write.wrote_on = None;
         self.note_place();
+        moved
+    }
+
+    /// Goes to a page from a list, a bookmark or the scrub line.
+    pub(super) fn pdf_go(&mut self, page: usize, back: bool) -> io::Result<()> {
+        let moved = self.pdf_go_to(page, back);
         self.sheet = None;
         self.show(if moved { MODE_FULL } else { MODE_CONTENT })?;
         self.save_sometimes();
         Ok(())
     }
 
-    fn page_at(&self, share: f32) -> usize {
-        page_at(share, self.pdf().map_or(1, |r| r.page_count()))
+    /// The page at a share of the scrub line, without showing it.
+    pub(super) fn pdf_go_share_quiet(&mut self, share: f32) -> bool {
+        let page = self.page_at(share);
+        self.pdf_go_to(page, true)
     }
 
-    pub(super) fn pdf_go_share(&mut self, share: f32) -> io::Result<()> {
-        self.pdf_go(self.page_at(share), true)
+    fn page_at(&self, share: f32) -> usize {
+        page_at(share, self.pdf().map_or(1, |r| r.page_count()))
     }
 
     /// The page at a share of the document, for the scrub line.

@@ -4,11 +4,14 @@
 use super::Rect;
 
 /// Steps of [`super::sky`] when Folio starts: it rises once, in the disc.
-pub const SKY_STEPS: [f32; 4] = [0.3625, 0.575, 0.7875, 1.0];
+/// Three only: every step redraws the disc, and the panel shows some
+/// sixty of them a second at most in practice (verify).
+pub const SKY_STEPS: [f32; 3] = [0.5, 0.78, 1.0];
 
-/// How far above its place a book is on its way down to the pile: three
-/// steps, one small bounce, and it lies.
-pub const DROP_STEPS: [i32; 5] = [420, 250, 70, 14, 0];
+/// How far above its place a book is on its way down to the pile, then
+/// it lies. Three steps: a fall made of more of them only stutters on
+/// this panel.
+pub const DROP_STEPS: [i32; 3] = [300, 60, 0];
 
 /// A moving picture: draw it in `place`; `dirty` is all that changes since
 /// the step before (first restore the page there, then draw).
@@ -37,7 +40,7 @@ pub fn cover_opens(from: Rect, page: Rect) -> [Step; 3] {
 }
 
 /// A sent book falls onto the pile, where it lies in `place`.
-pub fn book_lands(place: Rect) -> [Step; 5] {
+pub fn book_lands(place: Rect) -> [Step; 3] {
     let mut before: Option<Rect> = None;
     DROP_STEPS.map(|up| {
         let at = Rect::new(place.x, place.y - up, place.w, place.h);
@@ -76,8 +79,8 @@ mod tests {
     fn a_book_lands_in_its_place() {
         let at = Rect::new(200, 1600, 1000, 108);
         let s = book_lands(at);
-        assert_eq!(s[0].place.y, 1180);
-        assert_eq!(s[4].place, at);
+        assert_eq!(s[0].place.y, 1300);
+        assert_eq!(s[2].place, at);
         for w in s.windows(2) {
             assert_eq!(w[1].dirty, union(w[0].place, w[1].place));
         }
