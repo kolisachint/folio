@@ -185,6 +185,11 @@ void PageView::touchEvent(QTouchEvent *event)
         fiveTimer_.stop();
         return;
     }
+    if (event->type() == QEvent::TouchBegin) {
+        // No other touch on the glass: anything held is stale (its
+        // release was lost). Cancel/drop it before this gesture.
+        pen_.onTouchBegin(now);
+    }
 
     // Five fingers held: the way out that never depends on the core.
     // Counted on the raw event, before anything is sent anywhere.

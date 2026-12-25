@@ -115,6 +115,10 @@ public:
     void onTouchMove(const folio::TouchContact &c, qint64 now);
     void onTouchUp(const folio::TouchContact &c, qint64 now);
     void onTouchCancel(qint64 now); // Qt TouchCancel: everything is gone
+    // Qt TouchBegin: the glass was empty, so anything the palm filter
+    // still holds is stale (a lost release); accepted ones are
+    // cancelled to the core and all held contacts dropped (palm.h).
+    void onTouchBegin(qint64 now);
 
 private:
     void onPen(const PenSnapshot &s);

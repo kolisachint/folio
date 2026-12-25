@@ -210,6 +210,29 @@ static void testFloatingButtons()
     CHECK(!g.onMove(touch(1, 855, 850, 90)).send);
 }
 
+static void testLostPalmRelease()
+{
+    // The release of a palm-sized contact is lost (never onUp): while
+    // it is held, every other INK touch is beside-a-large one. Qt then
+    // reports TouchBegin (glass empty), which must drop the stale
+    // palm instead of ignoring touches for ever.
+    PalmFilter f = inked();
+    CHECK(!f.onDown(touch(1, 500, 500, 400), 0).send); // the palm
+    CHECK(!f.onDown(touch(2, 560, 520, 30), 10).send); // beside it
+    CHECK(f.onTouchBegin().empty());                  // nothing accepted to cancel
+    CHECK(!f.tracked(1) && !f.tracked(2));
+    CHECK(f.onDown(touch(3, 500, 500, 30), 100).send); // fingertips work again
+    CHECK(f.onUp(3).send);
+    // An accepted contact left stale is handed back for cancel, once.
+    PalmFilter g = inked();
+    CHECK(g.onDown(touch(1, 500, 500, 30), 0).send);
+    std::vector<TouchContact> stale = g.onTouchBegin();
+    CHECK(stale.size() == 1 && stale[0].id == 1);
+    CHECK(!g.tracked(1));
+    CHECK(!g.onMove(touch(1, 560, 500)).send);
+    CHECK(g.onDown(touch(2, 500, 500, 30), 10).send);
+}
+
 static void testConfig()
 {
     // The settings ride in pen.conf beside pen_quiet_ms; an old file
@@ -241,6 +264,7 @@ int main()
     testAcceptedThenPenArrives();
     testLatchedAcceptance();
     testFloatingButtons();
+    testLostPalmRelease();
     testConfig();
     if (failures) {
         printf("palm test: %d failures\n", failures);

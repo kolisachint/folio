@@ -40,6 +40,10 @@
 //   carried for logging and replay, not used for a verdict. Measured
 //   with the owner's hand: a fingertip is 8 to 44, a palm grows to 52 to
 //   79, and starts as small as a fingertip (grown()).
+// - Qt TouchBegin means the glass was empty: anything still held is
+//   stale (a lost release), so onTouchBegin() cancels the accepted
+//   ones and drops the rest - a lost palm release must not ignore
+//   every later touch for ever (largeAlive()).
 // - When the pen comes into range, touches in progress are cancelled
 //   (as before): cancelAll hands back the accepted ones for the caller
 //   to cancel with the core, and they stay rejected until they lift,
@@ -221,6 +225,18 @@ public:
     // Qt said TouchCancel: every contact is gone at once, accepted or
     // not, and no release follows for any of them.
     void dropAll() { contacts_.clear(); }
+
+    // Qt reported TouchBegin: no other touch is on the glass, so
+    // anything still held is stale - its release was lost. Left held,
+    // a lost palm release (RejectedSize) makes largeAlive() true for
+    // ever and every later INK touch is ignored. Hand the accepted
+    // ones back for the caller to cancel, and drop everything held.
+    std::vector<TouchContact> onTouchBegin()
+    {
+        std::vector<TouchContact> out = cancelAll();
+        contacts_.clear();
+        return out;
+    }
 
     bool tracked(int id) const { return contacts_.count(id) != 0; }
     bool accepted(int id) const
