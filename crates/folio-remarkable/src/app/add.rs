@@ -17,6 +17,19 @@ use crate::screens::{Drawn, Screen};
 /// Without a page load or an upload byte for this long, the server stops.
 /// Shorter than the shell's own 30 minutes without a touch.
 pub(super) const QUIET_LIMIT: Duration = Duration::from_secs(600);
+
+fn quiet_limit() -> Duration {
+    // check_states.py does not wait ten minutes.
+    #[cfg(debug_assertions)]
+    if let Some(s) = std::env::var("FOLIO_QUIET_S")
+        .ok()
+        .and_then(|s| s.parse().ok())
+    {
+        return Duration::from_secs(s);
+    }
+    QUIET_LIMIT
+}
+
 /// Progress is drawn in steps of this many percent, and not more often
 /// than [`PROGRESS_EVERY`].
 const PROGRESS_STEP: u8 = 20;
@@ -214,7 +227,7 @@ impl<L: Link> App<L> {
             }
         }
         let open = matches!(a.card, Card::Open { .. });
-        if open && now.saturating_duration_since(a.last_active) >= QUIET_LIMIT {
+        if open && now.saturating_duration_since(a.last_active) >= quiet_limit() {
             a.card = Card::Closed;
             changed = true;
         }

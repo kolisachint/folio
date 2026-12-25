@@ -315,9 +315,13 @@ fn a_highlight_is_kept_and_removed_again() {
     shell.stop();
     assert_eq!(HighlightStore::count_for(d.path(), "long.txt"), 1);
 
-    // A new start goes to the page, with the band. A tap on it, Remove.
+    // A new start goes to Home; the book opens at its page, with the band.
+    // A tap on it, Remove.
     let mut shell = Shell::start(d.path());
-    assert_eq!(shell.present().f[5], MODE_FULL);
+    shell.present();
+    shell.settle();
+    shell.tap(lead(), 20_000);
+    shell.present();
     assert_eq!(shell.settle().expect("INK").f[0], 1);
     assert!(gray(&shell.frame()) > before + 3000);
     shell.tap((x1 + 60, y), 21_000);

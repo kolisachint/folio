@@ -52,7 +52,6 @@ impl<L: Link> App<L> {
             self.go(Screen::Read)?;
         }
         self.menu.page = 0;
-        self.menu.text_tab = 0;
         match tab {
             Tab::Home => {
                 self.rescan();

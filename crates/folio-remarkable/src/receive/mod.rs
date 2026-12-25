@@ -149,7 +149,19 @@ pub fn wifi_address() -> Option<Ipv4Addr> {
 
 /// Starts listening. Quick: it only opens a socket and empties `tmp/`.
 pub fn start(cfg: Config) -> Result<Session, StartError> {
-    start_with(cfg, disk::free_bytes, http::Times::default())
+    start_with(cfg, free_bytes, http::Times::default())
+}
+
+fn free_bytes(path: &Path) -> io::Result<u64> {
+    // check_states.py: a computer whose disk is not full.
+    #[cfg(debug_assertions)]
+    if let Some(n) = std::env::var("FOLIO_FREE")
+        .ok()
+        .and_then(|n| n.parse().ok())
+    {
+        return Ok(n);
+    }
+    disk::free_bytes(path)
 }
 
 type Free = fn(&Path) -> io::Result<u64>;

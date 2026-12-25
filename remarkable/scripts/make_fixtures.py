@@ -71,6 +71,7 @@ const [html, out] = process.argv.slice(1);
           kind: b.pic ? 'pictures' : b.pdf ? 'pdf' : 'epub', locked: !!b.bad, same: b.as || id,
           pages: b.pdf || b.pic ? b.n : 0, page: b.page || 0, share: share(b),
           chapters: text ? b.ch : [],
+          label: text && share(b) ? whereIs(b) : '',
           place: text ? [b.pos.c, ...at(b, b.pos.c, b.pos.w)] : [b.page || 0, 0, 0],
           highlights: hlOf(id).map(m => ({chapter: m.c, start: at(b, m.c, m.a),
             end: at(b, m.c, m.z, 1), quote: quote(m)})),
@@ -233,6 +234,30 @@ def write_json(path, value):
         json.dump(value, f, ensure_ascii=False, indent=1)
 
 
+def copy_library(base, root, only=None):
+    """Copies a made library to a new folder, as one person's tablet: with
+    `only` (ids of the prototype) without the other books."""
+    shutil.copytree(base, root)
+    if only is None:
+        return
+    with open(os.path.join(base, MARKER), encoding="utf-8") as f:
+        books = json.load(f)["books"]
+    keep = {b["file"] for b in books if b["id"] in only}
+    folder = os.path.join(root, "books")
+    for at, _, names in os.walk(folder, topdown=False):
+        for name in names:
+            path = os.path.join(at, name)
+            if os.path.relpath(path, folder) not in keep:
+                os.remove(path)
+        if at != folder and not os.listdir(at):
+            os.rmdir(at)
+    path = os.path.join(root, "state", "state.json")
+    with open(path, encoding="utf-8") as f:
+        state = json.load(f)
+    state["books"] = {k: v for k, v in state["books"].items() if k in keep}
+    write_json(path, state)
+
+
 def build(html, tmp, root):
     data = ask_prototype(html, tmp)
     books, state = data["books"], {}
@@ -249,7 +274,7 @@ def build(html, tmp, root):
             shutil.copyfile(os.path.join(tmp, b["same"] + ".pdf"), path)
         os.utime(path, (BASE_TIME - 60 * n,) * 2)
         chapter, block, char = b["place"]
-        total = len(b["chapters"]) or b["pages"]
+        total = b["pages"]
         state[b["file"]] = {
             # One not begun has arrived, and was never opened.
             "opened" if b["share"] else "came": len(books) - n,
@@ -258,8 +283,8 @@ def build(html, tmp, root):
                           for i, m in enumerate(b["bookmarks"])],
             "place": {"spine": chapter, "block": block, "char": char,
                       "read": round(1000 * b["share"]),
-                      "label": "%s %d/%d" % ("Chapter" if b["chapters"] else "Page",
-                                             chapter + 1, total) if total else ""}}
+                      "label": b["label"] or ("page %d / %d" % (chapter + 1, total)
+                                              if total else "")}}
         if b["highlights"]:
             write_json(os.path.join(root, "state", "highlights",
                                     safe_file_name(b["file"]) + ".json"),

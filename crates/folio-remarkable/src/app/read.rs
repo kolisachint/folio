@@ -102,6 +102,10 @@ impl<L: Link> App<L> {
             false => self.cover_lifts(rel)?,
         };
         self.save_before_slow();
+        if self.lib.index(rel).is_none() {
+            // Not looked at yet: notes that wait for it come back first.
+            self.rescan();
+        }
         // The server stops before a book is read.
         if self.screen == Screen::Add {
             self.leave_add();

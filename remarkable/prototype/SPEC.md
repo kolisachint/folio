@@ -23,7 +23,7 @@ Screens: read, home, books, contents, notes, spread, pdf, closed.
 
 ## Start
 
-Opening Folio goes to the current page of the last book. No book yet: Home, first run.
+Opening Folio goes to Home, with the sky rising once (4 steps, about 0.4 s). The last book leads it; Continue opens it at its page. No book yet: Home, first run.
 
 ## Home
 

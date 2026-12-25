@@ -544,8 +544,9 @@ impl<L: Link> App<L> {
             return;
         }
         r.reset_gesture();
-        let live = r.panes().last().map_or(1.0, |p| p.at.scale);
-        let pane = r.pane_at(x, y);
+        let panes = self.seen_panes();
+        let live = panes.last().map_or(1.0, |p| p.at.scale);
+        let pane = panes.into_iter().find(|p| p.paper().contains(x, y));
         self.write.stroke = pane.map(|pane| {
             let view = pane.ink_view(pane.area);
             let line = |kind, units: f32| {
@@ -685,7 +686,10 @@ impl<L: Link> App<L> {
             // Undo and "Writing tools" come up.
             self.write.wrote_on = Some(page);
             self.update()?;
-        } else if kind == ink::Kind::Pen && !self.meets_controls(&s.view, bounds) {
+        } else if kind == ink::Kind::Pen
+            && self.lies_there(&s.pane)
+            && !self.meets_controls(&s.view, bounds)
+        {
             // A pen stroke lies over all the others: it alone is drawn.
             kept.draw(&mut self.base, &s.view);
             let c = self.compose();
@@ -708,6 +712,12 @@ impl<L: Link> App<L> {
         self.update()
     }
 
+    /// The page still lies where it did when the pen came down.
+    fn lies_there(&mut self, pane: &Pane) -> bool {
+        self.pdf_parts()
+            .is_some_and(|(r, _)| r.panes().contains(pane))
+    }
+
     /// Whether something stands on the page there that the ink goes under.
     fn meets_controls(&self, view: &InkView, b: [f32; 4]) -> bool {
         let a = view.area(b, 2.0);
@@ -721,7 +731,7 @@ impl<L: Link> App<L> {
 
     /// Draws the box `b` of a page again and shows it.
     fn redraw(&mut self, pane: &Pane, view: &InkView, b: [f32; 4], mode: i32) -> io::Result<()> {
-        if self.meets_controls(view, b) {
+        if !self.lies_there(pane) || self.meets_controls(view, b) {
             self.draw_base();
         } else {
             let a = view.area(b, 2.0);

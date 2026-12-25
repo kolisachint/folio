@@ -121,7 +121,7 @@ fn last(app: &Mem, ty: u32) -> Msg {
 fn confirm(app: &mut Mem) {
     while app.presenter.has_outstanding() {
         let seq = last(app, PRESENT).f[0];
-        app.presenter.on_presented(seq).unwrap();
+        app.on_presented(seq).unwrap();
     }
 }
 
@@ -345,7 +345,7 @@ fn a_sweep_is_small_steps_and_a_clean_page() {
         app.turn(true).unwrap();
         while app.presenter.has_outstanding() {
             let seq = last(app, PRESENT).f[0];
-            app.presenter.on_presented(seq).unwrap();
+            app.on_presented(seq).unwrap();
             app.sweep_on().unwrap();
         }
         let sent = app.presenter.link.sent[from..].iter();
@@ -527,17 +527,17 @@ fn close_folio_does_not_wait_for_a_dead_panel() {
 // ----------------------------------------------------------- start, library
 
 #[test]
-fn start_goes_to_the_last_book_else_home() {
+fn folio_starts_at_home_and_continue_opens_the_last_book() {
     let d = tempdir().unwrap();
     put(
         d.path(),
-        &[("long.txt", &long_text(10)), ("broken.epub", "junk")],
+        &[("long.txt", &long_text(10)), ("zebra.epub", "junk")],
     );
-    for (rel, screen) in [
-        (Some("long.txt"), Screen::Read),
-        (Some("broken.epub"), Screen::Home),
-        (Some("gone.txt"), Screen::Home),
-        (None, Screen::Home),
+    for (rel, opens) in [
+        (Some("long.txt"), true),
+        (Some("zebra.epub"), false),
+        (Some("gone.txt"), true),
+        (None, true),
     ] {
         let mut state = seen();
         if let Some(rel) = rel {
@@ -545,25 +545,44 @@ fn start_goes_to_the_last_book_else_home() {
         }
         let mut app = app_of(d.path(), state, 1404, 1872);
         app.start().unwrap();
-        assert_eq!(app.screen, screen, "{rel:?}");
+        assert_eq!((&app.screen, app.open.is_some()), (&Screen::Home, false));
         assert_eq!(last(&app, PRESENT).f[5], MODE_FULL);
+        press(&mut app, |a| matches!(a, Act::Open(_)));
+        let lead = app.rel();
+        match opens {
+            true => assert_eq!(app.screen, Screen::Read, "{rel:?}"),
+            false => assert!(matches!(app.sheet, Some(Sheet::Trouble { .. }))),
+        }
+        if rel == Some("long.txt") {
+            assert_eq!(lead.as_deref(), rel);
+        }
     }
 }
 
 #[test]
-fn rest_from_a_book_at_the_start_has_the_books_on_the_table() {
-    let d = tempdir().unwrap();
-    put(
-        d.path(),
-        &[("a.txt", &long_text(4)), ("b.txt", &long_text(4))],
-    );
-    let mut state = seen();
-    state.record_opened("a.txt");
-    let mut app = app_of(d.path(), state, 1404, 1872);
-    app.start().unwrap();
-    assert_eq!(app.screen, Screen::Read);
-    app.act(Act::Rest).unwrap();
-    assert_eq!((app.screen, app.lib.entries.len()), (Screen::Rest, 2));
+fn notes_of_a_book_that_came_back_are_there_however_it_is_opened() {
+    for from_home in [true, false] {
+        let d = tempdir().unwrap();
+        let text = long_text(20);
+        let mut app = reading(d.path(), "Shelf/long.txt", &text);
+        let (x1, x2, y) = over_words(&mut app);
+        stroke(&mut app, x1, x2, y, 10_000);
+        app.act(Act::Mark).unwrap();
+        app.go(Screen::Home).unwrap();
+        app.act(Act::Books(books_screen::Act::Remove(
+            "Shelf/long.txt".into(),
+        )))
+        .unwrap();
+        assert!(app.lib.entries.is_empty());
+        // Copied over USB, under another name, while Folio is open.
+        put(d.path(), &[("again.txt", &text)]);
+        if from_home {
+            app.go(Screen::Home).unwrap();
+        }
+        app.act(Act::Open("again.txt".into())).unwrap();
+        assert_eq!((app.screen, marks(&app)), (Screen::Read, 1));
+        assert_eq!(app.state.bookmarks("again.txt").len(), 1);
+    }
 }
 
 #[test]
@@ -1015,6 +1034,7 @@ fn a_highlight_survives_a_new_size_and_a_new_start() {
     assert!(band(&app), "after another size");
     let mut again = app_of(d.path(), State::load(d.path()), 1404, 1872);
     again.start().unwrap();
+    press(&mut again, |a| matches!(a, Act::Open(_)));
     assert_eq!(marks(&again), 1);
     assert!(band(&again), "after a new start");
 }
@@ -1096,6 +1116,7 @@ fn a_worksheet_names_its_pages_and_lists_its_highlights() {
     assert_eq!((app.paper_name(1), r.highlights().len()), ("2".into(), 0));
     draw(&mut app, &[(300, 900), (500, 900)], 0);
     app.act(write(write_screen::Act::AddNow)).unwrap();
+    confirm(&mut app);
     app.act(write(write_screen::Act::Tool(
         write_screen::Tool::Highlight,
     )))
@@ -1313,7 +1334,8 @@ fn copy_presents(app: &mut Mem, panel: &mut [u8], seen: &mut usize) {
             let a = (row * stride + x) as usize;
             panel[a..a + w as usize].copy_from_slice(&frame[a..a + w as usize]);
         }
-        app.presenter.on_presented(m.f[0]).unwrap();
+        app.on_presented(m.f[0]).unwrap();
+        app.sweep_on().unwrap();
     }
 }
 
@@ -1557,6 +1579,40 @@ fn a_pinch_in_a_pdf_is_not_disturbed_by_the_pen() {
 }
 
 #[test]
+fn a_stroke_lands_on_the_picture_that_was_seen() {
+    let d = tempdir().unwrap();
+    let mut app = pdf_app(d.path());
+    app.start_writing().unwrap();
+    confirm(&mut app);
+    let whole = app.pdf_parts().unwrap().0.panes()[0];
+    // The new zoom is drawn, but the panel does not have it yet.
+    app.pdf_set(Some(3.0));
+    app.show(MODE_CONTENT).unwrap();
+    let near = app.pdf_parts().unwrap().0.panes()[0];
+    assert!(near.at.scale > 2.0 * whole.at.scale);
+    stroke(&mut app, 300, 600, 800, 1000);
+    let bounds = |app: &Mem| {
+        let all = &app.pdf().unwrap().worksheet().pages()[0].ink;
+        all.last().unwrap().bounds()
+    };
+    let on = |p: &crate::pdf_reader::Pane, x: f32| (x - p.at.x) / p.at.scale;
+    let b = bounds(&app);
+    assert!((b[0] - on(&whole, 300.0)).abs() < 3.0, "{b:?}");
+    assert!((b[2] - on(&whole, 600.0)).abs() < 3.0, "{b:?}");
+    app.draw_base();
+    assert_eq!(
+        app.compose().pixels,
+        app.shown.as_ref().unwrap().pixels,
+        "the panel shows it where it is"
+    );
+    // Once it is seen, the pen writes by it.
+    confirm(&mut app);
+    stroke(&mut app, 300, 600, 900, 3000);
+    let b = bounds(&app);
+    assert!((b[0] - on(&near, 300.0)).abs() < 3.0, "{b:?}");
+}
+
+#[test]
 fn the_next_pdf_page_is_drawn_ahead() {
     let d = tempdir().unwrap();
     let mut app = pdf_app(d.path());
@@ -1789,6 +1845,7 @@ fn writing_waits_for_a_removed_file_and_comes_back_with_it() {
     let bytes = fs::read(&file).unwrap();
     draw(&mut app, &[(300, 900), (500, 900)], 0);
     app.act(write(write_screen::Act::AddNow)).unwrap();
+    confirm(&mut app);
     draw(&mut app, &[(300, 900), (500, 900)], 100);
     assert_eq!(
         app.where_is("doc.pdf"),

@@ -189,11 +189,7 @@ impl<L: Link> App<L> {
 
     fn message(&mut self, m: &Msg) -> Option<i32> {
         match m.ty {
-            PRESENTED => match self
-                .presenter
-                .on_presented(m.f[0])
-                .and_then(|()| self.sweep_on())
-            {
+            PRESENTED => match self.on_presented(m.f[0]).and_then(|()| self.sweep_on()) {
                 Ok(()) => None,
                 Err(e) => self.fail("present failed", e),
             },
