@@ -729,9 +729,34 @@ pub fn stroke_range(
     if stroke_length(points) < MIN_STROKE_PX {
         return None;
     }
+    let mut points = flatten(lines, points);
+    let mut lines = lines;
+    let y = points[0].1;
+    if points.iter().all(|p| p.1 == y) {
+        // Of the lines it touches, the one it lies on. Where that line is
+        // short, the stroke goes on past its end, not up to the line before.
+        let off = |l: &PageTextLine| {
+            let y = y as f32;
+            (l.y_top - y).max(y - l.y_top - l.height).max(0.0)
+        };
+        let touched = points
+            .iter()
+            .filter_map(|p| hit_test(fonts, lines, p.0, p.1));
+        let mut on: Vec<usize> = touched.map(|(_, li)| li).collect();
+        on.dedup();
+        let li = on
+            .into_iter()
+            .min_by(|a, b| off(&lines[*a]).total_cmp(&off(&lines[*b])))?;
+        lines = &lines[li..=li];
+        let spans = &lines[0].spans;
+        let (lo, hi) = (spans.first()?.x as i32, spans.last()?.end_x as i32);
+        for p in &mut points {
+            p.0 = p.0.clamp(lo, hi.max(lo));
+        }
+    }
     let mut first: Option<Pos> = None;
     let mut last: Option<Pos> = None;
-    for (x, y) in flatten(lines, points) {
+    for (x, y) in points {
         if let Some((pos, _)) = hit_test(fonts, lines, x, y) {
             if first.is_none() {
                 first = Some(pos);
@@ -846,6 +871,11 @@ mod tests {
         assert_eq!(safe_file_name("sample.md"), "sample.md");
     }
 
+    fn line_text(l: &PageTextLine) -> String {
+        let words: Vec<&str> = l.spans.iter().map(|s| s.text.as_str()).collect();
+        words.join(" ")
+    }
+
     #[test]
     fn hit_test_english_finds_the_word_at_the_pixel() {
         let ch = chapter_of(vec![para(EN)]);
@@ -912,6 +942,34 @@ mod tests {
         let pts = vec![(xb, y), ((xq + xb) / 2, y), (xq, y)];
         let (s2, e2) = stroke_range(&mut fonts, &lines, &ct, &pts).unwrap();
         assert_eq!((s, e), (s2, e2));
+    }
+
+    #[test]
+    fn a_flat_stroke_past_the_end_of_a_short_line_stays_on_it() {
+        let end = |l: &PageTextLine| l.spans.last().unwrap().end_x as i32;
+        let (ch, mut fonts, lines) = (0..20)
+            .map(|n| {
+                let ch = chapter_of(vec![para(&format!("{EN}{}", " word".repeat(n)))]);
+                let (fonts, lines) = setup(&ch);
+                (ch, fonts, lines)
+            })
+            .find(|(_, _, l)| end(l.last().unwrap()) + 200 < end(&l[0]))
+            .expect("a short last line");
+        let text = ChapterText::build(&ch);
+        let line = lines.last().unwrap();
+        let (x0, x1) = (line.spans[0].x as i32, end(line));
+        let whole = line_text(line);
+        for part in [0.1, 0.5, 0.9] {
+            let y = (line.y_top + line.height * part) as i32;
+            let there: Vec<_> = (0..60)
+                .map(|i| (x0 + 5 + i * (x1 + 200 - x0) / 60, y))
+                .collect();
+            let back: Vec<_> = there.iter().rev().copied().collect();
+            for points in [there, back] {
+                let (s, e) = stroke_range(&mut fonts, &lines, &text, &points).unwrap();
+                assert_eq!(text.extract(s, e).unwrap(), whole, "at {part}");
+            }
+        }
     }
 
     #[test]
