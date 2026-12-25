@@ -243,6 +243,8 @@ impl<L: Link> App<L> {
     pub fn on_pen(&mut self, phase: i32, x: i32, y: i32, pressure: i32, ms: i32) -> io::Result<()> {
         let (x, y) = self.on_page(x, y);
         let ms = ms.max(0) as u64;
+        // The pen marks what is seen.
+        self.settle()?;
         if self.reading() && self.write.on {
             // The bar and the buttons are for tapping; the rest is paper.
             let busy = self.write_pen_busy();

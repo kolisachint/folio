@@ -11,7 +11,9 @@
 //! | `add`       | Add books                                             |
 //! | `rest`      | Rest, "Folio is closed", The End                      |
 //! | `read`      | a book: pages, highlights, the ribbon                 |
+//! | `turns`     | quick page turns and the Sweep, in any book           |
 //! | `submenu`   | the tools and the submenus                            |
+//! | `papers`    | the pages of a PDF in the submenus                    |
 //! | `pdf`       | a PDF: pages, zoom                                    |
 //! | `write`     | writing on a PDF                                      |
 //! | `export`    | Export                                                |
@@ -39,10 +41,10 @@ use crate::kit::{self, H, W};
 use crate::link::{rect_union, Link, PendingScreen, Presenter};
 use crate::pdf_reader::PdfReader;
 use crate::proto::{Msg, MODE_CONTENT, MODE_FULL, MODE_UI};
-use crate::reader::{Look, Reader};
+use crate::reader::Reader;
 use crate::screens::submenu::Kind;
 use crate::screens::{self, Act, Drawn, Hits, Screen, Tab};
-use crate::state::{Place, State};
+use crate::state::{Place, Settings, State};
 
 mod add;
 mod books;
@@ -50,12 +52,14 @@ mod export;
 mod home;
 mod library;
 mod motion;
+mod papers;
 mod pdf;
 mod read;
 mod rest;
 mod run;
 mod submenu;
 mod touch;
+mod turns;
 mod walk;
 mod write;
 pub mod zones;
@@ -165,7 +169,9 @@ pub struct App<L: Link> {
     add: add::Add,
     rest: rest::Rest,
     read: read::Read,
+    turns: turns::Turns,
     menu: submenu::Menu,
+    papers: papers::Papers,
     #[allow(dead_code)] // for the PDF pages
     pdf: pdf::PdfArea,
     write: write::Write,
@@ -174,11 +180,11 @@ pub struct App<L: Link> {
     receiver: Box<dyn crate::receiver::Receiver>,
 }
 
-/// `(x, y, w, h)` on the page.
 /// Where the pen leaves live ink: the places, the style, and the width in
 /// screen pixels (0: the style's own).
 type LiveInk = (Vec<kit::Rect>, i32, i32);
 
+/// `(x, y, w, h)` on the page.
 type Box4 = (i32, i32, i32, i32);
 
 /// A small page over the screen.
@@ -226,7 +232,9 @@ impl<L: Link> App<L> {
             add: add::Add::new(now),
             rest: rest::Rest::default(),
             read: read::Read::new(now),
+            turns: turns::Turns::default(),
             menu: submenu::Menu::default(),
+            papers: papers::Papers::default(),
             pdf: pdf::PdfArea::default(),
             write: write::Write::default(),
             export: export::Export::default(),
@@ -254,12 +262,12 @@ impl<L: Link> App<L> {
         }
     }
 
-    /// The text reader with the fonts and the look it needs, borrowed
+    /// The text reader with the fonts and the settings it needs, borrowed
     /// together.
-    fn text_parts(&mut self) -> Option<(&mut Reader, &mut Fonts, Look)> {
-        let look = Look::new(&self.state.set);
+    fn text_parts(&mut self) -> Option<(&mut Reader, &mut Fonts, Settings)> {
+        let set = self.state.set;
         match &mut self.open {
-            Some(OpenBook::Text(r)) => Some((r, &mut self.fonts, look)),
+            Some(OpenBook::Text(r)) => Some((r, &mut self.fonts, set)),
             _ => None,
         }
     }
@@ -297,12 +305,7 @@ impl<L: Link> App<L> {
     /// Notes the place of the open book. It is written now and then.
     fn note_place(&mut self) {
         if let Some(b) = &self.open {
-            let mut place = b.place();
-            // Home shows it when the book is not open any more.
-            if let Some(s) = self.text().and_then(home::where_in) {
-                place.label = s;
-            }
-            self.state.set_place(b.rel(), place);
+            self.state.set_place(b.rel(), b.place());
             self.dirty = true;
         }
     }
@@ -328,6 +331,7 @@ impl<L: Link> App<L> {
 
     /// Draws the screen into `base`.
     fn draw_base(&mut self) {
+        self.turns.drawn();
         let d: Drawn = match self.screen {
             Screen::Home => self.draw_home(),
             Screen::Books => self.draw_books(),
@@ -345,6 +349,9 @@ impl<L: Link> App<L> {
 
     /// Draws the sheet, if any, and what floats, over the base.
     fn compose(&mut self) -> Canvas {
+        if self.turns.behind() {
+            self.draw_base();
+        }
         let mut c = self.base.clone();
         self.sheet_hits = match self.sheet.clone() {
             None => Hits::new(),
@@ -426,6 +433,8 @@ impl<L: Link> App<L> {
         if rect.is_none() {
             self.ink_box = None;
         }
+        // Whatever comes on the panel ends a sweep.
+        self.turns.end_sweep();
         self.shown = Some(canvas.clone());
         self.pressed_is_gone();
         let (w, h) = self.panel;
@@ -465,9 +474,8 @@ impl<L: Link> App<L> {
         }
     }
 
-    /// Tells the shell where the pen leaves ink. Only a page with nothing
-    /// over it takes any; its area says where and how.
-    /// Tells the shell where the pen leaves ink now, and how it looks.
+    /// Tells the shell where the pen leaves ink now, and how it looks. Only
+    /// a page with nothing over it takes any; its area says where and how.
     fn sync_ink(&mut self) {
         let msg = match self.reading() {
             true if self.write.on => self.write_ink(),
@@ -580,6 +588,10 @@ impl<L: Link> App<L> {
     pub(crate) fn idle(&mut self, quiet: bool) -> io::Result<()> {
         self.poll_hold()?;
         self.motion_idle()?;
+        if quiet {
+            self.settle()?;
+            self.turns.calm();
+        }
         self.add_idle()?;
         self.count_idle();
         if quiet {
@@ -587,7 +599,8 @@ impl<L: Link> App<L> {
             self.thumbs_idle()?;
         }
         self.library_idle();
-        if self.pen.is_active() || self.touch.is_active() || self.is_moving() {
+        let moves = self.is_moving() || self.turns.sweeping();
+        if self.pen.is_active() || self.touch.is_active() || moves {
             return Ok(());
         }
         if self.bubble.as_ref().is_some_and(|b| self.now() >= b.until) {

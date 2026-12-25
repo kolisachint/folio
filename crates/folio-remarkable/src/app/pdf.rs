@@ -166,8 +166,9 @@ impl<L: Link> App<L> {
     }
 
     fn page_at(&self, share: f32) -> usize {
-        let last = self.pdf().map_or(1, |r| r.page_count()).saturating_sub(1);
-        (share.clamp(0.0, 1.0) * last as f32).round() as usize
+        // Each page has its own part of the line.
+        let all = self.pdf().map_or(1, |r| r.page_count()).max(1);
+        ((share.clamp(0.0, 1.0) * all as f32) as usize).min(all - 1)
     }
 
     pub(super) fn pdf_go_share(&mut self, share: f32) -> io::Result<()> {

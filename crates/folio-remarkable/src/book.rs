@@ -13,6 +13,7 @@ use std::io::BufReader;
 use std::io::Cursor;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use folio_doc::{Block, Chapter, Meta};
 use folio_layout::{GrayImage, ImageSource};
@@ -48,12 +49,12 @@ enum Store {
     Epub(Epub<BufReader<File>>),
     Pdf(folio_pdf::Pdf),
     Md {
-        chapter: Chapter,
+        chapter: Rc<Chapter>,
         root: PathBuf,
         dir_rel: String,
     },
     Txt {
-        chapter: Chapter,
+        chapter: Rc<Chapter>,
     },
 }
 
@@ -157,7 +158,7 @@ impl Book {
 
     /// Chapter `i`, panic-safe. Markdown/text return their one chapter
     /// for any index (clamped by the caller).
-    pub fn chapter_safe(&mut self, i: usize) -> Result<Chapter, String> {
+    pub fn chapter_safe(&mut self, i: usize) -> Result<Rc<Chapter>, String> {
         self.chapters_read += 1;
         let name = self.name.clone();
         match catch_unwind(AssertUnwindSafe(|| self.chapter_inner(i))) {
@@ -166,9 +167,9 @@ impl Book {
         }
     }
 
-    fn chapter_inner(&mut self, i: usize) -> Result<Chapter, String> {
+    fn chapter_inner(&mut self, i: usize) -> Result<Rc<Chapter>, String> {
         match &mut self.store {
-            Store::Epub(ep) => ep.chapter(i).map_err(|e| e.to_string()),
+            Store::Epub(ep) => ep.chapter(i).map(Rc::new).map_err(|e| e.to_string()),
             Store::Md { chapter, .. } | Store::Txt { chapter } => Ok(chapter.clone()),
             Store::Pdf(_) => Err("a PDF book has no text chapters".to_string()),
         }
@@ -390,7 +391,7 @@ fn md_book(
         author: nonempty(meta.author),
         name: name.to_string(),
         store: Store::Md {
-            chapter,
+            chapter: Rc::new(chapter),
             root: books_dir.to_path_buf(),
             dir_rel,
         },
@@ -413,7 +414,9 @@ fn open_txt(path: &Path, rel: &str, name: &str) -> Result<Book, String> {
         title: stem(rel),
         author: None,
         name: name.to_string(),
-        store: Store::Txt { chapter },
+        store: Store::Txt {
+            chapter: Rc::new(chapter),
+        },
         img_cache: HashMap::new(),
         img_order: Vec::new(),
         img_bytes: 0,

@@ -232,11 +232,7 @@ fn the_run_loop_opens_a_book_and_quits() {
     assert_eq!(state.last_opened().as_deref(), Some("long.txt"));
     let p = state.place("long.txt");
     assert_eq!((p.spine, p.block, p.ch), (0, 0, 0));
-    assert!(
-        p.label.starts_with("long · page 1 / "),
-        "label: {}",
-        p.label
-    );
+    assert!(p.label.is_empty() || p.label.starts_with("page 1 / "));
 }
 
 #[test]
@@ -250,6 +246,17 @@ fn a_presented_that_waited_is_read_before_the_timeout() {
         l.push(msg(PRESENTED, &[2]));
     });
     assert_eq!(run_with_link(link, d.path()), 0);
+}
+
+/// Where a page of a book of one chapter starts.
+fn nth_page(root: &Path, rel: &str, n: usize) -> (u32, u32) {
+    let mut app = app_of(root, State::default(), 1404, 1872);
+    app.open_book(rel, true).unwrap();
+    app.read.tip = false;
+    for _ in 0..n {
+        app.turn(true).unwrap();
+    }
+    place(&app).1
 }
 
 #[test]
@@ -268,11 +275,104 @@ fn quick_taps_still_turn_pages() {
     });
     assert_eq!(run_with_clock(link, d.path(), frozen()), 0);
     let p = State::load(d.path()).place("small.txt");
-    assert!(
-        p.label.starts_with("small · page 3 / "),
-        "two taps, two turns: {}",
-        p.label
+    assert_eq!(
+        (p.block, p.ch),
+        nth_page(d.path(), "small.txt", 2),
+        "two taps, two turns"
     );
+}
+
+#[test]
+fn taps_made_while_a_page_is_drawn_turn_two_more_pages() {
+    let d = tempdir().unwrap();
+    let mut app = reading(d.path(), "long.txt", &long_text(60));
+    let turns = |app: &Mem| app.text().unwrap().turns();
+    let presents = |app: &Mem| {
+        let sent = app.presenter.link.sent.iter();
+        sent.filter(|m| m.ty == PRESENT).count()
+    };
+    let run = |app: &mut Mem| {
+        while app.presenter.link.poll_ready() {
+            assert_eq!(app.step(), None);
+            confirm(app);
+        }
+    };
+    confirm(&mut app);
+    app.presenter.on_presented(0).unwrap();
+    // A turn looks at the clock often, and so is slow.
+    let ms = Rc::new(Cell::new(0));
+    let (t0, at) = (Instant::now(), ms.clone());
+    app.clock = Box::new(move || {
+        at.set(at.get() + 90);
+        t0 + Duration::from_millis(at.get())
+    });
+    let (before, drawn) = (turns(&app), presents(&app));
+    for id in 0..6 {
+        taps(&mut app.presenter.link, 900, 1300, id, 1000 + id * 200);
+    }
+    run(&mut app);
+    // The first was not drawn, as others waited; the next made two.
+    assert_eq!(turns(&app), before + 2, "no more than two behind");
+    assert_eq!(presents(&app), drawn + 1, "only the last page is drawn");
+    let lines = app.read.lines.clone();
+    app.show(MODE_CONTENT).unwrap();
+    assert_eq!(lines[0].block, app.read.lines[0].block, "the page it is at");
+    // One tap while a page is drawn is never lost.
+    let before = turns(&app);
+    app.on_tap(900, 1300).unwrap();
+    taps(&mut app.presenter.link, 900, 1300, 7, 9000);
+    run(&mut app);
+    assert_eq!(turns(&app), before + 2);
+    // Another touch sees the page drawn first.
+    taps(&mut app.presenter.link, 900, 1300, 8, 9200);
+    taps(&mut app.presenter.link, 1340, 70, 9, 9400);
+    run(&mut app);
+    assert_eq!(turns(&app), before + 3);
+    assert!(app.bookmark_here().is_some());
+    assert!(!app.turns.behind());
+}
+
+#[test]
+fn a_sweep_is_small_steps_and_a_clean_page() {
+    let d = tempdir().unwrap();
+    let mut app = reading(d.path(), "long.txt", &long_text(60));
+    confirm(&mut app);
+    let ms = hand_clock(&mut app);
+    app.state.set.turn = crate::state::Turn::Sweep;
+    let turn = |app: &mut Mem| {
+        let from = app.presenter.link.sent.len();
+        app.turn(true).unwrap();
+        while app.presenter.has_outstanding() {
+            let seq = last(app, PRESENT).f[0];
+            app.presenter.on_presented(seq).unwrap();
+            app.sweep_on().unwrap();
+        }
+        let sent = app.presenter.link.sent[from..].iter();
+        let l: Vec<Msg> = sent.filter(|m| m.ty == PRESENT).copied().collect();
+        l
+    };
+    ms.set(5000);
+    let l = turn(&mut app);
+    assert!((4..=6).contains(&l.len()), "{}", l.len());
+    let (end, steps) = l.split_last().unwrap();
+    for m in steps {
+        assert_eq!(m.f[5], MODE_ANIMATION);
+        assert!(m.f[3] < W / 2, "a strip: {m:?}");
+    }
+    assert_eq!((end.f[5], end.f[3], end.f[4]), (MODE_CONTENT, W, H));
+    let shown = app.shown.clone().unwrap();
+    app.show(MODE_CONTENT).unwrap();
+    confirm(&mut app);
+    assert!(shown == app.shown.clone().unwrap());
+    // Turning quickly there is no show.
+    ms.set(5400);
+    assert_eq!(turn(&mut app).len(), 1);
+    // A touch in the middle of one ends it.
+    ms.set(9000);
+    app.turn(true).unwrap();
+    assert!(app.turns.sweeping());
+    app.open_tools().unwrap();
+    assert!(!app.turns.sweeping());
 }
 
 /// A shell slow to take the PRESENT that opens a book: the app's clock
@@ -896,7 +996,7 @@ fn a_highlight_survives_a_new_size_and_a_new_start() {
     let mut app = long_book(d.path());
     let ink = last(&app, INK);
     assert_eq!((ink.f[0], ink.f[5]), (1, INK_STYLE_HIGHLIGHTER));
-    let b = Look::new(&app.state.set).text_box();
+    let b = app.state.set.geometry(app.text().unwrap().lang).text;
     assert!(ink.f[1] <= b.x && ink.f[2] <= b.y && ink.f[3] >= b.w && ink.f[4] >= b.h);
     let (x1, x2, y) = over_words(&mut app);
     stroke(&mut app, x1, x2, y, 10_000);
@@ -943,6 +1043,74 @@ fn a_slip_of_the_pen_marks_nothing_unless_it_joins() {
 }
 
 #[test]
+fn a_dot_of_the_pen_is_a_tap_and_ink_stays_on_the_text() {
+    let d = tempdir().unwrap();
+    let mut app = long_book(d.path());
+    let first = place(&app);
+    stroke(&mut app, 900, 903, 900, 0);
+    let second = place(&app);
+    assert!(second > first, "a dot turns as a finger does");
+    stroke(&mut app, 700, 702, 60, 1000);
+    assert_eq!(app.sheet, Some(Sheet::Tools));
+    app.shut().unwrap();
+    // From the edge of the page into the words.
+    let (_, x2, y) = over_words(&mut app);
+    stroke(&mut app, 20, x2, y, 3000);
+    assert_eq!((marks(&app), place(&app)), (0, second));
+}
+
+#[test]
+fn the_tools_show_the_four_nearest_bookmarks_without_this_page() {
+    let d = tempdir().unwrap();
+    let mut app = long_book(d.path());
+    while app.counting() {
+        app.count_idle();
+    }
+    let n = |app: &Mem| app.text().unwrap().page_numbers().unwrap().0;
+    let mut t = 0;
+    while n(&app) < 9 {
+        if [1, 2, 4, 6, 7].contains(&n(&app)) {
+            app.toggle_mark().unwrap();
+        }
+        app.turn(true).unwrap();
+        t += 1;
+        assert!(t < 20);
+    }
+    let near = |app: &mut Mem| -> Vec<String> {
+        let l = app.tools_data().near;
+        l.into_iter().map(|(_, n)| n).collect()
+    };
+    assert_eq!(near(&mut app), ["2", "4", "6", "7"]);
+    app.turn(false).unwrap();
+    app.turn(false).unwrap();
+    assert_eq!(n(&app), 7);
+    assert_eq!(near(&mut app), ["1", "2", "4", "6"], "7 is this page");
+}
+
+#[test]
+fn a_worksheet_names_its_pages_and_lists_its_highlights() {
+    use crate::ink::{Kind, Stroke};
+    use crate::worksheet::{Paper, Place, Worksheet};
+    let d = tempdir().unwrap();
+    let mut app = pdf_app(d.path());
+    app.read_papers();
+    assert_eq!((app.paper_name(1), app.strips().len()), ("2".into(), 0));
+    let mut w = Worksheet::new(3);
+    let new = w.add_answers(Paper::Lined, 1, Place::AtEnd, 0, 1872.0, &mut []);
+    let line = |kind| Stroke::new(kind, 5.0, vec![(200.0, 700.0), (600.0, 700.0)]).unwrap();
+    assert!(w.add_stroke(0, line(Kind::Pen)));
+    assert!(w.add_stroke(new.unwrap(), line(Kind::Highlight)));
+    w.save(&Worksheet::file_path(d.path(), "doc.pdf")).unwrap();
+    app.read_papers();
+    let names: Vec<_> = app.pages_data().rows.into_iter().map(|t| t.name).collect();
+    assert_eq!(
+        names,
+        ["Question 1", "Question 2", "Question 3", "Answer 1"]
+    );
+    assert_eq!(app.strips(), [(3, 700)]);
+}
+
+#[test]
 fn undo_takes_a_highlight_back_until_the_next_turn() {
     let d = tempdir().unwrap();
     let mut app = long_book(d.path());
@@ -980,8 +1148,8 @@ fn a_highlight_made_while_pages_are_counted_stays() {
     let (x1, x2, y) = over_words(&mut app);
     stroke(&mut app, x1, x2, y, 10_000);
     assert_eq!(marks(&app), 1);
-    let (r, fonts, look) = app.text_parts().unwrap();
-    r.count_all(fonts, &look);
+    let (r, fonts, set) = app.text_parts().unwrap();
+    r.count_all(fonts, &set);
     app.update().unwrap();
     assert_eq!(marks(&app), 1);
     assert!(!app.read.bands.is_empty());
@@ -1022,19 +1190,24 @@ fn the_ribbon_keeps_a_page_through_a_new_size() {
     finger(&mut app, 1340, 70, 0);
     assert_eq!(app.bubble.as_ref().unwrap().text, "Page bookmarked");
     let mark: Bookmark = app.bookmark_here().unwrap();
-    assert_eq!(State::load(d.path()).bookmarks("long.txt"), [mark]);
+    assert_eq!(
+        State::load(d.path()).bookmarks("long.txt"),
+        std::slice::from_ref(&mark)
+    );
+    assert!(mark.words.split(' ').count() == 14, "{}", mark.words);
     for size in [7, 0, 2] {
         let now = app.state.set.size;
         app.menu_act(menus::Act::Set(menus::Set::Size(size - i32::from(now))))
             .unwrap();
-        assert_eq!(app.bookmark_here(), Some(mark), "size {size}");
+        assert_eq!(app.bookmark_here().as_ref(), Some(&mark), "size {size}");
     }
     app.turn(false).unwrap();
     assert_eq!(app.bookmark_here(), None);
     // From the list and back.
     let away = place(&app);
     app.open_menu(Tab::Bookmarks).unwrap();
-    press(&mut app, |a| *a == Act::Menus(menus::Act::ToBookmark(mark)));
+    let to = Act::Menus(menus::Act::ToBookmark(mark.clone()));
+    press(&mut app, |a| *a == to);
     assert_eq!((app.bookmark_here(), &app.sheet), (Some(mark), &None));
     app.open_tools().unwrap();
     press(&mut app, |a| *a == Act::Menus(menus::Act::Back));

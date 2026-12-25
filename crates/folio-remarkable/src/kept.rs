@@ -55,6 +55,7 @@ pub fn rename(root: &Path, state: &mut State, from: &str, to: &str) {
 
 fn shift(root: &Path, state: &mut State, from: &str, to: &str) {
     state.rename(from, to);
+    crate::counts::rename(root, from, to);
     for (a, b) in files(root, from).iter().zip(files(root, to)) {
         if !a.exists() {
             continue;
@@ -150,6 +151,7 @@ mod tests {
             block: 0,
             ch: 0,
             made_ms: 0,
+            words: String::new(),
         }
     }
 

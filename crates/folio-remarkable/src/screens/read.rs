@@ -1,15 +1,13 @@
-//! A page of a book: the text, highlights, the page edge, the ribbon, the
-//! bottom line. Also what lies over it: Undo, the first-book page, and the
-//! small page that follows a finger on the scrub line or the page edge.
+//! What lies over a page of a book (`book_page` draws the page itself):
+//! Undo, the first-book page, and the small page that follows a finger on
+//! the scrub line or the page edge.
 
-use folio_layout::{drop_initial, render, Canvas, Face, Fonts, PageTextLine};
+use folio_layout::{Canvas, Face, Fonts};
 
 use super::{Act as All, Hits, Rect};
-use crate::highlights::draw_bands;
 use crate::kit::shapes::{self, bubble, outline};
-use crate::kit::text::{digits, measure, one, text, text_mid, text_right};
-use crate::kit::{self, block, icon, Button, Icon, INK, PAPER, SECOND, W};
-use crate::reader::{Look, Reader};
+use crate::kit::text::{measure, one, text, text_mid, text_right};
+use crate::kit::{self, block, icon, Button, Icon, INK, PAPER, W};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
@@ -18,133 +16,6 @@ pub enum Act {
     TipDone,
     /// "Writing tools" beside Undo in a PDF.
     Write,
-}
-
-/// What stands around the text of one page.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Around {
-    /// Share of the book at the end of the page.
-    pub share: f32,
-    /// Shares of the bookmarks.
-    pub bookmarks: Vec<f32>,
-    /// This page is bookmarked.
-    pub kept: bool,
-    pub edge: bool,
-    pub foot: Option<Foot>,
-    pub thin: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Foot {
-    pub chapter: String,
-    /// "6 min left in chapter"; empty in Hindi and Marathi.
-    pub left: String,
-    /// Empty while pages are counted.
-    pub page: String,
-}
-
-/// The foot of a page: `letters` are left in the chapter, a minute is 210
-/// words of six letters.
-pub fn foot(chapter: String, letters: u64, page: Option<usize>, deva: bool) -> Foot {
-    let left = match letters {
-        _ if deva => String::new(),
-        0 => "chapter ends here".to_string(),
-        n => format!(
-            "{} min left in chapter",
-            (n as f32 / 1260.0).round().max(1.0)
-        ),
-    };
-    Foot {
-        chapter,
-        left,
-        page: page.map(|p| digits(p, deva)).unwrap_or_default(),
-    }
-}
-
-/// Draws the page the reader is at. Returns its lines, for the pen, and
-/// the places of its highlights (`index into the store, place`).
-pub fn page(
-    f: &mut Fonts,
-    c: &mut Canvas,
-    reader: &mut Reader,
-    look: &Look,
-    around: &Around,
-) -> (Vec<PageTextLine>, Vec<(usize, Rect)>) {
-    if around.edge {
-        shapes::page_edge(c, around.share, &around.bookmarks, around.thin);
-    }
-    shapes::handle(c);
-    let laid = reader.page(f, look);
-    let lines = laid.text_lines();
-    render(f, &laid, c);
-    opening(f, c, reader, look, &lines);
-    let bands = reader.highlight_rects(f, &lines);
-    draw_bands(c, &bands);
-    if let Some(foot) = &around.foot {
-        draw_foot(f, c, look, foot);
-    }
-    shapes::page_ribbon(c, around.thin, around.kept);
-    (lines, bands)
-}
-
-/// The chapter's name above its title, and the initial over three lines.
-/// The layout keeps the room for both.
-fn opening(f: &mut Fonts, c: &mut Canvas, r: &Reader, look: &Look, lines: &[PageTextLine]) {
-    let Some((initial, name)) = r.opening() else {
-        return;
-    };
-    let at = look.text_box();
-    if !name.is_empty() {
-        let lh = (look.line * folio_layout::OPENING_NAME_EM).round();
-        let w = at.w as f32;
-        one(
-            f,
-            c,
-            Face::Sans,
-            28.0,
-            at.x as f32,
-            at.y as f32,
-            lh,
-            w,
-            name,
-            SECOND,
-        );
-    }
-    let first = r.first_para_text().and_then(|(block, text)| {
-        let (_, skip) = drop_initial(&text)?;
-        let line = lines.iter().find(|l| l.block == block)?;
-        // A short paragraph keeps its letter.
-        (line.spans.first()?.char == skip as u32).then_some(line)
-    });
-    if let (Some((letter, _)), Some(line)) = (initial, first) {
-        let base = line.y_top + look.line * 2.5 + look.settings.size_px * 0.388;
-        let (face, px) = (look.bold(), look.initial_px());
-        f.draw_text_ink(
-            c,
-            face,
-            px,
-            at.x as f32 - 4.0,
-            base,
-            &letter.to_string(),
-            INK,
-        );
-    }
-}
-
-fn draw_foot(f: &mut Fonts, c: &mut Canvas, look: &Look, d: &Foot) {
-    let at = look.text_box();
-    let y = look.foot_y as f32;
-    let mut right = at.right() as f32;
-    if !d.page.is_empty() {
-        text_right(f, c, Face::SansBold, 30.0, right, y, 36.0, &d.page, INK);
-        right -= measure(f, Face::SansBold, 30.0, &d.page) + 40.0;
-    }
-    if !d.left.is_empty() {
-        text_right(f, c, Face::Sans, 26.0, right, y, 36.0, &d.left, SECOND);
-        right -= measure(f, Face::Sans, 26.0, &d.left) + 40.0;
-    }
-    let (x, w) = (at.x as f32, right - at.x as f32);
-    one(f, c, Face::Sans, 26.0, x, y, 36.0, w, &d.chapter, SECOND);
 }
 
 /// Undo at the bottom right, after a stroke. In a PDF "Writing tools" too.
@@ -163,12 +34,35 @@ pub fn undo(f: &mut Fonts, c: &mut Canvas, pdf: bool, hits: &mut Hits) {
     hits.add(r, All::Read(Act::Undo));
 }
 
+/// A dashed frame inside `r`. Every side begins and ends with a dash.
+fn dashes(c: &mut Canvas, r: Rect) {
+    const T: i32 = 6;
+    let mut side = |x: i32, y: i32, len: i32, down: bool| {
+        let n = (len + T) / (3 * T);
+        for i in 0..n {
+            let at = i * (len - 2 * T) / (n - 1).max(1);
+            block(
+                c,
+                match down {
+                    true => Rect::new(x, y + at, T, 2 * T),
+                    false => Rect::new(x + at, y, 2 * T, T),
+                },
+                INK,
+            );
+        }
+    };
+    side(r.x, r.y, r.w, false);
+    side(r.x, r.bottom() - T, r.w, false);
+    side(r.x, r.y, r.h, true);
+    side(r.right() - T, r.y, r.h, true);
+}
+
 /// The page shown once, over the first book: where to tap.
 pub fn tip(f: &mut Fonts) -> (Canvas, Hits) {
     let mut c = kit::page();
     let mut hits = Hits::new();
     let zone = |f: &mut Fonts, c: &mut Canvas, r: Rect, s: &str| {
-        shapes::dashed(c, r, 6.0, 18.0, 18.0, INK);
+        dashes(c, r);
         let (x, y) = r.centre();
         let w = measure(f, Face::SerifBold, 42.0, s);
         text_mid(
@@ -200,14 +94,14 @@ pub fn tip(f: &mut Fonts) -> (Canvas, Hits) {
     }
     zone(f, &mut c, Rect::new(104, 250, 370, 1030), "Back");
     zone(f, &mut c, Rect::new(506, 450, 838, 830), "Next page");
-    icon(&mut c, Icon::Highlight, 104.0, 1368.0, 120.0, INK);
+    icon(&mut c, Icon::Highlight, 104.0, 1340.0, 120.0, INK);
     let w = text(
         f,
         &mut c,
         Face::SerifBold,
         38.0,
         264.0,
-        1370.0,
+        1342.0,
         58.0,
         "With the pen:",
         INK,
@@ -219,13 +113,13 @@ pub fn tip(f: &mut Fonts) -> (Canvas, Hits) {
         Face::Serif,
         38.0,
         264.0 + w,
-        1370.0,
+        1342.0,
         58.0,
         s,
         INK,
     );
     let s = "Your bookmarks and highlights are in the tools.";
-    text(f, &mut c, Face::Serif, 38.0, 264.0, 1428.0, 58.0, s, INK);
+    text(f, &mut c, Face::Serif, 38.0, 264.0, 1400.0, 58.0, s, INK);
     let b = Button::new("Start reading").main();
     let x = 702 - b.width(f) / 2;
     hits.add(b.draw(f, &mut c, x, 1638), All::Read(Act::TipDone));
@@ -309,17 +203,6 @@ pub fn message(f: &mut Fonts, c: &mut Canvas, s: &str) -> Rect {
 mod tests {
     use super::super::assert_hits;
     use super::*;
-
-    #[test]
-    fn the_foot_says_how_long_the_chapter_goes_on() {
-        let s = |letters, deva| foot("One".into(), letters, Some(41), deva);
-        assert_eq!(s(0, false).left, "chapter ends here");
-        assert_eq!(s(40, false).left, "1 min left in chapter");
-        assert_eq!(s(12_600, false).left, "10 min left in chapter");
-        assert_eq!(s(12_600, true).left, "");
-        assert_eq!(s(0, true).page, "४१");
-        assert_eq!(foot("One".into(), 0, None, false).page, "");
-    }
 
     #[test]
     fn overlays_have_their_buttons() {

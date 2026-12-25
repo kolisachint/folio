@@ -2,9 +2,7 @@
 
 use super::App;
 use crate::art::DayPart;
-use crate::kit::text::digits;
 use crate::link::Link;
-use crate::reader::Reader;
 use crate::screens::home::{self, HomeData, Lead, Other, State as Shown};
 use crate::screens::Drawn;
 
@@ -58,19 +56,10 @@ impl<L: Link> App<L> {
     /// open or its pages are not counted yet.
     fn where_is(&self, rel: &str) -> String {
         match self.text().filter(|r| r.rel == rel) {
-            Some(r) => where_in(r).unwrap_or_else(|| r.chapter_label()),
+            Some(r) => r.place_label(),
             None => self.state.place(rel).label,
         }
     }
-}
-
-/// "Chapter Seven · page 41 / 84", once the pages are counted.
-pub(super) fn where_in(r: &Reader) -> Option<String> {
-    let (page, all) = r.page_numbers()?;
-    let deva = r.devanagari();
-    let (page, all) = (digits(page, deva), digits(all, deva));
-    let word = if deva { "पृष्ठ" } else { "page" };
-    Some(format!("{} · {word} {page} / {all}", r.chapter_label()))
 }
 
 /// The date as Home writes it, and the part of the day.

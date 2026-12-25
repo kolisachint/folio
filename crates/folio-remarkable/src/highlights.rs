@@ -770,13 +770,22 @@ pub fn stroke_range(
 /// average height. Without this a 3 px drift marked two lines (seen on the
 /// tablet).
 fn flatten(lines: &[PageTextLine], points: &[(i32, i32)]) -> Vec<(i32, i32)> {
-    let size = lines
-        .iter()
-        .flat_map(|l| l.spans.iter().map(|s| s.size))
-        .fold(0.0f32, f32::max);
+    // The body of the text, not its big first letter or the title.
+    let middle = |mut l: Vec<f32>| -> f32 {
+        l.sort_by(f32::total_cmp);
+        l.get(l.len() / 2).copied().unwrap_or(0.0)
+    };
+    let small = |l: &PageTextLine| {
+        let sizes = l.spans.iter().map(|s| s.size);
+        sizes.min_by(f32::total_cmp)
+    };
+    let size = middle(lines.iter().filter_map(small).collect());
+    let height = middle(lines.iter().map(|l| l.height).collect());
+    // Lines can stand close.
+    let flat = (1.3 * size).min(0.9 * height);
     let lo = points.iter().map(|p| p.1).min().unwrap_or(0);
     let hi = points.iter().map(|p| p.1).max().unwrap_or(0);
-    if points.is_empty() || (hi - lo) as f32 >= 1.3 * size {
+    if points.is_empty() || (hi - lo) as f32 >= flat {
         return points.to_vec();
     }
     let sum: i64 = points.iter().map(|p| p.1 as i64).sum();
@@ -926,6 +935,19 @@ mod tests {
         let pts = vec![(xb, y), ((xq + xb) / 2, y), (xq, y)];
         let (s2, e2) = stroke_range(&mut fonts, &lines, &ct, &pts).unwrap();
         assert_eq!((s, e), (s2, e2));
+    }
+
+    #[test]
+    fn a_stroke_over_two_lines_marks_both_beside_a_big_first_letter() {
+        let ch = chapter_of(vec![para(EN)]);
+        let (mut fonts, mut lines) = setup(&ch);
+        lines[0].spans[0].size *= 4.0;
+        let text = ChapterText::build(&ch);
+        let mid = |l: &PageTextLine| (l.y_top + l.height / 2.0) as i32;
+        let (a, b) = (mid(&lines[1]), mid(&lines[2]));
+        let points = [(300, a), (600, a), (600, b), (150, b), (250, b)];
+        let (from, to) = stroke_range(&mut fonts, &lines, &text, &points).unwrap();
+        assert!(from.1 < lines[2].spans[0].char && to.1 > lines[2].spans[0].char);
     }
 
     #[test]

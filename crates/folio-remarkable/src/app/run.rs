@@ -142,10 +142,16 @@ impl<L: Link> App<L> {
         if stopped_by_signal() || self.closed() {
             return self.leave(0, true);
         }
-        if let Some(m) = self.motion.later.pop_front() {
-            return self.message(&m);
-        }
-        match self.presenter.link.recv_msg_timeout(RECV_SLICE) {
+        // While pages are counted the pauses between messages are for that.
+        let wait = match self.counting() {
+            true => Duration::from_millis(1),
+            false => RECV_SLICE,
+        };
+        let next = match self.motion.later.pop_front() {
+            Some(m) => Ok(Recv::Msg(m)),
+            None => self.presenter.link.recv_msg_timeout(wait),
+        };
+        match next {
             Err(e) => self.fail("socket error", e),
             Ok(Recv::Eof) => {
                 self.flush_taps();
@@ -164,13 +170,28 @@ impl<L: Link> App<L> {
                     Err(e) => self.fail("present failed", e),
                 }
             }
-            Ok(Recv::Msg(m)) => self.message(&m),
+            Ok(Recv::Msg(m)) => {
+                let end = self.message(&m);
+                let more = !self.motion.later.is_empty() || self.presenter.link.poll_ready();
+                if end.is_some() || more {
+                    return end;
+                }
+                // The last of some quick turns: now the page is drawn.
+                match self.settle() {
+                    Ok(()) => None,
+                    Err(e) => self.fail("present failed", e),
+                }
+            }
         }
     }
 
     fn message(&mut self, m: &Msg) -> Option<i32> {
         match m.ty {
-            PRESENTED => match self.presenter.on_presented(m.f[0]) {
+            PRESENTED => match self
+                .presenter
+                .on_presented(m.f[0])
+                .and_then(|()| self.sweep_on())
+            {
                 Ok(()) => None,
                 Err(e) => self.fail("present failed", e),
             },
@@ -212,7 +233,9 @@ impl<L: Link> App<L> {
         // picture. In a PDF only a change of screen counts: its reader
         // merges what waited.
         let slow = self.now().saturating_duration_since(started) > SLOW_HANDLER;
-        if slow && (changed || self.pdf().is_none()) {
+        // Taps behind a turn are turns too.
+        let turned = !changed && self.turns.rushed();
+        if slow && !turned && (changed || self.pdf().is_none()) {
             return self.drain();
         }
         None

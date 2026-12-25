@@ -23,7 +23,7 @@ use crate::fonts::{has_devanagari, Face, Family, Fonts, LineMetrics};
 use crate::linebreak::{break_lines_with, Limits};
 
 mod fine;
-pub use fine::{title_size, Fine, LABEL_PX};
+pub use fine::{opening_title, title_size, Fine, LABEL_PX};
 
 /// `(top-level block index, char offset in that block)`.
 pub type Pos = (u32, u32);

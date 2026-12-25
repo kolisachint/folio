@@ -11,6 +11,7 @@ pub mod app;
 pub mod art;
 pub mod book;
 pub mod book_page;
+pub mod counts;
 pub mod device;
 pub mod draw;
 pub mod gesture;

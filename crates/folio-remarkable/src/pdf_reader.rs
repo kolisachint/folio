@@ -27,7 +27,7 @@
 use std::time::{Duration, Instant};
 
 use folio_layout::{Canvas, Fonts, GrayImage};
-use folio_pdf::{PageBox, Pdf, Point, SCREEN_H, SCREEN_W};
+use folio_pdf::{PageBox, Pdf, Point, PAGE_UNITS, SCREEN_H, SCREEN_W};
 
 use crate::app::zones::{move_of, zone, Move, Zone};
 use crate::book::Book;
@@ -498,6 +498,15 @@ impl PdfReader {
     /// Any page, whole, at most `w` x `h`, for lists.
     pub fn thumb(&mut self, page: usize, w: u32, h: u32) -> Option<GrayImage> {
         let v = self.pdf.render_fit(page, w, h, true).ok()?;
+        Some(v.image.clone())
+    }
+
+    /// Any page with its margins, `w` wide: what was written on it lies at
+    /// `w / PAGE_UNITS`.
+    pub fn whole_page(&mut self, page: usize, w: u32) -> Option<GrayImage> {
+        let h = self.pdf.page_units_height(page).ok()? * w as f32 / PAGE_UNITS;
+        let h = (h.round() as u32).clamp(1, w * 4);
+        let v = self.pdf.render_fit(page, w, h, false).ok()?;
         Some(v.image.clone())
     }
 
