@@ -157,7 +157,12 @@ pub fn bar(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, d: &Bar) {
         let cy = (BAR - 5) as f32 / 2.0;
         let cx = x as f32 - 39.0;
         let p = Path::line((cx - 24.0, cy), (cx + 24.0, cy));
-        stroke(c, &p, Stroke::round(d.pen_px[i] as f32), if on { PAPER } else { INK });
+        stroke(
+            c,
+            &p,
+            Stroke::round(d.pen_px[i] as f32),
+            if on { PAPER } else { INK },
+        );
     }
     line(c, &mut x);
     let act = if d.can_undo {

@@ -45,11 +45,10 @@ pub const HIGHLIGHT_GRAY: u8 = 187;
 /// cover the steps between points.
 const MIN_STEP: f32 = 1.0;
 /// The eraser takes a pen stroke whose edge comes within this of its tip:
-/// past the line by about a millimetre, so the tip can be aimed by eye at
-/// the line it means, and a neighbouring thin line is left alone. The
-/// reach grows with the stroke's own width (see [`Stroke::touched`]
-/// instead of the one reach for every pen the old thick lines had.
-const ERASER: f32 = 6.0;
+/// about two millimetres past the line, close to the 15 units from its
+/// middle it always was, so a thin line is as easy to rub out as a thick
+/// one. The stroke's own width counts too (see [`Stroke::touched`]).
+const ERASER: f32 = 12.0;
 /// Most points in one stroke, and strokes on one page. Far past any hand.
 pub const MAX_POINTS: usize = 20_000;
 pub const MAX_STROKES: usize = 50_000;
@@ -1020,19 +1019,19 @@ mod tests {
     #[test]
     fn the_eraser_finds_whole_strokes_near_its_way() {
         // A pen stroke is reached to its edge plus ERASER past it: a line
-        // 5 units wide, 2.5 + 6 units from its centre.
+        // 5 units wide, 2.5 + 12 units from its centre.
         let line = Stroke::new(Kind::Pen, 5.0, vec![(100.0, 100.0), (300.0, 100.0)]).unwrap();
-        assert!(line.touched((200.0, 108.0), (200.0, 108.0)));
-        assert!(!line.touched((200.0, 110.0), (200.0, 110.0)));
+        assert!(line.touched((200.0, 110.0), (200.0, 110.0)));
+        assert!(!line.touched((200.0, 116.0), (200.0, 116.0)));
         // A fast move from one side to the other.
         assert!(line.touched((200.0, 20.0), (210.0, 180.0)));
         assert!(!line.touched((320.0, 20.0), (320.0, 180.0)));
         // The reach follows the width: a thin line is not taken from as
         // far off as a thick old one, so its neighbours survive.
         let thin = Stroke::new(Kind::Pen, PENS[0].1, vec![(100.0, 100.0), (300.0, 100.0)]).unwrap();
-        assert!(!thin.touched((200.0, 107.0), (200.0, 107.0)));
+        assert!(!thin.touched((200.0, 114.0), (200.0, 114.0)));
         let thick = Stroke::new(Kind::Pen, 13.0, vec![(100.0, 100.0), (300.0, 100.0)]).unwrap();
-        assert!(thick.touched((200.0, 112.0), (200.0, 112.0)));
+        assert!(thick.touched((200.0, 117.0), (200.0, 117.0)));
         let hi = Stroke::new(Kind::Highlight, 36.0, vec![(100.0, 100.0), (300.0, 100.0)]).unwrap();
         assert!(hi.touched((200.0, 117.0), (200.0, 117.0)));
         assert!(!hi.touched((200.0, 119.0), (200.0, 119.0)));
@@ -1122,7 +1121,10 @@ mod tests {
         let v = view(1.0, 0.0, 0.0, &c);
         dot.draw(&mut c, &v);
         assert_eq!(c.pixels[50 * 100 + 50], 0);
-        assert!(c.pixels[49 * 100 + 50] < 255, "the dot is more than a point");
+        assert!(
+            c.pixels[49 * 100 + 50] < 255,
+            "the dot is more than a point"
+        );
     }
 
     #[test]

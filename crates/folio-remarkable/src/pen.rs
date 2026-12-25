@@ -63,9 +63,7 @@ pub fn parse(text: &str) -> PenSizes {
             "nib_3_mm" => sizes.nibs[2] = sized(mm, 0.1, 3.0, defaults.nibs[2]),
             // The highlighter has always been about 6 mm wide; up to the
             // shell's live limit on the glass at the usual zoom.
-            "highlighter_mm" => {
-                sizes.highlighter = sized(mm, 0.5, 30.0, defaults.highlighter)
-            }
+            "highlighter_mm" => sizes.highlighter = sized(mm, 0.5, 30.0, defaults.highlighter),
             _ => {}
         }
     }
@@ -140,7 +138,11 @@ mod tests {
         assert!((s.nibs[0] - units(0.3)).abs() < 0.01, "{}", s.nibs[0]);
         assert!((s.nibs[1] - units(0.5)).abs() < 0.01, "{}", s.nibs[1]);
         assert!((s.nibs[2] - units(0.8)).abs() < 0.01, "{}", s.nibs[2]);
-        assert!((s.highlighter - units(6.1)).abs() < 0.05, "{}", s.highlighter);
+        assert!(
+            (s.highlighter - units(6.1)).abs() < 0.05,
+            "{}",
+            s.highlighter
+        );
         assert_eq!(s.nibs, [ink::PENS[0].1, ink::PENS[1].1, ink::PENS[2].1]);
     }
 
@@ -154,7 +156,11 @@ mod tests {
         assert_eq!(s.nibs[0], d.nibs[0], "past 3 mm is not a nib");
         assert_eq!(s.nibs[1], d.nibs[1]);
         assert_eq!(s.nibs[2], d.nibs[2]);
-        assert!((s.highlighter - units(10.0)).abs() < 0.01, "{}", s.highlighter);
+        assert!(
+            (s.highlighter - units(10.0)).abs() < 0.01,
+            "{}",
+            s.highlighter
+        );
     }
 
     #[test]
@@ -188,10 +194,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let d = std::env::temp_dir().join(format!(
-            "folio-pen-test-{}-{n}",
-            std::process::id()
-        ));
+        let d = std::env::temp_dir().join(format!("folio-pen-test-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         d
     }

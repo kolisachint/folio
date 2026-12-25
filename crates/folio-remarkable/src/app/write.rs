@@ -325,9 +325,7 @@ impl<L: Link> App<L> {
     /// when the file changed since the last look.
     fn pen_file(&mut self) -> &mut PenFile {
         let path = self.root.join("state/pen.conf");
-        self.write
-            .pens
-            .get_or_insert_with(|| PenFile::new(path))
+        self.write.pens.get_or_insert_with(|| PenFile::new(path))
     }
 
     /// The nib sizes as last read; nothing is re-read here.
