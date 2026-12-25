@@ -21,6 +21,8 @@ use crate::ink::{self, Area, InkView, Stroke, Strokes};
 
 /// Steps that Undo can take back.
 pub const HISTORY: usize = 40;
+/// Highest number of an answer page. A sound file is far below it.
+const MAX_ID: u32 = 1 << 30;
 /// Most answer pages in one worksheet.
 pub const MAX_ANSWERS: usize = 2000;
 /// Height of an answer page when the question page has an unusual shape, in
@@ -543,6 +545,16 @@ impl Worksheet {
         ))
     }
 
+    /// What a file that is not on the disk yet holds. It is still to be saved.
+    pub fn of_unsaved(f: &InkFile, sources: usize) -> Worksheet {
+        let mut w = match &f.bytes {
+            Some(b) => Worksheet::from_bytes(b, sources).0,
+            None => Worksheet::new(sources),
+        };
+        w.not_saved(f);
+        w
+    }
+
     /// Writes the file if something changed.
     pub fn save(&mut self, path: &Path) -> io::Result<()> {
         let Some(f) = self.to_save(path) else {
@@ -657,7 +669,7 @@ impl Worksheet {
                 b'H' => {
                     ink::get_var(&mut b);
                     let id = ink::get_var(&mut b).unwrap_or(1);
-                    w.next_id = w.next_id.max(id.min(1 << 30) as u32);
+                    w.next_id = w.next_id.max(id.min(u64::from(MAX_ID)) as u32);
                 }
                 b'L' => match read_list(b) {
                     Some(l) => list = Some(l),
@@ -732,7 +744,19 @@ impl Worksheet {
                 Kind::Source(_) => None,
             })
             .max();
-        w.next_id = w.next_id.max(most.map_or(1, |i| i.saturating_add(1)));
+        if most.is_some_and(|i| i > MAX_ID) {
+            // Only a broken part has such a number: they are given out anew.
+            let mut n = 0;
+            for p in &mut pages {
+                if let Kind::Answer { id, .. } = &mut p.kind {
+                    n += 1;
+                    *id = n;
+                }
+            }
+            w.next_id = n + 1;
+        } else {
+            w.next_id = w.next_id.max(most.map_or(1, |i| i + 1));
+        }
         w.pages = pages;
         (w, whole)
     }
@@ -1381,6 +1405,28 @@ mod tests {
         assert_eq!(stored_counts(root, rel), None);
         assert_eq!(count_text((1, 0)), "1 question page");
         assert_eq!(count_text((2, 1)), "2 question pages and 1 answer page");
+    }
+
+    #[test]
+    fn a_broken_page_number_does_not_stop_new_pages() {
+        let mut o = MAGIC.to_vec();
+        o.extend(VERSION.to_le_bytes());
+        let answer = |id| Kind::Answer {
+            paper: Paper::Lined,
+            id,
+            question: 0,
+            height: 1605.0,
+        };
+        let mut b = Vec::new();
+        put_answer(&mut b, answer(u32::MAX));
+        ink::encode(&mut b, &[Arc::new(stroke(1.0, 1.0))]);
+        record(&mut o, b'I', &b);
+        let (mut w, _) = Worksheet::from_bytes(&o, 1);
+        assert_eq!((w.len(), w.pages()[1].ink.len()), (2, 1));
+        let to = w.add_same(1, &mut Vec::new()).unwrap();
+        w.add_stroke(to, stroke(2.0, 2.0));
+        let (back, _) = Worksheet::from_bytes(&w.to_bytes(), 1);
+        same(&w, &back);
     }
 
     #[test]

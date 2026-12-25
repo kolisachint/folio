@@ -252,7 +252,7 @@ impl<L: Link> App<L> {
         // What was written in the last second is still there.
         let _ = catch_unwind(AssertUnwindSafe(|| self.flush_ink()));
         // The book that did it is not trusted again.
-        self.open = None;
+        self.put_book(None);
         self.go(Screen::Home)?;
         self.open_sheet(Sheet::Trouble {
             title: "Something went wrong".into(),
