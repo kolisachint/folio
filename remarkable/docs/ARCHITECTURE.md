@@ -43,8 +43,13 @@ is ignored. A short read or a wrong version ends the session.
 | 7 | core | INK | 0 off, 1 this rectangle only, 2 one more rectangle; x, y, w, h; style; width |
 | 8 | core | QUIT | 0 |
 | 9 | shell | STOP | 0: save and exit; the shell waits up to 5 s |
+| 10 | core | TOUCHAREAS | 0 none, 1 this rectangle only, 2 one more rectangle; x, y, w, h |
 
 The version stays 1: every later field was 0 before, and 0 means what it meant.
+Type 10 is a new type, not a new INK field value: an older shell ignores
+unknown types (and simply keeps the old palm behaviour), while an older
+`LiveInk::set` would read any INK value other than 2 as a new first ink area
+with garbled style and width.
 
 ### PRESENT modes
 
@@ -117,12 +122,18 @@ Palm rejection (`shell/pen/palm.h`, no Qt; zoom only when the pen is away):
 inside an INK area a touch that begins while the pen is in range, or within
 `palm_ms` (2000) after, is ignored for its whole life; a contact larger than
 `palm_size` (48 page px by default, 0 = off) and any second contact
-beside one are ignored there too. Outside the INK areas (bars, buttons,
-sheets) the old rule stands: while the pen is in range, and for
-`pen_quiet_ms` (500) after, no new touch downs. Either way a touch in
+beside one are ignored there too. Buttons floating inside an INK area (Undo
+and Writing tools after writing outside Write mode, Show question and the
+page map in Write mode) are named in TOUCHAREAS messages -- sent only when
+they change -- and a touch beginning there is judged as outside: pen_quiet_ms
+and no size rule (grown() never takes it back), while a palm resting on the
+button still does nothing while the pen is in range. The pen keeps tapping
+them as before; this is touch-only. Outside the INK areas (bars, buttons,
+sheets) the old rule stands as the first case above. Either way a touch in
 progress is cancelled when the pen arrives, and the core then puts the page
-back exactly as it was before the gesture, with at most one redraw and none
-when no preview was shown. Palm rejection uses inRange, never contact.
+back exactly as it was before the gesture, presenting only what differs
+(one small rectangle for a cancelled zoom label, the drag preview's box for
+a cancelled drag) and none when no preview was shown. Palm rejection uses inRange, never contact.
 Contact size comes from Qt's evdev handler: `ABS_MT_TOUCH_MAJOR` as a square
 `ellipseDiameters` (an absent major reads 8x8) and normalised pressure;
 minor, orientation and tool type are dropped by Qt (verify on device).

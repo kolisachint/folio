@@ -15,8 +15,9 @@ In:
   found by name, one snapshot per SYN_REPORT, on its own thread);
 - touch points, mapped to page pixels by the caller, with their ellipse
   diameters (page pixels) and pressure from Qt;
-- the core's PRESENT (mode, rectangle, pen-ups count) and INK
-  (areas, style, width) messages, as plain numbers (`../protocol.h`);
+- the core's PRESENT (mode, rectangle, pen-ups count), INK
+  (areas, style, width) and TOUCHAREAS (buttons floating inside an INK
+  area) messages, as plain numbers (`../protocol.h`);
 - `state/pen.conf` under `--root`, re-read live.
 
 Out:
@@ -112,6 +113,19 @@ as two contacts and pinch-zoom the page, blinking, while he wrote.
 - Outside the INK areas (bars, buttons, sheets) touches work as
   before, with `pen_quiet_ms`: while the pen is in range and for that
   long after, no new touch downs. The bars and buttons always work.
+- Buttons floating inside an INK area -- Undo and Writing tools after
+  writing outside Write mode (the area is then the whole page), Show
+  question and the small page map in Write mode -- are the exception the
+  palm filter needs: the core names them in TOUCHAREAS messages (sent
+  only when they change; base hits meeting an ink rectangle, plus the
+  map), and a touch beginning there is judged as outside: `pen_quiet_ms`,
+  no size rule (a growing thumb is never taken back), while a palm
+  resting on the button still does nothing while the pen is in range.
+  Without this, Undo straight after a stroke was dead for `palm_ms`,
+  exactly when it is wanted. TOUCHAREAS is a new message type (10), not
+  a new INK field value, because an older shell ignores unknown types
+  while `LiveInk::set` would garble any other INK value. The pen itself
+  keeps tapping these buttons as before.
 - Contact size, inside the INK areas only: a contact whose major
   diameter exceeds `palm_size` page pixels (default 48, 0 = off) is
   ignored, and so is any second contact beside a live one. Qt's evdev
@@ -119,15 +133,17 @@ as two contacts and pinch-zoom the page, blinking, while he wrote.
   `ellipseDiameters` (screen pixels, scaled here to page pixels) and
   `ABS_MT_PRESSURE` normalised as pressure; it drops the minor axis,
   orientation and tool type, and reports an 8x8 ellipse when the
-  device sends no major at all. The threshold is (verify): until a
-  recording of fingers and palm on this glass says otherwise, 200
-  page px (~22 mm at 226 ppi) is set high enough that a fingertip is
-  never refused on size alone.
+  device sends no major at all. Measured with the owner's hand: a
+  fingertip is 8 to 44, a palm grows to 52 to 79 and starts as small as
+  a fingertip (`grown()` takes an accepted ink-area touch back when it
+  grows past `palm_size`); the default 48 sits between the two.
 - A palm that lands just before the pen: touches in progress are
   cancelled when the pen arrives (TOUCH cancel), and the core puts
   the page back exactly as it was before the pinch or drag began,
-  with at most one redraw, and none when nothing was shown yet
-  (`crates/folio-remarkable/src/pdf_reader.rs`, `cancel()`).
+  presenting only what differs -- the zoom label's own small rectangle
+  for a cancelled pinch, never the whole page -- and none when nothing
+  was shown yet (`crates/folio-remarkable/src/pdf_reader.rs`,
+  `cancel()`; the app presents changes, `app/pdf.rs`).
 - Every rejected down is logged once with its verdict and size, so
   the tablet log shows what the hand did.
 
@@ -169,7 +185,7 @@ Keys (range, default):
 | `dist_up` (0..255, 20) | height mode ABS_DISTANCE that keeps contact |
 | `pen_quiet_ms` (0..5000, 500) | outside INK areas: no new touch downs while the pen is near, and this long after |
 | `palm_ms` (0..10000, 2000) | inside INK areas: a touch beginning while the pen is near, or within this long after, is ignored for its whole life |
-| `palm_size` (0..1000, 48) | inside INK areas: major diameter over this many page px is a palm (and a second contact beside it is ignored); 0 = off (verify) |
+| `palm_size` (0..1000, 48) | inside INK areas (never on a floating button): major diameter over this many page px is a palm (and a second contact beside it is ignored, as is a touch that grows past it); 0 = off |
 | `pen_width_default` (0..200, 0) | pen width when the core sends INK width 0; 0 = core default (4) |
 | `highlighter_width_default` (0..200, 0) | as above for the highlighter; 0 = 36 |
 | `nib_1_mm` (0.1..3.0, 0.3), `nib_2_mm` (0.5), `nib_3_mm` (0.8), `highlighter_mm` (0.5..30.0, 6.1) | nib widths read by the Rust core from this same file; the shell carries them through unused |
