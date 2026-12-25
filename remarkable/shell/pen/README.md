@@ -92,6 +92,11 @@ and palm behaviour come with it, unchanged.
   inside the INK areas the core named (up to 4 rectangles; a stroke
   stays in the area it starts in). Pen black, highlighter gray 187
   (darkens only), eraser draws nothing (PEN still goes to the core).
+  Places arrive sub-pixel (1/256 px, PEN fields 6/7 when the core's
+  HELLO asks) and pass through the same one-euro filter the core keeps
+  its points with, drawn as anti-aliased segments with the core's
+  capsule coverage; on lifting the line ends at the pen's true last
+  place. The live line and the finished stroke are the same shape.
   A PRESENT replaces ink the core has drawn; ink whose PEN up the core
   had not counted when it drew comes back on top.
 - Mode plan (`mode_plan.h`/`screen_modes.*`): which EPScreenModeItem
@@ -170,7 +175,7 @@ Keys (range, default):
 | `peak_fall_pct` (0..90, 25) | contact also ends under this % of the stroke's peak rise |
 | `glass_fall` (0..2000, 0) | on the glass a stroke ends only under this rise; 0 = off, 30 to try: fewer cut letters, longer stroke ends |
 | `glass_dist` (0..255, 3) | ABS_DISTANCE at or under this is "on the glass" for `glass_fall` |
-| `glass_hold` (0..2000, 0) | on the glass, samples under the normal fall line but at/above this are held (alive, not drawn): light dips survive, lift-off decays draw no tail; 0 = off, 30 to try |
+| `glass_hold` (0..2000, 30) | on the glass, samples under the normal fall line but at/above this are held (alive, not drawn): light dips survive, lift-off decays draw no tail; 0 = off, 30 to try |
 | `glass_hold_ms` (0..60000, 300) | a glass hold lasts at most this long |
 | `sat_dist` (0..255, 14) | `saturated_pressure` alone means contact only at ABS_DISTANCE at/under this; 16 = off |
 | `near_rise` (0..2000, 0) | the on-the-glass early gate needs this rise; 0 = `early_rise` |

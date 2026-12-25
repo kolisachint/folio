@@ -37,6 +37,11 @@ pub const MODE_ANIMATION: i32 = 3;
 
 /// HELLO field 2: PRESENT field 7 counts the PEN ups its picture holds.
 pub const HELLO_PEN_UPS: i32 = 1;
+/// HELLO field 2: PEN fields 6 and 7 carry the place in 1/256 pixel
+/// (screen places times 256). A shell that does not send it leaves them
+/// 0 and the places are the whole pixels in fields 2 and 3, as before;
+/// a core that does not know the flag ignores the fields entirely.
+pub const HELLO_SUBPIXEL: i32 = 2;
 
 /// INK styles (field 6 of the INK message). The eraser draws nothing.
 pub const INK_STYLE_PEN: i32 = 0;
@@ -71,7 +76,7 @@ impl Msg {
     pub fn hello() -> Self {
         let mut m = Msg::new(HELLO);
         m.f[0] = VERSION;
-        m.f[1] = HELLO_PEN_UPS;
+        m.f[1] = HELLO_PEN_UPS | HELLO_SUBPIXEL;
         m
     }
     pub fn present(seq: i32, x: i32, y: i32, w: i32, h: i32, mode: i32) -> Self {
@@ -211,7 +216,7 @@ mod tests {
         let b = encode(&Msg::hello());
         assert_eq!(&b[0..4], &1u32.to_le_bytes());
         assert_eq!(&b[4..8], &1i32.to_le_bytes());
-        assert_eq!(&b[8..12], &HELLO_PEN_UPS.to_le_bytes());
+        assert_eq!(&b[8..12], &(HELLO_PEN_UPS | HELLO_SUBPIXEL).to_le_bytes());
         assert!(b[12..].iter().all(|&v| v == 0));
         let b = encode(&Msg::present(-1, 0, 0, 1404, 1872, 2));
         assert_eq!(&b[4..8], &(-1i32).to_le_bytes());

@@ -117,6 +117,7 @@ static void testGlassFall()
             Rig r;
             ContactConfig c;
             c.glassFall = glass;
+            c.glassHold = 0;
             r.det.configure(c);
             r.hover(50, 3600, 20);
             r.press(20, 4090, 4);
@@ -520,9 +521,11 @@ static void testGlassHoldSatNear()
             lifted = feedN(r, 1, 3650, 10).type == ContactEvent::Up;
         CHECK(lifted);
     }
-    {   // hold off (the default): the same dip ends the stroke
+    {   // hold off: the same dip ends the stroke
         Rig r;
-        r.det.configure(ContactConfig{});
+        ContactConfig off;
+        off.glassHold = 0;
+        r.det.configure(off);
         r.hover(50, 3650, 10);
         r.press(10, 4095, 2);
         bool up = false;

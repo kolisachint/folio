@@ -100,7 +100,7 @@ KEYS = {
     "sat_dist": ("int", 0, 255, 14),
     "glass_fall": ("int", 0, 2000, 0),
     "glass_dist": ("int", 0, 255, 3),
-    "glass_hold": ("int", 0, 2000, 0),
+    "glass_hold": ("int", 0, 2000, 30),
     "glass_hold_ms": ("int", 0, 60000, 300),
     "bridge_ms": ("int", 0, 500, 15),
     "confirm_samples": ("int", 1, 20, 1),

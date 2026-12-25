@@ -270,20 +270,33 @@ impl Pdf {
                         return Err(invalid("bad page size"));
                     }
                     let k = f64::from(width) / f64::from(PAGE_UNITS);
+                    let m = [k, 0.0, 0.0, -k, 0.0, f64::from(height)];
+                    let grouped = has_multiply(&shapes);
                     let mut c = Vec::new();
-                    draw(&mut c, [k, 0.0, 0.0, -k, 0.0, f64::from(height)], &shapes);
+                    let mut form = None;
+                    if grouped {
+                        let (entries, bytes) = highlights_form(
+                            m,
+                            [0.0, 0.0, f64::from(width), f64::from(height)],
+                            &shapes,
+                        );
+                        let n = w.number();
+                        w.stream(n, &entries, &bytes)?;
+                        form = Some(n);
+                        c.extend(b"q/FoM gs/FoHi Do Q\n");
+                    }
+                    draw(&mut c, m, &shapes, grouped);
                     let content = w.number();
                     w.stream(content, b"", &c)?;
                     let mut o =
                         format!("<</Type/Page/Parent {tree} 0 R/MediaBox[0 0 ").into_bytes();
                     real(&mut o, f64::from(width));
                     real(&mut o, f64::from(height));
-                    o.extend(
-                        format!(
-                            "]/Resources<</ExtGState<</FoM {multiply} 0 R>>>>/Contents {content} 0 R>>"
-                        )
-                        .bytes(),
-                    );
+                    o.extend(format!("]/Resources<</ExtGState<</FoM {multiply} 0 R>>").bytes());
+                    if let Some(n) = form {
+                        o.extend(format!("/XObject<</FoHi {n} 0 R>>").bytes());
+                    }
+                    o.extend(format!(">>/Contents {content} 0 R>>").bytes());
                     w.object(number, &o)?;
                 }
             }
@@ -709,7 +722,17 @@ fn source_page<'a>(
         content.extend(b"re f Q\n");
     }
     let k = f64::from(size.0) / f64::from(PAGE_UNITS);
-    draw(&mut content, page_matrix(p, k), shapes);
+    let m = page_matrix(p, k);
+    let grouped = has_multiply(shapes);
+    if grouped {
+        let bbox = [crop.x0, crop.y0, crop.x1, crop.y1];
+        let (entries, bytes) = highlights_form(m, bbox, shapes);
+        let n = w.number();
+        w.stream(n, &entries, &bytes)?;
+        objects.push((b"FoHi".to_vec(), n));
+        content.extend(b"q/FoM gs/FoHi Do Q\n");
+    }
+    draw(&mut content, m, shapes, grouped);
     let at = w.number();
     w.stream(at, b"", &content)?;
 
@@ -897,8 +920,90 @@ fn web_link(a: &Dict) -> Option<Vec<u8>> {
     Some(o)
 }
 
-/// The drawing, in page units turned into page space by `m`.
-fn draw(o: &mut Vec<u8>, m: [f64; 6], shapes: &[Shape]) {
+/// Whether any shape multiplies (a highlight): those go into one
+/// transparency group per page (see `highlights_form`), never stroke by
+/// stroke, so overlaps multiply the paper once.
+fn has_multiply(shapes: &[Shape]) -> bool {
+    shapes
+        .iter()
+        .any(|s| matches!(s, Shape::Stroke { multiply: true, .. }))
+}
+
+/// The highlights of a page as one form object: the strokes drawn
+/// normally (opaque gray on transparent) into its isolated group, the
+/// form painted over the page under the shared Multiply state
+/// (`q/FoM gs ... Do Q`), so the group is blended once. Inside the group the
+/// strokes paint the same gray over each other, so the union multiplies
+/// the paper exactly once however often the pen went over it. `m` turns
+/// page units into the form's space, which is the page's own; the form
+/// is invoked with an identity matrix over a box of `bbox`. Returns the
+/// stream dictionary entries (without `<<`/`>>`) and the stream bytes.
+fn highlights_form(m: [f64; 6], bbox: [f64; 4], shapes: &[Shape]) -> (Vec<u8>, Vec<u8>) {
+    let mut o = Vec::new();
+    o.extend(b"q ");
+    m.iter().for_each(|v| real(&mut o, *v));
+    o.extend(b"cm 1 j\n");
+    for s in shapes {
+        if let Shape::Stroke {
+            points,
+            width,
+            gray,
+            round,
+            multiply: true,
+        } = s
+        {
+            emit_stroke(&mut o, points, *width, *gray, *round, false);
+        }
+    }
+    o.extend(b"Q\n");
+    let mut entries = b"/Type/XObject/Subtype/Form/BBox[".to_vec();
+    bbox.iter().for_each(|v| real(&mut entries, *v));
+    entries.extend(b"]/Matrix[1 0 0 1 0 0]/Resources<<>>/Group<</Type/Group/S/Transparency/I true/CS/DeviceGray>>");
+    (entries, o)
+}
+
+/// One pen/highlighter stroke path, with round or cut ends. `gs` puts
+/// the shared Multiply state around it (per-stroke highlights only;
+/// the group form draws without).
+fn emit_stroke(
+    o: &mut Vec<u8>,
+    points: &[(f32, f32)],
+    width: f32,
+    gray: u8,
+    round: bool,
+    gs: bool,
+) {
+    if points.is_empty() || !points.iter().all(|p| ok(p.0) && ok(p.1)) || !ok(width) {
+        return;
+    }
+    o.extend(if gs { &b"q/FoM gs "[..] } else { b"" });
+    level(o, gray);
+    o.extend(b"G ");
+    short(o, width);
+    o.extend(if round { &b"w 1 J "[..] } else { b"w 0 J " });
+    let mut at = points[0];
+    pair(o, at);
+    o.extend(b"m ");
+    if points.len() == 1 {
+        pair(o, at);
+        o.extend(b"l ");
+    }
+    for (c, e) in smooth_quads(points) {
+        if c == e {
+            pair(o, e);
+            o.extend(b"l ");
+        } else {
+            quad(o, at, c, e);
+        }
+        at = e;
+    }
+    o.extend(if gs { &b"S Q\n"[..] } else { b"S\n" });
+}
+
+/// The drawing, in page units turned into page space by `m`. Multiply
+/// strokes are skipped when `grouped` (they are in the page's highlight
+/// form instead; see `highlights_form`).
+fn draw(o: &mut Vec<u8>, m: [f64; 6], shapes: &[Shape], grouped: bool) {
     if shapes.is_empty() {
         return;
     }
@@ -915,31 +1020,10 @@ fn draw(o: &mut Vec<u8>, m: [f64; 6], shapes: &[Shape]) {
                 round,
                 multiply,
             } => {
-                if points.is_empty() || !points.iter().all(|p| ok(p.0) && ok(p.1)) || !ok(*width) {
+                if *multiply && grouped {
                     continue;
                 }
-                o.extend(if *multiply { &b"q/FoM gs "[..] } else { b"" });
-                level(o, *gray);
-                o.extend(b"G ");
-                short(o, *width);
-                o.extend(if *round { &b"w 1 J "[..] } else { b"w 0 J " });
-                let mut at = points[0];
-                pair(o, at);
-                o.extend(b"m ");
-                if points.len() == 1 {
-                    pair(o, at);
-                    o.extend(b"l ");
-                }
-                for (c, e) in smooth_quads(points) {
-                    if c == e {
-                        pair(o, e);
-                        o.extend(b"l ");
-                    } else {
-                        quad(o, at, c, e);
-                    }
-                    at = e;
-                }
-                o.extend(if *multiply { &b"S Q\n"[..] } else { b"S\n" });
+                emit_stroke(o, points, *width, *gray, *round, *multiply);
             }
             Shape::Lines { lines, width, gray } => {
                 if !ok(*width) {

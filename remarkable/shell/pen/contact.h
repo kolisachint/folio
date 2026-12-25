@@ -62,7 +62,7 @@
 //   delay is measured from the last dip in the noisy rise, so it understates
 //   the whole rise; the early down still fire at the same excess crossing
 //   either way.) `earlyRise` 0, or >= `rise`, turns both gates off.
-// - Glass hold (`glassHold`, try 30 once the shell replays held samples):
+// - Glass hold (`glassHold`, 30; 0 = off):
 //   on the glass, a dip under the normal fall line neither ends the stroke
 //   nor is drawn yet; the samples are buffered and handed back in
 //   `ContactEvent::replay` on recovery, so a light mid-stroke dip (most
@@ -134,7 +134,7 @@ struct ContactConfig {
     int glassFall = 0;           // excess under which contact ends while the pen is on the
                                  // glass (0 = off: the two rules above, at any height)
     int glassDist = 3;           // ABS_DISTANCE at or under this is on the glass
-    int glassHold = 0;           // on the glass, samples with excess under the normal
+    int glassHold = 30;          // on the glass, samples with excess under the normal
                                  // fall line but at/above this are held (alive, not
                                  // drawn) instead of ending the stroke: a light dip
                                  // mid-stroke is replayed on recovery, the decay at

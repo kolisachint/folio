@@ -232,6 +232,28 @@ fn the_highlighter_leaves_print_readable_and_fields_do_not_hide_ink() {
 }
 
 #[test]
+fn overlapping_highlights_multiply_once_in_the_export() {
+    let dir = Dir::new();
+    let src = Pdf::open(&dir.pdf(&pages(&[""]))).unwrap();
+    let hi = |a: f32, b: f32| Shape::Stroke {
+        points: vec![(a, 800.0), (b, 800.0)],
+        width: 100.0,
+        gray: 187,
+        round: false,
+        multiply: true,
+    };
+    // Two passes over the middle of the line.
+    let s = [source(0, vec![hi(100.0, 900.0), hi(400.0, 1100.0)])];
+    let mut out = Pdf::open(&export(&src, &dir, &Options::default(), &s).unwrap()).unwrap();
+    let v = whole(&mut out, 0);
+    let at = |x: usize, y: usize| v[y * 620 + x];
+    // Page units at half size, y flipped: row 400 is the line. Columns 100
+    // and 325 are single-pass and overlap: same gray, not darker.
+    assert_eq!(at(325, 400), at(100, 400), "overlap no darker than single");
+    assert!((80..=200).contains(&at(100, 400)), "{}", at(100, 400));
+}
+
+#[test]
 fn pages_of_our_own_need_nothing_from_the_source() {
     let dir = Dir::new();
     let src = Pdf::open(&dir.pdf(&pages(&["", ""]))).unwrap();

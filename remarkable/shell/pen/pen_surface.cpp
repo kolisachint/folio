@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <ctime>
 
 namespace {
@@ -37,6 +38,11 @@ qint64 folioPenNowNs()
     return qint64(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
 }
 
+folio::FPoint fixedOf(const PenSnapshot &s)
+{
+    return {int32_t(std::llround(s.xf * 256.0)), int32_t(std::llround(s.yf * 256.0))};
+}
+
 PenSnapshot toSnapshot(const folio::PenSample &p)
 {
     PenSnapshot s;
@@ -46,6 +52,8 @@ PenSnapshot toSnapshot(const folio::PenSample &p)
     s.resync = p.resync;
     s.x = p.x;
     s.y = p.y;
+    s.xf = p.x;  // whole pixels; the sub-pixel place is patched in onPen
+    s.yf = p.y;
     s.pressure = p.pressure;
     s.distance = p.distance;
     s.tiltX = p.tiltX;
@@ -121,10 +129,13 @@ const char *PenSurface::verdictName(folio::PalmVerdict v)
     return "?";
 }
 
-void PenSurface::sendPen(int phase, int x, int y, int pressure, qint64 tMs)
+void PenSurface::sendPen(int phase, int x, int y, int pressure, qint64 tMs, int32_t fx,
+                         int32_t fy)
 {
+    if (!subpixel_)
+        fx = fy = 0;  // the core reads whole pixels, as before
     if (penSink_)
-        penSink_(phase, x, y, pressure, timeField(tMs));
+        penSink_(phase, x, y, pressure, timeField(tMs), fx, fy);
 }
 
 void PenSurface::sendTouch(int phase, const folio::TouchContact &c, qint64 now)
@@ -544,18 +555,42 @@ void PenSurface::onPen(const PenSnapshot &s)
     ps.tiltX = s.tiltX;
     ps.tiltY = s.tiltY;
     ps.tMs = s.tMs;
+    // Remember this sample's sub-pixel place by its kernel time: the
+    // detector's backfilled samples carry whole pixels only, and a
+    // stroke that starts there should still begin at its true place.
+    recent_.push_back({s.tMs, fixedOf(s)});
+    // A glass hold hands back up to 300 ms, about 160 samples.
+    if (recent_.size() > 1024)
+        recent_.erase(recent_.begin(), recent_.begin() + 512);
+    const auto subOf = [this](const folio::PenSample &p) {
+        PenSnapshot b = toSnapshot(p);
+        int64_t bestDt = 4;
+        for (const auto &r : recent_) {
+            const int64_t dt = r.first >= p.tMs ? r.first - p.tMs : p.tMs - r.first;
+            if (dt < bestDt) {
+                bestDt = dt;
+                b.xf = r.second.x / 256.0;
+                b.yf = r.second.y / 256.0;
+            }
+        }
+        return b;
+    };
     const folio::ContactEvent ev = detector_.feed(ps);
     switch (ev.type) {
     case folio::ContactEvent::Down:
         if (ev.backfill.empty()) {
             penDownAt(s);
         } else {
-            penDownAt(toSnapshot(ev.backfill.front()));
+            penDownAt(subOf(ev.backfill.front()));
             for (size_t i = 1; i < ev.backfill.size(); ++i)
-                penMoveTo(toSnapshot(ev.backfill[i]));
+                penMoveTo(subOf(ev.backfill[i]));
         }
         break;
     case folio::ContactEvent::Move:
+        // Held while the hand pressed less on the glass (glass_hold): it was
+        // writing after all, so its true path is drawn first.
+        for (const folio::PenSample &held : ev.replay)
+            penMoveTo(subOf(held));
         penMoveTo(s);
         break;
     case folio::ContactEvent::Up:
@@ -572,8 +607,9 @@ void PenSurface::penDownAt(const PenSnapshot &s)
     last_ = s;
     lastContactMs_ = nowMs();
     qInfo() << "pen: down" << s.x << s.y << "pressure" << s.pressure << "distance" << s.distance;
-    sendPen(folio::kDown, s.x, s.y, s.pressure, s.tMs);
-    const folio::Box box = ink_.down(pageBits_, {s.x, s.y});
+    const folio::FPoint f = fixedOf(s);
+    sendPen(folio::kDown, s.x, s.y, s.pressure, s.tMs, f.x, f.y);
+    const folio::Box box = ink_.down(pageBits_, f, s.tMs);
     inkDirty_ = inkDirty_.join(box);
     if (!box.empty())
         plan_.onPenDirty(box);
@@ -582,8 +618,9 @@ void PenSurface::penDownAt(const PenSnapshot &s)
 void PenSurface::penMoveTo(const PenSnapshot &s)
 {
     lastContactMs_ = nowMs();
-    sendPen(folio::kMove, s.x, s.y, s.pressure, s.tMs);
-    const folio::Box box = ink_.move(pageBits_, {s.x, s.y});
+    const folio::FPoint f = fixedOf(s);
+    sendPen(folio::kMove, s.x, s.y, s.pressure, s.tMs, f.x, f.y);
+    const folio::Box box = ink_.move(pageBits_, f, s.tMs);
     inkDirty_ = inkDirty_.join(box);
     if (!box.empty())
         plan_.onPenDirty(box);
@@ -595,12 +632,13 @@ void PenSurface::penUpAt()
     contact_ = false;
     lastContactMs_ = nowMs();
     qInfo() << "pen: up" << last_.x << last_.y;
-    ink_.up();
+    ink_.up(pageBits_);
     // The trace summary waits for paint() (this batch has not been
     // painted yet) and logs there. No mode item moves at pen up.
     if (traceInk_)
         traceSummaryPending_ = true;
-    sendPen(folio::kUp, last_.x, last_.y, 0, last_.tMs);
+    const folio::FPoint f = fixedOf(last_);
+    sendPen(folio::kUp, last_.x, last_.y, 0, last_.tMs, f.x, f.y);
 }
 
 // ----------------------------------------------------------------- touch

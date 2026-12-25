@@ -34,12 +34,12 @@ is ignored. A short read or a wrong version ends the session.
 
 | Type | From | Name | Fields 1.. |
 |---|---|---|---|
-| 1 | core | HELLO | version (1), flags (1: PRESENT field 7 is used) |
+| 1 | core | HELLO | version (1), flags (1: PRESENT field 7 counts PEN ups; 2: PEN fields 6/7 are sub-pixel places) |
 | 2 | shell | READY | version (1), width, height, ppi (226) |
 | 3 | core | PRESENT | seq, x, y, w, h, mode (0 content, 1 full clean, 2 fast UI, 3 animation step), pen ups |
 | 4 | shell | PRESENTED | seq |
 | 5 | shell | TOUCH | phase (0 down, 1 move, 2 up, 3 cancel), id, x, y, time ms |
-| 6 | shell | PEN | phase (as TOUCH), x, y, pressure, time ms |
+| 6 | shell | PEN | phase (as TOUCH), x, y, pressure, time ms, x*256, y*256 when the core's HELLO asks (else 0, whole pixels) |
 | 7 | core | INK | 0 off, 1 this rectangle only, 2 one more rectangle; x, y, w, h; style; width |
 | 8 | core | QUIT | 0 |
 | 9 | shell | STOP | 0: save and exit; the shell waits up to 5 s |
@@ -83,6 +83,13 @@ The shell draws the stroke itself while the pen is down. INK says where and how:
 - Width: screen pixels, 1 to 200. 0 is the default (pen 4, highlighter 36).
   The core sends the tool's width times the zoom, and sends INK again after
   every zoom.
+- Places are sub-pixel (the digitiser is ~11 codes per pixel; whole pixels
+  stair-stepped visibly) and smoothed with a one-euro filter that the shell
+  and the core run identically (pen/ink.h `SmoothAxis`, `ink.rs` `Smooth`),
+  so the live line and the stored stroke are the same points. Segments are
+  drawn with the core's capsule coverage, anti-aliased; on lifting the line
+  is finished to the pen's true last place. Measured on a recording: the
+  smoothed place ends 0.65 px (median) behind the pen at writing speeds.
 
 In Rust: `Msg::ink_tool(&rects, style, width)` makes the messages.
 

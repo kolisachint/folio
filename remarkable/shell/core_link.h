@@ -34,7 +34,8 @@ public:
 
     void sendPresented(int seq);
     void sendTouch(int phase, int id, int x, int y, int timeMs);
-    void sendPen(int phase, int x, int y, int pressure, int timeMs);
+    // fx/fy in 1/256 px (0 = whole pixels only).
+    void sendPen(int phase, int x, int y, int pressure, int timeMs, int fx = 0, int fy = 0);
 
     // Stops the session: STOP goes out after the queued messages (flushed for at
     // most 200 ms), 5 s for the core, then terminate (1 s), then kill (1 s).

@@ -21,6 +21,7 @@ qt_add_executable(folio-shell
     page_view.cpp
     pen/pen_reader.h
     pen/pen_reader.cpp
+    pen/pen_thin.h
     pen/ink.h
     pen/mode_plan.h
     pen/contact.h

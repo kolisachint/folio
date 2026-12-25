@@ -96,12 +96,14 @@ void PageView::attachCore(CoreLink *core)
     connect(core_, &CoreLink::touchAreasChanged, this, &PageView::onTouchAreas);
     connect(core_, &CoreLink::helloReceived, this, [this](int flags) {
         pen_.setCounted(flags & folio::kHelloPenUps);
+        pen_.setSubpixel(flags & folio::kHelloSubpixel);
     });
     // The pen surface's results go to the core; its update rectangles
     // repaint this item. Nothing else crosses the border.
-    pen_.setPenSink([this](int phase, int x, int y, int pressure, int32_t timeMs) {
+    pen_.setPenSink([this](int phase, int x, int y, int pressure, int32_t timeMs, int32_t fx,
+                            int32_t fy) {
         if (core_)
-            core_->sendPen(phase, x, y, pressure, int(timeMs));
+            core_->sendPen(phase, x, y, pressure, int(timeMs), int(fx), int(fy));
     });
     pen_.setTouchSink([this](int phase, int id, int x, int y, int32_t timeMs) {
         if (core_)

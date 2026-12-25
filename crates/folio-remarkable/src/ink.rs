@@ -7,7 +7,13 @@
 //! darker one wins", so the same line drawn twice, or piece by piece while
 //! the hand moves, gives the same pixels as the whole line drawn once: joints
 //! never get darker and no scratch buffer is needed. The highlighter
-//! multiplies, so print under it stays as dark as it was.
+//! multiplies, so print under it stays as dark as it was; all highlights of
+//! a page share one mask, so overlaps never multiply twice.
+//!
+//! Points arrive sub-pixel and are smoothed with [`Smooth`] (a one-euro
+//! filter) on the glass, before they are kept. The shell runs the same
+//! filter with the same numbers for its live line, so the line being drawn
+//! and the line stored are the same points.
 
 use std::sync::Arc;
 
@@ -70,6 +76,11 @@ pub struct Stroke {
     points: Vec<(f32, f32)>,
     /// Box of the points, without the width.
     bounds: [f32; 4],
+    /// Kernel times (ms) of the first and last point, when known. Only
+    /// strokes written by a Folio that sends PEN times with sub-pixel
+    /// places have them; they let a highlighter broken by a dropped
+    /// contact be joined back into one stroke (see `joined_highlight`).
+    span: Option<(i64, i64)>,
 }
 
 /// The strokes of one page, oldest first. Shared, so a step back in the
@@ -248,6 +259,7 @@ impl Stroke {
             width,
             points,
             bounds,
+            span: None,
         })
     }
 
@@ -266,6 +278,17 @@ impl Stroke {
     /// Box of the points, in page units.
     pub fn bounds(&self) -> [f32; 4] {
         self.bounds
+    }
+
+    /// Kernel times of the first and last point, when the stroke carries
+    /// them (see the field). `None` for strokes from older files.
+    pub fn span(&self) -> Option<(i64, i64)> {
+        self.span
+    }
+
+    fn with_span(mut self, span: Option<(i64, i64)>) -> Stroke {
+        self.span = span;
+        self
     }
 
     /// The pixels this stroke can touch.
@@ -328,6 +351,24 @@ impl Stroke {
 
     fn draw_highlight(&self, c: &mut Canvas, view: &InkView, clip: Area) {
         let area = self.area(view).cut(clip);
+        if area.is_empty() {
+            return;
+        }
+        let w = (area.x1 - area.x0) as usize;
+        let mut mask = vec![0u8; w * (area.y1 - area.y0) as usize];
+        self.highlight_mask(view, clip, &mut mask, area);
+        apply_highlight(c, area, &mask);
+    }
+
+    /// Covers this stroke into `mask`, laid over `area` (`mask` is
+    /// `(area.x1-area.x0) x (area.y1-area.y0)`): the shapes of all the
+    /// page's highlights share one mask, so where they overlap the paper
+    /// is multiplied once, not once per stroke.
+    fn highlight_mask(&self, view: &InkView, clip: Area, mask: &mut [u8], area: Area) {
+        let mine = self.area(view).cut(clip).cut(area);
+        if mine.is_empty() {
+            return;
+        }
         let half = self.width * view.scale / 2.0;
         let mut line = vec![view.px(self.points[0])];
         let mut at = self.points[0];
@@ -336,9 +377,6 @@ impl Stroke {
             at = e;
         }
         line.dedup();
-        // One mask for the whole stroke, so that it never darkens itself.
-        let w = (area.x1 - area.x0) as usize;
-        let mut mask = vec![0u8; w * (area.y1 - area.y0) as usize];
         // Cut ends: near an end nothing lies beyond the line across it. Round
         // joints further in may reach that far, so every piece within reach
         // of the end is cut, and a loop that comes back later is not.
@@ -351,6 +389,7 @@ impl Stroke {
             [a, b, ..] => ((a, dir(a, b)), (line[n - 1], dir(line[n - 1], line[n - 2]))),
             _ => return,
         };
+        let mw = (area.x1 - area.x0) as usize;
         let long: f32 = line.windows(2).map(|s| dist(s[0], s[1])).sum();
         let mut way = 0.0;
         for s in line.windows(2) {
@@ -360,36 +399,57 @@ impl Stroke {
                 (long - next <= half + 1.0).then_some(end),
             ];
             way = next;
-            capsule(area, s[0], s[1], half, |x, y, a| {
+            capsule(mine, s[0], s[1], half, |x, y, a| {
                 let a = cuts.iter().flatten().fold(a, |a, (p, d)| {
                     let t = (x as f32 + 0.5 - p.0) * d.0 + (y as f32 + 0.5 - p.1) * d.1;
                     a.min((t + 0.5).clamp(0.0, 1.0))
                 });
-                let m = &mut mask[(y - area.y0) as usize * w + (x - area.x0) as usize];
+                let m = &mut mask[(y - area.y0) as usize * mw + (x - area.x0) as usize];
                 *m = (*m).max((a * 255.0) as u8);
             });
         }
-        let ink = 255 - u32::from(HIGHLIGHT_GRAY);
-        for y in area.y0..area.y1 {
-            let row = (y as u32 * c.width) as usize;
-            let line = &mut c.pixels[row + area.x0 as usize..row + area.x1 as usize];
-            let m = &mask[(y - area.y0) as usize * w..][..w];
-            for (p, &a) in line.iter_mut().zip(m) {
-                if a > 0 {
-                    let keep = 255 - (u32::from(a) * ink + 127) / 255;
-                    *p = ((u32::from(*p) * keep + 127) / 255) as u8;
-                }
+    }
+}
+
+/// Multiplies the paper in `area` by the highlight `mask` over it, once.
+fn apply_highlight(c: &mut Canvas, area: Area, mask: &[u8]) {
+    let w = (area.x1 - area.x0) as usize;
+    let ink = 255 - u32::from(HIGHLIGHT_GRAY);
+    for y in area.y0..area.y1 {
+        let row = (y as u32 * c.width) as usize;
+        let line = &mut c.pixels[row + area.x0 as usize..row + area.x1 as usize];
+        let m = &mask[(y - area.y0) as usize * w..][..w];
+        for (p, &a) in line.iter_mut().zip(m) {
+            if a > 0 {
+                let keep = 255 - (u32::from(a) * ink + 127) / 255;
+                *p = ((u32::from(*p) * keep + 127) / 255) as u8;
             }
         }
     }
 }
 
-/// Draws a page's strokes: highlighter first, writing over it.
+/// Draws a page's strokes: highlighter first, writing over it. The
+/// highlights share one mask over their joined box and multiply the paper
+/// once together, so a line gone over twice, or two pieces that overlap,
+/// is no darker than one pass.
 pub fn draw_strokes(c: &mut Canvas, strokes: &[Arc<Stroke>], view: &InkView) {
-    for kind in [Kind::Highlight, Kind::Pen] {
-        for s in strokes.iter().filter(|s| s.kind == kind) {
-            s.draw(c, view);
+    let Some(clip) = view.usable(c) else {
+        return;
+    };
+    let mut area = Area::new(0, 0, 0, 0);
+    for s in strokes.iter().filter(|s| s.kind == Kind::Highlight) {
+        area = area.join(s.area(view).cut(clip));
+    }
+    if !area.is_empty() {
+        let w = (area.x1 - area.x0) as usize;
+        let mut mask = vec![0u8; w * (area.y1 - area.y0) as usize];
+        for s in strokes.iter().filter(|s| s.kind == Kind::Highlight) {
+            s.highlight_mask(view, clip, &mut mask, area);
         }
+        apply_highlight(c, area, &mask);
+    }
+    for s in strokes.iter().filter(|s| s.kind == Kind::Pen) {
+        s.draw(c, view);
     }
 }
 
@@ -411,6 +471,125 @@ pub fn fade(pixels: &mut [u8]) {
 
 // ------------------------------------------------------- while writing
 
+/// One-euro smoothing of the pen's place, in screen pixels (the shell's
+/// fixed-point places, scaled by the panel ratio in `app::touch`). The
+/// shell runs the identical filter for its live line, with the identical
+/// numbers, so what is drawn live and what is kept are the same points.
+///
+/// Measured on the owner's recording (`pen-132136.bin`, 540 samples/s,
+/// median writing speed 322 px/s): the digitiser's own noise is about
+/// 0.09 px, but whole-pixel places stair-step by 0.41 px RMS, which is
+/// the visible jank. With these numbers the smoothed place finishes
+/// 0.65 px (median) to 0.92 px (90th percentile) behind the pen at
+/// writing speeds, and slow-speed wander (second-difference std) drops
+/// from 0.123 px to 0.024 px. A 90-degree corner at 300 px/s is cut by
+/// about half a pixel and stays a corner. Faster hands get a higher
+/// cutoff and less lag; slow hands get more smoothing.
+pub struct Smooth {
+    x: SmoothAxis,
+    y: SmoothAxis,
+    raw: (f32, f32),
+}
+
+#[derive(Clone, Copy)]
+struct SmoothAxis {
+    hat: f64,
+    dhat: f64,
+    prev_raw: f64,
+    last_ms: i64,
+    started: bool,
+}
+
+/// Cutoff at rest (Hz): more smoothing the slower the pen.
+pub const SMOOTH_MIN_CUTOFF: f64 = 12.0;
+/// Cutoff grows by this many Hz per pixel/second of pen speed.
+pub const SMOOTH_BETA: f64 = 0.25;
+/// Low-pass for the speed estimate (Hz).
+pub const SMOOTH_D_CUTOFF: f64 = 20.0;
+
+fn smooth_alpha(cutoff_hz: f64, dt: f64) -> f64 {
+    let tau = 1.0 / (2.0 * std::f64::consts::PI * cutoff_hz);
+    1.0 / (1.0 + tau / dt)
+}
+
+impl SmoothAxis {
+    fn push(&mut self, v: f64, t_ms: i64) -> f64 {
+        if !self.started {
+            *self = SmoothAxis {
+                hat: v,
+                dhat: 0.0,
+                prev_raw: v,
+                last_ms: t_ms,
+                started: true,
+            };
+            return v;
+        }
+        let span = t_ms - self.last_ms;
+        if span > 60_000 {
+            // A long pause (or a clock that restarted): start over rather
+            // than trust a derivative across it.
+            self.hat = v;
+            self.dhat = 0.0;
+        } else {
+            let dt = (span as f64 / 1000.0).clamp(0.0005, 0.05);
+            let dv = (v - self.prev_raw) / dt;
+            let ad = smooth_alpha(SMOOTH_D_CUTOFF, dt);
+            self.dhat = ad * dv + (1.0 - ad) * self.dhat;
+            let cutoff = SMOOTH_MIN_CUTOFF + SMOOTH_BETA * self.dhat.abs();
+            let a = smooth_alpha(cutoff, dt);
+            self.hat = a * v + (1.0 - a) * self.hat;
+        }
+        self.prev_raw = v;
+        self.last_ms = t_ms;
+        self.hat
+    }
+}
+
+impl Smooth {
+    pub fn new() -> Smooth {
+        Smooth {
+            x: SmoothAxis {
+                hat: 0.0,
+                dhat: 0.0,
+                prev_raw: 0.0,
+                last_ms: 0,
+                started: false,
+            },
+            y: SmoothAxis {
+                hat: 0.0,
+                dhat: 0.0,
+                prev_raw: 0.0,
+                last_ms: 0,
+                started: false,
+            },
+            raw: (0.0, 0.0),
+        }
+    }
+
+    /// The smoothed place for a raw pen place at `t_ms` (kernel time).
+    /// The first point comes back as it came.
+    pub fn push(&mut self, p: (f32, f32), t_ms: i64) -> (f32, f32) {
+        self.raw = p;
+        (
+            self.x.push(f64::from(p.0), t_ms) as f32,
+            self.y.push(f64::from(p.1), t_ms) as f32,
+        )
+    }
+
+    /// The last raw place, unfiltered: where the pen really lifted. The
+    /// end of a stroke is put there, so a line (and a highlight's ends)
+    /// reach as far as the pen went, not as far as the filter had caught up.
+    pub fn last_raw(&self) -> (f32, f32) {
+        self.raw
+    }
+}
+
+impl Default for Smooth {
+    fn default() -> Smooth {
+        Smooth::new()
+    }
+}
+
 /// A stroke under the pen. [`LiveStroke::draw_new`] draws what became final
 /// since the last call; the lines it leaves are exactly those of the finished
 /// stroke.
@@ -421,6 +600,10 @@ pub struct LiveStroke {
     points: Vec<(f32, f32)>,
     /// How many curve pieces are on the canvas.
     drawn: usize,
+    /// Kernel times of the first and last kept point, when the caller
+    /// stamps them (`add_t`).
+    first_ms: Option<i64>,
+    last_ms: Option<i64>,
 }
 
 impl LiveStroke {
@@ -443,6 +626,8 @@ impl LiveStroke {
             },
             points: vec![at],
             drawn: 0,
+            first_ms: None,
+            last_ms: None,
         }
     }
 
@@ -452,11 +637,56 @@ impl LiveStroke {
 
     /// Takes the pen's next place. `false` when it hardly moved.
     pub fn add(&mut self, p: (f32, f32)) -> bool {
+        self.add_t(p, None)
+    }
+
+    /// [`LiveStroke::add`] with the place's kernel time (ms), kept for
+    /// the finished stroke's span. The time is taken even when the place
+    /// is closer than a step: the span ends where the pen lifted.
+    pub fn add_t(&mut self, p: (f32, f32), t_ms: Option<i64>) -> bool {
+        if let Some(t) = t_ms {
+            if self.first_ms.is_none() {
+                self.first_ms = Some(t);
+            }
+            self.last_ms = Some(t);
+        }
+        if !(p.0.is_finite() && p.1.is_finite()) {
+            return false;
+        }
         let last = self.points[self.points.len() - 1];
-        if !(p.0.is_finite() && p.1.is_finite())
-            || dist(p, last) < MIN_STEP
-            || self.points.len() >= MAX_POINTS
-        {
+        if dist(p, last) < MIN_STEP || self.points.len() >= MAX_POINTS {
+            return false;
+        }
+        self.points.push(p);
+        true
+    }
+
+    /// Stamps the stroke's span with a time (the first point's, until
+    /// points follow). A stroke begun by `pen_down` gets its down time
+    /// here; `add_t` moves the end.
+    pub fn stamp(&mut self, t_ms: i64) {
+        if self.first_ms.is_none() {
+            self.first_ms = Some(t_ms);
+        }
+        self.last_ms = Some(t_ms);
+    }
+
+    /// Keeps the pen's true end place (the unfiltered one) even when it
+    /// is closer than a step to the last kept point, so strokes and
+    /// highlight ends reach where the pen went. `false` when it is the
+    /// last point already, or not a number.
+    pub fn add_end(&mut self, p: (f32, f32), t_ms: Option<i64>) -> bool {
+        if let Some(t) = t_ms {
+            if self.first_ms.is_none() {
+                self.first_ms = Some(t);
+            }
+            self.last_ms = Some(t);
+        }
+        if !(p.0.is_finite() && p.1.is_finite()) || self.points.len() >= MAX_POINTS {
+            return false;
+        }
+        let last = self.points[self.points.len() - 1];
+        if dist(p, last) < 0.05 {
             return false;
         }
         self.points.push(p);
@@ -520,16 +750,119 @@ impl LiveStroke {
             self.points.push((p.0 + 1.0, p.1 + 1.0));
         }
         if self.kind == Kind::Highlight {
-            let b = box_of(&self.points);
-            if b[3] - b[1] < self.width {
-                let y = self.points.iter().map(|p| p.1).sum::<f32>() / self.points.len() as f32;
-                self.points = vec![(b[0], y), (b[2], y)];
-            }
+            self.points = level_highlight(&self.points, self.width);
         }
+        let span = match (self.first_ms, self.last_ms) {
+            (Some(a), Some(b)) => Some((a, b)),
+            _ => None,
+        };
         Stroke::new(self.kind, self.width, self.points)
             .or_else(|| Stroke::new(self.kind, PENS[PEN_DEFAULT].1, vec![(0.0, 0.0)]))
             .expect("a point that is a number")
+            .with_span(span)
     }
+}
+
+/// A level highlight becomes one straight line at its mean height,
+/// from its first to its last x: what a sweep along a text line is meant
+/// to do, hand wobble and all. Anything taller keeps its points.
+fn level_highlight(points: &[(f32, f32)], width: f32) -> Vec<(f32, f32)> {
+    let b = box_of(points);
+    if points.len() < 2 || b[3] - b[1] >= width {
+        return points.to_vec();
+    }
+    let y = points.iter().map(|p| p.1).sum::<f32>() / points.len() as f32;
+    vec![(b[0], y), (b[2], y)]
+}
+
+/// How soon after one highlight piece the next may pick the same line up
+/// (ms). Contact dropouts that outlast the shell's bridge are usually
+/// back under a few hundred ms; a deliberate new sweep is slower.
+pub const HIGHLIGHT_JOIN_MS: i64 = 350;
+
+/// Direction of a stroke at its start (`head`) or end, taken over the
+/// last stretch of at least `reach` units so single points do not steer.
+fn end_direction(points: &[(f32, f32)], head: bool, reach: f32) -> Option<(f32, f32)> {
+    if points.len() < 2 {
+        return None;
+    }
+    let (edge, mut other) = if head {
+        (points[0], points[1])
+    } else {
+        (points[points.len() - 1], points[points.len() - 2])
+    };
+    let seq: &[(f32, f32)] = if head {
+        points
+    } else {
+        &points.iter().rev().copied().collect::<Vec<_>>()
+    };
+    for &p in &seq[1..] {
+        other = p;
+        if dist(edge, p) >= reach {
+            break;
+        }
+    }
+    let d = if head {
+        (other.0 - edge.0, other.1 - edge.1)
+    } else {
+        (edge.0 - other.0, edge.1 - other.1)
+    };
+    let len = d.0.hypot(d.1);
+    (len > 1.0e-6).then_some((d.0 / len, d.1 / len))
+}
+
+/// `next` continuing `prev`: one highlight the contact detector cut in
+/// two. Joined when `next` starts soon after `prev` ended (see
+/// [`HIGHLIGHT_JOIN_MS`]), within a width of where `prev` stopped, and
+/// heading on the way `prev` was heading and `next` goes on. The joined
+/// stroke spans both, bridge included, and is straightened as a whole,
+/// so the pieces line up instead of stepping. `None` unless all hold;
+/// strokes without times (older files) never join here.
+pub fn joined_highlight(prev: &Stroke, next: &Stroke) -> Option<Stroke> {
+    if prev.kind != Kind::Highlight || next.kind != Kind::Highlight {
+        return None;
+    }
+    if (prev.width - next.width).abs() > 2.0 {
+        return None;
+    }
+    let (start, end) = (prev.span?, next.span?);
+    let gap_ms = end.0 - start.1;
+    if !(0..=HIGHLIGHT_JOIN_MS).contains(&gap_ms) {
+        return None;
+    }
+    let (a, b) = (prev.points[prev.points.len() - 1], next.points[0]);
+    let bridge = dist(a, b);
+    if bridge > prev.width * 0.75 {
+        return None;
+    }
+    let reach = (prev.width * 0.5).max(8.0);
+    let (d_prev, d_bridge, d_next) = (
+        end_direction(&prev.points, false, reach)?,
+        (
+            (b.0 - a.0) / bridge.max(1.0e-6),
+            (b.1 - a.1) / bridge.max(1.0e-6),
+        ),
+        end_direction(&next.points, true, reach)?,
+    );
+    let dot = |u: (f32, f32), v: (f32, f32)| u.0 * v.0 + u.1 * v.1;
+    // On the same heading (within about 45 degrees) at every joint, and
+    // the new piece starts on the line the old one was travelling.
+    if dot(d_prev, d_bridge) < 0.7 || dot(d_bridge, d_next) < 0.7 {
+        return None;
+    }
+    let lateral = ((b.0 - a.0) * d_prev.1 - (b.1 - a.1) * d_prev.0).abs();
+    if lateral > prev.width / 2.0 {
+        return None;
+    }
+    let mut points = prev.points.clone();
+    for p in &next.points {
+        if points.last().is_some_and(|q| dist(*q, *p) < 0.05) {
+            continue;
+        }
+        points.push(*p);
+    }
+    let points = level_highlight(&points, prev.width);
+    Stroke::new(Kind::Highlight, prev.width, points).map(|s| s.with_span(Some((start.0, end.1))))
 }
 
 // ------------------------------------------------------------- raster
@@ -698,8 +1031,11 @@ fn segments_near(a: (f32, f32), b: (f32, f32), p: (f32, f32), q: (f32, f32), r: 
 
 // ------------------------------------------------------------ storage
 
-/// Steps per page unit on disk.
-const GRID: f32 = 8.0;
+/// Steps per page unit on disk, in the current file version: 32 steps
+/// is a 1/32-unit grid (about 0.04 px on the glass), fine enough that
+/// the bytes never show; version 1 files used 8.
+pub(crate) const GRID: f32 = 32.0;
+pub(crate) const GRID_OLD: f32 = 8.0;
 
 /// Writes `v` seven bits at a time, low ones first.
 pub(crate) fn put_var(o: &mut Vec<u8>, mut v: u64) {
@@ -732,29 +1068,36 @@ fn get_signed(b: &mut &[u8]) -> Option<i64> {
     Some((v >> 1) as i64 ^ -((v & 1) as i64))
 }
 
-/// Strokes as bytes: about two bytes a point.
-pub(crate) fn encode(o: &mut Vec<u8>, strokes: &[Arc<Stroke>]) {
+/// Strokes as bytes: about two bytes a point. `grid` steps per page
+/// unit; `times` also writes each stroke's span (both halves of it,
+/// zigzag), which only the current version does.
+pub(crate) fn encode(o: &mut Vec<u8>, strokes: &[Arc<Stroke>], grid: f32, times: bool) {
     put_var(o, strokes.len() as u64);
     for s in strokes {
         o.push(match s.kind {
             Kind::Pen => 0,
             Kind::Highlight => 1,
         });
-        put_var(o, (s.width * GRID).round() as u64);
+        put_var(o, (s.width * grid).round() as u64);
         put_var(o, s.points.len() as u64);
         let mut last = (0i64, 0i64);
         for p in &s.points {
-            let at = ((p.0 * GRID).round() as i64, (p.1 * GRID).round() as i64);
+            let at = ((p.0 * grid).round() as i64, (p.1 * grid).round() as i64);
             put_signed(o, at.0 - last.0);
             put_signed(o, at.1 - last.1);
             last = at;
         }
+        if times {
+            let (a, z) = s.span.unwrap_or((0, 0));
+            put_signed(o, a);
+            put_signed(o, z);
+        }
     }
 }
 
-/// Reads [`encode`]. Whatever is whole is returned; `false` says that
-/// something was not.
-pub(crate) fn decode(b: &mut &[u8]) -> (Strokes, bool) {
+/// Reads [`encode`] at `grid` steps per unit, spans when `times`.
+/// Whatever is whole is returned; `false` says that something was not.
+pub(crate) fn decode(b: &mut &[u8], grid: f32, times: bool) -> (Strokes, bool) {
     let mut out = Strokes::new();
     let Some(n) = get_var(b) else {
         return (out, false);
@@ -763,7 +1106,7 @@ pub(crate) fn decode(b: &mut &[u8]) -> (Strokes, bool) {
         if out.len() >= MAX_STROKES {
             return (out, false);
         }
-        let Some(s) = decode_one(b) else {
+        let Some(s) = decode_one(b, grid, times) else {
             return (out, false);
         };
         out.push(Arc::new(s));
@@ -771,7 +1114,7 @@ pub(crate) fn decode(b: &mut &[u8]) -> (Strokes, bool) {
     (out, true)
 }
 
-fn decode_one(b: &mut &[u8]) -> Option<Stroke> {
+fn decode_one(b: &mut &[u8], grid: f32, times: bool) -> Option<Stroke> {
     let (&kind, rest) = b.split_first()?;
     *b = rest;
     let kind = match kind {
@@ -779,7 +1122,7 @@ fn decode_one(b: &mut &[u8]) -> Option<Stroke> {
         1 => Kind::Highlight,
         _ => return None,
     };
-    let width = get_var(b)? as f32 / GRID;
+    let width = get_var(b)? as f32 / grid;
     let n = get_var(b)?;
     // Two bytes a point at least: a count past the data is damage.
     if n == 0 || n > MAX_POINTS as u64 || n * 2 > b.len() as u64 {
@@ -790,9 +1133,16 @@ fn decode_one(b: &mut &[u8]) -> Option<Stroke> {
     for _ in 0..n {
         at.0 = at.0.checked_add(get_signed(b)?)?;
         at.1 = at.1.checked_add(get_signed(b)?)?;
-        points.push((at.0 as f32 / GRID, at.1 as f32 / GRID));
+        points.push((at.0 as f32 / grid, at.1 as f32 / grid));
     }
-    Stroke::new(kind, width, points)
+    let mut s = Stroke::new(kind, width, points)?;
+    if times {
+        let a = get_signed(b)?;
+        let z = get_signed(b)?;
+        // (0, 0) is how an unstamped stroke is written.
+        s.span = (a != 0 || z != 0).then_some((a, z));
+    }
+    Some(s)
 }
 
 #[cfg(test)]
@@ -1070,8 +1420,8 @@ mod tests {
                 // within half a step, which at these zooms is no pixel.
                 let strokes: Strokes = vec![Arc::new(s)];
                 let mut b = Vec::new();
-                encode(&mut b, &strokes);
-                let (back, whole) = decode(&mut &b[..]);
+                encode(&mut b, &strokes, GRID, true);
+                let (back, whole) = decode(&mut &b[..], GRID, true);
                 assert!(whole);
                 assert_eq!(
                     on_glass(back[0].width(), scale),
@@ -1097,8 +1447,8 @@ mod tests {
                 Stroke::new(kind, width, vec![(10.0, 10.0), (110.0, 14.0)]).unwrap(),
             )];
             let mut b = Vec::new();
-            encode(&mut b, &strokes);
-            let (back, whole) = decode(&mut &b[..]);
+            encode(&mut b, &strokes, GRID, true);
+            let (back, whole) = decode(&mut &b[..], GRID, true);
             assert!(whole);
             assert_eq!(back[0].width(), width);
         }
@@ -1135,9 +1485,9 @@ mod tests {
             Arc::new(Stroke::new(Kind::Pen, 13.0, vec![(1239.9, 1700.1)]).unwrap()),
         ];
         let mut b = Vec::new();
-        encode(&mut b, &strokes);
+        encode(&mut b, &strokes, GRID, true);
         assert!(b.len() < 303 * 5, "{} bytes for 303 points", b.len());
-        let (back, whole) = decode(&mut &b[..]);
+        let (back, whole) = decode(&mut &b[..], GRID, true);
         assert!(whole);
         assert_eq!(back.len(), 3);
         for (a, z) in strokes.iter().zip(&back) {
@@ -1151,21 +1501,217 @@ mod tests {
         }
         // Coming back once more changes nothing.
         let mut again = Vec::new();
-        encode(&mut again, &back);
+        encode(&mut again, &back, GRID, true);
         assert_eq!(b, again);
         // Cut anywhere, or with any byte changed.
         let mut seed = 7u32;
         for i in 0..b.len() {
-            let (s, whole) = decode(&mut &b[..i]);
+            let (s, whole) = decode(&mut &b[..i], GRID, true);
             assert!(!whole && s.len() <= 3);
             let mut c = b.clone();
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             c[i] ^= (seed >> 24) as u8 | 1;
-            let (s, _) = decode(&mut &c[..]);
+            let (s, _) = decode(&mut &c[..], GRID, true);
             assert!(s.iter().all(|s| s.points.iter().all(|p| p.0.is_finite())));
         }
-        let (s, whole) = decode(&mut &[0xFF; 64][..]);
+        let (s, whole) = decode(&mut &[0xFF; 64][..], GRID, true);
         assert!(s.is_empty() && !whole);
+    }
+
+    /// Deterministic noise in [-1, 1).
+    fn noise(seed: &mut u64) -> f32 {
+        *seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((*seed >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
+    }
+
+    fn hi_piece(pts: &[(f32, f32)], t0: i64, dt: i64) -> Stroke {
+        let mut l = LiveStroke::new(Kind::Highlight, HIGHLIGHT_WIDTH, pts[0]);
+        l.stamp(t0);
+        for (i, pt) in pts.iter().enumerate().skip(1) {
+            l.add_t(*pt, Some(t0 + i as i64 * dt));
+        }
+        l.finish()
+    }
+
+    #[test]
+    fn smoothing_keeps_up_at_writing_speed_and_cleans_slow_wander() {
+        let mut seed = 11u64;
+        // A steady hand at 300 px/s, 2 ms samples, digitiser noise on top.
+        let mut sm = Smooth::new();
+        let mut lags = Vec::new();
+        for i in 0..500 {
+            let raw = (i as f32 * 0.6, 50.0);
+            let seen = sm.push(
+                (
+                    raw.0 + noise(&mut seed) * 0.09,
+                    raw.1 + noise(&mut seed) * 0.09,
+                ),
+                i * 2,
+            );
+            if i > 50 {
+                lags.push(raw.0 - seen.0);
+            }
+        }
+        lags.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let median = lags[lags.len() / 2];
+        let p90 = lags[lags.len() * 9 / 10];
+        assert!(median.abs() < 1.0 && median > -0.2, "median lag {median}px");
+        assert!(p90 < 1.5, "p90 lag {p90}px");
+        // Slow: 20 px/s. The wander left must fall well below the raw noise.
+        let mut sm = Smooth::new();
+        let (mut raw2, mut out2) = (Vec::new(), Vec::new());
+        for i in 0..500 {
+            let raw = (
+                i as f32 * 0.04 + noise(&mut seed) * 0.09,
+                noise(&mut seed) * 0.09,
+            );
+            raw2.push(raw.1);
+            out2.push(sm.push(raw, i * 2).1);
+        }
+        let wander = |v: &[f32]| {
+            let d2: Vec<f32> = v.windows(3).map(|w| w[2] - 2.0 * w[1] + w[0]).collect();
+            let mean = d2.iter().sum::<f32>() / d2.len() as f32;
+            (d2.iter().map(|d| (d - mean).powi(2)).sum::<f32>() / d2.len() as f32).sqrt()
+        };
+        assert!(
+            wander(&out2[100..]) < wander(&raw2[100..]) / 2.0,
+            "slow wander {} against raw {}",
+            wander(&out2[100..]),
+            wander(&raw2[100..])
+        );
+        // The first point is itself, and after a long pause the filter starts over.
+        let mut sm = Smooth::new();
+        assert_eq!(sm.push((3.25, 4.5), 100), (3.25, 4.5));
+        sm.push((9.0, 4.5), 110);
+        assert_eq!(sm.push((100.0, 4.5), 90_000).0, 100.0);
+    }
+
+    #[test]
+    fn smoothing_keeps_a_corner_a_corner() {
+        let mut seed = 7u64;
+        let mut sm = Smooth::new();
+        let mut worst = 0.0f32;
+        let mut nearest_corner = f32::MAX;
+        for i in 0..500 {
+            let raw = if i < 250 {
+                (i as f32 * 0.6, 0.0)
+            } else {
+                (150.0, (i - 250) as f32 * 0.6)
+            };
+            let seen = sm.push(
+                (
+                    raw.0 + noise(&mut seed) * 0.09,
+                    raw.1 + noise(&mut seed) * 0.09,
+                ),
+                i * 2,
+            );
+            nearest_corner = nearest_corner.min((seen.0 - 150.0).hypot(seen.1));
+            if i > 10 {
+                // Distance to the nearer of the two rays.
+                let dev = if raw.0 < 150.0 {
+                    (seen.1).abs()
+                } else {
+                    (seen.0 - 150.0).abs()
+                };
+                worst = worst.max(dev);
+            }
+        }
+        assert!(worst < 1.0, "off the rays by {worst}px");
+        assert!(nearest_corner < 1.5, "corner cut by {nearest_corner}px");
+    }
+
+    #[test]
+    fn a_finished_stroke_keeps_its_span_and_true_end() {
+        let mut l = LiveStroke::new(Kind::Pen, 3.0, (10.0, 10.0));
+        l.stamp(1000);
+        assert!(l.add_t((20.0, 10.0), Some(1010)));
+        // The unfiltered end, closer than a step: kept, and the span ends there.
+        assert!(l.add_end((20.4, 10.0), Some(1016)));
+        assert!(!l.add_end((20.41, 10.0), Some(1017)));
+        let s = l.finish();
+        assert_eq!(s.span(), Some((1000, 1017)));
+        assert_eq!(s.points()[s.points().len() - 1], (20.4, 10.0));
+    }
+
+    #[test]
+    fn highlight_pieces_that_follow_one_line_join() {
+        let prev = hi_piece(&[(100.0, 100.0), (200.0, 106.0), (300.0, 100.0)], 1000, 100);
+        let next = hi_piece(&[(318.0, 103.0), (420.0, 98.0), (520.0, 104.0)], 1450, 100);
+        let whole = joined_highlight(&prev, &next).expect("one sweep, cut in two");
+        assert_eq!(whole.points().len(), 2, "straightened as a whole");
+        assert_eq!(whole.points()[0].0, 100.0);
+        assert_eq!(whole.points()[1].0, 520.0);
+        assert_eq!(whole.span(), Some((1000, 1650)));
+        // Too late, off the line, backwards, or a deliberate second pass
+        // starting far away: each stays its own stroke.
+        let late = hi_piece(&[(318.0, 103.0), (520.0, 104.0)], 1601, 100);
+        assert!(joined_highlight(&prev, &late).is_none(), "400 ms later");
+        let off = hi_piece(&[(318.0, 160.0), (520.0, 160.0)], 1450, 100);
+        assert!(joined_highlight(&prev, &off).is_none(), "off the line");
+        let back = hi_piece(&[(318.0, 102.0), (200.0, 100.0)], 1450, 100);
+        assert!(joined_highlight(&prev, &back).is_none(), "heading back");
+        let again = hi_piece(&[(150.0, 102.0), (400.0, 102.0)], 1450, 100);
+        assert!(joined_highlight(&prev, &again).is_none(), "a fresh pass");
+        // No times (an older file's stroke): never joined.
+        let old = Stroke::new(
+            Kind::Highlight,
+            HIGHLIGHT_WIDTH,
+            vec![(318.0, 102.0), (520.0, 102.0)],
+        )
+        .unwrap();
+        assert!(joined_highlight(&prev, &old).is_none());
+        // A pen stroke never joins a highlight.
+        let pen = {
+            let mut l = LiveStroke::new(Kind::Pen, 3.0, (318.0, 102.0));
+            l.stamp(1450);
+            l.add_t((520.0, 102.0), Some(1550));
+            l.finish()
+        };
+        assert!(joined_highlight(&prev, &pen).is_none());
+    }
+
+    #[test]
+    fn overlapping_highlights_multiply_the_paper_once() {
+        let mut c = Canvas::new(300, 120);
+        c.fill(128);
+        let strokes: Strokes = vec![
+            Arc::new(hi_piece(&[(20.0, 50.0), (180.0, 50.0)], 0, 10)),
+            Arc::new(hi_piece(&[(100.0, 50.0), (280.0, 50.0)], 100, 10)),
+        ];
+        let v = view(1.0, 0.0, 0.0, &c);
+        draw_strokes(&mut c, &strokes, &v);
+        let at = |x: u32, y: u32| c.pixels[(y * 300 + x) as usize];
+        // 128 multiplied once by 187/255 is 94, in the overlap as elsewhere.
+        assert_eq!(at(60, 60), 94, "single pass");
+        assert_eq!(at(150, 60), 94, "overlap: not twice (would be 69)");
+        assert_eq!(at(240, 60), 94, "single pass again");
+    }
+
+    #[test]
+    fn the_bytes_keep_sub_pixel_places_and_spans() {
+        let s = Stroke::new(Kind::Pen, 3.0, vec![(10.37, 20.73), (60.11, 25.97)])
+            .unwrap()
+            .with_span(Some((1234, 1290)));
+        let strokes: Strokes = vec![Arc::new(s)];
+        let mut b = Vec::new();
+        encode(&mut b, &strokes, GRID, true);
+        let (back, whole) = decode(&mut &b[..], GRID, true);
+        assert!(whole);
+        assert_eq!(back[0].span(), Some((1234, 1290)));
+        for (p, q) in strokes[0].points().iter().zip(back[0].points()) {
+            assert!(dist(*p, *q) < 0.02, "{p:?} against {q:?}");
+        }
+        // The old grid and no spans (version 1 files) still read.
+        let mut b = Vec::new();
+        encode(&mut b, &strokes, GRID_OLD, false);
+        let (back, whole) = decode(&mut &b[..], GRID_OLD, false);
+        assert!(whole);
+        assert_eq!(back[0].span(), None);
+        for (p, q) in strokes[0].points().iter().zip(back[0].points()) {
+            assert!(dist(*p, *q) < 0.07, "{p:?} against {q:?}");
+        }
     }
 
     #[test]

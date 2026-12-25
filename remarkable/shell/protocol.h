@@ -23,7 +23,7 @@ enum MsgType : uint32_t {
     kPresent = 3,    // core -> shell: seq, x, y, w, h, mode, pen ups
     kPresented = 4,  // shell -> core: seq
     kTouch = 5,      // shell -> core: phase, id, x, y, time ms
-    kPen = 6,        // shell -> core: phase, x, y, pressure, time ms
+    kPen = 6,        // shell -> core: phase, x, y, pressure, time ms, x*256, y*256 (0 = whole px)
     kInk = 7,        // core -> shell: InkOn, x, y, w, h, InkStyle, width
     kQuit = 8,       // core -> shell
     kStop = 9,       // shell -> core: save and exit; the shell waits up to 5 s
@@ -53,6 +53,10 @@ enum PresentMode : int32_t {
 
 // HELLO field 2: PRESENT field 7 counts the PEN ups its picture holds.
 constexpr int32_t kHelloPenUps = 1;
+// HELLO field 2: PEN fields 6, 7 carry the place in 1/256 pixel. A core
+// that does not set this gets 0 there and whole pixels, as before; a
+// shell that sets it is simply ignored by an older core.
+constexpr int32_t kHelloSubpixel = 2;
 
 // INK field 1.
 enum InkOn : int32_t {
