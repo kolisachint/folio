@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "ink.h"
+#include "mode_plan.h"
 #include "pen_reader.h"
 #include "screen_modes.h"
 
@@ -43,6 +44,17 @@ public:
     // --screen-modes: see screen_modes.h.
     void useScreenModes();
 
+    // How long the pen must be out of range before the settled ink is
+    // refreshed once in Content (mode_plan.h). 0 = never. Default 1500;
+    // the config will feed this later.
+    void setInkSettleMs(int ms);
+
+    // --trace-ink: time each pen batch (kernel event, handled here, paint),
+    // and log a summary at pen up. Off by default; when off there is no
+    // clock read and no log line per batch.
+    void setTraceInk(bool on);
+    bool traceInk() const { return traceInk_; }
+
     // Milliseconds (monotonic) since the last touch or pen contact. Hover does
     // not count, and neither does a finger that lies still and sends nothing.
     qint64 idleMs() const;
@@ -61,6 +73,11 @@ private:
     void onPresent(int seq, int x, int y, int w, int h, int mode, int penUps);
     void onInk(int on, int x, int y, int w, int h, int style, int width);
     void onPenBatch(const std::vector<PenSnapshot> &batch);
+    void applyFrame(const folio::Frame &frame);  // placements + update()s
+    void armSettleTimer();
+    void onFrameSwappedGhostClear();  // deferred ghost blink (mode 1)
+    void tracePainted();       // paint() ran: stamp pending batches
+    void traceSummary();       // log the samples and clear them
     void onPen(const PenSnapshot &s);
     void penDownAt(const PenSnapshot &s);
     void penMoveTo(const PenSnapshot &s);
@@ -91,4 +108,24 @@ private:
     folio::LiveInk ink_;   // off until the core sends INK
     folio::Box inkDirty_;  // joined box of the ink drawn in this batch, painted once
     ScreenModes modes_;    // does nothing unless enabled
+
+    // Refresh-mode placements (--screen-modes): mode_plan.h decides,
+    // screen_modes.h places. Nothing here touches the items directly.
+    folio::ModePlan plan_;
+    QTimer settleTimer_;  // fires plan_.onSettleDue
+    bool ghostClearPending_ = false;  // mode 1 blink, after the frame lands
+
+    // --trace-ink samples (GUI thread only). Times are CLOCK_MONOTONIC ns;
+    // the kernel time comes from the snapshot (ms there).
+    struct TraceBatch {
+        qint64 kernelNs = 0;
+        qint64 handledNs = 0;
+        qint64 paintNs = -1;  // -1 until paint() has run for this batch
+        int samples = 0;
+        QRect dirty;
+    };
+    bool traceInk_ = false;
+    bool traceSummaryPending_ = false;
+    std::vector<TraceBatch> tracePending_;  // handled, not yet painted
+    std::vector<TraceBatch> traceDone_;     // painted, not yet summarised
 };
