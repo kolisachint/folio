@@ -1,0 +1,193 @@
+// Host test for palm.h (no Qt, no tablet):
+//   sh remarkable/shell/pen/tests/palm-test.sh
+#include "../palm.h"
+#include "../pen_config.h"
+
+#include <cstdio>
+#include <string>
+#include <vector>
+
+using namespace folio;
+
+static int failures = 0;
+#define CHECK(x)                                                       \
+    do {                                                               \
+        if (!(x)) {                                                    \
+            printf("not ok: %s:%d %s\n", __FILE__, __LINE__, #x);      \
+            ++failures;                                                \
+        }                                                              \
+    } while (0)
+
+static PalmFilter inked()
+{
+    PalmFilter f;
+    f.setInkAreas({{100, 100, 1000, 1000}});
+    return f;
+}
+
+static TouchContact touch(int id, int x, int y, double majorPx = 0)
+{
+    TouchContact c;
+    c.id = id;
+    c.x = x;
+    c.y = y;
+    c.majorPx = majorPx;
+    c.minorPx = majorPx;
+    c.hasSize = majorPx > 0;
+    c.pressure = 1.0;
+    return c;
+}
+
+static void testFingertipsWithoutThePen()
+{
+    // No pen ever near: taps, swipes and a two-finger pinch go through
+    // at once, with no delay and no size fuss.
+    PalmFilter f = inked();
+    CHECK(f.onDown(touch(1, 500, 500, 60), 0).send);
+    CHECK(f.onMove(touch(1, 560, 500, 60)).send);
+    CHECK(f.onDown(touch(2, 700, 500, 60), 10).send);
+    CHECK(f.onMove(touch(2, 760, 500, 60)).send);
+    CHECK(f.onUp(2).send);
+    CHECK(f.onUp(1).send);
+    CHECK(!f.tracked(1));
+}
+
+static void testPenNearInInk()
+{
+    PalmFilter f = inked();
+    f.onPenNear(true, 1000);
+    // While the pen is in range, in the INK area: ignored.
+    PalmDecision d = f.onDown(touch(1, 500, 500, 60), 1100);
+    CHECK(!d.send && d.verdict == PalmVerdict::RejectedPenNear);
+    CHECK(!f.onMove(touch(1, 600, 500)).send);
+    f.onPenNear(false, 1200);
+    // palm_ms (2000) after the pen last was near: still ignored, and
+    // for its whole life even once the time runs out under it.
+    CHECK(!f.onDown(touch(2, 520, 500), 2000).send);
+    CHECK(!f.onMove(touch(1, 700, 500)).send); // t=3200 has no say here
+    f.onPenNear(false, 3300);
+    CHECK(!f.onMove(touch(1, 800, 500)).send);
+    CHECK(!f.onUp(1).send);
+    // A new touch after palm_ms: let through, with a pinch partner.
+    CHECK(f.onDown(touch(3, 500, 500), 3400).send);
+    CHECK(f.onDown(touch(4, 700, 500), 3410).send);
+}
+
+static void testOutsideInkUsesPenQuiet()
+{
+    PalmFilter f = inked();
+    f.onPenNear(true, 1000);
+    f.onPenNear(false, 1100);
+    // On a bar (outside every INK area): pen_quiet_ms (500) governs.
+    CHECK(!f.onDown(touch(1, 50, 50), 1300).send);
+    PalmDecision d = f.onDown(touch(2, 50, 60), 1700); // 600 ms after: well past quiet
+    CHECK(d.send);
+    // ... but inside the INK area 600 ms is still inside palm_ms.
+    CHECK(!f.onDown(touch(3, 500, 500), 1710).send);
+    CHECK(f.verdict(3) == PalmVerdict::RejectedPenNear);
+}
+
+static void testSize()
+{
+    PalmFilter f = inked();
+    // A palm-sized contact in the INK area: ignored, pen never near.
+    PalmDecision d = f.onDown(touch(1, 500, 500, 400), 0);
+    CHECK(!d.send && d.verdict == PalmVerdict::RejectedSize);
+    // Any second contact beside it: ignored too, however small.
+    d = f.onDown(touch(2, 560, 520, 50), 10);
+    CHECK(!d.send && d.verdict == PalmVerdict::RejectedBesideLarge);
+    CHECK(!f.onMove(touch(2, 600, 520)).send);
+    // Once the large one lifts, fingertips work again.
+    CHECK(!f.onUp(1).send);
+    CHECK(!f.onUp(2).send);
+    CHECK(f.onDown(touch(3, 500, 500, 50), 100).send);
+    CHECK(!f.onUp(3).send == false);
+    // A large contact outside the INK areas (a thumb on a button) is
+    // not judged by size.
+    CHECK(f.onDown(touch(4, 50, 50, 400), 200).send);
+    CHECK(f.onUp(4).send);
+    // No size information (the device sent no major axis): the size
+    // rule is inert.
+    TouchContact bare = touch(5, 500, 500);
+    bare.hasSize = false;
+    CHECK(f.onDown(bare, 300).send);
+}
+
+static void testSizeOff()
+{
+    PalmFilter f = inked();
+    PalmConfig cfg;
+    cfg.palmSizePx = 0;
+    f.configure(cfg);
+    CHECK(f.onDown(touch(1, 500, 500, 400), 0).send);
+}
+
+static void testAcceptedThenPenArrives()
+{
+    PalmFilter f = inked();
+    CHECK(f.onDown(touch(1, 500, 500, 60), 0).send);
+    CHECK(f.onDown(touch(2, 700, 500, 60), 10).send);
+    // A palm that landed just before the pen (already rejected).
+    f.onPenNear(true, 20);
+    CHECK(!f.onDown(touch(3, 300, 500, 60), 25).send);
+    // The pen arriving cancels the accepted touches, once.
+    std::vector<TouchContact> cancelled = f.cancelAll();
+    CHECK(cancelled.size() == 2);
+    CHECK(!f.onMove(touch(1, 550, 500)).send);
+    CHECK(!f.onUp(1).send);
+    CHECK(f.cancelAll().empty());
+    // The rejected palm stays rejected for its whole life.
+    CHECK(!f.onMove(touch(3, 320, 500)).send);
+    CHECK(!f.onUp(3).send);
+    CHECK(!f.tracked(3));
+}
+
+static void testLatchedAcceptance()
+{
+    // A touch let through before the pen came near keeps its moves
+    // until the pen actually arrives (the cancel), even inside palm_ms.
+    PalmFilter f = inked();
+    CHECK(f.onDown(touch(1, 500, 500), 0).send);
+    f.onPenNear(true, 100);
+    CHECK(f.onMove(touch(1, 560, 500)).send);
+    CHECK(f.cancelAll().size() == 1);
+    CHECK(!f.onMove(touch(1, 600, 500)).send);
+}
+
+static void testConfig()
+{
+    // The settings ride in pen.conf beside pen_quiet_ms; an old file
+    // without them parses to the defaults.
+    PenConfig cfg;
+    CHECK(cfg.palmMs == 2000);
+    CHECK(cfg.palmSizePx == 200);
+    std::vector<std::string> errors;
+    parsePenConfig("palm_ms = 3000\npalm_size = 0\n", cfg, errors);
+    CHECK(errors.empty());
+    CHECK(cfg.palmMs == 3000 && cfg.palmSizePx == 0);
+    PenConfig old;
+    parsePenConfig("pen_quiet_ms = 400\n", old, errors);
+    CHECK(old.palmMs == 2000 && old.palmSizePx == 200 && old.penQuietMs == 400);
+    // The written file carries the new keys with their values.
+    const std::string text = penConfigFileText(cfg);
+    CHECK(text.find("palm_ms = 3000") != std::string::npos);
+    CHECK(text.find("palm_size = 0") != std::string::npos);
+}
+
+int main()
+{
+    testFingertipsWithoutThePen();
+    testPenNearInInk();
+    testOutsideInkUsesPenQuiet();
+    testSize();
+    testSizeOff();
+    testAcceptedThenPenArrives();
+    testLatchedAcceptance();
+    testConfig();
+    if (failures) {
+        printf("palm test: %d failures\n", failures);
+        return 1;
+    }
+    printf("palm test: all passed\n");
+    return 0;
+}

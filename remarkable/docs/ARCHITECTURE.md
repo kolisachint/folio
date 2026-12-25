@@ -87,7 +87,11 @@ the HELLO flag gets the old rule: only the stroke being drawn stays.
 While writing, the hand must do nothing except on the bars and with two fingers
 (zoom). The core decides this: it knows which mode is on and where the bars
 are. The shell sends every touch as before, with palm rejection as below, and
-has no writing mode of its own.
+has no writing mode of its own. All of it lives in the pen module
+(`remarkable/shell/pen/`, see its README): `PenSurface` owns the detector,
+live ink, mode plan, settle timer, pen.conf reloading, tracing and the palm
+filter, and PageView only forwards the page image, touch points and the
+core's PRESENT/INK messages to it.
 
 ## Battery and time
 
@@ -109,10 +113,21 @@ on the panel". The shell clips every
 rectangle to the page. A PRESENT that clips to nothing copies nothing but still
 gets its PRESENTED.
 
-While the pen is in range, and for `pen_quiet_ms` (500) after, the shell sends
-no new touch downs and cancels any touch in progress (palm rejection uses
-inRange, never contact). PEN is sent only for real contact, decided by
-`contact.h` (`shell/`, no Qt) in one of two modes set by `pen.conf`:
+Palm rejection (`shell/pen/palm.h`, no Qt; zoom only when the pen is away):
+inside an INK area a touch that begins while the pen is in range, or within
+`palm_ms` (2000) after, is ignored for its whole life; a contact larger than
+`palm_size` (200 page px by default, 0 = off, verify) and any second contact
+beside one are ignored there too. Outside the INK areas (bars, buttons,
+sheets) the old rule stands: while the pen is in range, and for
+`pen_quiet_ms` (500) after, no new touch downs. Either way a touch in
+progress is cancelled when the pen arrives, and the core then puts the page
+back exactly as it was before the gesture, with at most one redraw and none
+when no preview was shown. Palm rejection uses inRange, never contact.
+Contact size comes from Qt's evdev handler: `ABS_MT_TOUCH_MAJOR` as a square
+`ellipseDiameters` (an absent major reads 8x8) and normalised pressure;
+minor, orientation and tool type are dropped by Qt (verify on device).
+PEN is sent only for real contact, decided by
+`contact.h` (`shell/pen/`, no Qt) in one of two modes set by `pen.conf`:
 
 - `rise` (default): the owner's pen reports BTN_TOUCH always and ~3300-3900
   pressure in the air, and its distance while writing overlaps hovering, so
@@ -126,9 +141,11 @@ inRange, never contact). PEN is sent only for real contact, decided by
   hover until the pressure changes.
 - `height`: the old rule (BTN_TOUCH, pressure and distance thresholds).
 
-Every number is in `state/pen.conf` under `--root` (`pen_config.h`), re-read
+Every number is in `state/pen.conf` under `--root` (`pen/pen_config.h`), re-read
 live between strokes and tunable from the Mac with `scripts/pen-tune.py`,
-whose `replay` runs recordings through the same `contact.h`. The file also
+whose `record` writes the pen and touch (`pt_mt`) streams together and whose
+`replay` runs a pair of recordings through the same `contact.h` and
+`palm.h`. The file also
 carries the core's nib widths (`nib_1_mm`, `nib_2_mm`, `nib_3_mm`,
 `highlighter_mm`), which the shell carries through unused. Five fingers
 held for 2 s quit the shell, whatever the core does.

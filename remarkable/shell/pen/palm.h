@@ -1,0 +1,221 @@
+#pragma once
+
+// Palm rejection, as decisions only: which touches the shell forwards
+// while the pen is writing, and which it swallows. No Qt here, so the
+// host can test it (tests/palm_test.cpp) and the Mac replay tool can run
+// a pair of recordings (pen + touch) through the same code
+// (tests/pen_replay.cpp, remarkable/scripts/pen-tune.py).
+//
+// The owner's rule: zoom only when the pen is away. While he writes
+// with his hand resting on the glass, two palm contacts look like a
+// pinch and the page zooms, blinking, over the writing.
+//
+// - Inside an INK area (where the pen can write), a touch that begins
+//   while the pen is in range, or within palm_ms after it was last in
+//   range, is ignored for its whole life, even when the time runs out
+//   while it still lies there. The decision is latched at the down, in
+//   both directions: a touch let through stays let through however
+//   soon the pen returns (the pen's arrival then cancels it, below).
+// - Outside the INK areas (bars, buttons, sheets) touches work as
+//   before, with pen_quiet_ms: no new touch down while the pen is in
+//   range or within pen_quiet_ms after it left. The bars and buttons
+//   always work.
+// - Contact size, inside the INK areas only: a contact whose major
+//   diameter is larger than palm_size (0 = off) is a palm, and any
+//   second contact beside a live one is ignored too. What the shell
+//   can know about size comes from Qt's evdev touch handler, which
+//   passes ABS_MT_TOUCH_MAJOR on as a square ellipse (QEventPoint::
+//   ellipseDiameters, scaled to screen pixels) and ABS_MT_PRESSURE /
+//   ABS_MT_PRESSURE normalised to 0..1 as pressure; it drops
+//   ABS_MT_TOUCH_MINOR, ABS_MT_ORIENTATION and ABS_MT_TOOL_TYPE, and
+//   reports an 8x8 ellipse when the device sends no major at all. The
+//   major diameter alone is what a palm rule needs; pressure is
+//   carried for logging and replay, not used for a verdict. Whether
+//   pt_mt sends a major axis at all, and what a fingertip and a palm
+//   each measure on this glass, is (verify): palm_size is a setting
+//   with a cautious default until the owner's recording of fingers
+//   and palm says otherwise (see pen/README.md).
+// - When the pen comes into range, touches in progress are cancelled
+//   (as before): cancelAll hands back the accepted ones for the caller
+//   to cancel with the core, and they stay rejected until they lift,
+//   so a palm that landed just before the pen cannot slip back in.
+//
+// Nothing here waits: the verdict is made at the down, so fingertips
+// when the pen has not been used are never delayed. Times are the
+// caller's monotonic milliseconds.
+
+#include "ink.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <map>
+#include <vector>
+
+namespace folio {
+
+struct PalmConfig {
+    int64_t palmMs = 2000;   // pen near this long after range: no INK touch downs
+    int palmSizePx = 200;    // major diameter over this (page px) is a palm; 0 = off (verify)
+    int64_t penQuietMs = 500; // outside the INK areas: the old pen_quiet_ms rule
+};
+
+struct TouchContact {
+    int id = 0;
+    int x = 0, y = 0;          // page pixels
+    double majorPx = 0;        // ellipseDiameters, scaled to page pixels
+    double minorPx = 0;
+    double pressure = 0;       // QEventPoint::pressure, 0..1 (logging only)
+    bool hasSize = false;      // the device reported a size
+    double major() const { return std::max(majorPx, minorPx); }
+};
+
+enum class PalmAction { None, Down, Move, Up };
+
+enum class PalmVerdict {
+    Accepted,
+    RejectedPenNear,     // pen in range, or too soon after it
+    RejectedSize,        // larger than palm_size
+    RejectedBesideLarge, // a second contact beside a larger one
+    RejectedCancelled,   // was accepted, then the pen arrived
+};
+
+struct PalmDecision {
+    PalmAction action = PalmAction::None;
+    PalmVerdict verdict = PalmVerdict::Accepted;
+    bool send = false; // action != None
+};
+
+class PalmFilter {
+public:
+    void configure(const PalmConfig &cfg) { cfg_ = cfg; }
+    const PalmConfig &config() const { return cfg_; }
+
+    // The areas where the pen can write (the INK areas, ink.h). A touch
+    // is judged by where it begins, and latched.
+    void setInkAreas(const std::vector<Box> &areas) { areas_ = areas; }
+    bool inInk(int x, int y) const
+    {
+        for (const Box &b : areas_)
+            if (b.has({x, y}))
+                return true;
+        return false;
+    }
+
+    // The pen's range state, per sample: hover counts as near, as the
+    // palm rule has always used inRange, never just contact.
+    void onPenNear(bool inRange, int64_t nowMs)
+    {
+        penInRange_ = inRange;
+        if (inRange) {
+            lastNearMs_ = nowMs;
+            haveNear_ = true;
+        }
+    }
+    bool penNear() const { return penInRange_; }
+
+    PalmDecision onDown(const TouchContact &c, int64_t nowMs)
+    {
+        const auto held = contacts_.find(c.id);
+        if (held != contacts_.end()) {
+            held->second.contact = c;
+            return {PalmAction::None, held->second.verdict, false};
+        }
+        PalmVerdict v = PalmVerdict::Accepted;
+        if (inInk(c.x, c.y)) {
+            if (cfg_.palmSizePx > 0 && c.hasSize && c.major() > double(cfg_.palmSizePx))
+                v = PalmVerdict::RejectedSize;
+            else if (largeAlive())
+                v = PalmVerdict::RejectedBesideLarge;
+            else if (penInRange_ || nearWithin(nowMs, cfg_.palmMs))
+                v = PalmVerdict::RejectedPenNear;
+        } else if (penInRange_ || nearWithin(nowMs, cfg_.penQuietMs)) {
+            v = PalmVerdict::RejectedPenNear;
+        }
+        contacts_.emplace(c.id, Held{c, v});
+        if (v != PalmVerdict::Accepted)
+            return {PalmAction::None, v, false};
+        return {PalmAction::Down, v, true};
+    }
+
+    PalmDecision onMove(const TouchContact &c)
+    {
+        const auto held = contacts_.find(c.id);
+        if (held == contacts_.end())
+            return {PalmAction::None, PalmVerdict::RejectedCancelled, false};
+        held->second.contact = c;
+        if (held->second.verdict != PalmVerdict::Accepted)
+            return {PalmAction::None, held->second.verdict, false};
+        return {PalmAction::Move, PalmVerdict::Accepted, true};
+    }
+
+    PalmDecision onUp(int id)
+    {
+        const auto held = contacts_.find(id);
+        if (held == contacts_.end())
+            return {PalmAction::None, PalmVerdict::RejectedCancelled, false};
+        const PalmVerdict v = held->second.verdict;
+        contacts_.erase(held);
+        if (v != PalmVerdict::Accepted)
+            return {PalmAction::None, v, false};
+        return {PalmAction::Up, v, true};
+    }
+
+    // The pen arrived: every accepted touch is cancelled. They stay
+    // tracked (rejected) until they lift, so their moves never reach
+    // the core either. Rejected palms are untouched.
+    std::vector<TouchContact> cancelAll()
+    {
+        std::vector<TouchContact> out;
+        for (auto &kv : contacts_) {
+            if (kv.second.verdict == PalmVerdict::Accepted) {
+                kv.second.verdict = PalmVerdict::RejectedCancelled;
+                out.push_back(kv.second.contact);
+            }
+        }
+        return out;
+    }
+
+    // Qt said TouchCancel: every contact is gone at once, accepted or
+    // not, and no release follows for any of them.
+    void dropAll() { contacts_.clear(); }
+
+    bool tracked(int id) const { return contacts_.count(id) != 0; }
+    bool accepted(int id) const
+    {
+        const auto held = contacts_.find(id);
+        return held != contacts_.end() && held->second.verdict == PalmVerdict::Accepted;
+    }
+    // For tests and logging.
+    PalmVerdict verdict(int id) const
+    {
+        const auto held = contacts_.find(id);
+        return held == contacts_.end() ? PalmVerdict::RejectedCancelled : held->second.verdict;
+    }
+
+private:
+    struct Held {
+        TouchContact contact;
+        PalmVerdict verdict;
+    };
+
+    bool nearWithin(int64_t nowMs, int64_t windowMs) const
+    {
+        return haveNear_ && nowMs - lastNearMs_ < windowMs;
+    }
+    bool largeAlive() const
+    {
+        for (const auto &kv : contacts_)
+            if (kv.second.verdict == PalmVerdict::RejectedSize)
+                return true;
+        return false;
+    }
+
+    PalmConfig cfg_;
+    std::vector<Box> areas_;
+    std::map<int, Held> contacts_;
+    bool penInRange_ = false;
+    bool haveNear_ = false;
+    int64_t lastNearMs_ = 0;
+};
+
+} // namespace folio

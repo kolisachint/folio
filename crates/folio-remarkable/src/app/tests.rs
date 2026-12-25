@@ -1530,6 +1530,28 @@ fn two_fingers_change_the_text_size_once() {
 }
 
 #[test]
+fn a_cancelled_text_pinch_keeps_the_size_and_drops_its_bubble() {
+    let d = tempdir().unwrap();
+    let mut app = long_book(d.path());
+    app.turn(true).unwrap();
+    app.on_touch(PHASE_DOWN, 1, 500, 900, 0).unwrap();
+    app.on_touch(PHASE_DOWN, 2, 700, 900, 10).unwrap();
+    app.on_touch(PHASE_MOVE, 2, 900, 900, 400).unwrap();
+    assert_eq!(app.bubble.as_ref().unwrap().text, "Text size 7 of 8");
+    let sent = app.presenter.link.sent.len();
+    // The pen took the palm: the size never lands, the bubble goes in
+    // the cancel's one redraw.
+    app.on_touch(PHASE_CANCEL, 2, 900, 900, 500).unwrap();
+    assert_eq!(app.state.set.size, 2);
+    assert!(app.read.pinch.is_none());
+    assert!(app.bubble.is_none());
+    assert!(
+        app.presenter.link.sent.len() - sent <= 1,
+        "at most one redraw"
+    );
+}
+
+#[test]
 fn the_time_with_a_book_counts_but_not_the_pauses() {
     let d = tempdir().unwrap();
     let mut app = long_book(d.path());

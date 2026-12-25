@@ -105,7 +105,17 @@ impl<L: Link> App<L> {
                 Gesture::Cancelled => {
                     self.touch.press = None;
                     self.touch.drag = None;
+                    // A pinch under way showed only its size bubble (the
+                    // size lands on lift): take the bubble away with
+                    // this one redraw, or there is nothing to redraw.
+                    let pinched = self.read.pinch.take().is_some();
+                    if pinched {
+                        self.bubble = None;
+                    }
                     self.end_float(false)?;
+                    if pinched {
+                        self.update_sheet()?;
+                    }
                 }
             }
         }

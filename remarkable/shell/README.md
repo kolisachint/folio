@@ -15,20 +15,17 @@ first run on the tablet is the test.
   (one client), the core process (QProcess), 5 s HELLO timeout, shutdown.
 - `page_view.h/.cpp`: the page, a `QQuickPaintedItem` over a `QImage`
   (8-bit gray). PRESENT copies the rectangle, `update(rect)`, PRESENTED.
-  Touch, pen contact and live ink.
-- `ink.h`: live ink: areas, tools, and which strokes go back on top of a
-  PRESENT. No Qt, tested on the host.
-- `mode_plan.h`: which screen-mode item gets which rectangle and when.
-  No Qt, host-tested (`tests/mode-plan-test.sh`).
-- `contact.h`: the pen contact decision (down/move/up from pressure,
-  distance and BTN_TOUCH), in rise and height modes. No Qt, tested on the
-  host and run over recordings by `tests/pen_replay.cpp`.
-- `pen_config.h`: `state/pen.conf` (every pen/writing setting, defaults,
-  ranges, parser). No Qt, tested on the host.
-- `screen_modes.h/.cpp`: refresh modes through `EPScreenModeItem`. Off unless
-  `--screen-modes` is given (verify).
-- `pen_reader.h/.cpp`: evdev reader on its own thread (`Wacom I2C Digitizer`,
-  found by name). Sends one snapshot per SYN_REPORT.
+  It only forwards to the pen module: touch mapping, five fingers.
+- `pen/` (see `pen/README.md`): everything about writing, behind
+  `PenSurface` — `pen_surface.h/.cpp` (owns the pieces below, the settle
+  timer, pen.conf reloading, tracing and the palm filter),
+  `pen_reader.h/.cpp` (evdev reader on its own thread, `Wacom I2C
+  Digitizer` found by name, one snapshot per SYN_REPORT), `contact.h`
+  (the contact decision, rise and height modes), `ink.h` (live ink),
+  `mode_plan.h` + `screen_modes.h/.cpp` (refresh modes through
+  `EPScreenModeItem`; off unless `--screen-modes`, verify),
+  `pen_config.h` (`state/pen.conf`), `palm.h` (palm rejection). The
+  decisions are Qt-free and host-tested in `pen/tests/`.
 - `systemd_notify.h`: READY=1 and watchdog pings to `$NOTIFY_SOCKET`.
 - `Main.qml`: the window with the page.
 - `run-on-tablet.sh`: the safe runner (transient unit, `xochitl` restored).
@@ -60,15 +57,17 @@ Keys (range, default): `contact` (rise|height, rise), `rise_threshold`
 (1..20000, 400), `backfill_ms` (0..200, 20), `bridge_ms` (0..500, 15), `confirm_samples` (1..20, 1),
 `median_filter` (0..1, 1), `require_touch` (0..1, 1), `pen_down` (0..4095,
 200), `pen_up` (0..4095, 100), `dist_down` (0..255, 12), `dist_up`
-(0..255, 20), `pen_quiet_ms` (0..5000, 500), `pen_width_default` (0..200, 0
+(0..255, 20), `pen_quiet_ms` (0..5000, 500), `palm_ms` (0..10000, 2000),
+`palm_size` (0..1000, 200, 0 = off; verify), `pen_width_default` (0..200, 0
 = core's 4), `highlighter_width_default` (0..200, 0 = 36), and the core's nib widths
 `nib_1_mm`/`nib_2_mm`/`nib_3_mm` (0.1..3.0, 0.3/0.5/0.8) and `highlighter_mm`
 (0.5..30.0, 6.1), which the Rust core reads from this same file and the shell
 only carries through. The stored-only
 `screen_modes` (0..1, 1), `settle_ms` (0..60000, 1500), `trace_ink` (0..1, 0).
-`pen-tune.py replay FILE [KEY VALUE...]` runs a recording through the same
-`contact.h` on the Mac; `record OUT.bin [SECONDS]` records raw pen events
-while Folio runs.
+`pen-tune.py replay PEN.bin [TOUCH.bin] [KEY VALUE...]` runs a recording
+(pair) through the same `contact.h` and `palm.h` on the Mac; `record
+OUT.bin [SECONDS]` records the raw pen events and the touch device
+(`pt_mt`, to `OUT.touch.bin`) while Folio runs. See `pen/README.md`.
 - `--idle-minutes` (30): quit normally after N minutes with no touch or pen
   contact, 0 to 1440, 0 = never. Hover does not count. Other values are refused.
 
@@ -81,7 +80,7 @@ while Folio runs.
   present item only carries animation/UI steps as one growing union,
   a clean PRESENT (full page, or mode 0 covering an ink area) takes the
   Pen items off inside its own damage, and 1500 ms after the pen leaves
-  range the inked box is refreshed once in Content (`PageView::setInkSettleMs`).
+  range the inked box is refreshed once in Content (the pen surface's settle timer).
   The mode 1 ghost blink runs after the frame lands, not before.
 - `--trace-ink`: at each pen up, log one summary line: for every pen batch,
   kernel event time to handled on the GUI thread, handled to `paint()`, and
@@ -103,8 +102,13 @@ while Folio runs.
   is sent `bridge_ms` late, with the tap's own last point), and leaving
   range (or passing `reset_distance`) ends it at once.
   SYN_DROPPED ends the stroke and re-reads the state.
-- Palm rejection: while the pen is in range and for 500 ms after, no new touch
-  downs. A touch active when the pen arrives gets TOUCH cancel.
+- Palm rejection (`pen/palm.h`, zoom only when the pen is away): inside an
+  INK area a touch beginning while the pen is in range or within `palm_ms`
+  (2000) after is ignored for its whole life, as is a contact larger than
+  `palm_size` page px (and any second contact beside one); outside the INK
+  areas `pen_quiet_ms` (500) governs as before, so bars and buttons always
+  work. A touch active when the pen arrives gets TOUCH cancel, and the core
+  puts the page back as it was, with at most one redraw.
 - Touch: only touch-screen devices are accepted. Pen-made mouse events never
   become taps (no mouse buttons are accepted).
 - Ink: off until the core sends INK. Areas, tools, widths and what a PRESENT
@@ -149,8 +153,10 @@ Nothing is enabled at boot. Nothing here touches power management.
 
 ## Tests on a computer
 
-    sh remarkable/shell/tests/ink-test.sh          # live ink; needs only c++
-    sh remarkable/shell/tests/contact-test.sh      # pen contact + pen.conf; only c++
+    sh remarkable/shell/pen/tests/ink-test.sh          # live ink; needs only c++
+    sh remarkable/shell/pen/tests/contact-test.sh      # pen contact + pen.conf; only c++
+    sh remarkable/shell/pen/tests/mode-plan-test.sh    # mode placement plan; only c++
+    sh remarkable/shell/pen/tests/palm-test.sh         # palm filter + palm settings; only c++
     sh remarkable/shell/tests/run-on-tablet-test.sh
 
 The whole shell runs on a computer too, with no window. It needs Qt 6.5 or

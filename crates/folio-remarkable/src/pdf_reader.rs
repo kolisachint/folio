@@ -185,6 +185,10 @@ pub struct PdfReader {
     pending_tap: Option<PendingTap>,
     drag_from: Option<(f32, f32)>,
     pinch: Option<Pinch>,
+    /// A preview of the gesture under way (a moved page, or the zoom
+    /// bubble) has been shown. A cancel then owes the panel one clean
+    /// picture; without a preview it owes nothing.
+    preview_shown: bool,
     last_shown_ms: Option<i64>,
     on_map: bool,
 }
@@ -269,6 +273,7 @@ impl PdfReader {
             pending_tap: None,
             drag_from: None,
             pinch: None,
+            preview_shown: false,
             last_shown_ms: None,
             on_map: false,
         };
@@ -674,6 +679,7 @@ impl PdfReader {
         self.pending_tap = None;
         self.drag_from = None;
         self.pinch = None;
+        self.preview_shown = false;
         self.on_map = false;
     }
 
@@ -719,16 +725,21 @@ impl PdfReader {
         effect
     }
 
-    /// The hand was taken back: the view is as it was before.
+    /// The hand was taken back: the view is as it was before. A pinch
+    /// never moved the view (its zoom lands only on lift), and a drag
+    /// that became a pinch was put back at the pinch's Begin, so what
+    /// decides the redraw is whether a preview reached the panel: one
+    /// clean picture to take it away, and none when nothing was shown
+    /// (the pen took a resting palm before it moved anything).
     fn cancel(&mut self) -> TouchEffect {
         self.pending_tap = None;
         self.on_map = false;
         let moved = self.drag_from.take();
-        let pinched = self.pinch.take().is_some();
+        self.pinch = None;
         if let Some((cx, cy)) = moved {
             (self.cx, self.cy) = (cx, cy);
         }
-        match moved.is_some() || pinched {
+        match std::mem::take(&mut self.preview_shown) {
             true => TouchEffect::Show {
                 mode: MODE_CONTENT,
                 moved: false,
@@ -829,6 +840,7 @@ impl PdfReader {
         if phase == PhaseKind::Begin {
             self.pending_tap = None;
             self.last_shown_ms = None;
+            self.preview_shown = false;
         }
         if self.zoom <= 1.0 {
             return match phase {
@@ -845,13 +857,17 @@ impl PdfReader {
         self.view();
         if phase == PhaseKind::End {
             self.drag_from = None;
+            self.preview_shown = false;
             return TouchEffect::Show {
                 mode: MODE_CONTENT,
                 moved: true,
             };
         }
         match self.due(ms, MOVING_EVERY_MS) {
-            true => TouchEffect::Moving,
+            true => {
+                self.preview_shown = true;
+                TouchEffect::Moving
+            }
             false => TouchEffect::None,
         }
     }
@@ -878,9 +894,12 @@ impl PdfReader {
             return TouchEffect::None;
         }
         if phase == PhaseKind::Begin {
-            // A drag that became a pinch is put back first.
-            if let Some((cx, cy)) = self.drag_from.take() {
-                (self.cx, self.cy) = (cx, cy);
+            // A drag that became a pinch is put back first. Its preview
+            // (if one was shown) is still on the panel, so it stays
+            // owed a clean picture; a pinch from rest owes nothing yet.
+            match self.drag_from.take() {
+                Some((cx, cy)) => (self.cx, self.cy) = (cx, cy),
+                None => self.preview_shown = false,
             }
             self.on_map = false;
             self.pending_tap = None;
@@ -900,11 +919,15 @@ impl PdfReader {
         let zoom = settled(p.zoom * scale);
         if phase == PhaseKind::Move {
             return match self.due(ms, NAMED_EVERY_MS) {
-                true => TouchEffect::Zooming(zoom),
+                true => {
+                    self.preview_shown = true;
+                    TouchEffect::Zooming(zoom)
+                }
                 false => TouchEffect::None,
             };
         }
         self.pinch = None;
+        self.preview_shown = false;
         let still = (centre.0 - p.centre.0).hypot(centre.1 - p.centre.1) < 24.0;
         let moved = !(still && (zoom - self.zoom).abs() < 0.01);
         if moved {
@@ -932,6 +955,9 @@ impl PdfReader {
         let Some(map) = self.map_at else {
             return TouchEffect::None;
         };
+        if phase == PhaseKind::Begin {
+            self.preview_shown = false;
+        }
         self.drag_from.get_or_insert((self.cx, self.cy));
         let f = self.frame(self.page);
         let k = PAGE_UNITS / map.w as f32;
@@ -941,13 +967,17 @@ impl PdfReader {
         self.view();
         if phase == PhaseKind::End {
             self.drag_from = None;
+            self.preview_shown = false;
             return TouchEffect::Show {
                 mode: MODE_CONTENT,
                 moved: true,
             };
         }
         match self.due(ms, MOVING_EVERY_MS) {
-            true => TouchEffect::Moving,
+            true => {
+                self.preview_shown = true;
+                TouchEffect::Moving
+            }
             false => TouchEffect::None,
         }
     }
@@ -1596,6 +1626,53 @@ mod tests {
         assert_eq!(r.panes(), before);
         tap(&mut r, 1200, 900, 10_000);
         assert!(shown(r.poll(later())), "and a tap works again");
+    }
+
+    #[test]
+    fn a_cancel_before_anything_was_shown_redraws_nothing() {
+        let (mut r, _d) = open();
+        r.set_zoom_at(2.0, (700.0, 900.0));
+        let before = r.panes();
+        // A pinch that only began: no move, no zoom bubble, no redraw.
+        let e = touches(
+            &mut r,
+            &[
+                (D, 1, 250, 400, 0),
+                (D, 2, 450, 400, 10),
+                (C, 2, 450, 400, 20),
+            ],
+        );
+        assert_eq!(e, TouchEffect::None);
+        assert_eq!(r.panes(), before);
+        assert_eq!(r.zoom(), 2.0);
+        // One finger down, never dragged: the same.
+        let e = touches(&mut r, &[(D, 1, 500, 500, 1000), (C, 1, 500, 500, 1010)]);
+        assert_eq!(e, TouchEffect::None);
+        // A drag whose preview was shown owes exactly one clean picture,
+        // and a second cancel (the other finger) owes none.
+        touches(&mut r, &[(D, 1, 500, 500, 2000), (M, 1, 300, 400, 2100)]);
+        assert_eq!(
+            r.on_touch(C, 1, 300, 400, 2200, false),
+            TouchEffect::Show {
+                mode: MODE_CONTENT,
+                moved: false
+            }
+        );
+        assert_eq!(r.on_touch(C, 1, 300, 400, 2210, false), TouchEffect::None);
+        assert_eq!(r.panes(), before);
+        // While writing, a pinch begun and cancelled shows nothing either.
+        r.set_writing(true);
+        r.set_zoom_at(2.0, (700.0, 900.0));
+        let e = touches(
+            &mut r,
+            &[
+                (D, 1, 250, 400, 3000),
+                (D, 2, 450, 400, 3010),
+                (C, 1, 250, 400, 3020),
+            ],
+        );
+        assert_eq!(e, TouchEffect::None);
+        assert_eq!(r.zoom(), 2.0);
     }
 
     #[test]

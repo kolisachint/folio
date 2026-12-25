@@ -53,7 +53,7 @@ saturation at 4095, and falls back on lifting. Light strokes may rise only
 (verify ranges on device); the rubber end never appeared in it (verify).
 
 Folio therefore decides contact by the rise over a tracked baseline
-(`shell/contact.h`, mode `rise`; `height` keeps the old rule). On this
+(`shell/pen/contact.h`, mode `rise`; `height` keeps the old rule). On this
 recording (144 s, not committed — it holds handwriting): old rule 8.1 s of
 ink in 73-100 s (looks like pure hovering, owner not yet asked to confirm),
 the new rule 0.13 s, with no firm sample (pressure >= 4000 near the glass)
@@ -66,5 +66,12 @@ leaves ambiguous. (verify)
 
 - Whether the Qt plugin gives usable partial and full refreshes. How to use
   `EPScreenModeItem` is not documented.
-- Touch: axis ranges, direction, slot count, `input_event` size.
+- Touch: axis ranges, direction, slot count, `input_event` size, and whether
+  `pt_mt` sends `ABS_MT_TOUCH_MAJOR`/`ABS_MT_PRESSURE` at all. Qt's evdev
+  handler passes the major axis on as a square `ellipseDiameters` (8x8 when
+  absent) scaled by `(screen w+h)/(hardware x+y ranges)`, pressure
+  normalised over the `ABS_PRESSURE` range, and drops minor, orientation
+  and tool type (Qt 6.8 source; the epaper plugin in front of it on the
+  tablet is verify). `scripts/pen-tune.py record` now records `pt_mt`
+  beside the pen so a fingertip/palm recording can settle `palm_size`.
 - Wi-Fi interface name (Wi-Fi was off or absent in `ip addr`).
