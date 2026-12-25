@@ -169,6 +169,20 @@ int main()
         d = s.step([&](ModePlan &p) { return p.onPenInRange(true, 10000); });
         CHECK(d == boxArea(aligned));
         CHECK(s.plan.items()[kItemSettle].mode == kItemPen);
+        // A new page: no Pen box of the old one stays on top of it.
+        d = s.step([&](ModePlan &p) { return p.onPresent(kModeContent, kPage); });
+        CHECK(d == boxArea(kPage));
+        CHECK(!s.plan.items()[kItemSettle].on);
+        // Settled, then the writing is closed: gone with the next picture.
+        s.step([&](ModePlan &p) { return p.onPenInRange(false, 11000); });
+        s.step([&](ModePlan &p) { return p.onPenInRange(true, 12000); });
+        s.plan.onPenDirty({100, 500, 300, 520});
+        s.step([&](ModePlan &p) { return p.onPenInRange(false, 13000); });
+        s.step([&](ModePlan &p) { return p.onSettleDue(14500); });
+        CHECK(s.plan.items()[kItemSettle].on);
+        s.plan.onInkAreas(false, {});
+        s.step([&](ModePlan &p) { return p.onPresent(kModeContent, kPage); });
+        CHECK(!s.plan.items()[kItemSettle].on);
     }
     // Three animation steps and a clean end: one growing union item,
     // x-aligned; a step inside the union changes nothing; the closing

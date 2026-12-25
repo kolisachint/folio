@@ -124,8 +124,12 @@ public:
             clean();
         } else if (mode == kModeContent) {
             presentOff();
-            if (coversInkArea(r))
+            if (coversInkArea(r)) {
                 inkSuspended_ = true;
+                forgetSettle();
+            } else if (!inkPenTool_) {
+                forgetSettle();  // the writing is over: no Pen box stays behind
+            }
         } else {  // kModeFastUi, kModeAnimation (unknown modes land here too)
             const Box a = alignX(r);
             presentUnion_ = presentOn_ ? alignX(presentUnion_.join(a)) : a;
@@ -222,6 +226,16 @@ private:
     {
         inkSuspended_ = true;
         presentOff();
+        forgetSettle();
+    }
+    // A new picture: the settle item lies on top of everything, so left where
+    // it was it would draw its box of the new page in Pen.
+    void forgetSettle()
+    {
+        settleRect_ = {};
+        settleContent_ = false;
+        settleAt_ = -1;
+        inkedBox_ = {};
     }
     void presentOff()
     {
