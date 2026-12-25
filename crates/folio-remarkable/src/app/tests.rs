@@ -779,7 +779,12 @@ fn a_pressed_button_shows_at_once_and_goes_back_when_nothing_comes_of_it() {
 fn a_movement_ends_clean_and_at_once_under_a_finger() {
     let d = tempdir().unwrap();
     fs::create_dir_all(d.path().join("books")).unwrap();
-    for touched in [false, true] {
+    // Each part of the day has its own sky.
+    for (hour, touched) in [9, 18, 23]
+        .into_iter()
+        .flat_map(|h| [(h, false), (h, true)])
+    {
+        super::home::TEST_HOUR.set(Some(hour));
         let mut app = app_of(d.path(), State::default(), 1404, 1872);
         let mut p = Panel::of(&app);
         app.motion.on = true;
@@ -803,7 +808,7 @@ fn a_movement_ends_clean_and_at_once_under_a_finger() {
         }
         assert!(!app.is_moving());
         assert_eq!(last(&app, PRESENT).f[5], MODE_CONTENT);
-        p.check(&mut app, "the sky");
+        p.check(&mut app, &format!("the sky at {hour}"));
     }
 }
 
