@@ -19,15 +19,19 @@ qt_add_executable(folio-shell
     core_link.cpp
     page_view.h
     page_view.cpp
-    pen_reader.h
-    pen_reader.cpp
-    ink.h
-    mode_plan.h
-    contact.h
-    pen_config.h
-    screen_modes.h
-    screen_modes.cpp
+    pen/pen_reader.h
+    pen/pen_reader.cpp
+    pen/ink.h
+    pen/mode_plan.h
+    pen/contact.h
+    pen/pen_config.h
+    pen/screen_modes.h
+    pen/screen_modes.cpp
 )
+
+# The pen module (pen/) and the shell (here) include each other's headers by
+# their plain names; protocol.h stays with the shell.
+target_include_directories(folio-shell PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/pen)
 
 qt_add_qml_module(folio-shell
     URI folioshell

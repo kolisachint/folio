@@ -1,5 +1,5 @@
 // Host test for contact.h and pen_config.h (no Qt, no tablet):
-//   sh remarkable/shell/tests/contact-test.sh
+//   sh remarkable/shell/pen/tests/contact-test.sh
 // The pen sequences are synthetic and at the recorded 540 Hz (samples every
 // 2 ms here). The recording itself is exercised by pen_replay.cpp through
 // remarkable/scripts/pen-tune.py, not here: it holds handwriting coordinates.

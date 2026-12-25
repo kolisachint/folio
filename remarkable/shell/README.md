@@ -149,8 +149,8 @@ Nothing is enabled at boot. Nothing here touches power management.
 
 ## Tests on a computer
 
-    sh remarkable/shell/tests/ink-test.sh          # live ink; needs only c++
-    sh remarkable/shell/tests/contact-test.sh      # pen contact + pen.conf; only c++
+    sh remarkable/shell/pen/tests/ink-test.sh          # live ink; needs only c++
+    sh remarkable/shell/pen/tests/contact-test.sh      # pen contact + pen.conf; only c++
     sh remarkable/shell/tests/run-on-tablet-test.sh
 
 The whole shell runs on a computer too, with no window. It needs Qt 6.5 or

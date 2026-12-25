@@ -7,7 +7,7 @@
   pen-tune.py reset                      write all-defaults pen.conf
   pen-tune.py record OUT.bin [SECONDS]   record raw pen events (default 30 s)
   pen-tune.py replay FILE [KEY VALUE...] run the recording through the real
-                                         detector (shell/tests/pen_replay.cpp,
+                                         detector (shell/pen/tests/pen_replay.cpp,
                                          compiled here) and print the figures:
                                          ink seconds (overall and per period,
                                          73-100 s looks like pure hovering),
@@ -18,10 +18,10 @@ The settings file is <root>/state/pen.conf on the tablet (root =
 /home/root/folio, override with FOLIO_RM_ROOT). Folio reads it at start-up
 and again whenever it changes, between strokes, so `set` takes effect with
 no rebuild and no restart. Keys, ranges and defaults mirror
-remarkable/shell/pen_config.h; the shell is authoritative and logs and
+remarkable/shell/pen/pen_config.h; the shell is authoritative and logs and
 ignores anything invalid, keeping the last good value.
 
-`replay` needs no tablet: it compiles the host program over shell/contact.h
+`replay` needs no tablet: it compiles the host program over shell/pen/contact.h
 with the system c++, so its figures are the shell's own rules, not a copy.
 
 `record` reads the pen device while Folio runs and xochitl does not (the
@@ -66,7 +66,7 @@ FIND = (
 PEN_DEVICE = "Wacom I2C Digitizer"
 
 # key -> (kind, lo, hi, default). Mirrors penKeySpecs() in
-# remarkable/shell/pen_config.h; keep in step when a key is added there.
+# remarkable/shell/pen/pen_config.h; keep in step when a key is added there.
 # kind "int" uses lo..hi, "bool" 0/1, "mode" rise|height, "decimal" a plain
 # decimal checked with Decimal against the lo..hi strings.
 KEYS = {
@@ -167,7 +167,7 @@ def defaults_text(overrides=None):
         "# changes. One `key = value` per line; # starts a comment. Unknown keys",
         "# and out-of-range values are logged by Folio and ignored (last good",
         "# value kept). Command-line options (--pen-down etc.) win over this file.",
-        "# Explanations per key: remarkable/shell/pen_config.h and shell README.",
+        "# Explanations per key: remarkable/shell/pen/pen_config.h and shell README.",
     ]
     overrides = dict(overrides or [])
     for key, (_, _, _, default) in KEYS.items():
@@ -277,8 +277,8 @@ def replay(path, changes):
     if not os.path.isfile(path):
         die("no such recording: %s" % path, 1)
     shell = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shell")
-    src = os.path.join(shell, "tests", "pen_replay.cpp")
-    headers = [os.path.join(shell, "contact.h"), os.path.join(shell, "pen_config.h")]
+    src = os.path.join(shell, "pen", "tests", "pen_replay.cpp")
+    headers = [os.path.join(shell, "pen", "contact.h"), os.path.join(shell, "pen", "pen_config.h")]
     if not os.path.isfile(src):
         die("pen_replay.cpp not found under %s" % shell, 1)
     stamp = hashlib.sha256()

@@ -73,7 +73,7 @@ DOWN, MOVE, UP, CANCEL = range(4)
 MODES = {0: "content", 1: "full", 2: "ui", 3: "animation"}
 STYLE_PEN, STYLE_HIGHLIGHTER, STYLE_ERASER = range(3)
 INK_ON, INK_MORE, INK_RECTS_MAX = 1, 2, 4
-# As in remarkable/shell/ink.h and page_view.cpp.
+# As in remarkable/shell/pen/ink.h and page_view.cpp.
 PEN_WIDTH, HIGHLIGHTER_WIDTH, HIGHLIGHTER_GRAY = 4, 36, 187
 PEN_QUIET_S = 0.5
 NOW = 1798146000

@@ -1,5 +1,5 @@
 // Host test for ink.h and protocol.h (no Qt, no tablet):
-//   sh remarkable/shell/tests/ink-test.sh
+//   sh remarkable/shell/pen/tests/ink-test.sh
 #include "../ink.h"
 
 #include <cstdio>

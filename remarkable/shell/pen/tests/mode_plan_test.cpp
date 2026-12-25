@@ -1,5 +1,5 @@
 // Host test for mode_plan.h (no Qt, no tablet):
-//   sh remarkable/shell/tests/mode-plan-test.sh
+//   sh remarkable/shell/pen/tests/mode-plan-test.sh
 //
 // Damage is counted by the rule measured on the tablet (rm.* logs,
 // 2026-12-25): a frame damages its update rectangles, plus the old and

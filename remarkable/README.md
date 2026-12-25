@@ -124,7 +124,7 @@ not the panel. The whole shell runs on a computer too: `shell/README.md`.
     bash remarkable/scripts/test-scripts.sh
     bash remarkable/launch/tests/test-launch-scripts.sh
     sh remarkable/shell/tests/run-on-tablet-test.sh
-    sh remarkable/shell/tests/ink-test.sh
+    sh remarkable/shell/pen/tests/ink-test.sh
 
 `test-scripts.sh` also makes a release kit, unpacks it where there is no repo
 and installs from it. Runs on bash 3.2 (macOS) and on the CI runner. shellcheck runs when installed.

@@ -53,7 +53,7 @@ saturation at 4095, and falls back on lifting. Light strokes may rise only
 (verify ranges on device); the rubber end never appeared in it (verify).
 
 Folio therefore decides contact by the rise over a tracked baseline
-(`shell/contact.h`, mode `rise`; `height` keeps the old rule). On this
+(`shell/pen/contact.h`, mode `rise`; `height` keeps the old rule). On this
 recording (144 s, not committed — it holds handwriting): old rule 8.1 s of
 ink in 73-100 s (looks like pure hovering, owner not yet asked to confirm),
 the new rule 0.13 s, with no firm sample (pressure >= 4000 near the glass)
