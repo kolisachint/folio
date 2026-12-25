@@ -232,7 +232,11 @@ fn the_run_loop_opens_a_book_and_quits() {
     assert_eq!(state.last_opened().as_deref(), Some("long.txt"));
     let p = state.place("long.txt");
     assert_eq!((p.spine, p.block, p.ch), (0, 0, 0));
-    assert!(p.label.starts_with("page 1"), "label: {}", p.label);
+    assert!(
+        p.label.starts_with("long · page 1 / "),
+        "label: {}",
+        p.label
+    );
 }
 
 #[test]
@@ -265,7 +269,7 @@ fn quick_taps_still_turn_pages() {
     assert_eq!(run_with_clock(link, d.path(), frozen()), 0);
     let p = State::load(d.path()).place("small.txt");
     assert!(
-        p.label.starts_with("page 3"),
+        p.label.starts_with("small · page 3 / "),
         "two taps, two turns: {}",
         p.label
     );
