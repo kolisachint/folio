@@ -230,6 +230,9 @@ void CoreLink::handle(const uint8_t *raw)
     case folio::kInk:
         emit inkChanged(m.f[0], m.f[1], m.f[2], m.f[3], m.f[4], m.f[5], m.f[6]);
         break;
+    case folio::kTouchAreas:
+        emit touchAreasChanged(m.f[0], m.f[1], m.f[2], m.f[3], m.f[4]);
+        break;
     case folio::kQuit:
         qInfo() << "core: quit requested by core";
         shutdown(0);

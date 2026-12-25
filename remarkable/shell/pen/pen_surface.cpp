@@ -381,6 +381,24 @@ void PenSurface::onInk(int on, int x, int y, int w, int h, int style, int width)
             << "width" << ink_.width() << "areas" << ink_.rects().size();
 }
 
+void PenSurface::onTouchAreas(int on, int x, int y, int w, int h)
+{
+    if (on != folio::kTouchAreasMore)
+        touchAreas_.clear();
+    if (on != folio::kTouchAreasOff && touchAreas_.size() < folio::kMaxTouchRects) {
+        // 64-bit sums, clipped to the page: the numbers come from the
+        // other program (as in LiveInk::set).
+        const auto at = [](int64_t v, int most) { return int(std::clamp<int64_t>(v, 0, most)); };
+        const folio::Box r{at(x, folio::kPageW), at(y, folio::kPageH),
+                           at(int64_t(x) + w, folio::kPageW), at(int64_t(y) + h, folio::kPageH)};
+        if (!r.empty())
+            touchAreas_.push_back(r);
+    }
+    palm_.setTouchAreas(touchAreas_);
+    qInfo() << "touch areas: set" << on << "rect" << QRect(x, y, w, h) << "areas"
+            << touchAreas_.size();
+}
+
 // ------------------------------------------------------------------- pen
 
 void PenSurface::onPenBatch(const std::vector<PenSnapshot> &batch)

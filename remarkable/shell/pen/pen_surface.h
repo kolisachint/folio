@@ -98,6 +98,9 @@ public:
     void onPresent(int mode, const folio::Box &rect, int penUps);
     // The core's INK areas/style/width (width 0 filled from pen.conf).
     void onInk(int on, int x, int y, int w, int h, int style, int width);
+    // The core's touch areas: buttons floating inside an INK area,
+    // which the palm filter judges as outside the ink (palm.h).
+    void onTouchAreas(int on, int x, int y, int w, int h);
     // The mode 1 ghost blink, once the new picture has been drawn.
     void onFrameSwapped();
 
@@ -156,6 +159,7 @@ private:
     qint64 lastContactMs_;
 
     folio::LiveInk ink_;   // off until the core sends INK
+    std::vector<folio::Box> touchAreas_; // as last set by the core
     folio::Box inkDirty_;  // joined box of the ink drawn in this batch, painted once
     ScreenModes modes_;    // does nothing unless enabled
 

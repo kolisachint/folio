@@ -71,6 +71,7 @@ private:
 #endif
     void onPresent(int seq, int x, int y, int w, int h, int mode, int penUps);
     void onInk(int on, int x, int y, int w, int h, int style, int width);
+    void onTouchAreas(int on, int x, int y, int w, int h);
     void onPenBatch(const std::vector<PenSnapshot> &batch);
 
     CoreLink *core_ = nullptr;

@@ -27,7 +27,13 @@ enum MsgType : uint32_t {
     kInk = 7,        // core -> shell: InkOn, x, y, w, h, InkStyle, width
     kQuit = 8,       // core -> shell
     kStop = 9,       // shell -> core: save and exit; the shell waits up to 5 s
+    kTouchAreas = 10, // core -> shell: TouchAreasOn, x, y, w, h (buttons inside an INK area)
 };
+
+// Version stays 1: type 10 is new, and an older shell ignores unknown
+// types, as this shell does (core_link.cpp). It is not a new INK field
+// value: LiveInk::set reads every value other than kInkMore as a new
+// first area, style and width included.
 
 // Phases for TOUCH and PEN.
 enum Phase : int32_t {
@@ -54,6 +60,14 @@ enum InkOn : int32_t {
     kInkOnly = 1,  // this rectangle replaces those set before
     kInkMore = 2,  // one more rectangle beside them
 };
+
+// TOUCHAREAS field 1, as INK field 1.
+enum TouchAreasOn : int32_t {
+    kTouchAreasOff = 0,
+    kTouchAreasOn = 1,  // this rectangle replaces those set before
+    kTouchAreasMore = 2, // one more beside them
+};
+constexpr size_t kMaxTouchRects = 8; // further ones are ignored
 
 // INK field 6.
 enum InkStyle : int32_t {

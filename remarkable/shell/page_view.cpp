@@ -80,6 +80,7 @@ void PageView::attachCore(CoreLink *core)
     core_ = core;
     connect(core_, &CoreLink::presentRequested, this, &PageView::onPresent);
     connect(core_, &CoreLink::inkChanged, this, &PageView::onInk);
+    connect(core_, &CoreLink::touchAreasChanged, this, &PageView::onTouchAreas);
     connect(core_, &CoreLink::helloReceived, this, [this](int flags) {
         pen_.setCounted(flags & folio::kHelloPenUps);
     });
@@ -146,6 +147,11 @@ void PageView::onPresent(int seq, int x, int y, int w, int h, int mode, int penU
 void PageView::onInk(int on, int x, int y, int w, int h, int style, int width)
 {
     pen_.onInk(on, x, y, w, h, style, width);
+}
+
+void PageView::onTouchAreas(int on, int x, int y, int w, int h)
+{
+    pen_.onTouchAreas(on, x, y, w, h);
 }
 
 void PageView::onPenBatch(const std::vector<PenSnapshot> &batch)
