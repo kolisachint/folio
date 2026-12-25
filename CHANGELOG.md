@@ -18,6 +18,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 - **reMarkable 2: live ink with tools.** The pen's width, the highlighter and
   the eraser, in up to four areas of the page. A stroke drawn while the page is
   being redrawn no longer disappears for a moment.
+- **reMarkable 2: Home, All books and Add books as in v6.** Real covers, made
+  between touches; notes, writing and the place in a book follow it to another
+  shelf, stay when the file is removed, and come back when the same file is sent
+  again. Pressed buttons show it at once.
 - **reMarkable 2: Folio on a computer.** `host_run.py` runs the core with
   touches, pen strokes and screenshots, `make_fixtures.py` makes the
   prototype's library, `compare.py` compares pictures. The shell itself can

@@ -139,6 +139,10 @@ mod tests {
         let k = load(d.path(), &books, "a.txt").unwrap();
         assert_eq!((k.lang, &k.layouts), (Lang::Indic, &layouts));
         assert!(load(d.path(), &books, "b.txt").is_none());
+        // On another shelf it is the same file.
+        fs::rename(books.join("a.txt"), books.join("b.txt")).unwrap();
+        rename(d.path(), "a.txt", "b.txt");
+        assert!(load(d.path(), &books, "b.txt").is_some());
         fs::write(books.join("a.txt"), "another").unwrap();
         assert!(load(d.path(), &books, "a.txt").is_none(), "a new file");
         put(&sound);
