@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **`[reader] contrast` (0 to 3, default 2).** Black book body text is
+  blended through a coverage curve that darkens thin strokes, so text
+  reads crisper on the gray panel; 0 is the uncurved rendering. Body
+  text only — menus, gray text, pictures and covers are unchanged.
+
 ## [0.2.0] - 2026-12-25
 
 ### Added

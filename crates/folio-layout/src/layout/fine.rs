@@ -80,6 +80,8 @@ struct Piece<'a> {
     w: f32,
     base: u32,
     ink: u8,
+    /// Body text, eligible for the contrast curve (see `Op::Text`).
+    body: bool,
 }
 
 /// `layout::inline` for this setting.
@@ -111,6 +113,7 @@ pub(super) fn inline(
         w,
         base: char_base,
         ink: 0,
+        body: flow.body,
     };
     set(ctx, f, &p)
 }
@@ -251,6 +254,7 @@ fn set(ctx: &mut Ctx, f: &Fine, p: &Piece) -> Vec<Line> {
                         ink: p.ink,
                         dy: 0.0,
                         dark: f.dark,
+                        body: p.body,
                     });
                 }
                 pen += w;
@@ -275,6 +279,7 @@ fn set(ctx: &mut Ctx, f: &Fine, p: &Piece) -> Vec<Line> {
                     ink: p.ink,
                     dy: 0.0,
                     dark: f.dark,
+                    body: p.body,
                 };
                 ops.push(op);
             }
@@ -479,6 +484,7 @@ pub(super) fn lines(
         let piece = Piece {
             line_h: lh.max((size * 1.3).round()),
             force_bold: true,
+            body: false,
             ..plain_piece(&segs, size, x0, w)
         };
         out = set(ctx, f, &piece);
@@ -513,6 +519,7 @@ fn plain_piece(segs: &[Seg], size: f32, x0: f32, w: f32) -> Piece<'_> {
         w,
         base: 0,
         ink: 0,
+        body: true,
     }
 }
 
@@ -563,6 +570,7 @@ fn stars(ctx: &mut Ctx, f: &Fine) -> Vec<Line> {
                 ink: 0,
                 dy: 0.0,
                 dark: f.dark,
+                body: false,
             })
             .collect(),
     }]
@@ -691,6 +699,7 @@ fn initial<'a>(
         ink: 0,
         dy: lh * 2.5 + em * INITIAL_DROP_EM - first.ascent,
         dark: false,
+        body: false,
     });
     Some(out)
 }
@@ -746,6 +755,7 @@ fn opening_lines(ctx: &mut Ctx, f: &Fine, runs: &[Run], b: usize, opening: usize
         let p = Piece {
             face: Some(Face::Sans),
             ink: LABEL_INK,
+            body: false,
             ..plain_piece(&shown, LABEL_PX, x0, w)
         };
         out = set(ctx, f, &p);
@@ -769,6 +779,7 @@ fn opening_lines(ctx: &mut Ctx, f: &Fine, runs: &[Run], b: usize, opening: usize
             } else {
                 label.iter().map(|s| s.text.chars().count() as u32).sum()
             },
+            body: false,
             ..plain_piece(&title, size, x0, w)
         };
         let mut t = set(ctx, f, &p);

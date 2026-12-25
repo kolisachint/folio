@@ -477,6 +477,7 @@ fn run_render(opts: &RenderOpts) -> Result<(), String> {
         settings.size_px = pt;
     }
     let mut fonts = Fonts::new();
+    fonts.set_contrast(folio_app::config::DEFAULT_CONTRAST);
 
     let chapters = book.spine_len();
     let mut written = 0usize;
@@ -814,6 +815,7 @@ page turn is a full refresh on the panel.";
         };
         let chapter = book.chapter(0).unwrap();
         let mut fonts = Fonts::new();
+        fonts.set_contrast(folio_app::config::DEFAULT_CONTRAST);
         let mut settings = Settings {
             size_px: 26.0,
             width,

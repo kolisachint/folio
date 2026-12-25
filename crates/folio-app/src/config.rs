@@ -49,6 +49,13 @@ pub struct Reader {
     pub font: FontFamily,
     /// Line spacing: `"close"` (default) or `"wide"`.
     pub spacing: Spacing,
+    /// Body-text contrast: a whole number from 0 to 3 (default
+    /// [`DEFAULT_CONTRAST`]). Higher levels blend each glyph's coverage
+    /// through a curve that darkens thin strokes, so text reads crisper
+    /// on the gray panel; 0 is no curve, exactly the uncurved rendering.
+    /// Book body text only: menus, gray text, pictures and covers are
+    /// drawn as before at every level.
+    pub contrast: u8,
 }
 
 /// The reader's typeface, as written in `[reader] font`.
@@ -232,9 +239,17 @@ impl Default for Reader {
             margins_v2: false,
             font: FontFamily::default(),
             spacing: Spacing::default(),
+            contrast: DEFAULT_CONTRAST,
         }
     }
 }
+
+/// Default `[reader] contrast`: the middle curve, picked from renders at
+/// sizes 20 to 40 in both body faces (see `CONTRAST_EXPONENTS` in
+/// folio-layout). 0 turns the curve off.
+pub const DEFAULT_CONTRAST: u8 = 2;
+/// Range allowed for `[reader] contrast`.
+pub const CONTRAST_RANGE: std::ops::RangeInclusive<u8> = 0..=3;
 
 /// Reader side margins, in pixels. The screen is small: the text uses most of it.
 pub const DEFAULT_MARGINS: u32 = 12;
@@ -372,9 +387,15 @@ type ValueCheck = fn(&toml::Value) -> bool;
 
 /// The keys whose value is checked on its own: table, key, the test, and the
 /// choices to name in the warning.
-const CHECKED: [(&str, &str, ValueCheck, &str); 5] = [
+const CHECKED: [(&str, &str, ValueCheck, &str); 6] = [
     ("reader", "font", is_font_choice, "book, clear or kids"),
     ("reader", "spacing", is_spacing_choice, "close or wide"),
+    (
+        "reader",
+        "contrast",
+        is_contrast_choice,
+        "a whole number from 0 to 3",
+    ),
     (
         "display",
         "full_every",
@@ -392,6 +413,11 @@ fn is_font_choice(v: &toml::Value) -> bool {
 
 fn is_spacing_choice(v: &toml::Value) -> bool {
     v.as_str().is_some_and(|s| matches!(s, "close" | "wide"))
+}
+
+fn is_contrast_choice(v: &toml::Value) -> bool {
+    v.as_integer()
+        .is_some_and(|n| u8::try_from(n).is_ok_and(|n| CONTRAST_RANGE.contains(&n)))
 }
 
 fn is_full_every(v: &toml::Value) -> bool {
@@ -702,6 +728,29 @@ left = "prev"
             assert_eq!(c.display.full_every, 6, "{bad}");
             let warning = warning.unwrap_or_else(|| panic!("{bad} gives a warning"));
             assert!(warning.contains("full_every"), "{warning}");
+        }
+    }
+
+    #[test]
+    fn contrast_defaults_and_accepts_zero_to_three() {
+        assert_eq!(Config::default().reader.contrast, DEFAULT_CONTRAST);
+        let (c, err) = Config::parse("[reader]\nsize = 30\n");
+        assert!(err.is_none(), "{err:?}");
+        assert_eq!(c.reader.contrast, DEFAULT_CONTRAST, "missing key");
+        for n in 0..=3u8 {
+            let (c, err) = Config::parse(&format!("[reader]\ncontrast = {n}\n"));
+            assert!(err.is_none(), "{err:?}");
+            assert_eq!(c.reader.contrast, n);
+        }
+    }
+
+    #[test]
+    fn contrast_out_of_range_or_malformed_falls_back_with_a_warning() {
+        for bad in ["4", "-1", "1.5", "\"high\""] {
+            let (c, warning) = Config::parse(&format!("[reader]\ncontrast = {bad}\n"));
+            assert_eq!(c.reader.contrast, DEFAULT_CONTRAST, "{bad}");
+            let warning = warning.unwrap_or_else(|| panic!("{bad} gives a warning"));
+            assert!(warning.contains("[reader] contrast"), "{warning}");
         }
     }
 
