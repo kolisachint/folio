@@ -340,36 +340,59 @@ fn a_sweep_is_small_steps_and_a_clean_page() {
     confirm(&mut app);
     let ms = hand_clock(&mut app);
     app.state.set.turn = crate::state::Turn::Sweep;
-    let turn = |app: &mut Mem| {
-        let from = app.presenter.link.sent.len();
-        app.turn(true).unwrap();
-        while app.presenter.has_outstanding() {
-            let seq = last(app, PRESENT).f[0];
-            app.on_presented(seq).unwrap();
-            app.sweep_on().unwrap();
-        }
-        let sent = app.presenter.link.sent[from..].iter();
-        let l: Vec<Msg> = sent.filter(|m| m.ty == PRESENT).copied().collect();
-        l
+    let presents = |app: &Mem, from: usize| -> Vec<Msg> {
+        app.presenter.link.sent[from..]
+            .iter()
+            .filter(|m| m.ty == PRESENT)
+            .copied()
+            .collect()
     };
     ms.set(5000);
-    let l = turn(&mut app);
-    assert!((4..=6).contains(&l.len()), "{}", l.len());
+    let from = app.presenter.link.sent.len();
+    app.turn(true).unwrap();
+    assert!(app.turns.sweeping());
+    assert_eq!(presents(&app, from).len(), 1, "the first strip at once");
+    // PRESENTED alone does not bring the next strip: the clock does.
+    confirm(&mut app);
+    app.sweep_on().unwrap();
+    assert_eq!(presents(&app, from).len(), 1, "not before its time");
+    ms.set(5000 + 160);
+    app.sweep_on().unwrap();
+    assert_eq!(presents(&app, from).len(), 2, "the second strip when due");
+    confirm(&mut app);
+    ms.set(5000 + 320);
+    app.sweep_on().unwrap();
+    let l = presents(&app, from);
+    assert_eq!(l.len(), 3, "two strips and the clean page: {l:?}");
     let (end, steps) = l.split_last().unwrap();
     for m in steps {
         assert_eq!(m.f[5], MODE_ANIMATION);
         assert!(m.f[3] < W / 2, "a strip: {m:?}");
     }
     assert_eq!((end.f[5], end.f[3], end.f[4]), (MODE_CONTENT, W, H));
+    assert!(!app.turns.sweeping());
     let shown = app.shown.clone().unwrap();
     app.show(MODE_CONTENT).unwrap();
     confirm(&mut app);
     assert!(shown == app.shown.clone().unwrap());
     // Turning quickly there is no show.
     ms.set(5400);
-    assert_eq!(turn(&mut app).len(), 1);
-    // A touch in the middle of one ends it.
+    let from = app.presenter.link.sent.len();
+    app.turn(true).unwrap();
+    confirm(&mut app);
+    assert_eq!(presents(&app, from).len(), 1);
+    // A finger in the middle of one ends it with the clean page.
     ms.set(9000);
+    app.turn(true).unwrap();
+    assert!(app.turns.sweeping());
+    confirm(&mut app);
+    app.on_touch(PHASE_DOWN, 1, 700, 300, 0).unwrap();
+    assert!(!app.turns.sweeping());
+    assert_eq!(last(&app, PRESENT).f[5], MODE_CONTENT);
+    confirm(&mut app);
+    app.on_touch(PHASE_CANCEL, 1, 700, 300, 10).unwrap();
+    // Anything drawn ends it too.
+    ms.set(20000);
     app.turn(true).unwrap();
     assert!(app.turns.sweeping());
     app.open_tools().unwrap();
@@ -748,15 +771,15 @@ fn a_movement_ends_clean_and_at_once_under_a_finger() {
             app.on_touch(PHASE_DOWN, 1, 700, 300, 0).unwrap();
             app.on_touch(PHASE_CANCEL, 1, 700, 300, 10).unwrap();
         } else {
-            for n in 1..=3 {
+            // One step of the sky each time it is due, none before.
+            for _ in 0..6 {
+                if !app.is_moving() {
+                    break;
+                }
+                ms.set(ms.get() + 160);
                 app.idle(true).unwrap();
                 copy_presents(&mut app, &mut p.pixels, &mut p.seen);
-                let steps = app.presenter.link.sent.iter();
-                let steps = steps.filter(|m| m.ty == PRESENT).count();
-                assert_eq!(steps, n, "none before its time");
-                ms.set(ms.get() + 100);
             }
-            app.idle(true).unwrap();
         }
         assert!(!app.is_moving());
         assert_eq!(last(&app, PRESENT).f[5], MODE_CONTENT);
@@ -783,8 +806,8 @@ fn a_sent_book_lands_and_a_cover_comes_nearer() {
         }
     }
     assert!(app.is_moving(), "it falls");
-    for _ in 0..7 {
-        ms.set(ms.get() + 100);
+    for _ in 0..12 {
+        ms.set(ms.get() + 160);
         app.idle(true).unwrap();
         copy_presents(&mut app, &mut p.pixels, &mut p.seen);
     }
@@ -1297,8 +1320,14 @@ fn contents_the_scrub_line_and_the_edge_go_to_places() {
     app.on_touch(PHASE_DOWN, 1, 200, y, 0).unwrap();
     app.on_touch(PHASE_MOVE, 1, 700, y, 300).unwrap();
     app.on_touch(PHASE_MOVE, 1, 1250, y, 600).unwrap();
-    assert!(app.float.is_some());
+    // Moving presents only the knob; the small page is drawn when the
+    // finger rests, between messages.
+    assert!(app.float.is_none());
     assert_eq!(place(&app), start, "not yet");
+    confirm(&mut app);
+    std::thread::sleep(Duration::from_millis(150));
+    app.idle(true).unwrap();
+    assert!(app.float.is_some());
     app.on_touch(PHASE_UP, 1, 1250, y, 1500).unwrap();
     assert!(app.float.is_none() && place(&app) > start);
     assert_eq!(app.sheet, Some(Sheet::Tools), "the tools stay");
@@ -1307,6 +1336,67 @@ fn contents_the_scrub_line_and_the_edge_go_to_places() {
     draw_finger(&mut app, (1380, 1500), (1380, 200), 5000);
     assert!(app.float.is_none() && place(&app) < far);
     assert_eq!(app.sheet, None);
+}
+
+#[test]
+fn scrub_moves_present_only_the_knob_and_the_lift_one_picture() {
+    let d = tempdir().unwrap();
+    let mut app = reading(d.path(), "long.txt", &long_text(60));
+    confirm(&mut app);
+    let ms = hand_clock(&mut app);
+    ms.set(10_000);
+    let mut p = Panel::of(&app);
+    app.open_tools().unwrap();
+    confirm(&mut app);
+    p.check(&mut app, "the tools");
+    let start = place(&app);
+    let line = app.sheet_hits.of(&Act::Menus(menus::Act::Scrub)).unwrap();
+    let y = line.centre().1;
+    let presents = |app: &Mem, from: usize| -> Vec<Msg> {
+        app.presenter.link.sent[from..]
+            .iter()
+            .filter(|m| m.ty == PRESENT)
+            .copied()
+            .collect()
+    };
+    app.on_touch(PHASE_DOWN, 1, 200, y, 0).unwrap();
+    let from = app.presenter.link.sent.len();
+    app.on_touch(PHASE_MOVE, 1, 700, y, 300).unwrap();
+    let l = presents(&app, from);
+    assert_eq!(l.len(), 1, "one knob step: {l:?}");
+    assert_eq!(l[0].f[5], MODE_ANIMATION);
+    assert_eq!(l[0].f[3], W, "the strip is the line's width: {l:?}");
+    assert!(l[0].f[4] <= 360, "a strip, not the page: {l:?}");
+    assert!(app.float.is_none(), "no small page for a moving finger");
+    assert_eq!(place(&app), start, "not there yet");
+    // Moves while that step is outstanding are noted, not presented;
+    // the newest is the one that counts.
+    app.on_touch(PHASE_MOVE, 1, 900, y, 600).unwrap();
+    app.on_touch(PHASE_MOVE, 1, 1250, y, 900).unwrap();
+    assert_eq!(presents(&app, from).len(), 1, "skipped, not queued");
+    assert_eq!(
+        app.read.at,
+        Some(crate::kit::shapes::scrub_share(1250)),
+        "the newest move"
+    );
+    confirm(&mut app);
+    // The finger rests: now the small page is drawn for that share.
+    ms.set(10_130);
+    app.idle(true).unwrap();
+    assert!(app.float.is_some(), "a small page at rest");
+    assert_eq!(place(&app), start, "still not there");
+    confirm(&mut app);
+    // The lift: exactly one picture, the page and the tools together,
+    // clean over the animation steps.
+    let from = app.presenter.link.sent.len();
+    app.on_touch(PHASE_UP, 1, 1250, y, 1500).unwrap();
+    let l = presents(&app, from);
+    assert_eq!(l.len(), 1, "one picture on the lift: {l:?}");
+    assert_eq!(l[0].f[5], MODE_FULL);
+    assert_eq!((l[0].f[3], l[0].f[4]), (W, H));
+    assert!(app.float.is_none() && place(&app) > start);
+    assert_eq!(app.sheet, Some(Sheet::Tools), "the tools stay open");
+    p.check(&mut app, "after the lift");
 }
 
 #[test]
@@ -2138,13 +2228,20 @@ fn a_pdf_page_sweeps_in_but_not_while_writing() {
     let d = tempdir().unwrap();
     let mut app = pdf_app(d.path());
     app.state.set.turn = crate::state::Turn::Sweep;
+    let ms = hand_clock(&mut app);
+    ms.set(5000);
     confirm(&mut app);
     app.pdf_turn(true).unwrap();
     assert!(app.turns.sweeping());
-    while app.turns.sweeping() {
+    for _ in 0..6 {
+        if !app.turns.sweeping() {
+            break;
+        }
         confirm(&mut app);
+        ms.set(ms.get() + 160);
         app.sweep_on().unwrap();
     }
+    assert!(!app.turns.sweeping(), "the sweep ended");
     assert_eq!(page_of(&app), 1);
     as_drawn_new(&mut app);
     // A page of the book is up when the pen comes.
