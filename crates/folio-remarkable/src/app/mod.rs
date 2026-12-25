@@ -642,13 +642,21 @@ fn to_panel(r: Box4, w: u32, h: u32) -> Box4 {
     (x0, y0, x1.min(w) - x0, y1.min(h) - y0)
 }
 
+/// `a == b`, eight bytes at a time. The static build's `memcmp` goes byte by
+/// byte: 16 million steps for one screen, a quarter of opening the tools.
+fn same_row(a: &[u8], b: &[u8]) -> bool {
+    let ((wa, ra), (wb, rb)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
+    let word = |w: &[u8; 8]| u64::from_ne_bytes(*w);
+    a.len() == b.len() && ra == rb && wa.iter().zip(wb).all(|(a, b)| word(a) == word(b))
+}
+
 /// Smallest `(x, y, w, h)` holding every pixel that differs between two
 /// pictures of the same size.
 fn diff_rect(a: &Canvas, b: &Canvas) -> Option<Box4> {
     let w = a.width.max(1) as usize;
     let (mut x0, mut x1, mut y0, mut y1) = (w, 0, None, 0);
     for (y, (ra, rb)) in a.pixels.chunks(w).zip(b.pixels.chunks(w)).enumerate() {
-        if ra == rb {
+        if same_row(ra, rb) {
             continue;
         }
         let differs = |i: &usize| ra[*i] != rb[*i];

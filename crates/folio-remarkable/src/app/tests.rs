@@ -2140,4 +2140,10 @@ fn a_changed_picture_gives_the_smallest_box() {
     b.pixels[3 * 20 + 4] = 0;
     b.pixels[7 * 20 + 11] = 0;
     assert_eq!(diff_rect(&a, &b), Some((4, 3, 8, 5)));
+    // Every place in a row counts, the ones after the last whole word too.
+    for x in 0..20 {
+        let mut b = a.clone();
+        b.pixels[5 * 20 + x] = 254;
+        assert_eq!(diff_rect(&a, &b), Some((x as i32, 5, 1, 1)));
+    }
 }
