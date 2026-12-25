@@ -680,9 +680,10 @@ void PenSurface::onTouchCancel(qint64 now)
     palm_.dropAll();
 }
 
-void PenSurface::onTouchBegin(qint64 now)
+void PenSurface::onTouchBegin(qint64 now, const std::vector<int> &presentIds,
+                              const std::vector<int> &pressedIds)
 {
-    for (const folio::TouchContact &c : palm_.onTouchBegin()) {
+    for (const folio::TouchContact &c : palm_.onTouchBegin(presentIds, pressedIds)) {
         qInfo() << "touch: cancel id" << c.id << "(stale at TouchBegin)";
         sendTouch(folio::kCancel, c, now);
     }

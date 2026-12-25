@@ -192,9 +192,16 @@ void PageView::touchEvent(QTouchEvent *event)
         return;
     }
     if (event->type() == QEvent::TouchBegin) {
-        // No other touch on the glass: anything held is stale (its
-        // release was lost). Cancel/drop it before this gesture.
-        pen_.onTouchBegin(now);
+        // Drop held contacts this event does not list (stale: their
+        // release was lost) or presses anew; a point listed in another
+        // state is a live touch (a second finger joining) and stays.
+        std::vector<int> presentIds, pressedIds;
+        for (const QEventPoint &pt : event->points()) {
+            presentIds.push_back(pt.id());
+            if (pt.state() == QEventPoint::State::Pressed)
+                pressedIds.push_back(pt.id());
+        }
+        pen_.onTouchBegin(now, presentIds, pressedIds);
     }
 
     // Five fingers held: the way out that never depends on the core.

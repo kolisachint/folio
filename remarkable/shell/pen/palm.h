@@ -40,10 +40,16 @@
 //   carried for logging and replay, not used for a verdict. Measured
 //   with the owner's hand: a fingertip is 8 to 44, a palm grows to 52 to
 //   79, and starts as small as a fingertip (grown()).
-// - Qt TouchBegin means the glass was empty: anything still held is
-//   stale (a lost release), so onTouchBegin() cancels the accepted
-//   ones and drops the rest - a lost palm release must not ignore
-//   every later touch for ever (largeAlive()).
+// - Qt TouchBegin is supposed to mean the glass was empty, so
+//   anything still held is stale (a lost release) - but that is not
+//   confirmed for Qt Quick, so onTouchBegin() is safe either way: it
+//   drops only held contacts whose ids are absent from this event or
+//   present as a new Pressed contact (a reused slot), cancels the
+//   accepted ones among them and drops the rest. A contact listed in
+//   the event in any other state (a second finger joining) is kept
+//   untouched, so a TouchBegin can never cancel a live first finger.
+//   A lost palm release must not ignore every later touch for ever
+//   (largeAlive()).
 // - When the pen comes into range, touches in progress are cancelled
 //   (as before): cancelAll hands back the accepted ones for the caller
 //   to cancel with the core, and they stay rejected until they lift,
@@ -226,15 +232,32 @@ public:
     // not, and no release follows for any of them.
     void dropAll() { contacts_.clear(); }
 
-    // Qt reported TouchBegin: no other touch is on the glass, so
-    // anything still held is stale - its release was lost. Left held,
-    // a lost palm release (RejectedSize) makes largeAlive() true for
-    // ever and every later INK touch is ignored. Hand the accepted
-    // ones back for the caller to cancel, and drop everything held.
-    std::vector<TouchContact> onTouchBegin()
+    // Qt reported TouchBegin with these point ids on the glass and
+    // these in state Pressed (new contacts). Drop held contacts that
+    // are absent from the event (stale: their release was lost - left
+    // held, a lost palm release makes largeAlive() true for ever) or
+    // that the event presses anew (a reused slot). Accepted dropped
+    // contacts are handed back for the caller to cancel. A held
+    // contact the event lists in a non-Pressed state is a live touch
+    // (e.g. a first finger when a second joins): keep it as it is.
+    std::vector<TouchContact> onTouchBegin(const std::vector<int> &presentIds,
+                                           const std::vector<int> &pressedIds)
     {
-        std::vector<TouchContact> out = cancelAll();
-        contacts_.clear();
+        const auto listed = [](const std::vector<int> &v, int id) {
+            return std::find(v.begin(), v.end(), id) != v.end();
+        };
+        std::vector<TouchContact> out;
+        for (auto it = contacts_.begin(); it != contacts_.end();) {
+            const int id = it->first;
+            const bool keep = listed(presentIds, id) && !listed(pressedIds, id);
+            if (keep) {
+                ++it;
+                continue;
+            }
+            if (it->second.verdict == PalmVerdict::Accepted)
+                out.push_back(it->second.contact);
+            it = contacts_.erase(it);
+        }
         return out;
     }
 

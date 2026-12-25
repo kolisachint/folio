@@ -219,18 +219,39 @@ static void testLostPalmRelease()
     PalmFilter f = inked();
     CHECK(!f.onDown(touch(1, 500, 500, 400), 0).send); // the palm
     CHECK(!f.onDown(touch(2, 560, 520, 30), 10).send); // beside it
-    CHECK(f.onTouchBegin().empty());                  // nothing accepted to cancel
+    // TouchBegin for a new touch (id 3 pressed): the stale contacts
+    // are absent from the event, so they drop (nothing accepted).
+    CHECK(f.onTouchBegin({3}, {3}).empty());
     CHECK(!f.tracked(1) && !f.tracked(2));
     CHECK(f.onDown(touch(3, 500, 500, 30), 100).send); // fingertips work again
     CHECK(f.onUp(3).send);
     // An accepted contact left stale is handed back for cancel, once.
     PalmFilter g = inked();
     CHECK(g.onDown(touch(1, 500, 500, 30), 0).send);
-    std::vector<TouchContact> stale = g.onTouchBegin();
+    std::vector<TouchContact> stale = g.onTouchBegin({2}, {2});
     CHECK(stale.size() == 1 && stale[0].id == 1);
     CHECK(!g.tracked(1));
     CHECK(!g.onMove(touch(1, 560, 500)).send);
     CHECK(g.onDown(touch(2, 500, 500, 30), 10).send);
+    // Safe either way: Qt may send TouchBegin again for a second
+    // finger while the first is still down (listed, not Pressed).
+    // The first finger must survive untouched, moves still sending.
+    PalmFilter h = inked();
+    CHECK(h.onDown(touch(1, 500, 500, 30), 0).send);
+    CHECK(h.onTouchBegin({1, 2}, {2}).empty()); // nothing cancelled
+    CHECK(h.accepted(1) && h.tracked(1));
+    CHECK(h.onMove(touch(1, 560, 500, 30)).send);
+    CHECK(h.onDown(touch(2, 700, 500, 30), 10).send);
+    CHECK(h.onUp(1).send && h.onUp(2).send);
+    // A held id the event presses anew is a new contact on a reused
+    // slot: the stale entry is cancelled and dropped, then the new
+    // touch itself goes through the down path.
+    PalmFilter k = inked();
+    CHECK(k.onDown(touch(1, 500, 500, 30), 0).send);
+    stale = k.onTouchBegin({1}, {1});
+    CHECK(stale.size() == 1 && stale[0].id == 1);
+    CHECK(!k.tracked(1));
+    CHECK(k.onDown(touch(1, 520, 500, 30), 10).send);
 }
 
 static void testRestingPalmNeverSends()
