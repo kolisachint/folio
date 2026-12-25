@@ -38,6 +38,48 @@ fn reading_saves_progress_and_turns_pages() {
     assert_eq!(app.reader.as_ref().unwrap().page, before - 1);
 }
 
+fn app_at_contrast(level: u8) -> (TempDir, TestApp) {
+    let dir = tempdir().unwrap();
+    let paths = Paths::new(dir.path());
+    fs::create_dir_all(&paths.books).unwrap();
+    fs::write(paths.books.join("long.txt"), words(3000)).unwrap();
+    let mut config = Config::default();
+    config.ui.tip_seen = true;
+    config.reader.contrast = level;
+    let app = App::new(
+        MockDisplay::new(600, 800),
+        MockPower::default(),
+        MockWifi::default(),
+        MockUsb::default(),
+        paths,
+        config,
+    );
+    (dir, app)
+}
+
+#[test]
+fn contrast_curves_reader_body_text_only() {
+    let frames = |level: u8| {
+        let (_dir, mut app) = app_at_contrast(level);
+        app.start().unwrap();
+        let home = app.display.last_frame().to_vec();
+        app.open_book("long.txt");
+        let reader = app.display.last_frame().to_vec();
+        (home, reader)
+    };
+    let (home0, reader0) = frames(0);
+    let (home3, reader3) = frames(3);
+    assert_eq!(home0, home3, "the library screen ignores the setting");
+    assert!(
+        reader3.iter().zip(&reader0).all(|(c, p)| c <= p),
+        "no reader pixel gets lighter"
+    );
+    assert!(
+        reader3.iter().zip(&reader0).any(|(c, p)| c < p),
+        "body text darkens at level 3"
+    );
+}
+
 fn disk_pos(app: &TestApp, rel: &str) -> Position {
     let (lib, _) = Library::load(&app.paths.library);
     lib.books[rel].pos

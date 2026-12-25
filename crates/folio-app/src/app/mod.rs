@@ -585,9 +585,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             ..Default::default()
         };
         let covers = CoverStore::new(paths.covers.clone(), paths.books.clone(), book::cover_image);
+        let contrast = config.reader.contrast;
         let refresh = Refresh::new(config.display.full_every);
         let tip = !config.ui.tip_seen;
-        App {
+        let mut app = App {
             display,
             power,
             wifi,
@@ -690,7 +691,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             sync_count: Rc::new(Cell::new(0)),
             resumed_flag: false,
             count_budget: reader::COUNT_BUDGET,
-        }
+        };
+        app.fonts.set_contrast(contrast);
+        app
     }
 
     /// Sets the version line `start` logs once the USB state is known.
@@ -1549,6 +1552,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.settings.margin_px = self.config.reader.margins;
         self.settings.family = family_of(self.config.reader.font);
         self.settings.roomy = self.config.reader.spacing == Spacing::Wide;
+        self.fonts.set_contrast(self.config.reader.contrast);
         // The Mac may have changed `[display] orientation`. No book is open
         // here (USB drops it), and the caller redraws Home.
         if self.config.display.orientation != self.orientation {
