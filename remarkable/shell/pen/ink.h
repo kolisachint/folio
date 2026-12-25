@@ -184,6 +184,8 @@ public:
             Stroke s;
             s.id = ups_ + 1;
             s.style = style_;
+            s.width = width_; // kept with the stroke: a later INK
+                              // width change must not redraw it wider
             s.clip = r;
             s.points.push_back(filter(s, p, tMs));
             s.rawLast = p;
@@ -249,6 +251,7 @@ private:
     struct Stroke {
         uint32_t id = 0;  // the PEN up that ends it is number id
         int style = kStylePen;
+        int width = kPenWidth;  // width_ at down; segment() draws with this
         Box clip;
         std::vector<FPoint> points;  // filtered places
         FPoint rawLast;              // last raw place (for the finish on up)
@@ -276,7 +279,7 @@ private:
     Box segment(uint8_t *page, const Stroke &s, FPoint a, FPoint b, const Box &clip) const
     {
         const uint8_t gray = s.style == kStyleHighlighter ? kHighlighterGray : kPenGray;
-        const double half = width_ / 2.0;
+        const double half = s.width / 2.0;
         const double ax = a.x / 256.0, ay = a.y / 256.0, bx = b.x / 256.0, by = b.y / 256.0;
         const Box box{int(std::floor(std::min(ax, bx) - half)) - 1,
                       int(std::floor(std::min(ay, by) - half)) - 1,

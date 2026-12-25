@@ -90,7 +90,8 @@ and palm behaviour come with it, unchanged.
   ends a stroke at once.
 - Live ink (`ink.h`): the shell draws the stroke on its own page copy
   inside the INK areas the core named (up to 4 rectangles; a stroke
-  stays in the area it starts in). Pen black, highlighter gray 187
+  stays in the area it starts in, at the style and width it went down
+  with — a later INK change never redraws it). Pen black, highlighter gray 187
   (darkens only), eraser draws nothing (PEN still goes to the core).
   Places arrive sub-pixel (1/256 px, PEN fields 6/7 when the core's
   HELLO asks) and pass through the same one-euro filter the core keeps
