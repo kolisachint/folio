@@ -15,7 +15,7 @@ use crate::link::{MemoryLink, Recv};
 use crate::pdf_reader::full_pdf;
 use crate::proto::{
     INK, INK_STYLE_HIGHLIGHTER, INK_STYLE_PEN, MODE_ANIMATION, PEN, PHASE_CANCEL, PHASE_DOWN,
-    PHASE_MOVE, PHASE_UP, PRESENT, PRESENTED, QUIT, READY, STOP, TOUCH,
+    PHASE_MOVE, PHASE_UP, PRESENT, PRESENTED, QUIT, READY, STOP, TOUCH, TOUCHAREAS,
 };
 use crate::receiver::{Event, Script};
 use crate::screens::add::Card;
@@ -1549,6 +1549,124 @@ fn a_cancelled_text_pinch_keeps_the_size_and_drops_its_bubble() {
         app.presenter.link.sent.len() - sent <= 1,
         "at most one redraw"
     );
+}
+
+/// The touch areas as the shell last heard them (TOUCHAREAS messages).
+fn touch_areas(app: &Mem) -> Vec<(i32, i32, i32, i32)> {
+    let mut out = Vec::new();
+    for m in app
+        .presenter
+        .link
+        .sent
+        .iter()
+        .filter(|m| m.ty == TOUCHAREAS)
+    {
+        match m.f[0] {
+            0 => out.clear(),
+            1 => {
+                out.clear();
+                out.push((m.f[1], m.f[2], m.f[3], m.f[4]));
+            }
+            2 => out.push((m.f[1], m.f[2], m.f[3], m.f[4])),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn rect_of(r: &crate::kit::Rect) -> (i32, i32, i32, i32) {
+    (r.x, r.y, r.w, r.h)
+}
+
+#[test]
+fn buttons_inside_the_ink_area_are_touch_areas() {
+    let d = tempdir().unwrap();
+    let mut app = pdf_app(d.path());
+    // Nothing wrote yet: no floating buttons, nothing sent but silence.
+    assert!(touch_areas(&app).is_empty());
+    // A stroke outside Write mode brings Undo and Writing tools up,
+    // inside the full-page ink area: both are named, in hit order.
+    stroke(&mut app, 200, 900, 800, 1000);
+    let tools = app
+        .base_hits
+        .of(&Act::Read(screens::read::Act::Write))
+        .unwrap();
+    let undo = app
+        .base_hits
+        .of(&Act::Read(screens::read::Act::Undo))
+        .unwrap();
+    assert_eq!(touch_areas(&app), vec![rect_of(&tools), rect_of(&undo)]);
+    // Undo straight after the stroke is the point of the exercise:
+    // the named rectangles are the buttons' own.
+    assert_eq!(undo, crate::kit::Rect::new(776, 1724, 221, 104));
+    // A sheet over the page: ink off, touch areas cleared.
+    app.open_tools().unwrap();
+    assert!(touch_areas(&app).is_empty(), "no ink under a sheet");
+    app.shut().unwrap();
+    assert_eq!(touch_areas(&app), vec![rect_of(&tools), rect_of(&undo)]);
+    // Zoomed, the small map is a touch area too.
+    app.pdf_set(Some(2.0));
+    app.update().unwrap();
+    confirm(&mut app);
+    let map = app.pdf().unwrap().map_area().expect("the map");
+    assert!(
+        touch_areas(&app).contains(&rect_of(&map)),
+        "map {map:?} in {:?}",
+        touch_areas(&app)
+    );
+}
+
+#[test]
+fn show_question_is_a_touch_area_in_write_mode() {
+    let d = tempdir().unwrap();
+    let (mut app, _) = writing(d.path());
+    assert!(
+        touch_areas(&app).is_empty(),
+        "the bar alone floats over nothing"
+    );
+    press(&mut app, |a| *a == write(write_screen::Act::AddPage));
+    press(&mut app, |a| *a == write(write_screen::Act::Many(2)));
+    press(&mut app, |a| *a == write(write_screen::Act::AtEnd(false)));
+    press(&mut app, |a| *a == write(write_screen::Act::AddNow));
+    // On the answer page, inside the writing area below the bar.
+    let shown = app
+        .base_hits
+        .of(&Act::Write(write_screen::Act::Split(true)))
+        .expect("Show question");
+    assert_eq!(shown, crate::kit::Rect::new(1010, 142, 370, 104));
+    assert_eq!(touch_areas(&app), vec![rect_of(&shown)]);
+}
+
+#[test]
+fn a_cancelled_pinch_presents_only_the_zoom_label() {
+    let d = tempdir().unwrap();
+    let mut app = pdf_app(d.path());
+    app.on_touch(PHASE_DOWN, 1, 500, 800, 0).unwrap();
+    app.on_touch(PHASE_DOWN, 2, 800, 800, 10).unwrap();
+    app.on_touch(PHASE_MOVE, 2, 1100, 800, 100).unwrap();
+    assert_eq!(app.bubble.as_ref().unwrap().text, "2\u{d7}");
+    confirm(&mut app);
+    let from = app.presenter.link.sent.len();
+    // The pen took the palm: one PRESENT, the label's own rectangle.
+    app.on_touch(PHASE_CANCEL, 2, 1100, 800, 200).unwrap();
+    let presents: Vec<&Msg> = app.presenter.link.sent[from..]
+        .iter()
+        .filter(|m| m.ty == PRESENT)
+        .collect();
+    assert_eq!(presents.len(), 1, "one redraw: {presents:?}");
+    let p = presents[0];
+    assert_eq!(
+        (p.f[2], p.f[4]),
+        (90, 112),
+        "the label's y and height: {p:?}"
+    );
+    assert!(
+        p.f[3] > 0 && p.f[3] <= 400 && p.f[1] >= 400,
+        "only the label: {p:?}"
+    );
+    assert_eq!(p.f[5], MODE_CONTENT);
+    assert!(app.bubble.is_none());
+    assert_eq!(app.pdf().unwrap().zoom(), 1.0, "the zoom never landed");
 }
 
 #[test]

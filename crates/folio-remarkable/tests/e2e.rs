@@ -18,7 +18,7 @@ use folio_remarkable::kit::{self, Rect, H, W};
 use folio_remarkable::link::UnixLink;
 use folio_remarkable::proto::{
     decode, encode, Msg, HELLO, INK, INK_STYLE_HIGHLIGHTER, MODE_CONTENT, MODE_FULL, MODE_UI, PEN,
-    PHASE_DOWN, PHASE_MOVE, PHASE_UP, PRESENT, PRESENTED, QUIT, READY, STOP, TOUCH,
+    PHASE_DOWN, PHASE_MOVE, PHASE_UP, PRESENT, PRESENTED, QUIT, READY, STOP, TOUCH, TOUCHAREAS,
 };
 use folio_remarkable::reader::Reader;
 use folio_remarkable::screens::{home, submenu, Act};
@@ -69,7 +69,7 @@ impl Shell {
         decode(&b)
     }
 
-    /// The next PRESENT, answered. INK before it is passed over.
+    /// The next PRESENT, answered. INK and TOUCHAREAS before it are passed over.
     fn present(&mut self) -> Msg {
         loop {
             let m = self.read();
@@ -77,14 +77,19 @@ impl Shell {
                 self.send(PRESENTED, [m.f[0], 0, 0, 0, 0, 0, 0]);
                 return m;
             }
-            assert_eq!(m.ty, INK, "{m:?}");
+            assert!(m.ty == INK || m.ty == TOUCHAREAS, "{m:?}");
         }
     }
 
     fn ink(&mut self) -> Msg {
-        let m = self.read();
-        assert_eq!(m.ty, INK, "{m:?}");
-        m
+        loop {
+            let m = self.read();
+            if m.ty == TOUCHAREAS {
+                continue; // touch areas ride along with INK, before it
+            }
+            assert_eq!(m.ty, INK, "{m:?}");
+            return m;
+        }
     }
 
     /// Reads until the core is quiet. Returns the last INK.
@@ -96,6 +101,7 @@ impl Shell {
             let m = decode(&b);
             match m.ty {
                 INK => ink = Some(m),
+                TOUCHAREAS => {}
                 PRESENT => self.send(PRESENTED, [m.f[0], 0, 0, 0, 0, 0, 0]),
                 _ => panic!("unexpected {m:?}"),
             }

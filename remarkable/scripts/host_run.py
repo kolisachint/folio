@@ -67,8 +67,9 @@ from PIL import Image, ImageChops, ImageDraw
 
 W, H, PPI = 1404, 1872, 226
 VERSION = 1
-HELLO, READY, PRESENT, PRESENTED, TOUCH, PEN, INK, QUIT, STOP = range(1, 10)
-NAMES = ["?", "HELLO", "READY", "PRESENT", "PRESENTED", "TOUCH", "PEN", "INK", "QUIT", "STOP"]
+HELLO, READY, PRESENT, PRESENTED, TOUCH, PEN, INK, QUIT, STOP, TOUCHAREAS = range(1, 11)
+NAMES = ["?", "HELLO", "READY", "PRESENT", "PRESENTED", "TOUCH", "PEN", "INK", "QUIT", "STOP",
+         "TOUCHAREAS"]
 DOWN, MOVE, UP, CANCEL = range(4)
 MODES = {0: "content", 1: "full", 2: "ui", 3: "animation"}
 STYLE_PEN, STYLE_HIGHLIGHTER, STYLE_ERASER = range(3)

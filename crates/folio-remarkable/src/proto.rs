@@ -13,6 +13,12 @@ pub const PEN: u32 = 6;
 pub const INK: u32 = 7;
 pub const QUIT: u32 = 8;
 pub const STOP: u32 = 9;
+/// Rectangles where a touch counts as on a button, not on the writing
+/// surface (Undo, Writing tools, Show question, the page map standing
+/// inside an INK area). A new type, not a new INK field value: an older
+/// shell ignores unknown types, while LiveInk::set would read any INK
+/// value other than 2 as a new ink area with garbled style/width.
+pub const TOUCHAREAS: u32 = 10;
 
 /// Touch/pen phases.
 pub const PHASE_DOWN: i32 = 0;
@@ -44,6 +50,13 @@ pub const INK_ON: i32 = 1;
 pub const INK_MORE: i32 = 2;
 /// The shell keeps this many INK rectangles; further ones are ignored.
 pub const INK_RECTS_MAX: usize = 4;
+/// TOUCHAREAS field 1: none, this rectangle replaces all before, or one
+/// more rectangle beside those already set (as INK field 1).
+pub const TOUCHAREAS_OFF: i32 = 0;
+pub const TOUCHAREAS_ON: i32 = 1;
+pub const TOUCHAREAS_MORE: i32 = 2;
+/// The shell keeps this many touch-area rectangles; further ones are ignored.
+pub const TOUCH_RECTS_MAX: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Msg {
@@ -97,6 +110,28 @@ impl Msg {
     pub fn ink_highlighter(rect: (i32, i32, i32, i32)) -> Self {
         Self::ink(true, rect.0, rect.1, rect.2, rect.3, INK_STYLE_HIGHLIGHTER)
     }
+    /// Touch areas (x, y, w, h), at most [`TOUCH_RECTS_MAX`]: buttons
+    /// floating inside an INK area, which the shell's palm filter must
+    /// judge as outside the ink. No rectangles = none.
+    pub fn touch_areas(rects: &[(i32, i32, i32, i32)]) -> Vec<Self> {
+        if rects.is_empty() {
+            let mut m = Msg::new(TOUCHAREAS);
+            m.f[0] = TOUCHAREAS_OFF;
+            return vec![m];
+        }
+        let mut out = Vec::new();
+        for (i, r) in rects.iter().take(TOUCH_RECTS_MAX).enumerate() {
+            let mut m = Msg::new(TOUCHAREAS);
+            let on = if i == 0 {
+                TOUCHAREAS_ON
+            } else {
+                TOUCHAREAS_MORE
+            };
+            m.f = [on, r.0, r.1, r.2, r.3, 0, 0];
+            out.push(m);
+        }
+        out
+    }
     /// Live ink off (style 0, empty rectangle).
     pub fn ink_off() -> Self {
         Self::ink(false, 0, 0, 0, 0, INK_STYLE_PEN)
@@ -105,7 +140,7 @@ impl Msg {
         Msg::new(QUIT)
     }
     pub fn is_known(&self) -> bool {
-        (1..=9).contains(&self.ty)
+        (1..=10).contains(&self.ty)
     }
 }
 
@@ -154,6 +189,8 @@ mod tests {
             },
             Msg::ink(true, 10, 20, 300, 400, INK_STYLE_HIGHLIGHTER),
             Msg::ink_highlighter((1, 2, 3, 4)),
+            Msg::touch_areas(&[(1, 2, 3, 4)])[0],
+            Msg::touch_areas(&[])[0],
             Msg::ink_off(),
             Msg::present(8, 1, 2, 3, 4, MODE_ANIMATION).with_pen_ups(77),
             Msg::quit(),
@@ -205,8 +242,21 @@ mod tests {
     }
 
     #[test]
+    fn touch_areas_send_one_message_per_rectangle() {
+        let two = Msg::touch_areas(&[(776, 1724, 220, 104), (1017, 1724, 343, 104)]);
+        assert_eq!(two.len(), 2);
+        assert_eq!(two[0].f, [TOUCHAREAS_ON, 776, 1724, 220, 104, 0, 0]);
+        assert_eq!(two[0].ty, TOUCHAREAS);
+        assert_eq!(two[1].f, [TOUCHAREAS_MORE, 1017, 1724, 343, 104, 0, 0]);
+        let off = Msg::touch_areas(&[]);
+        assert_eq!(off.len(), 1);
+        assert_eq!(off[0].f, [TOUCHAREAS_OFF, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(Msg::touch_areas(&[(0, 0, 9, 9); 9]).len(), TOUCH_RECTS_MAX);
+    }
+
+    #[test]
     fn unknown_types_decode_and_are_flagged_unknown() {
-        for ty in [0, 10, 999, u32::MAX] {
+        for ty in [0, 11, 999, u32::MAX] {
             let m = Msg {
                 ty,
                 f: [1, 2, 3, 4, 5, 6, 7],
@@ -214,7 +264,7 @@ mod tests {
             assert!(!m.is_known());
             assert_eq!(decode(&encode(&m)), m, "unknown type {ty} round-trips");
         }
-        for ty in 1..=9 {
+        for ty in 1..=10 {
             assert!(Msg::new(ty).is_known());
         }
     }

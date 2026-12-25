@@ -40,7 +40,7 @@ use crate::highlights::PenTracker;
 use crate::kit::{self, H, W};
 use crate::link::{rect_union, Link, PendingScreen, Presenter};
 use crate::pdf_reader::PdfReader;
-use crate::proto::{Msg, MODE_CONTENT, MODE_FULL, MODE_UI};
+use crate::proto::{Msg, MODE_CONTENT, MODE_FULL, MODE_UI, TOUCH_RECTS_MAX};
 use crate::reader::Reader;
 use crate::screens::submenu::Kind;
 use crate::screens::{self, Act, Drawn, Hits, Screen, Tab};
@@ -160,6 +160,8 @@ pub struct App<L: Link> {
     shown: Option<Canvas>,
     /// Box of the live ink of the stroke under way.
     ink_box: Option<Box4>,
+    /// Touch areas (buttons inside an INK area) as last sent to the shell.
+    touch_sent: Vec<Box4>,
     /// Numbers, titles or covers landed that the screen does not show.
     stale: bool,
 
@@ -228,6 +230,7 @@ impl<L: Link> App<L> {
             bubble: None,
             shown: None,
             ink_box: None,
+            touch_sent: Vec::new(),
             stale: false,
             touch: touch::Touch::default(),
             motion: motion::Motion::default(),
@@ -548,11 +551,64 @@ impl<L: Link> App<L> {
         };
         let (w, h) = self.panel;
         let (rects, style, width) = msg.unwrap_or_default();
+        self.sync_touch(&rects);
         let rects: Vec<Box4> = rects
             .iter()
             .map(|r| to_panel((r.x, r.y, r.w, r.h), w, h))
             .collect();
         for m in Msg::ink_tool(&rects, style, width * w as i32 / W) {
+            let _ = self.presenter.link.send_msg(&m);
+        }
+    }
+
+    /// Buttons standing inside an INK area (Undo and Writing tools after
+    /// writing outside Write mode, Show question in Write mode, the page
+    /// map): the base hits that meet an ink rectangle, plus the map.
+    /// Outside every INK area they need no naming; with no ink (a sheet
+    /// open, another screen) there is nothing to name.
+    fn touch_rects(&self, ink: &[kit::Rect]) -> Vec<kit::Rect> {
+        if ink.is_empty() || !self.reading() {
+            return Vec::new();
+        }
+        let meets = |r: &kit::Rect| {
+            r.w > 0
+                && r.h > 0
+                && ink.iter().any(|a| {
+                    r.x < a.right() && a.x < r.right() && r.y < a.bottom() && a.y < r.bottom()
+                })
+        };
+        let mut out: Vec<kit::Rect> = self
+            .base_hits
+            .0
+            .iter()
+            .map(|h| h.rect)
+            .filter(|r| meets(r))
+            .take(TOUCH_RECTS_MAX)
+            .collect();
+        if out.len() < TOUCH_RECTS_MAX {
+            if let Some(m) = self.pdf().and_then(|r| r.map_area()) {
+                if meets(&m) {
+                    out.push(m);
+                }
+            }
+        }
+        out
+    }
+
+    /// Tells the shell the touch areas, only when they changed: its palm
+    /// filter judges a touch by where it begins (pen/palm.h).
+    fn sync_touch(&mut self, ink: &[kit::Rect]) {
+        let (w, h) = self.panel;
+        let want: Vec<Box4> = self
+            .touch_rects(ink)
+            .iter()
+            .map(|r| to_panel((r.x, r.y, r.w, r.h), w, h))
+            .collect();
+        if want == self.touch_sent {
+            return;
+        }
+        self.touch_sent = want.clone();
+        for m in Msg::touch_areas(&want) {
             let _ = self.presenter.link.send_msg(&m);
         }
     }

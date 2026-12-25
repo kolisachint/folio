@@ -194,8 +194,14 @@ impl<L: Link> App<L> {
                 self.bubble = None;
                 if moved {
                     self.pdf_moved();
+                    self.show(mode)?;
+                } else {
+                    // A cancelled gesture (moved: false is only ever a
+                    // cancel): the view is as it was, so present only
+                    // what differs -- the zoom label taken away, or the
+                    // drag preview put back. A full page would blink.
+                    self.update()?;
                 }
-                self.show(mode)?;
                 self.name_zoom()?;
                 self.save_sometimes();
                 Ok(())
