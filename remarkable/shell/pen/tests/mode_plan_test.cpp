@@ -80,6 +80,15 @@ struct Sim {
     }
 };
 
+// What PenSurface::onInk hands the plan (pen_surface.cpp): the tool
+// flag is "INK on and the pen style", over LiveInk's rectangles.
+static void shellOnInk(ModePlan &plan, LiveInk &ink, int on, int x, int y, int w, int h,
+                       int style, int width)
+{
+    ink.set(on, x, y, w, h, style, width);
+    plan.onInkAreas(on != kInkOff && ink.style() == kStylePen, ink.rects());
+}
+
 static const Box kPage{0, 0, kPageW, kPageH};
 static const Box kArea{0, 49, kPageW, 1824};  // one writing area, as in the logs
 
@@ -157,6 +166,7 @@ int main()
         s.step([&](ModePlan &p) { return p.onPenInRange(false, 3000); });
         d = s.step([&](ModePlan &p) { return p.onSettleDue(4499); });
         CHECK(d == 0);
+        CHECK(s.plan.settleAtMs() == 4500); // early: still pending, caller re-arms
         const Box aligned{96, 500, 304, 521};  // 101->96, 303->304 (multiples of 8)
         d = s.step([&](ModePlan &p) { return p.onSettleDue(4500); });
         CHECK(d == boxArea(aligned));
@@ -174,15 +184,66 @@ int main()
         CHECK(d == boxArea(kPage));
         CHECK(!s.plan.items()[kItemSettle].on);
         // Settled, then the writing is closed: gone with the next picture.
+        // The core's ink-off is style pen with an empty rectangle
+        // (proto.rs ink_off); LiveInk keeps the style and clears the
+        // rects, so the shell hands the plan (false, {}) - never the
+        // old (style == pen, {}) = (true, {}).
         s.step([&](ModePlan &p) { return p.onPenInRange(false, 11000); });
         s.step([&](ModePlan &p) { return p.onPenInRange(true, 12000); });
         s.plan.onPenDirty({100, 500, 300, 520});
         s.step([&](ModePlan &p) { return p.onPenInRange(false, 13000); });
         s.step([&](ModePlan &p) { return p.onSettleDue(14500); });
         CHECK(s.plan.items()[kItemSettle].on);
-        s.plan.onInkAreas(false, {});
+        LiveInk inkOff;
+        shellOnInk(s.plan, inkOff, kInkOff, 0, 0, 0, 0, kStylePen, 0);
+        CHECK(inkOff.style() == kStylePen && inkOff.rects().empty());
         s.step([&](ModePlan &p) { return p.onPresent(kModeContent, kPage); });
         CHECK(!s.plan.items()[kItemSettle].on);
+    }
+    // Ink off, then a small PRESENT (not a page turn): the ink and
+    // settle items come away with it. The damage is the old ink area
+    // (the Pen item leaving) plus the PRESENT inside it - never the
+    // whole page. Holds for a mode 2 step too, not only mode 0.
+    for (int mode : {kModeContent, kModeFastUi}) {
+        Sim s;
+        LiveInk ink;
+        shellOnInk(s.plan, ink, kInkOnly, 0, 49, kPageW, 1824 - 49, kStylePen, 4);
+        s.step([&](ModePlan &p) { return p.onPresent(kModeFullClean, kPage); });
+        s.step([&](ModePlan &p) { return p.onPenInRange(true, 0) ; });
+        CHECK(s.plan.items()[kItemInk0].on);
+        s.plan.onPenDirty({101, 500, 303, 521});
+        s.step([&](ModePlan &p) { return p.onPenInRange(false, 100); });
+        s.step([&](ModePlan &p) { return p.onSettleDue(1600); });
+        CHECK(s.plan.items()[kItemSettle].on);
+        shellOnInk(s.plan, ink, kInkOff, 0, 0, 0, 0, kStylePen, 0);
+        const Box small{70, 470, 330, 550};
+        long long d = s.step([&](ModePlan &p) { return p.onPresent(mode, small); });
+        CHECK(!s.plan.items()[kItemInk0].on);
+        CHECK(!s.plan.items()[kItemSettle].on);
+        CHECK(d == boxArea(kArea));
+        CHECK(d < boxArea(kPage));
+        // A small mode 0 with no ink areas left never puts Pen back:
+        // the ink item stays off at the next hover too.
+        s.step([&](ModePlan &p) { return p.onPenInRange(true, 5000); });
+        CHECK(!s.plan.items()[kItemInk0].on);
+    }
+    // Screen modes enabled late (pen.conf 0 -> 1 while running): the
+    // plan replays everything it currently wants, as newly emitted.
+    {
+        Sim s;
+        s.plan.onInkAreas(true, {kArea});
+        s.step([&](ModePlan &p) { return p.onPresent(kModeFullClean, kPage); });
+        s.step([&](ModePlan &p) { return p.onPenInRange(true, 0); }); // ink item on
+        const Frame f = s.plan.replayPlacements();
+        CHECK(f.placements.size() == 1);
+        CHECK(f.placements[0].item == kItemInk0 && f.placements[0].on &&
+              f.placements[0].mode == kItemPen && f.placements[0].rect.x0 == kArea.x0 &&
+              f.placements[0].rect.y0 == kArea.y0 && f.placements[0].rect.x1 == kArea.x1 &&
+              f.placements[0].rect.y1 == kArea.y1);
+        CHECK(s.plan.items()[kItemInk0].on); // wanting unchanged
+        // Nothing wanted: nothing replayed.
+        Sim empty;
+        CHECK(empty.plan.replayPlacements().placements.empty());
     }
     // Three animation steps and a clean end: one growing union item,
     // x-aligned; a step inside the union changes nothing; the closing

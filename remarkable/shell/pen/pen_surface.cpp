@@ -375,7 +375,12 @@ void PenSurface::onInk(int on, int x, int y, int w, int h, int style, int width)
     // Recorded only: the plan places the items at the next PRESENT or
     // pen hover, where the damage is already paid for (mode_plan.h).
     // The palm filter judges touches by these areas at their down.
-    plan_.onInkAreas(ink_.style() == folio::kStylePen, ink_.rects());
+    // INK off arrives with style pen and no rectangles (LiveInk::set
+    // keeps the style, clears the rects): it must reach the plan as
+    // "not the pen tool", or the old Pen/settle boxes stay on the new
+    // page and a small PRESENT can put Pen mode over it (mode_plan.h
+    // also reads empty areas as not-the-pen-tool).
+    plan_.onInkAreas(on != folio::kInkOff && ink_.style() == folio::kStylePen, ink_.rects());
     palm_.setInkAreas(ink_.rects());
     qInfo() << "ink: set" << on << "rect" << QRect(x, y, w, h) << "style" << ink_.style()
             << "width" << ink_.width() << "areas" << ink_.rects().size();

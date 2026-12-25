@@ -101,16 +101,33 @@ public:
 
     // INK from the core. Only records: placement waits for the next
     // PRESENT (whose damage covers the change) or the next pen hover.
+    // No areas (INK off, or every rectangle clipped away) is never the
+    // pen tool, whatever style arrived with it: the core's ink-off
+    // carries style pen (proto.rs ink_off), and with empty areas a
+    // "pen tool" here would leave the settle box on the new page.
     void onInkAreas(bool penTool, const std::vector<Box> &areas)
     {
-        pendingTool_ = penTool;
         pendingAreas_.clear();
         for (const Box &b : areas) {
             const Box c = kPageBox.cut(b);
             if (!c.empty() && pendingAreas_.size() < kMaxInkRects)
                 pendingAreas_.push_back(c);
         }
+        pendingTool_ = penTool && !pendingAreas_.empty();
         hasPending_ = true;
+    }
+
+    // Every item the plan currently wants, as if newly emitted.
+    // Screen modes were just enabled (pen.conf screen_modes 0 -> 1
+    // while running): the fresh items know nothing of what the plan
+    // already decided, so the caller places these at once instead of
+    // waiting for the next change that may never come.
+    Frame replayPlacements()
+    {
+        emitted_ = {};
+        Frame f;
+        f.placements = changedItems();
+        return f;
     }
 
     // A PRESENT of rectangle r (already clipped to the page), mode one
@@ -118,6 +135,12 @@ public:
     Frame onPresent(int mode, const Box &r)
     {
         applyPendingInk();
+        // INK off (no areas at all): the writing is over on every mode,
+        // so the settle box goes with this PRESENT too - its removal
+        // damages its own box, not the whole page. (A non-pen tool with
+        // areas keeps the mode 0 rule below.)
+        if (inkAreas_.empty())
+            forgetSettle();
         Frame f;
         if (mode == kModeFullClean) {
             f.ghostClear = true;
@@ -270,7 +293,7 @@ private:
             want[kItemInk0 + int(i)] = s;
         }
         want[kItemSettle] = {!settleRect_.empty(), settleRect_,
-                             settleContent_ ? kItemContent : kItemPen};
+                             settleRect_.empty() ? -1 : (settleContent_ ? kItemContent : kItemPen)};
         std::vector<Placement> out;
         for (int i = 0; i < kItemCount; ++i) {
             if (want[i] != emitted_[i]) {
