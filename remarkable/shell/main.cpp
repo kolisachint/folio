@@ -8,7 +8,9 @@
 //               [--idle-minutes N] [--screen-modes]
 // Defaults: core = folio-remarkable next to this binary, root = /home/root/folio,
 // pen-down 200, pen-up 100 (raw ABS_PRESSURE), dist-down 12, dist-up 20 (raw
-// ABS_DISTANCE), idle-minutes 30 (0 = never quit when idle). --screen-modes asks the
+// ABS_DISTANCE), idle-minutes 30 (0 = never quit when idle). The pen thresholds
+// normally come from <root>/state/pen.conf (pen_config.h, re-read live); the
+// four --pen-* / --dist-* options, when given, win over that file. --screen-modes asks the
 // epaper plugin for a refresh mode per change (screen_modes.h); off by default (verify).
 
 #include "core_link.h"
@@ -106,6 +108,9 @@ int main(int argc, char *argv[])
     int penUp = 100;
     int distDown = 12;
     int distUp = 20;
+    // Whether each threshold option was actually given: only then does it
+    // win over pen.conf (page_view.h, setPenCliOverrides).
+    bool penDownSet = false, penUpSet = false, distDownSet = false, distUpSet = false;
     int idleMinutes = 30;
     bool screenModes = false;
     for (int i = 1; i < argc; ++i) {
@@ -115,14 +120,19 @@ int main(int argc, char *argv[])
             corePath = argv[++i];
         else if (a == "--root" && hasNext)
             root = argv[++i];
-        else if (a == "--pen-down" && hasNext)
+        else if (a == "--pen-down" && hasNext) {
             penDown = atoi(argv[++i]);
-        else if (a == "--pen-up" && hasNext)
+            penDownSet = true;
+        } else if (a == "--pen-up" && hasNext) {
             penUp = atoi(argv[++i]);
-        else if (a == "--dist-down" && hasNext)
+            penUpSet = true;
+        } else if (a == "--dist-down" && hasNext) {
             distDown = atoi(argv[++i]);
-        else if (a == "--dist-up" && hasNext)
+            distDownSet = true;
+        } else if (a == "--dist-up" && hasNext) {
             distUp = atoi(argv[++i]);
+            distUpSet = true;
+        }
         else if (a == "--idle-minutes")
             idleMinutes = hasNext ? parseIdleMinutes(argv[++i]) : -1;
         else if (a == "--screen-modes")
@@ -211,7 +221,9 @@ int main(int argc, char *argv[])
         link.shutdown(1);
         return 1;
     }
-    page->setPenThresholds(penDown, penUp, distDown, distUp);
+    page->setPenConfigFile(QString::fromStdString(root + "/state/pen.conf"));
+    page->setPenCliOverrides(penDownSet, penDown, penUpSet, penUp, distDownSet, distDown,
+                             distUpSet, distUp);
     page->attachCore(&link);
     if (screenModes)
         page->useScreenModes();

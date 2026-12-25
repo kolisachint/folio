@@ -28,4 +28,5 @@ private:
     QByteArray buf_;
     QPointingDevice *touch_;
     QHash<int, QPoint> fingers_;
+    bool penTouching_ = false;  // last pen step was a touch (see pen())
 };
