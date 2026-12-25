@@ -14,6 +14,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   blended through a coverage curve that darkens thin strokes, so text
   reads crisper on the gray panel; 0 is the uncurved rendering. Body
   text only — menus, gray text, pictures and covers are unchanged.
+- **reMarkable 2: `state/pen.conf`.** Every setting of the pen, the palm filter,
+  the nibs and the panel's fast modes in one file, read again while Folio runs.
+  `remarkable/scripts/pen-tune.py` changes it from the Mac, records a pen and
+  replays the recording. The pen code is a module of its own,
+  `remarkable/shell/pen/`.
+
+### Changed
+
+- **reMarkable 2: writing.** Ink no longer waits for full-page refreshes and
+  does not flash at each lift. Contact is told from the rise of the pressure,
+  so a pen that reports pressure in the air no longer draws there. A resting
+  hand does not zoom the page. Lines are smoothed, with sub-pixel places. The
+  pens are 0.5, 0.6 and 0.8 mm; writing made before keeps its width.
+- **reMarkable 2: highlighter.** Pieces that follow each other become one
+  highlight, and overlapping ones do not get darker, on screen and in exports.
+- **reMarkable 2: page bar and movements.** The knob follows the finger, the
+  small page comes when it rests, and movements are paced by the clock.
+- **reMarkable 2: format.** Writing is stored in a finer format. Older files
+  open as before; a file saved by this version cannot be read by 0.2.0.
 
 ## [0.2.0] - 2026-12-25
 
