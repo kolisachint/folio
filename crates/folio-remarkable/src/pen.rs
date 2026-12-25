@@ -128,7 +128,7 @@ mod tests {
         let d = tempdir_path();
         let f = PenFile::new(d.join("pen.conf"));
         assert_eq!(f.sizes(), PenSizes::default());
-        std::fs::remove_dir_all(&d).ok();
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -181,7 +181,7 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         f.refresh();
         assert_eq!(f.sizes(), PenSizes::default());
-        std::fs::remove_dir_all(&d).ok();
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     fn tempdir_path() -> PathBuf {
