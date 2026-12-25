@@ -526,6 +526,32 @@ fn close_folio_does_not_wait_for_a_dead_panel() {
 
 // ----------------------------------------------------------- start, library
 
+/// The next look at the clock panics, as a hostile book may.
+fn panic_soon(app: &mut Mem) {
+    let armed = Cell::new(true);
+    app.clock = Box::new(move || {
+        assert!(!armed.replace(false), "a test of a panic");
+        Instant::now()
+    });
+}
+
+#[test]
+fn a_book_that_panics_at_the_start_or_between_touches_ends_on_home() {
+    let d = tempdir().unwrap();
+    drop(pdf_app(d.path()));
+    let mut app = app_of(d.path(), State::load(d.path()), 1404, 1872);
+    assert_eq!(app.state.last_opened().as_deref(), Some("doc.pdf"));
+    panic_soon(&mut app);
+    app.start_guarded().unwrap();
+    assert!(app.screen == Screen::Home && matches!(app.sheet, Some(Sheet::Trouble { .. })));
+    confirm(&mut app);
+    app.act(Act::Open("doc.pdf".into())).unwrap();
+    confirm(&mut app);
+    panic_soon(&mut app);
+    assert_eq!(app.step(), None);
+    assert!(app.open.is_none() && app.screen == Screen::Home);
+}
+
 #[test]
 fn start_goes_to_the_last_book_else_home() {
     let d = tempdir().unwrap();
