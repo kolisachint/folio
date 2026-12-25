@@ -84,14 +84,17 @@ public:
     bool traceInk() const { return traceInk_; }
     void tracePainted();
 
-    // Milliseconds since the last touch or pen contact (hover and palm
-    // touches that were let through count; see idleMs in PageView).
+    // Milliseconds since the last touch let through or pen contact.
+    // Hover does not count, and neither do touches the palm filter
+    // rejects: a resting palm must not hold off the idle quit.
     qint64 idleMs() const { return nowMs() - lastContactMs_; }
     qint64 nowMs() const; // monotonic ms, the kernel pen clock
 
     // The core's HELLO pen-ups flag: its PRESENTs count the PEN ups
-    // their picture holds (ink.h).
-    void setCounted(bool counted) { ink_.setCounted(counted); }
+    // their picture holds (ink.h). The counted false -> true edge is
+    // the core connecting: ups before it were never sent, so the
+    // count and waiting strokes are aligned to its zero (ink.h).
+    void setCounted(bool counted);
 
     // A PRESENT was copied into the page image by the caller: unseen
     // strokes go back on top, the mode plan places its items.
@@ -110,18 +113,21 @@ public:
     // Touch points, already mapped to page pixels and carrying their
     // ellipse diameters (page pixels) and pressure. The palm filter
     // decides what is sent; a rejected down is logged once, here.
-    void noteTouchActivity(qint64 now) { lastContactMs_ = now; } // any touch event counts for idle
     void onTouchDown(const folio::TouchContact &c, qint64 now);
     void onTouchMove(const folio::TouchContact &c, qint64 now);
     void onTouchUp(const folio::TouchContact &c, qint64 now);
     void onTouchCancel(qint64 now); // Qt TouchCancel: everything is gone
+    // Qt TouchBegin: the glass was empty, so anything the palm filter
+    // still holds is stale (a lost release); accepted ones are
+    // cancelled to the core and all held contacts dropped (palm.h).
+    void onTouchBegin(qint64 now);
 
 private:
     void onPen(const PenSnapshot &s);
     void penDownAt(const PenSnapshot &s);
     void penMoveTo(const PenSnapshot &s);
     void penUpAt();
-    void cancelAcceptedTouches(const char *why, qint64 now);
+    int cancelAcceptedTouches(const char *why, qint64 now); // how many
     void applyFrame(const folio::Frame &frame); // placements + update()s
     void armSettleTimer();
     void traceSummary();

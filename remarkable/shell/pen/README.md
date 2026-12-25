@@ -95,9 +95,10 @@ and palm behaviour come with it, unchanged.
   A PRESENT replaces ink the core has drawn; ink whose PEN up the core
   had not counted when it drew comes back on top.
 - Mode plan (`mode_plan.h`/`screen_modes.*`): which EPScreenModeItem
-  holds which rectangle and mode, decided without Qt. Off unless
-  `--screen-modes` (or pen.conf `screen_modes = 1`) — the plugin's own
-  choice otherwise (verify).
+  holds which rectangle and mode, decided without Qt. On by default
+  through pen.conf (`screen_modes = 1`, written on first run) or
+  `--screen-modes`; off only when pen.conf says 0 (from the next
+  start) — the plugin's own choice otherwise (verify).
 
 ## Palm rejection (`palm.h`)
 
@@ -177,6 +178,11 @@ Keys (range, default):
 | `baseline_fall_ms` (1..1000, 8) | baseline time constant falling |
 | `baseline_rise_ms` (1..20000, 400) | baseline time constant rising (not in contact) |
 | `backfill_ms` (0..200, 20) | a stroke starts at most this long before its down was sure |
+| `early_rise` (0..2000, 80) | a smaller rise that already means contact, only under the two gates below; 0 (or >= `rise_threshold`) = off |
+| `early_after_up_ms` (0..5000, 250) | gate (a): `early_rise` counts within this long after the last up |
+| `early_dist` (0..255, 8) | gate (a): ... with ABS_DISTANCE at or under this, once the excess since that up has dipped under half of `early_rise` |
+| `near_dist` (0..255, 2) | gate (b): `early_rise` also counts at ABS_DISTANCE at or under this |
+| `near_ms` (0..500, 10) | gate (b): ... held at that distance for at least this long (the pen has been on the glass while pressure builds) |
 | `bridge_ms` (0..500, 15) | contact gaps under this do not end the stroke |
 | `confirm_samples` (1..20, 1) | consecutive hit samples before a down (saturation skips) |
 | `median_filter` (0..1, 1) | median-of-3 pressure filter |
@@ -279,8 +285,9 @@ sh remarkable/shell/pen/tests/contact-test.sh   # contact.h + pen_config.h
 sh remarkable/shell/pen/tests/ink-test.sh       # ink.h + protocol.h
 sh remarkable/shell/pen/tests/mode-plan-test.sh # mode_plan.h
 sh remarkable/shell/pen/tests/palm-test.sh      # palm.h + palm settings
+sh remarkable/shell/pen/tests/thin-test.sh      # pen_thin.h (backlog thinning)
 ```
 
-CI (`.github/workflows/remarkable-probe.yml`) runs all four and builds
+CI (`.github/workflows/remarkable-probe.yml`) runs all of them and builds
 the shell with the reMarkable SDK. `tests/pen_replay.cpp` is the
 replay program above, not a test by itself.

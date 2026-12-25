@@ -3,7 +3,8 @@
 // Optional: tells reMarkable's epaper plugin which refresh mode to use for a
 // part of the page, through its EPScreenModeItems (probe/page_item.cpp is
 // where this was first tried). Undocumented, and not seen working in the app
-// yet (verify), so it is off unless the shell runs with --screen-modes.
+// yet (verify). On by default through pen.conf screen_modes = 1; --screen-modes
+// forces it on at start, and pen.conf 0 counts from the next start.
 // Anything missing in the library leaves the plugin's own choice.
 //
 // The items are dumb: mode_plan.h decides which rectangle and mode each

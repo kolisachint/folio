@@ -138,6 +138,27 @@ int main()
         ink.presented(p.data(), kPageBox, 0);
         CHECK(p.dark(kPageBox) == 0 && ink.waiting() == 0);
     }
+    { // Ups before the core connected were never sent to it: aligning
+      // at connect restarts the ids, so the newest stroke is not
+      // redrawn on another page by a PRESENT counted from the core's 0.
+        LiveInk ink;
+        Page p;
+        ink.set(1, 0, 0, kPageW, kPageH, kStylePen, 8);
+        stroke(ink, p, {100, 100}, {200, 100}); // up counted, never sent
+        stroke(ink, p, {100, 200}, {200, 200}); // the newest stroke
+        CHECK(ink.waiting() == 2);
+        ink.coreConnected();
+        CHECK(ink.waiting() == 0);
+        ink.setCounted(true);
+        stroke(ink, p, {100, 300}, {200, 300}); // id 1 in the core's count
+        p.fill(kPageBox, 255);
+        ink.presented(p.data(), kPageBox, 1); // core holds this one
+        CHECK(p.dark(kPageBox) == 0 && ink.waiting() == 0);
+        stroke(ink, p, {100, 400}, {200, 400}); // id 2, core has seen 1
+        p.fill(kPageBox, 255);
+        ink.presented(p.data(), kPageBox, 1);
+        CHECK(p.at(150, 400) == 0 && ink.waiting() == 1); // stays on top
+    }
     { // Strokes nobody presents do not pile up; changing the tool keeps them.
         LiveInk ink;
         Page p;

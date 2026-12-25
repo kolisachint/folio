@@ -10,8 +10,9 @@
 // pen-down 200, pen-up 100 (raw ABS_PRESSURE), dist-down 12, dist-up 20 (raw
 // ABS_DISTANCE), idle-minutes 30 (0 = never quit when idle). The pen thresholds
 // normally come from <root>/state/pen.conf (pen_config.h, re-read live); the
-// four --pen-* / --dist-* options, when given, win over that file. --screen-modes asks the
-// epaper plugin for a refresh mode per change (screen_modes.h); off by default (verify).
+// four --pen-* / --dist-* options, when given, win over that file. Screen modes are on
+// by default through pen.conf screen_modes = 1 (screen_modes.h); --screen-modes forces
+// them on at start regardless of the file. Setting 0 in pen.conf counts from the next start.
 
 #include "core_link.h"
 #include "page_view.h"

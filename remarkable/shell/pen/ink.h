@@ -121,6 +121,20 @@ public:
     // Does the core count PEN ups in its PRESENTs (HELLO field 2)? If not, a
     // PRESENT replaces every finished stroke, as in the first version.
     void setCounted(bool counted) { counted_ = counted; }
+    bool counted() const { return counted_; }
+
+    // The core connected (HELLO) and counts PEN ups from 0. Ups counted
+    // here before it was there were never sent (core_link send drops
+    // them with no client), so the core's count would lag for ever
+    // and the newest stroke would be redrawn on another page. Restart
+    // the count and drop strokes the core never saw.
+    void coreConnected()
+    {
+        strokes_.clear();
+        points_ = 0;
+        ups_ = 0;
+        drawing_ = false;
+    }
 
     // The pen touched the page. Each call returns the box that changed.
     Box down(uint8_t *page, Point p)

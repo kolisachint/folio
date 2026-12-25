@@ -23,7 +23,8 @@ first run on the tablet is the test.
   Digitizer` found by name, one snapshot per SYN_REPORT), `contact.h`
   (the contact decision, rise and height modes), `ink.h` (live ink),
   `mode_plan.h` + `screen_modes.h/.cpp` (refresh modes through
-  `EPScreenModeItem`; off unless `--screen-modes`, verify),
+  `EPScreenModeItem`; on by default via pen.conf `screen_modes = 1`,
+  verify),
   `pen_config.h` (`state/pen.conf`), `palm.h` (palm rejection). The
   decisions are Qt-free and host-tested in `pen/tests/`.
 - `systemd_notify.h`: READY=1 and watchdog pings to `$NOTIFY_SOCKET`.
@@ -49,21 +50,12 @@ lines are logged once per load and the last good value is kept. Change it
 with `remarkable/scripts/pen-tune.py` (`show`, `set KEY VALUE...`, `reset`)
 or any text editor; no restart needed.
 
-Keys (range, default): `contact` (rise|height, rise), `rise_threshold`
-(1..2000, 130), `fall_threshold` (0..2000, 60), `peak_fall_pct` (0..90, 25),
-`saturated_pressure` (0..4095, 4000), `rise_dist_down` (0..255, 16),
-`rise_dist_up` (0..255, 24), `reset_distance` (0..255, 45), `height_corr`
-(-20..20, 0), `baseline_fall_ms` (1..1000, 8), `baseline_rise_ms`
-(1..20000, 400), `backfill_ms` (0..200, 20), `bridge_ms` (0..500, 15), `confirm_samples` (1..20, 1),
-`median_filter` (0..1, 1), `require_touch` (0..1, 1), `pen_down` (0..4095,
-200), `pen_up` (0..4095, 100), `dist_down` (0..255, 12), `dist_up`
-(0..255, 20), `pen_quiet_ms` (0..5000, 500), `palm_ms` (0..10000, 2000),
-`palm_size` (0..1000, 48, 0 = off), `pen_width_default` (0..200, 0
-= core's 4), `highlighter_width_default` (0..200, 0 = 36), and the core's nib widths
-`nib_1_mm`/`nib_2_mm`/`nib_3_mm` (0.1..3.0, 0.5/0.6/0.8) and `highlighter_mm`
-(0.5..30.0, 6.1), which the Rust core reads from this same file and the shell
-only carries through. The stored-only
-`screen_modes` (0..1, 1), `settle_ms` (0..60000, 1500), `trace_ink` (0..1, 0).
+The one table of keys (ranges and defaults, `early_*`/`near_*`/`glass_*`
+included) is in `pen/README.md`, "pen.conf"; this file does not repeat
+it. `screen_modes`, `settle_ms` and `trace_ink` are all used (not only
+stored): they enable the screen-mode items, arm the settle refresh
+and turn on ink timing. The nib-width keys in the same file are read
+by the Rust core; the shell only carries them through.
 `pen-tune.py replay PEN.bin [TOUCH.bin] [KEY VALUE...]` runs a recording
 (pair) through the same `contact.h` and `palm.h` on the Mac; `record
 OUT.bin [SECONDS]` records the raw pen events and the touch device
@@ -71,7 +63,9 @@ OUT.bin [SECONDS]` records the raw pen events and the touch device
 - `--idle-minutes` (30): quit normally after N minutes with no touch or pen
   contact, 0 to 1440, 0 = never. Hover does not count. Other values are refused.
 
-- `--screen-modes`: use the refresh modes of PRESENT (ARCHITECTURE.md). It
+- `--screen-modes`: force on at start the refresh modes of PRESENT
+  (ARCHITECTURE.md), which pen.conf `screen_modes = 1` (the default)
+  already turns on; pen.conf 0 counts from the next start. It
   calls symbols of reMarkable's own library that no header names. If they are
   missing the shell says so in the log and goes on without. Placement of
   every mode item is decided by `mode_plan.h` (host-tested): changing an
@@ -157,6 +151,7 @@ Nothing is enabled at boot. Nothing here touches power management.
     sh remarkable/shell/pen/tests/contact-test.sh      # pen contact + pen.conf; only c++
     sh remarkable/shell/pen/tests/mode-plan-test.sh    # mode placement plan; only c++
     sh remarkable/shell/pen/tests/palm-test.sh         # palm filter + palm settings; only c++
+    sh remarkable/shell/pen/tests/thin-test.sh         # pen backlog thinning; only c++
     sh remarkable/shell/tests/run-on-tablet-test.sh
 
 The whole shell runs on a computer too, with no window. It needs Qt 6.5 or

@@ -210,6 +210,48 @@ static void testFloatingButtons()
     CHECK(!g.onMove(touch(1, 855, 850, 90)).send);
 }
 
+static void testLostPalmRelease()
+{
+    // The release of a palm-sized contact is lost (never onUp): while
+    // it is held, every other INK touch is beside-a-large one. Qt then
+    // reports TouchBegin (glass empty), which must drop the stale
+    // palm instead of ignoring touches for ever.
+    PalmFilter f = inked();
+    CHECK(!f.onDown(touch(1, 500, 500, 400), 0).send); // the palm
+    CHECK(!f.onDown(touch(2, 560, 520, 30), 10).send); // beside it
+    CHECK(f.onTouchBegin().empty());                  // nothing accepted to cancel
+    CHECK(!f.tracked(1) && !f.tracked(2));
+    CHECK(f.onDown(touch(3, 500, 500, 30), 100).send); // fingertips work again
+    CHECK(f.onUp(3).send);
+    // An accepted contact left stale is handed back for cancel, once.
+    PalmFilter g = inked();
+    CHECK(g.onDown(touch(1, 500, 500, 30), 0).send);
+    std::vector<TouchContact> stale = g.onTouchBegin();
+    CHECK(stale.size() == 1 && stale[0].id == 1);
+    CHECK(!g.tracked(1));
+    CHECK(!g.onMove(touch(1, 560, 500)).send);
+    CHECK(g.onDown(touch(2, 500, 500, 30), 10).send);
+}
+
+static void testRestingPalmNeverSends()
+{
+    // The idle quit counts only let-through touches (pen_surface.cpp
+    // keys off PalmDecision::send): a resting palm keeps sending
+    // moves, and none of them may send - so none reset the idle timer.
+    PalmFilter f = inked();
+    f.onPenNear(true, 1000);
+    CHECK(!f.onDown(touch(1, 500, 500, 60), 1010).send); // palm-sized, INK
+    for (int i = 0; i < 50; ++i)
+        CHECK(!f.onMove(touch(1, 500 + i, 500, 60)).send);
+    f.onPenNear(false, 2000);
+    CHECK(!f.onMove(touch(1, 560, 500, 60)).send); // still rejected, latched
+    CHECK(!f.onUp(1).send);
+    // A let-through touch sends down, moves and up - those count.
+    CHECK(f.onDown(touch(2, 500, 500, 30), 5000).send);
+    CHECK(f.onMove(touch(2, 520, 500, 30)).send);
+    CHECK(f.onUp(2).send);
+}
+
 static void testConfig()
 {
     // The settings ride in pen.conf beside pen_quiet_ms; an old file
@@ -241,6 +283,8 @@ int main()
     testAcceptedThenPenArrives();
     testLatchedAcceptance();
     testFloatingButtons();
+    testLostPalmRelease();
+    testRestingPalmNeverSends();
     testConfig();
     if (failures) {
         printf("palm test: %d failures\n", failures);

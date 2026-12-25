@@ -14,6 +14,7 @@
 // surface's PEN/TOUCH results and update rectangles.
 
 #include <QImage>
+#include <QPointer>
 #include <QQuickPaintedItem>
 #include <QTimer>
 #include <QtQml/qqmlregistration.h>
@@ -65,10 +66,18 @@ signals:
     // Five fingers held for 2 s: the shell quits, whatever the core does.
     void exitRequested();
 
+private slots:
+    // The mode 1 ghost blink, once the frame has swapped (see the
+    // windowChanged hook in the constructor). A named slot, not a
+    // lambda: Qt 6 refuses UniqueConnection for lambdas, and a member
+    // pointer can be disconnected by name when the window changes.
+    void onFrameSwapped();
+
 private:
 #ifdef FOLIO_HOST_TEST
     friend class HostDriver;  // tests/host_driver.cpp
 #endif
+    QPointer<QQuickWindow> frameWindow_; // window frameSwapped is hooked to
     void onPresent(int seq, int x, int y, int w, int h, int mode, int penUps);
     void onInk(int on, int x, int y, int w, int h, int style, int width);
     void onTouchAreas(int on, int x, int y, int w, int h);

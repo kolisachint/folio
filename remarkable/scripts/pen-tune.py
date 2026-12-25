@@ -216,6 +216,28 @@ def show():
         sys.stdout.write("\n")
 
 
+def apply_changes(lines, changes):
+    """Set each key on its LAST line and remove earlier duplicates.
+
+    Folio's parser applies lines in order, so the last occurrence of a
+    duplicated key wins; changing the first (the old behaviour) left
+    the effective value untouched. """
+    lines = list(lines)
+    for key, value in changes:
+        pat = re.compile(r"^(\s*)" + re.escape(key) + r"\s*=.*$")
+        hits = [i for i, line in enumerate(lines)
+                if pat.match(line) and not line.lstrip().startswith("#")]
+        if not hits:
+            lines.append("%s = %s" % (key, value))
+            continue
+        last = hits[-1]
+        indent = pat.match(lines[last]).group(1)
+        lines[last] = "%s%s = %s" % (indent, key, value)
+        for i in reversed(hits[:-1]):
+            del lines[i]
+    return lines
+
+
 def set_keys(changes):
     text = fetch_conf()
     if not text.strip():
@@ -223,16 +245,7 @@ def set_keys(changes):
         print("pen-tune: no pen.conf yet, writing one with the defaults plus "
               "your changes", file=sys.stderr)
     else:
-        lines = text.splitlines()
-        for key, value in changes:
-            pat = re.compile(r"^(\s*)" + re.escape(key) + r"\s*=.*$")
-            for i, line in enumerate(lines):
-                if pat.match(line) and not line.lstrip().startswith("#"):
-                    lines[i] = "%s = %s" % (key, value)
-                    break
-            else:
-                lines.append("%s = %s" % (key, value))
-        text = "\n".join(lines) + "\n"
+        text = "\n".join(apply_changes(text.splitlines(), changes)) + "\n"
     put_conf_text(text)
     for key, value in changes:
         print("set %s = %s (Folio re-reads between strokes)" % (key, value))
@@ -277,6 +290,7 @@ def record(out_path, seconds):
     started = time.time()
     next_check = started + 1.0
     reason = "time is up"
+    ended = None  # a stream that ended early (EOF): stop, do not spin
     files = {name: open(path, "wb") for name, _, path in streams}
     try:
         while True:
@@ -294,9 +308,15 @@ def record(out_path, seconds):
                     continue
                 chunk = os.read(p.stdout.fileno(), 65536)
                 if not chunk:
-                    continue
+                    # EOF: select keeps reporting it readable, so
+                    # carrying on would spin. Stop and say so.
+                    ended = name
+                    reason = "%s stream ended early" % name
+                    break
                 files[name].write(chunk)
                 totals[name] += len(chunk)
+            if ended:
+                break
     finally:
         for f in files.values():
             f.close()
@@ -307,6 +327,9 @@ def record(out_path, seconds):
             except subprocess.TimeoutExpired:
                 p.kill()
                 p.wait()
+    if ended:
+        print("pen-tune: %s stream ended early, recording stopped" % ended,
+              file=sys.stderr)
     if totals.get("pen", 0) == 0:
         die("record failed (no pen bytes)", 1)
     print("recorded %d bytes (%d samples) to %s" % (totals["pen"], totals["pen"] // 16, out_path))

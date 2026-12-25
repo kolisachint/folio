@@ -67,8 +67,13 @@ PenSurface::PenSurface(QQuickItem *item, uint8_t *pageBits, QObject *parent)
 {
     lastContactMs_ = folioPenNowMs();
     settleTimer_.setSingleShot(true);
-    connect(&settleTimer_, &QTimer::timeout, this,
-            [this] { applyFrame(plan_.onSettleDue(nowMs())); });
+    // Precise, not coarse: a coarse timer may fire early, onSettleDue
+    // then does nothing, and without re-arming no settle ever happens.
+    settleTimer_.setTimerType(Qt::PreciseTimer);
+    connect(&settleTimer_, &QTimer::timeout, this, [this] {
+        applyFrame(plan_.onSettleDue(nowMs()));
+        armSettleTimer(); // still pending (fired early): arm again
+    });
     detector_.configure(penCfg_.contact);
     palm_.configure({penCfg_.palmMs, penCfg_.palmSizePx, penCfg_.penQuietMs});
     penConfTimer_.setInterval(1000);
@@ -128,15 +133,25 @@ void PenSurface::sendTouch(int phase, const folio::TouchContact &c, qint64 now)
         touchSink_(phase, c.id, c.x, c.y, timeField(now));
 }
 
-void PenSurface::cancelAcceptedTouches(const char *why, qint64 now)
+int PenSurface::cancelAcceptedTouches(const char *why, qint64 now)
 {
+    int n = 0;
     for (const folio::TouchContact &c : palm_.cancelAll()) {
         qInfo() << "touch: cancel id" << c.id << "(" << why << ")";
         sendTouch(folio::kCancel, c, now);
+        ++n;
     }
+    return n;
 }
 
 // ---------------------------------------------------------------- config
+
+void PenSurface::setCounted(bool counted)
+{
+    if (counted && !ink_.counted())
+        ink_.coreConnected(); // core starts counting ups at 0; align
+    ink_.setCounted(counted);
+}
 
 void PenSurface::setPenConfigFile(const QString &path)
 {
@@ -301,8 +316,14 @@ void PenSurface::checkPenConfig()
 
 void PenSurface::useScreenModes()
 {
-    if (!modes_.enabled())
-        modes_.enable(item_);
+    if (modes_.enabled())
+        return;
+    if (!modes_.enable(item_))
+        return;
+    // pen.conf screen_modes 0 -> 1 while running: the plan has been
+    // recording placements against its own emitted state all along,
+    // and the fresh items know none of them. Replay what it wants.
+    applyFrame(plan_.replayPlacements());
 }
 
 void PenSurface::applyFrame(const folio::Frame &frame)
@@ -375,7 +396,12 @@ void PenSurface::onInk(int on, int x, int y, int w, int h, int style, int width)
     // Recorded only: the plan places the items at the next PRESENT or
     // pen hover, where the damage is already paid for (mode_plan.h).
     // The palm filter judges touches by these areas at their down.
-    plan_.onInkAreas(ink_.style() == folio::kStylePen, ink_.rects());
+    // INK off arrives with style pen and no rectangles (LiveInk::set
+    // keeps the style, clears the rects): it must reach the plan as
+    // "not the pen tool", or the old Pen/settle boxes stay on the new
+    // page and a small PRESENT can put Pen mode over it (mode_plan.h
+    // also reads empty areas as not-the-pen-tool).
+    plan_.onInkAreas(on != folio::kInkOff && ink_.style() == folio::kStylePen, ink_.rects());
     palm_.setInkAreas(ink_.rects());
     qInfo() << "ink: set" << on << "rect" << QRect(x, y, w, h) << "style" << ink_.style()
             << "width" << ink_.width() << "areas" << ink_.rects().size();
@@ -581,9 +607,11 @@ void PenSurface::penUpAt()
 
 void PenSurface::onTouchDown(const folio::TouchContact &c, qint64 now)
 {
-    lastContactMs_ = now;
+    // Idle counts only touches let through: a rejected (resting palm)
+    // touch keeps sending events and must not hold off the idle quit.
     const folio::PalmDecision d = palm_.onDown(c, now);
     if (d.send) {
+        lastContactMs_ = now;
         sendTouch(folio::kDown, c, now);
     } else if (palm_.accepted(c.id)) {
         // A repeated down for a contact already through: nothing sent,
@@ -597,25 +625,37 @@ void PenSurface::onTouchDown(const folio::TouchContact &c, qint64 now)
 
 void PenSurface::onTouchMove(const folio::TouchContact &c, qint64 now)
 {
-    lastContactMs_ = now;
     for (const folio::TouchContact &p : palm_.grown(c)) {
         qInfo() << "touch: cancel id" << p.id << "(a palm of" << int(c.major()) << "px)";
         sendTouch(folio::kCancel, p, now);
     }
-    if (palm_.onMove(c).send)
+    if (palm_.onMove(c).send) {
+        lastContactMs_ = now;
         sendTouch(folio::kMove, c, now);
+    }
 }
 
 void PenSurface::onTouchUp(const folio::TouchContact &c, qint64 now)
 {
-    lastContactMs_ = now;
-    if (palm_.onUp(c.id).send)
+    if (palm_.onUp(c.id).send) {
+        lastContactMs_ = now;
         sendTouch(folio::kUp, c, now);
+    }
 }
 
 void PenSurface::onTouchCancel(qint64 now)
 {
-    lastContactMs_ = now;
-    cancelAcceptedTouches("touch cancelled", now);
+    // A system cancel of let-through touches is contact ending;
+    // cancelling nothing (rejected palms only) is not activity.
+    if (cancelAcceptedTouches("touch cancelled", now) > 0)
+        lastContactMs_ = now;
     palm_.dropAll();
+}
+
+void PenSurface::onTouchBegin(qint64 now)
+{
+    for (const folio::TouchContact &c : palm_.onTouchBegin()) {
+        qInfo() << "touch: cancel id" << c.id << "(stale at TouchBegin)";
+        sendTouch(folio::kCancel, c, now);
+    }
 }
