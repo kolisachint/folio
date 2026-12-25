@@ -8,16 +8,18 @@ use folio_layout::{PageTextLine, Pos};
 use super::zones::{zone, Zone};
 use super::{App, Float, LiveInk, OpenBook, Sheet};
 use crate::book::{Book, Format};
+use crate::book_page::{self, PageInfo};
+use crate::counts;
 use crate::gesture::PhaseKind;
 use crate::highlights::{self, ChapterText, Highlight, HighlightStore};
 use crate::kit::{self, Rect};
 use crate::link::{rect_union, Link};
 use crate::pdf_reader::PdfReader;
 use crate::proto::{INK_STYLE_HIGHLIGHTER, MODE_CONTENT, MODE_FULL, PHASE_DOWN};
-use crate::reader::{words_from, Look, Reader};
-use crate::screens::read::{self, Act, Around};
+use crate::reader::Reader;
+use crate::screens::read::{self, Act};
 use crate::screens::{Drawn, Hits, Screen};
-use crate::state::{Bookmark, Margin, SIZE_MAX};
+use crate::state::{Bookmark, Settings, SIZE_MAX};
 
 /// Every this many turns the whole page is cleaned.
 pub(super) const FULL_EVERY: u64 = 6;
@@ -25,6 +27,8 @@ pub(super) const FULL_EVERY: u64 = 6;
 const PAUSE: Duration = Duration::from_secs(180);
 /// The small page under a finger changes at most this often.
 const FLOAT_EVERY: Duration = Duration::from_millis(180);
+/// A stroke of the pen that stays within this box is a dot: a tap.
+const DOT: i32 = 24;
 
 pub(super) struct Read {
     /// The first-book page is up.
@@ -74,8 +78,9 @@ impl<L: Link> App<L> {
             let r = PdfReader::open(book, &place, &self.root)?;
             OpenBook::Pdf(Box::new(r))
         } else {
-            let look = Look::new(&self.state.set);
-            let mut r = Reader::open(book, &mut self.fonts, &look, &place)?;
+            let known = counts::load(&self.root, &self.books_dir(), rel);
+            let set = self.state.set;
+            let mut r = Reader::open_known(book, &mut self.fonts, &set, &place, known)?;
             r.highlights = HighlightStore::load(&self.root, rel);
             r.resolve_current_spine();
             OpenBook::Text(Box::new(r))
@@ -105,8 +110,8 @@ impl<L: Link> App<L> {
         if again {
             self.state.book_mut(rel).finished = false;
             self.read.back = None;
-            if let Some((r, fonts, look)) = self.text_parts() {
-                if let Err(e) = r.restart(fonts, &look) {
+            if let Some((r, fonts, set)) = self.text_parts() {
+                if let Err(e) = r.restart(fonts, &set) {
                     return self.trouble(rel, &e);
                 }
             }
@@ -159,60 +164,49 @@ impl<L: Link> App<L> {
             let (canvas, hits) = read::tip(&mut self.fonts);
             return Drawn { canvas, hits };
         }
-        let around = self.around();
         let undo = self.read.undo.is_some();
+        let marks = self.marks();
+        let kept = self.bookmark_here().is_some();
         let mut canvas = kit::page();
         let mut hits = Hits::new();
-        if let Some((r, fonts, look)) = self.text_parts() {
-            let (lines, bands) = read::page(fonts, &mut canvas, r, &look, &around);
+        if let Some((r, fonts, set)) = self.text_parts() {
+            let page = r.page(fonts, &set);
+            let share = |m: &Bookmark| r.share_of(m.spine as usize, m.pos());
+            let bookmarks: Vec<f32> = marks.iter().filter_map(share).collect();
+            let info = PageInfo {
+                set,
+                lang: r.lang,
+                name: r.opening_name(),
+                chapter: &r.chapter_label(),
+                page: r.page_numbers().map(|(p, _)| p),
+                minutes_left: r.minutes_left(),
+                place: r.fraction_read(),
+                bookmarks: &bookmarks,
+                bookmarked: kept,
+                highlights: &r.highlight_ranges(),
+            };
+            let d = book_page::draw(fonts, &page, &info);
+            canvas = d.canvas;
             if undo {
                 read::undo(fonts, &mut canvas, false, &mut hits);
             }
-            self.read.lines = lines;
-            self.read.bands = bands;
+            self.read.lines = d.lines;
+            self.read.bands = d.highlights;
         }
         Drawn { canvas, hits }
     }
 
-    /// What stands around the text of the page.
-    fn around(&mut self) -> Around {
-        let set = self.state.set.clone();
-        let marks = self
-            .rel()
-            .map_or(Vec::new(), |rel| self.state.bookmarks(&rel));
-        let kept = self.bookmark_here().is_some();
-        let Some((r, fonts, look)) = self.text_parts() else {
-            return Around::default();
-        };
-        // The end of the page is known once it is laid out.
-        r.page(fonts, &look);
-        let deva = r.devanagari();
-        let place = |r: &mut Reader, m: &Bookmark| r.share_of(m.spine as usize, (m.block, m.ch));
-        Around {
-            share: r.progress_fraction(),
-            bookmarks: marks.iter().filter_map(|m| place(r, m)).collect(),
-            kept,
-            edge: set.edge,
-            foot: set.foot.then(|| {
-                let page = r.page_numbers().map(|(p, _)| p);
-                read::foot(r.chapter_label(), r.letters_left(), page, deva)
-            }),
-            thin: set.margin == Margin::Thin,
-        }
-    }
-
     /// Where the highlighter leaves ink: over the text.
     pub(super) fn read_ink(&self) -> Option<LiveInk> {
-        self.text()?;
-        let look = Look::new(&self.state.set);
-        Some((vec![look.text_box().grow(20)], INK_STYLE_HIGHLIGHTER, 0))
+        let area = book_page::pen_area(&self.state.set, self.text()?.lang);
+        Some((vec![area], INK_STYLE_HIGHLIGHTER, 0))
     }
 
     /// Pages are counted between messages, whatever is on screen. What can
     /// be shown changes three times: the chapter is counted, the length of
     /// the book is known, the book is counted.
     pub(super) fn count_idle(&mut self) {
-        if let Some((r, fonts, look)) = self.text_parts() {
+        if let Some((r, fonts, set)) = self.text_parts() {
             let known = |r: &Reader| {
                 (
                     r.counting_done(),
@@ -221,8 +215,28 @@ impl<L: Link> App<L> {
                 )
             };
             let before = known(r);
-            r.count_book_slice(fonts, &look, Duration::from_millis(30));
+            let done = r.count_book_slice(fonts, &set, Duration::from_millis(30));
             self.stale |= known(r) != before;
+            if done {
+                self.keep_counts();
+            }
+        }
+    }
+
+    /// Pages are still counted.
+    pub(super) fn counting(&self) -> bool {
+        self.text().is_some_and(|r| !r.all_known())
+    }
+
+    fn keep_counts(&self) {
+        let Some(r) = self.text() else { return };
+        let set = self.state.set;
+        let Some((outline, layouts)) = r.to_keep(&set) else {
+            return;
+        };
+        let books = self.books_dir();
+        if let Err(e) = counts::save(&self.root, &books, &r.rel, r.lang, outline, layouts) {
+            eprintln!("folio-remarkable: keeping the page counts failed: {e}");
         }
     }
 
@@ -230,6 +244,10 @@ impl<L: Link> App<L> {
 
     pub(super) fn read_tap(&mut self, x: i32, y: i32) -> io::Result<()> {
         let z = zone(x, y, true);
+        if self.turns.rushed() && matches!(z, Zone::Next | Zone::Back) {
+            return self.read_turn(z == Zone::Next);
+        }
+        self.settle()?;
         if z == Zone::Mark {
             return self.toggle_mark();
         }
@@ -244,17 +262,20 @@ impl<L: Link> App<L> {
     }
 
     pub(super) fn read_turn(&mut self, forward: bool) -> io::Result<()> {
+        if self.turns.full() {
+            return Ok(());
+        }
         let had_undo = self.read.undo.take().is_some();
         // A turn into another chapter loads it whole: save first.
         if self.text().is_some_and(|r| r.at_chapter_edge(forward)) {
             self.save_before_slow();
         }
-        let Some((r, fonts, look)) = self.text_parts() else {
+        let Some((r, fonts, set)) = self.text_parts() else {
             return Ok(());
         };
         let turned = match forward {
-            true => r.next_page(fonts, &look),
-            false => r.prev_page(fonts, &look),
+            true => r.next_page(fonts, &set),
+            false => r.prev_page(fonts, &set),
         };
         let clean = r.turns().is_multiple_of(FULL_EVERY);
         match turned {
@@ -262,9 +283,7 @@ impl<L: Link> App<L> {
                 self.count_time();
                 self.note_place();
                 self.save_sometimes();
-                // CALL SITE for the sweep: with `set.turn == Turn::Sweep`
-                // the shell may present this page in strips.
-                self.show(if clean { MODE_FULL } else { MODE_CONTENT })
+                self.show_turn(forward, clean)
             }
             Ok(false) if forward => self.go(Screen::End),
             Ok(false) => {
@@ -285,15 +304,16 @@ impl<L: Link> App<L> {
     pub(super) fn jump(&mut self, spine: usize, pos: Pos, back: bool) -> io::Result<()> {
         self.save_before_slow();
         self.read.undo = None;
-        let Some((r, fonts, look)) = self.text_parts() else {
+        let Some((r, fonts, set)) = self.text_parts() else {
             return Ok(());
         };
         let from = (r.spine(), r.current_pos());
-        if let Err(e) = r.go_to(fonts, &look, spine, pos) {
+        let page = (r.spine(), r.page_range().0);
+        if let Err(e) = r.go_to(fonts, &set, spine, pos) {
             let rel = self.rel().unwrap_or_default();
             return self.trouble(&rel, &e);
         }
-        let moved = (r.spine(), r.current_pos()) != from;
+        let moved = (r.spine(), r.page_range().0) != page;
         self.read.back = match (back, moved) {
             (true, true) => Some(from),
             (true, false) => self.read.back,
@@ -307,12 +327,13 @@ impl<L: Link> App<L> {
         self.show(if moved { MODE_FULL } else { MODE_CONTENT })
     }
 
-    /// The text is set anew, at the same words.
-    pub(super) fn relayout(&mut self) {
+    /// The settings of the text are no longer `old`: the same place is
+    /// shown with the new ones.
+    pub(super) fn relayout(&mut self, old: &Settings) {
         self.dirty = true;
         self.save_before_slow();
-        if let Some((r, fonts, look)) = self.text_parts() {
-            r.relayout(fonts, &look);
+        if let Some((r, fonts, set)) = self.text_parts() {
+            r.relayout(fonts, old, &set);
         }
         self.read.undo = None;
         self.note_place();
@@ -332,8 +353,9 @@ impl<L: Link> App<L> {
         if phase == PhaseKind::End {
             self.read.pinch = None;
             self.bubble = None;
+            let old = self.state.set;
             if self.state.bump_size(size - now) {
-                self.relayout();
+                self.relayout(&old);
                 return self.show(MODE_CONTENT);
             }
             return self.update_sheet();
@@ -364,13 +386,21 @@ impl<L: Link> App<L> {
     }
 
     fn text_float(&mut self, share: f32) -> Option<Float> {
-        let (r, fonts, look) = self.text_parts()?;
+        let (r, fonts, set) = self.text_parts()?;
         let (spine, pos) = r.place_at(share)?;
-        let laid = r.peek(fonts, &look, spine, pos).ok()?;
-        let mut page = kit::page();
-        folio_layout::render(fonts, &laid, &mut page);
+        let (laid, name) = r.peek(fonts, &set, spine, pos).ok()?;
+        let info = PageInfo {
+            set: Settings {
+                edge: false,
+                foot: false,
+                ..set
+            },
+            lang: r.lang,
+            name: &name,
+            ..PageInfo::default()
+        };
         Some(Float {
-            page,
+            page: book_page::draw(fonts, &laid, &info).canvas,
             title: r.stop_name(spine, pos).unwrap_or_default(),
             number: r
                 .book_page_of(spine, pos)
@@ -394,10 +424,9 @@ impl<L: Link> App<L> {
         if self.pdf().is_some() {
             self.pdf_go_share(share)?;
         } else {
-            let place = self.text().and_then(|r| r.place_at(share));
+            let place = self.text_parts().and_then(|(r, ..)| r.place_at(share));
             match place {
                 Some((spine, pos)) => self.jump(spine, pos, true)?,
-                // The book is still being read through.
                 None => return self.update_sheet(),
             }
         }
@@ -418,9 +447,9 @@ impl<L: Link> App<L> {
             Some(OpenBook::Text(r)) => {
                 let (from, to) = r.page_range();
                 let last = to <= from;
+                let spine = r.spine() as u32;
                 marks.into_iter().find(|m| {
-                    let at = (m.block, m.ch);
-                    m.spine as usize == r.spine() && at >= from && (last || at < to)
+                    m.on_page(spine, from, to) || last && m.spine == spine && m.pos() >= from
                 })
             }
             None => None,
@@ -436,17 +465,18 @@ impl<L: Link> App<L> {
         match &here {
             Some(m) => self.state.remove_bookmark(&rel, m),
             None => {
-                let (spine, (block, ch)) = match &self.open {
-                    Some(OpenBook::Text(r)) => (r.spine(), r.current_pos()),
-                    Some(OpenBook::Pdf(r)) => (r.page(), (0, 0)),
+                let mut mark = match &self.open {
+                    Some(OpenBook::Text(r)) => {
+                        let (from, to) = r.page_range();
+                        Bookmark::new(r.chapter(), r.spine() as u32, from, to)
+                    }
+                    Some(OpenBook::Pdf(r)) => Bookmark {
+                        spine: r.page() as u32,
+                        ..Bookmark::default()
+                    },
                     None => return Ok(()),
                 };
-                let mark = Bookmark {
-                    spine: spine as u32,
-                    block,
-                    ch,
-                    made_ms: crate::state::now_ms(),
-                };
+                mark.made_ms = crate::state::now_ms();
                 self.state.add_bookmark(&rel, mark);
             }
         }
@@ -461,20 +491,20 @@ impl<L: Link> App<L> {
         self.say(s, 1100)
     }
 
-    /// The first words at a bookmark, for the list. Reads its chapter.
-    pub(super) fn words_at(&mut self, m: &Bookmark) -> String {
+    /// A bookmark with its first words, at the place they are now. Reads
+    /// its chapter. What was learned is kept.
+    pub(super) fn found(&mut self, m: &Bookmark) -> Bookmark {
         let Some((r, _, _)) = self.text_parts() else {
-            return String::new();
+            return m.clone();
         };
-        let (spine, pos) = (m.spine as usize, (m.block, m.ch));
-        let s = match spine == r.spine() {
-            true => r.words_from(pos, 90),
-            false => match r.book.chapter_safe(spine) {
-                Ok(ch) => words_from(&ch, pos, 90),
-                Err(_) => String::new(),
-            },
-        };
-        format!("{s}…")
+        let now = r.find_mark(m);
+        if now != *m {
+            if let Some(rel) = self.rel() {
+                self.state.update_bookmark(&rel, m, now.clone());
+                self.dirty = true;
+            }
+        }
+        now
     }
 
     // ----------------------------------------------------------- highlights
@@ -537,6 +567,9 @@ impl<L: Link> App<L> {
         if phase == PHASE_DOWN {
             self.pen_since = Some(ms);
         }
+        if phase == PHASE_DOWN {
+            self.read.undo = None;
+        }
         let Some(points) = self.pen.feed(phase, x, y) else {
             // Cancelled, or too short to be a stroke.
             return match self.pen.is_active() {
@@ -548,8 +581,27 @@ impl<L: Link> App<L> {
             .pen_since
             .take()
             .map_or(u64::MAX, |t0| ms.saturating_sub(t0));
-        self.finish_stroke(&points, ms, took)?;
-        // A stroke that marked nothing presented nothing.
+        let from = points[0];
+        if points
+            .iter()
+            .all(|p| (p.0 - from.0).abs() <= DOT && (p.1 - from.1).abs() <= DOT)
+        {
+            // Its ink goes first: a tap may change nothing.
+            self.clear_ink()?;
+            return self.on_tap(from.0, from.1);
+        }
+        let area = book_page::pen_area(
+            &self.state.set,
+            self.text().map_or_else(Default::default, |r| r.lang),
+        );
+        if area.contains(from.0, from.1) {
+            self.finish_stroke(&points, ms, took)?;
+        }
+        // The stroke took Undo away; one that marked nothing presented
+        // nothing.
+        if self.read.undo.is_none() && !self.base_hits.0.is_empty() {
+            return self.update();
+        }
         self.clear_ink()
     }
 

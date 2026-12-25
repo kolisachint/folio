@@ -20,7 +20,7 @@ use folio_remarkable::proto::{
     decode, encode, Msg, HELLO, INK, INK_STYLE_HIGHLIGHTER, MODE_CONTENT, MODE_FULL, MODE_UI, PEN,
     PHASE_DOWN, PHASE_MOVE, PHASE_UP, PRESENT, PRESENTED, QUIT, READY, STOP, TOUCH,
 };
-use folio_remarkable::reader::{Look, Reader};
+use folio_remarkable::reader::Reader;
 use folio_remarkable::screens::{home, submenu, Act};
 use folio_remarkable::state::State;
 use tempfile::tempdir;
@@ -264,10 +264,10 @@ fn the_end_of_the_socket_saves_and_ends_with_zero() {
 /// layout the core will use.
 fn over_words(books: &Path) -> (i32, i32, i32) {
     let mut fonts = Fonts::new();
-    let look = Look::new(&Default::default());
+    let set = Default::default();
     let book = Book::open_safe(books, "long.txt").unwrap();
-    let mut r = Reader::open(book, &mut fonts, &look, &Default::default()).unwrap();
-    let lines = r.page(&mut fonts, &look).text_lines();
+    let mut r = Reader::open(book, &mut fonts, &set, &Default::default()).unwrap();
+    let lines = r.page(&mut fonts, &set).text_lines();
     let l = &lines[0];
     let x = l.spans[0].x as i32;
     (x + 120, x + 420, (l.y_top + l.height / 2.0) as i32)

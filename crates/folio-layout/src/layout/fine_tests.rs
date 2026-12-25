@@ -333,6 +333,14 @@ fn one_heading_is_split_into_label_and_title() {
     let l = p.text_lines();
     assert_eq!((l[0].spans[0].size, l[1].spans[0].size), (28.0, 61.0));
     assert_eq!(l[1].spans[0].char, 11);
+    // One heading or two: the same page.
+    let same = chapter(vec![
+        head("CHAPTER I."),
+        head("Down the Rabbit-Hole"),
+        para("Text."),
+    ]);
+    let q = page_at(&same, (0, 0), fine_on());
+    assert_eq!(p.text_baselines(), q.text_baselines());
 }
 
 #[test]

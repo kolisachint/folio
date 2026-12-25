@@ -19,6 +19,13 @@ pub(super) struct PdfArea {
     named: f32,
 }
 
+/// The page at a share of the scrub line, on which each page has an equal
+/// part.
+pub(super) fn page_at(share: f32, pages: usize) -> usize {
+    let at = (share.clamp(0.0, 1.0) * pages as f32) as usize;
+    at.min(pages.saturating_sub(1))
+}
+
 impl<L: Link> App<L> {
     pub(super) fn draw_pdf(&mut self) -> Drawn {
         let mut canvas = kit::page();
@@ -115,14 +122,20 @@ impl<L: Link> App<L> {
                 self.present(c, None, MODE_ANIMATION)
             }
             TouchEffect::Zooming(zoom) => self.say(zoom_label(zoom), 5000),
+            TouchEffect::Turned { forward, clean } => {
+                self.pdf_moved();
+                match (self.write.on, clean) {
+                    (false, _) => self.show_turn(forward, clean)?,
+                    (true, true) => self.show(MODE_FULL)?,
+                    (true, false) => self.show(MODE_CONTENT)?,
+                }
+                self.save_sometimes();
+                Ok(())
+            }
             TouchEffect::Show { mode, moved } => {
                 self.bubble = None;
                 if moved {
-                    let page = self.pdf().map(|r| r.page());
-                    if self.write.wrote_on != page {
-                        self.write.wrote_on = None;
-                    }
-                    self.note_place();
+                    self.pdf_moved();
                 }
                 self.show(mode)?;
                 self.name_zoom()?;
@@ -130,6 +143,16 @@ impl<L: Link> App<L> {
                 Ok(())
             }
         }
+    }
+
+    /// Another place in the PDF is up.
+    fn pdf_moved(&mut self) {
+        self.bubble = None;
+        let page = self.pdf().map(|r| r.page());
+        if self.write.wrote_on != page {
+            self.write.wrote_on = None;
+        }
+        self.note_place();
     }
 
     /// Shows the zoom for a moment when it changed.
@@ -179,8 +202,7 @@ impl<L: Link> App<L> {
     }
 
     fn page_at(&self, share: f32) -> usize {
-        let last = self.pdf().map_or(1, |r| r.page_count()).saturating_sub(1);
-        (share.clamp(0.0, 1.0) * last as f32).round() as usize
+        page_at(share, self.pdf().map_or(1, |r| r.page_count()))
     }
 
     pub(super) fn pdf_go_share(&mut self, share: f32) -> io::Result<()> {
@@ -227,7 +249,7 @@ impl<L: Link> App<L> {
     pub(super) fn flush_taps(&mut self) {
         let on_page = self.screen == Screen::Read && !matches!(self.sheet, Some(Sheet::Tools));
         if let Some(OpenBook::Pdf(r)) = self.open.as_mut().filter(|_| on_page) {
-            if let TouchEffect::Show { .. } = r.flush_pending() {
+            if let TouchEffect::Show { .. } | TouchEffect::Turned { .. } = r.flush_pending() {
                 self.note_place();
             }
         }

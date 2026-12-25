@@ -3,6 +3,8 @@ use folio_doc::Run;
 use folio_layout::layout::{paginate_cached_styled, PageCache};
 use folio_layout::NoImages;
 
+use crate::state::Quick;
+
 const TEA: &str = "There was a table set out under a tree in front of the house, and the March \
 Hare and the Hatter were having tea at it: a Dormouse was sitting between them, fast asleep, \
 and the other two were using it as a cushion, resting their elbows on it, and talking over its \
@@ -27,7 +29,7 @@ fn chapter(n: usize) -> Chapter {
     }
 }
 
-fn pages(fonts: &mut Fonts, ch: &Chapter, t: &TextSettings, lang: Lang) -> Vec<Page> {
+fn pages(fonts: &mut Fonts, ch: &Chapter, t: &Settings, lang: Lang) -> Vec<Page> {
     let (s, style) = t.layout(lang, false);
     let mut cache = PageCache::new();
     let mut out: Vec<Page> = Vec::new();
@@ -43,102 +45,69 @@ fn pages(fonts: &mut Fonts, ch: &Chapter, t: &TextSettings, lang: Lang) -> Vec<P
 }
 
 /// One of every choice on the Text sheet, away from the defaults.
-fn every_setting() -> Vec<TextSettings> {
-    let t = TextSettings::default();
-    let mut out: Vec<TextSettings> = (0..8).map(|size| TextSettings { size, ..t }).collect();
-    out.extend(Quick::ALL.map(|q| q.apply(t)));
-    for letters in [Letters::Clear, Letters::Kids] {
-        out.push(TextSettings { letters, ..t });
+fn every_setting() -> Vec<Settings> {
+    let t = Settings::default();
+    let mut out: Vec<Settings> = (0..8).map(|size| Settings { size, ..t }).collect();
+    out.extend(Quick::ALL.map(|q| q.with(t)));
+    for face in [Letters::Clear, Letters::Kids] {
+        out.push(Settings { face, ..t });
     }
     for lines in [Lines::Tight, Lines::Compact, Lines::Relaxed, Lines::Wide] {
-        out.push(TextSettings { lines, ..t });
+        out.push(Settings { lines, ..t });
     }
-    for margins in [Margins::Thin, Margins::Wide] {
-        out.push(TextSettings { margins, ..t });
+    for margin in [Margin::Thin, Margin::Wide] {
+        out.push(Settings { margin, ..t });
     }
-    out.push(TextSettings { ragged: true, ..t });
-    out.push(TextSettings {
-        space_between: true,
+    out.push(Settings {
+        sides: Sides::Ragged,
         ..t
     });
-    out.push(TextSettings {
-        bottom_line: false,
+    out.push(Settings {
+        para: Para::Space,
         ..t
     });
+    out.push(Settings { foot: false, ..t });
     out
 }
 
 #[test]
 fn geometry_is_the_prototypes() {
     // Read from the prototype's geo(): (size, line, x, y, w, h, bottom line).
-    let g = |t: TextSettings, lang| {
+    let g = |t: Settings, lang| {
         let g = t.geometry(lang);
         let r = g.text;
         (g.size, g.line_h, r.x, r.y, r.w, r.h, g.bottom_line_y)
     };
-    let t = TextSettings::default();
+    let t = Settings::default();
     let en = Lang::English;
     assert_eq!(g(t, en), (34.0, 50.0, 104, 124, 1196, 1600, 1776));
     assert_eq!(g(t, Lang::Indic), (34.0, 55.0, 104, 124, 1196, 1595, 1776));
-    let most = Quick::Most.apply(t);
+    let most = Quick::Most.with(t);
     assert_eq!(g(most, en), (31.0, 37.0, 44, 84, 1316, 1702, 1808));
-    let easy = Quick::Easy.apply(t);
+    let easy = Quick::Easy.with(t);
     assert_eq!(g(easy, en), (42.0, 69.0, 104, 124, 1196, 1587, 1776));
-    let bare = TextSettings {
-        margins: Margins::Thin,
-        bottom_line: false,
+    let bare = Settings {
+        margin: Margin::Thin,
+        foot: false,
         ..t
     };
     assert_eq!(g(bare, en), (34.0, 50.0, 44, 84, 1316, 1750, 1808));
 }
 
 #[test]
-fn quick_sets_are_recognised_and_leave_the_rest() {
-    let t = TextSettings::default();
-    assert_eq!(Quick::of(t), Some(Quick::Balanced));
-    let mine = TextSettings {
-        letters: Letters::Kids,
-        ragged: true,
-        page_edge: false,
-        ..t
-    };
-    for q in Quick::ALL {
-        let s = q.apply(mine);
-        assert_eq!(Quick::of(s), Some(q));
-        assert_eq!(
-            (s.letters, s.ragged, s.page_edge),
-            (Letters::Kids, true, false)
-        );
-    }
-    assert_eq!(Quick::of(TextSettings { size: 7, ..t }), None);
-}
-
-#[test]
-fn settings_load_from_older_and_partial_files() {
-    let t: TextSettings = serde_json::from_str("{}").unwrap();
-    assert_eq!(t, TextSettings::default());
-    let t: TextSettings =
-        serde_json::from_str(r#"{"size":200,"letters":"kids","unknown":1}"#).unwrap();
-    assert_eq!((t.letters, t.size_px()), (Letters::Kids, 60.0));
-    let s = Quick::Easy.apply(TextSettings::default());
-    let json = serde_json::to_string(&s).unwrap();
-    assert_eq!(serde_json::from_str::<TextSettings>(&json).unwrap(), s);
-}
-
-#[test]
 fn a_bookmark_keeps_its_first_word_through_every_setting() {
     let (mut fonts, ch) = (Fonts::new(), chapter(40));
-    let t = TextSettings::default();
+    let t = Settings::default();
     let from = pages(&mut fonts, &ch, &t, Lang::English);
     let mut inside_a_word = 0;
     for p in &from {
         let m = Bookmark::new(&ch, 3, p.start, p.end);
         assert!(m.on_page(3, p.start, p.end) && !m.on_page(2, p.start, p.end));
-        assert_eq!(m.find(&ch), m.at);
-        inside_a_word += usize::from(m.at != p.start);
+        assert_eq!(m.find(&ch), m.pos());
+        inside_a_word += usize::from(m.pos() != p.start);
         // The kept word is the start of a word, and is what the page shows.
-        let text = block_text(&ch.blocks[m.at.0 as usize]);
-        let before = text.chars().take(m.at.1 as usize).last();
+        let text = block_text(&ch.blocks[m.block as usize]);
+        let before = text.chars().take(m.ch as usize).last();
         assert!(before.is_none_or(char::is_whitespace));
     }
     assert!(inside_a_word > 0, "some page starts inside a cut word");
@@ -147,15 +116,15 @@ fn a_bookmark_keeps_its_first_word_through_every_setting() {
         let starts: Vec<Pos> = to.iter().map(|p| p.start).collect();
         for p in &from {
             let m = Bookmark::new(&ch, 0, p.start, p.end);
-            let now = &to[page_of(&starts, m.at)];
+            let now = &to[page_of(&starts, m.pos())];
             assert!(m.on_page(0, now.start, now.end));
             // The word itself is on that page, not only its position.
             let shown = now.text_lines().iter().any(|l| {
-                l.block == m.at.0
+                l.block == m.block
                     && l.spans.iter().any(|s| {
                         let n = s.text.chars().count() as u32;
                         // A drop initial is drawn apart from its word.
-                        s.char <= m.at.1 && m.at.1 < s.char + n || s.char == m.at.1 + 1
+                        s.char <= m.ch && m.ch < s.char + n || s.char == m.ch + 1
                     })
             });
             assert!(shown, "{s:?}: {} is not on its page", m.words);
@@ -164,7 +133,7 @@ fn a_bookmark_keeps_its_first_word_through_every_setting() {
         let first: Vec<Pos> = from.iter().map(|p| p.start).collect();
         for (i, p) in from.iter().enumerate() {
             let m = Bookmark::new(&ch, 0, p.start, p.end);
-            assert_eq!(page_of(&first, m.at), i);
+            assert_eq!(page_of(&first, m.pos()), i);
         }
     }
 }
@@ -176,7 +145,6 @@ fn a_bookmark_is_found_again_by_its_words() {
     let m = Bookmark::new(&ch, 0, at, (6, 0));
     assert!(m.words.starts_with("Part2 There was a table"));
     assert_eq!(m.words.split(' ').count(), 14);
-    assert!(m.label().ends_with('…'));
     let mut moved = ch.clone();
     moved.blocks.insert(1, para("A new foreword."));
     moved.blocks.insert(1, para("And another."));
@@ -201,19 +169,17 @@ fn highlights_stay_on_their_words_at_every_setting() {
         let mut got = String::new();
         for p in pages(&mut fonts, &ch, &t, Lang::English) {
             let info = PageInfo {
-                text: t,
+                set: t,
                 highlights: &[(7, range)],
                 ..PageInfo::default()
             };
-            let (c, hits) = draw(&mut fonts, &p, &info);
+            let hits = draw(&mut fonts, &p, &info);
+            let c = &hits.canvas;
             for (id, r) in &hits.highlights {
                 assert_eq!(*id, 7);
                 let i = (r.y as u32 + 1) * W + r.x as u32 + 1;
                 assert_eq!(c.pixels[i as usize], HIGHLIGHT_GRAY);
-                let (x, y) = r.centre();
-                if (TOOLS_BAND..H as i32 - TOOLS_BAND).contains(&y) {
-                    assert_eq!(hits.tap(x, y), Tap::Highlight(7));
-                }
+                let (_, y) = r.centre();
                 for l in &hits.lines {
                     let inside = |s: &&folio_layout::TextSpan| {
                         s.x >= r.x as f32 && s.end_x <= (r.x + r.w) as f32
@@ -234,14 +200,10 @@ fn page_numbers_and_the_bottom_line() {
     assert_eq!(Lang::English.digits(41), "41");
     let mut fonts = Fonts::new();
     let ch = chapter(3);
-    let t = TextSettings::default();
+    let t = Settings::default();
     let p = &pages(&mut fonts, &ch, &t, Lang::English)[0];
-    let info = |bottom_line, page_edge| PageInfo {
-        text: TextSettings {
-            bottom_line,
-            page_edge,
-            ..t
-        },
+    let info = |foot, edge| PageInfo {
+        set: Settings { foot, edge, ..t },
         chapter: "A Mad Tea-Party",
         page: Some(41),
         minutes_left: Some(10),
@@ -259,36 +221,17 @@ fn page_numbers_and_the_bottom_line() {
         Rect::new(104, 1776, 1196, 36),
         Rect::new(1310, 150, 94, 1690),
     );
-    let (c, _) = draw(&mut fonts, p, &info(true, true));
+    let c = draw(&mut fonts, p, &info(true, true)).canvas;
     assert!(ink(&c, foot) > 500 && ink(&c, edge) > 5000);
-    let (c, hits) = draw(&mut fonts, p, &info(false, false));
+    let c = draw(&mut fonts, p, &info(false, false)).canvas;
     assert_eq!((ink(&c, foot), ink(&c, edge)), (0, 0));
-    // The ribbon and the tools stay when both are hidden.
-    assert_eq!(hits.tap(1300, 40), Tap::Ribbon);
-    assert_eq!(hits.tap(700, 1850), Tap::Tools);
-    assert_eq!(hits.tap(200, 900), Tap::Previous);
-    assert_eq!(hits.tap(900, 900), Tap::Next);
+    // The ribbon and the handle of the tools stay when both are hidden.
+    assert!(ink(&c, Rect::new(1290, 0, 60, 90)) > 50);
+    assert!(ink(&c, Rect::new(600, 1840, 200, 25)) > 500);
 }
 
 #[test]
-fn undo_wins_over_the_tools_below_it() {
-    let mut fonts = Fonts::new();
-    let ch = chapter(1);
-    let t = TextSettings::default();
-    let p = &pages(&mut fonts, &ch, &t, Lang::English)[0];
-    let info = PageInfo {
-        undo: true,
-        ..PageInfo::default()
-    };
-    let (_, hits) = draw(&mut fonts, p, &info);
-    let r = hits.undo.unwrap();
-    assert_eq!((r.x + r.w, r.y, r.h), (1360, 1724, 104));
-    let (x, y) = r.centre();
-    assert_eq!(hits.tap(x, y), Tap::Undo);
-}
-
-#[test]
-fn minutes_and_shares_count_words() {
+fn minutes_count_words() {
     let ch = Chapter {
         blocks: vec![
             Block::Heading {
@@ -304,12 +247,8 @@ fn minutes_and_shares_count_words() {
     assert_eq!(w.total(), 840);
     assert_eq!(w.before(&ch, (2, 0)), 210);
     assert_eq!(w.before(&ch, (2, 50)), 220);
-    assert_eq!(w.minutes_left(&ch, (2, 0)), 3);
-    assert_eq!(w.minutes_left(&ch, (3, 0)), 1);
-    assert_eq!(w.share(&ch, (2, 0)), 0.25);
-    assert_eq!(w.share(&ch, (3, 0)), 1.0);
-    assert_eq!(share_of_book(&[100, 300], 1, 0.5), 0.625);
-    assert_eq!(share_of_book(&[], 0, 0.5), 0.0);
+    assert_eq!(w.minutes(&ch, (2, 0), (3, 0)), 3);
+    assert_eq!(w.minutes(&ch, (3, 0), (3, 0)), 1);
 }
 
 #[test]
@@ -329,30 +268,20 @@ fn languages_are_told_apart() {
 
 #[test]
 fn settings_that_move_no_word_keep_the_pages() {
-    let t = TextSettings::default();
-    let dark = TextSettings {
-        darker: true,
-        page_edge: false,
+    let t = Settings::default();
+    let dark = Settings {
+        weight: Weight::Dark,
+        edge: false,
         ..t
     };
     assert!(t.same_pages(&dark));
-    assert!(!t.same_pages(&TextSettings {
-        bottom_line: false,
-        ..t
-    }));
-}
-
-#[test]
-fn the_quote_of_a_highlight_takes_at_most_four_lines() {
-    let mut fonts = Fonts::new();
-    assert_eq!(draw_quote(&mut fonts, None, 0, "One line."), 64);
-    assert_eq!(draw_quote(&mut fonts, None, 0, &TEA.repeat(3)), 256);
+    assert!(!t.same_pages(&Settings { foot: false, ..t }));
 }
 
 #[test]
 fn a_name_from_outside_the_text_looks_like_one_inside() {
     let mut fonts = Fonts::new();
-    let t = TextSettings::default();
+    let t = Settings::default();
     let whole = chapter(1);
     let mut short = whole.clone();
     short.blocks.remove(0);
@@ -365,11 +294,29 @@ fn a_name_from_outside_the_text_looks_like_one_inside() {
             name,
             ..PageInfo::default()
         };
-        (p.text_baselines(), draw(&mut fonts, &p, &info).0)
+        (p.text_baselines(), draw(&mut fonts, &p, &info).canvas)
     };
     let (inside, a) = shot(&whole, "");
     let (outside, b) = shot(&short, "Chapter Seven");
     assert_eq!(inside[1..], outside[..]);
     let differ = a.pixels.iter().zip(&b.pixels).filter(|(a, b)| a != b);
     assert_eq!(differ.count(), 0);
+}
+
+#[test]
+fn a_bookmark_at_a_chapter_opening_keeps_words_of_the_text() {
+    let head = Block::Heading {
+        level: 1,
+        text: vec![Run::plain("Chapter Seven\nA Mad Tea-Party")],
+    };
+    let ch = Chapter {
+        blocks: vec![
+            head,
+            Block::Paragraph(vec![Run::plain("There was a table set out.")]),
+        ],
+        ..Default::default()
+    };
+    let m = Bookmark::new(&ch, 6, (0, 0), (1, 5));
+    assert_eq!(m.words, "There was a table set out.");
+    assert_eq!((m.pos(), m.find(&ch)), ((0, 0), (0, 0)));
 }

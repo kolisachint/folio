@@ -73,6 +73,11 @@ pub enum TouchEffect {
         mode: i32,
         moved: bool,
     },
+    /// Another page is up; `clean`: with a full refresh.
+    Turned {
+        forward: bool,
+        clean: bool,
+    },
     /// Two fingers are at this zoom.
     Zooming(f32),
     /// A tap on a button of the app.
@@ -320,8 +325,8 @@ impl PdfReader {
         !self.sheet.has_work() && self.pdf.known_survey().is_some_and(Survey::is_picture_book)
     }
 
-    pub fn on_answer(&self) -> bool {
-        self.sheet.answer_number(self.page).is_some()
+    pub fn is_answer(&self, page: usize) -> bool {
+        self.sheet.answer_number(page).is_some()
     }
 
     pub fn zoom(&self) -> f32 {
@@ -410,7 +415,7 @@ impl PdfReader {
     }
 
     pub fn is_split(&self) -> bool {
-        self.writing && self.split && self.on_answer()
+        self.writing && self.split && self.is_answer(self.page)
     }
 
     /// Top (0) or bottom half of the answer page.
@@ -590,9 +595,9 @@ impl PdfReader {
             return TouchEffect::AtEnd(forward);
         };
         self.goto(to, if forward { 0.0 } else { 1.0 });
-        TouchEffect::Show {
-            mode: self.turn_mode(),
-            moved: true,
+        TouchEffect::Turned {
+            forward,
+            clean: self.turn_mode() == MODE_FULL,
         }
     }
 
@@ -1402,7 +1407,7 @@ mod tests {
             TouchEffect::Show {
                 mode: MODE_CONTENT,
                 moved: true
-            }
+            } | TouchEffect::Turned { clean: false, .. }
         )
     }
 
@@ -1441,7 +1446,8 @@ mod tests {
         let (mut r, _d) = open();
         let modes: Vec<i32> = (0..6)
             .map(|i| match r.turn(i % 2 == 0) {
-                TouchEffect::Show { mode, .. } => mode,
+                TouchEffect::Turned { clean: true, .. } => MODE_FULL,
+                TouchEffect::Turned { .. } => MODE_CONTENT,
                 e => panic!("{e:?}"),
             })
             .collect();

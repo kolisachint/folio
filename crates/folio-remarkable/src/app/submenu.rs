@@ -2,38 +2,31 @@
 //! Bookmarks, Highlights and Text. They are sheets over the page, which
 //! stays as it was under them.
 
-use std::collections::VecDeque;
 use std::io;
 
-use folio_layout::{Canvas, GrayImage, Pos};
+use folio_layout::{Canvas, Pos};
 
+use super::papers::Small;
+use super::pdf::page_at;
 use super::{App, OpenBook, Sheet};
 use crate::kit::shapes::Scrub;
 use crate::link::Link;
-use crate::screens::submenu::{self, Act, Chapter, Kind, List, Mark, Mine, Set, TextData, Thumb};
+use crate::screens::submenu::{self, Act, Chapter, Kind, List, Mark, Mine, Set, TextData};
 use crate::screens::submenu::{ToolsData, ZOOMS};
 use crate::screens::{Hits, Screen, Tab};
-use crate::state::{Bookmark, Face, Settings, Weight};
+use crate::state::Bookmark;
 
-/// A strip of a page around a highlight.
-const STRIP: (i32, i32) = (1076, 140);
-/// Small PDF pages kept for the lists.
-const THUMBS_KEPT: usize = 24;
 /// More chapters than this get no ticks on the scrub line.
-const MOST_TICKS: usize = 60;
+const MOST_TICKS: usize = 50;
 
 #[derive(Default)]
 pub(super) struct Menu {
     /// Page of the list on screen, and half of Text.
-    page: usize,
+    pub page: usize,
     text_tab: usize,
-    /// First words of the bookmarks on screen, by their place.
-    words: Vec<(Bookmark, String)>,
-    /// Small pages of the open PDF: `(page, width)`.
-    thumbs: VecDeque<((usize, i32), Option<GrayImage>)>,
-    /// The PDF, and how often its pages had changed.
-    thumbs_of: (String, u64),
-    wanted: Vec<(usize, i32)>,
+    /// Whether Contents had the exact places when it was opened, or only
+    /// the table of contents.
+    exact: bool,
 }
 
 impl<L: Link> App<L> {
@@ -74,6 +67,7 @@ impl<L: Link> App<L> {
     /// Draws one of this module's sheets over the page.
     pub(super) fn draw_menu(&mut self, c: &mut Canvas, s: &Sheet) -> Hits {
         let kind = self.kind();
+        self.want_none();
         match s {
             Sheet::Tools => {
                 let d = self.tools_data();
@@ -113,7 +107,7 @@ impl<L: Link> App<L> {
                 let zoom = self.pdf().map_or(1.0, |r| r.zoom());
                 let d = TextData {
                     kind,
-                    set: self.state.set.clone(),
+                    set: self.state.set,
                     tab: self.menu.text_tab,
                     zoom,
                     zoom_name: crate::pdf_reader::zoom_label(zoom),
@@ -148,8 +142,14 @@ impl<L: Link> App<L> {
                 self.update_sheet()
             }
             Act::Set(s) => self.set(s),
-            Act::GoTo { spine, pos } => self.visit(spine, pos),
-            Act::ToBookmark(m) => self.visit(m.spine as usize, (m.block, m.ch)),
+            Act::GoTo { spine, pos } => {
+                let pos = self.exact_place(spine, pos);
+                self.visit(spine, pos)
+            }
+            Act::ToBookmark(m) => {
+                let m = self.found(&m);
+                self.visit(m.spine as usize, m.pos())
+            }
             Act::DropBookmark(m) => {
                 if let Some(rel) = self.rel() {
                     self.state.remove_bookmark(&rel, &m);
@@ -182,7 +182,7 @@ impl<L: Link> App<L> {
 
     /// One setting changed: the page is set anew under the open sheet.
     fn set(&mut self, s: Set) -> io::Result<()> {
-        let old = self.state.set.clone();
+        let old = self.state.set;
         let zoom = self.pdf().map(|r| r.zoom());
         let mut to_zoom = None;
         let set = &mut self.state.set;
@@ -221,8 +221,8 @@ impl<L: Link> App<L> {
         self.dirty = true;
         if zoom.is_some() {
             self.pdf_set(to_zoom);
-        } else if sets_text(&old, &self.state.set) {
-            self.relayout();
+        } else {
+            self.relayout(&old);
         }
         self.save_now();
         self.update()
@@ -241,7 +241,7 @@ impl<L: Link> App<L> {
         .max(1)
     }
 
-    fn marks(&self) -> Vec<Bookmark> {
+    pub(super) fn marks(&self) -> Vec<Bookmark> {
         self.rel().map_or(Vec::new(), |r| self.state.bookmarks(&r))
     }
 
@@ -254,11 +254,23 @@ impl<L: Link> App<L> {
         }
     }
 
-    fn book_name(&self) -> String {
+    pub(super) fn book_name(&self) -> String {
         match &self.open {
             Some(OpenBook::Text(r)) => r.book.title.clone(),
             Some(OpenBook::Pdf(r)) => r.title.clone(),
             None => String::new(),
+        }
+    }
+
+    /// The number of a place's page, in the digits of the book; empty while
+    /// pages are counted.
+    fn digits_of(&self, spine: usize, pos: Pos) -> String {
+        match &self.open {
+            Some(OpenBook::Text(r)) => r
+                .book_page_of(spine, pos)
+                .map(|p| r.lang.digits(p))
+                .unwrap_or_default(),
+            _ => self.number_of(spine, pos),
         }
     }
 
@@ -274,26 +286,27 @@ impl<L: Link> App<L> {
         }
     }
 
-    fn tools_data(&mut self) -> ToolsData {
+    pub(super) fn tools_data(&mut self) -> ToolsData {
         let marks = self.marks();
         let back = self.read.back;
         let back = back.map(|(s, p)| (self.number_of(s, p), s, p));
-        let mut near: Vec<(Bookmark, String)> = marks
-            .iter()
-            .map(|m| (*m, self.number_of(m.spine as usize, (m.block, m.ch))))
-            .collect();
+        let near = self.nearest(&marks);
         let kept = self.bookmark_here().is_some();
         let written = self.rel().is_some_and(|r| self.has_writing(&r));
         let at = self.read.at;
-        let (here, where_, number, scrub) = match &mut self.open {
+        let (where_, number, scrub) = match &mut self.open {
             Some(OpenBook::Text(r)) => {
-                let here = Bookmark {
-                    spine: r.spine() as u32,
-                    block: r.current_pos().0,
-                    ch: r.current_pos().1,
-                    made_ms: 0,
+                // Under a finger on the line, the place it is at.
+                let under = at.and_then(|a| r.place_at(a));
+                let page = match under {
+                    Some((s, p)) => r.book_page_of(s, p).zip(r.book_pages()),
+                    None => r.page_numbers(),
                 };
-                let number = r.page_numbers().map(|(p, all)| format!("{p} of {all}"));
+                let number = page.map(|(p, all)| format!("{p} of {all}"));
+                let where_ = match under {
+                    Some((s, p)) => r.stop_name(s, p).unwrap_or_default(),
+                    None => r.where_text(),
+                };
                 let ticks = r.tick_fractions();
                 let scrub = Scrub {
                     at: at.unwrap_or_else(|| r.progress_fraction()),
@@ -305,48 +318,38 @@ impl<L: Link> App<L> {
                     pages: false,
                     bookmarks: marks
                         .iter()
-                        .filter_map(|m| r.share_of(m.spine as usize, (m.block, m.ch)))
+                        .filter_map(|m| r.share_of(m.spine as usize, m.pos()))
                         .collect(),
                     back: back.as_ref().and_then(|&(_, s, p)| r.share_of(s, p)),
                 };
-                (here, r.chapter_label(), number.unwrap_or_default(), scrub)
+                (where_, number.unwrap_or_default(), scrub)
             }
             Some(OpenBook::Pdf(r)) => {
                 let all = r.page_count().max(1);
-                let last = (all - 1).max(1) as f32;
-                let share = |p: usize| p as f32 / last;
-                let here = Bookmark {
-                    spine: r.page() as u32,
-                    block: 0,
-                    ch: 0,
-                    made_ms: 0,
-                };
+                // Each page has its part of the line; a knob is in the middle.
+                let share = |p: usize| p as f32 / all as f32;
+                let mid = |p: usize| (p as f32 + 0.5) / all as f32;
                 let scrub = Scrub {
-                    at: at.unwrap_or_else(|| share(r.page())),
+                    at: at.unwrap_or_else(|| mid(r.page())),
                     ticks: if all > MOST_TICKS {
                         Vec::new()
                     } else {
                         (0..all).map(share).collect()
                     },
                     pages: true,
-                    bookmarks: marks.iter().map(|m| share(m.spine as usize)).collect(),
-                    back: back.as_ref().map(|&(_, s, _)| share(s)),
+                    bookmarks: marks.iter().map(|m| mid(m.spine as usize)).collect(),
+                    back: back.as_ref().map(|&(_, s, _)| mid(s)),
                 };
-                (
-                    here,
-                    r.title.clone(),
-                    format!("{} of {all}", r.page() + 1),
-                    scrub,
-                )
+                // Under a finger on the line, the page it is at.
+                let page = at.map_or(r.page(), |a| page_at(a, all));
+                let mut where_ = r.title.clone();
+                if r.is_answer(page) {
+                    where_ += &format!(", {}", r.page_name(page).to_lowercase());
+                }
+                (where_, format!("{} of {all}", page + 1), scrub)
             }
             None => return ToolsData::default(),
         };
-        // The four bookmarks nearest to this page, in reading order.
-        if near.len() > 4 {
-            let after = near.partition_point(|(m, _)| m.at() < here.at());
-            let from = after.saturating_sub(2).min(near.len() - 4);
-            near = near[from..from + 4].to_vec();
-        }
         ToolsData {
             kind: self.kind(),
             where_,
@@ -362,11 +365,51 @@ impl<L: Link> App<L> {
         }
     }
 
+    /// The four bookmarks nearest to the page on screen, without its own,
+    /// in reading order. Nearest by pages, or by letters while pages are
+    /// counted.
+    fn nearest(&self, marks: &[Bookmark]) -> Vec<(Bookmark, String)> {
+        let here = self.bookmark_here();
+        let far = |m: &Bookmark| -> f32 {
+            let (spine, pos) = (m.spine as usize, m.pos());
+            match &self.open {
+                Some(OpenBook::Text(r)) => match (r.page_numbers(), r.book_page_of(spine, pos)) {
+                    (Some((now, _)), Some(p)) => now.abs_diff(p) as f32,
+                    _ => r
+                        .share_of(spine, pos)
+                        .map_or(spine.abs_diff(r.spine()) as f32, |s| {
+                            (s - r.progress_fraction()).abs()
+                        }),
+                },
+                Some(OpenBook::Pdf(r)) => r.page().abs_diff(spine) as f32,
+                None => 0.0,
+            }
+        };
+        let mut near: Vec<&Bookmark> = marks.iter().filter(|m| Some(*m) != here.as_ref()).collect();
+        near.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        near.truncate(4);
+        near.sort_by_key(|m| m.at());
+        near.into_iter()
+            .map(|m| (m.clone(), self.digits_of(m.spine as usize, m.pos())))
+            .collect()
+    }
+
+    /// Where a chapter of the list on screen starts. Until the whole book
+    /// was read the list knows only its file.
+    fn exact_place(&mut self, spine: usize, pos: Pos) -> Pos {
+        let exact = self.menu.exact;
+        match &mut self.open {
+            // `pos` is then the place of the row among those of the file.
+            Some(OpenBook::Text(r)) if !exact => r.find_stop(spine, pos.1 as usize),
+            _ => pos,
+        }
+    }
+
     /// The page of Contents the chapter on screen is on.
     fn page_of_here(&mut self) -> usize {
         match &mut self.open {
             Some(OpenBook::Text(r)) => {
-                let n = r.stops().len();
+                let n = r.stops().0.len();
                 r.current_stop() / submenu::chapters_per_page(n)
             }
             Some(OpenBook::Pdf(r)) => r.page() / submenu::THUMBS,
@@ -380,14 +423,15 @@ impl<L: Link> App<L> {
         let Some(OpenBook::Text(r)) = &mut self.open else {
             return (List::default(), 0);
         };
-        let stops = r.stops();
+        let (stops, exact) = r.stops();
+        self.menu.exact = exact;
         let here = r.current_stop();
         let now = r.page_numbers().map(|(p, _)| p);
         let all = r.book_pages();
         let per = submenu::chapters_per_page(stops.len());
         let starts: Vec<Option<usize>> = stops
             .iter()
-            .map(|s| r.book_page_of(s.spine, s.pos))
+            .map(|s| r.book_page_of(s.spine, s.pos).filter(|_| exact))
             .collect();
         let rows = stops
             .iter()
@@ -397,7 +441,7 @@ impl<L: Link> App<L> {
             .map(|(i, s)| {
                 let next = stops.get(i + 1);
                 let at = |m: &&Bookmark| {
-                    let p = (m.spine as usize, (m.block, m.ch));
+                    let p = (m.spine as usize, m.pos());
                     p >= (s.spine, s.pos) && next.is_none_or(|n| p < (n.spine, n.pos))
                 };
                 let end = match next {
@@ -416,7 +460,10 @@ impl<L: Link> App<L> {
                     title: s.name.clone(),
                     here: i == here,
                     leaves,
-                    bookmarks: marks.iter().filter(at).count(),
+                    bookmarks: match exact {
+                        true => marks.iter().filter(at).count(),
+                        false => 0,
+                    },
                     page: starts[i],
                     spine: s.spine,
                     pos: s.pos,
@@ -436,33 +483,35 @@ impl<L: Link> App<L> {
         let (page, per) = (self.menu.page, submenu::ROWS);
         let pdf = self.pdf().is_some();
         let mut rows = Vec::new();
-        let mut words = Vec::new();
         for m in marks.iter().skip(page * per).take(per) {
-            let (spine, pos) = (m.spine as usize, (m.block, m.ch));
+            let spine = m.spine as usize;
             let mut row = Mark {
-                mark: *m,
-                page: self.number_of(spine, pos),
+                mark: m.clone(),
+                page: self.digits_of(spine, m.pos()),
                 chapter: String::new(),
                 words: String::new(),
                 image: None,
             };
             if pdf {
-                row.chapter = format!("Page {}", spine + 1);
-                row.image = self.thumb(spine, submenu::MARK_W);
+                row.chapter = self.paper_name(spine);
+                // A bare number says what it is.
+                if row.chapter == row.page {
+                    row.chapter = format!("Page {}", row.page);
+                }
+                row.image = self.small(Small::Page(spine, submenu::MARK_W));
             } else {
-                // Reading a chapter for its words takes a moment: once.
-                let known = self.menu.words.iter().find(|(k, _)| k == m);
-                row.words = match known.map(|(_, w)| w.clone()) {
-                    Some(w) => w,
-                    None => self.words_at(m),
-                };
-                words.push((*m, row.words.clone()));
+                // One from an older file: its chapter is read once.
+                if m.words.is_empty() {
+                    row.mark = self.found(m);
+                }
+                row.words = format!("{}…", row.mark.words);
                 let r = self.text();
-                row.chapter = r.and_then(|r| r.stop_name(spine, pos)).unwrap_or_default();
+                row.chapter = r
+                    .and_then(|r| r.stop_name(spine, m.pos()))
+                    .unwrap_or_default();
             }
             rows.push(row);
         }
-        self.menu.words = words;
         List {
             book: self.book_name(),
             rows,
@@ -482,23 +531,14 @@ impl<L: Link> App<L> {
                 rows.push(Mine::Quote {
                     chapter: r.stop_name(spine, pos).unwrap_or_default(),
                     quote: h.quote.clone(),
-                    page: self.number_of(spine, pos),
+                    page: self.digits_of(spine, pos),
                     spine,
                     pos,
                 });
             }
         }
-        if let Some(r) = self.pdf() {
-            let all = r.highlights().into_iter().enumerate();
-            let on: Vec<_> = all
-                .skip(page * per)
-                .take(per)
-                .map(|(i, (p, _))| (i, p, r.page_name(p)))
-                .collect();
-            for (i, page, name) in on {
-                let image = self.thumb(i, STRIP.0);
-                rows.push(Mine::Strip { image, name, page });
-            }
+        if self.pdf().is_some() {
+            rows = self.strip_rows();
         }
         List {
             book: self.book_name(),
@@ -507,91 +547,4 @@ impl<L: Link> App<L> {
             pages: self.quotes().div_ceil(per).max(1),
         }
     }
-
-    // ------------------------------------------------------ small PDF pages
-
-    pub(super) fn pages_data(&mut self) -> List<Thumb> {
-        let (page, per) = (self.menu.page, submenu::THUMBS);
-        let Some(r) = self.pdf() else {
-            return List::default();
-        };
-        let (all, here) = (r.page_count(), r.page());
-        let mut rows = Vec::new();
-        for p in (0..all).skip(page * per).take(per) {
-            rows.push(Thumb {
-                page: p,
-                name: self.pdf().map_or(String::new(), |r| r.page_name(p)),
-                here: p == here,
-                image: self.thumb(p, submenu::THUMB_W),
-            });
-        }
-        List {
-            book: self.book_name(),
-            rows,
-            page,
-            pages: all.div_ceil(per).max(1),
-        }
-    }
-
-    /// A small page if it has been drawn; else the idle work draws it. With
-    /// the width of [`STRIP`], `page` is the number of a highlight instead.
-    fn thumb(&mut self, page: usize, width: i32) -> Option<GrayImage> {
-        let of = self.pdf().map_or(0, |r| r.revision());
-        let rel = (self.rel().unwrap_or_default(), of);
-        if self.menu.thumbs_of != rel {
-            self.menu.thumbs.clear();
-            self.menu.wanted.clear();
-            self.menu.thumbs_of = rel;
-        }
-        let key = (page, width);
-        if let Some((_, t)) = self.menu.thumbs.iter().find(|(k, _)| *k == key) {
-            return t.clone();
-        }
-        if !self.menu.wanted.contains(&key) {
-            self.menu.wanted.push(key);
-        }
-        None
-    }
-
-    /// For the hidden modes: small pages are still to come.
-    pub(super) fn thumbs_wanted(&self) -> bool {
-        matches!(self.sheet, Some(Sheet::Menu(_))) && !self.menu.wanted.is_empty()
-    }
-
-    /// Draws one small page, and shows the list again when all are there.
-    pub(super) fn thumbs_idle(&mut self) -> io::Result<()> {
-        if !matches!(self.sheet, Some(Sheet::Menu(_))) {
-            self.menu.wanted.clear();
-            return Ok(());
-        }
-        if self.menu.wanted.is_empty() || self.touch.is_active() {
-            return Ok(());
-        }
-        let (page, width) = self.menu.wanted.remove(0);
-        let size = (STRIP.0 as u32, STRIP.1 as u32);
-        let image = self.pdf_parts().and_then(|(r, fonts)| {
-            if width == STRIP.0 {
-                let at = *r.highlights().get(page)?;
-                return r.strip(fonts, at, size);
-            }
-            r.thumb(fonts, page, width as u32, width as u32 * 2)
-        });
-        if self.menu.thumbs.len() >= THUMBS_KEPT {
-            self.menu.thumbs.pop_front();
-        }
-        self.menu.thumbs.push_back(((page, width), image));
-        match self.menu.wanted.is_empty() {
-            true => self.update_sheet(),
-            false => Ok(()),
-        }
-    }
-}
-
-/// Whether the text has to be laid out again.
-fn sets_text(a: &Settings, b: &Settings) -> bool {
-    let of = |s: &Settings| -> (u8, Face, Weight, [u8; 4]) {
-        let rest = [s.lines as u8, s.para as u8, s.sides as u8, s.margin as u8];
-        (s.size, s.face, s.weight, rest)
-    };
-    of(a) != of(b) || a.foot != b.foot
 }

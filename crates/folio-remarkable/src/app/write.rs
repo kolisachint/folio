@@ -274,7 +274,7 @@ impl<L: Link> App<L> {
             last_answer: w.offers_new(page),
         };
         let split = r.is_split().then(|| (r.question_number(), r.half()));
-        let answer = r.on_answer();
+        let answer = r.is_answer(r.page());
         write::bar(&mut self.fonts, c, hits, &bar);
         match split {
             Some((q, half)) => write::between(&mut self.fonts, c, hits, q, half),
@@ -287,7 +287,7 @@ impl<L: Link> App<L> {
     pub(super) fn draw_write_sheet(&mut self, c: &mut Canvas, s: &Sheet) -> Hits {
         match s {
             Sheet::AddPages => {
-                self.write.add.on_answer = self.pdf().is_some_and(|r| r.on_answer());
+                self.write.add.on_answer = self.pdf().is_some_and(|r| r.is_answer(r.page()));
                 write::add_pages(&mut self.fonts, c, &self.write.add)
             }
             _ => {
@@ -829,6 +829,7 @@ fn bookmarks_of(l: &[Mark]) -> Vec<Bookmark> {
             block: 0,
             ch: 0,
             made_ms,
+            words: String::new(),
         })
         .collect()
 }

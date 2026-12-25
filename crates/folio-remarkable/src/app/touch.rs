@@ -241,6 +241,8 @@ impl<L: Link> App<L> {
     ) -> io::Result<()> {
         let (x, y) = self.on_page(x, y);
         let ms = ms.max(0) as u64;
+        // The pen marks what is seen.
+        self.settle()?;
         let on_page = self.reading() && self.pdf().is_some_and(|r| !r.is_picture_book());
         if on_page {
             // The bar, the buttons and the map are for tapping; the rest is
