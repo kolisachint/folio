@@ -88,6 +88,9 @@ inline const std::vector<PenKeySpec> &penKeySpecs()
          "baseline_fall_ms: baseline time constant falling to a lower pressure"},
         {"baseline_rise_ms", PenKeyKind::Int, 1, 20000,
          "baseline_rise_ms: baseline time constant rising while not in contact"},
+        {"backfill_ms", PenKeyKind::Int, 0, 200,
+         "backfill_ms: a stroke starts at most this long before its down was sure (more = "
+         "fuller starts, less = fewer hooks from the air)"},
         {"bridge_ms", PenKeyKind::Int, 0, 500,
          "bridge_ms: contact gaps under this do not end the stroke"},
         {"confirm_samples", PenKeyKind::Int, 1, 20,
@@ -156,6 +159,7 @@ inline bool penConfigGetInt(const PenConfig &c, const std::string &key, int &out
     else if (key == "baseline_fall_ms") out = k.baselineFallMs;
     else if (key == "baseline_rise_ms") out = k.baselineRiseMs;
     else if (key == "bridge_ms") out = k.bridgeMs;
+    else if (key == "backfill_ms") out = k.backfillMs;
     else if (key == "confirm_samples") out = k.confirmSamples;
     else if (key == "pen_down") out = k.heightPenDown;
     else if (key == "pen_up") out = k.heightPenUp;
@@ -187,6 +191,7 @@ inline bool penConfigSetInt(PenConfig &c, const std::string &key, int v)
     else if (key == "baseline_fall_ms") k.baselineFallMs = v;
     else if (key == "baseline_rise_ms") k.baselineRiseMs = v;
     else if (key == "bridge_ms") k.bridgeMs = v;
+    else if (key == "backfill_ms") k.backfillMs = v;
     else if (key == "confirm_samples") k.confirmSamples = v;
     else if (key == "pen_down") k.heightPenDown = v;
     else if (key == "pen_up") k.heightPenUp = v;

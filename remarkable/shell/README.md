@@ -53,11 +53,11 @@ with `remarkable/scripts/pen-tune.py` (`show`, `set KEY VALUE...`, `reset`)
 or any text editor; no restart needed.
 
 Keys (range, default): `contact` (rise|height, rise), `rise_threshold`
-(1..2000, 130), `fall_threshold` (0..2000, 60), `peak_fall_pct` (0..90, 15),
+(1..2000, 130), `fall_threshold` (0..2000, 60), `peak_fall_pct` (0..90, 40),
 `saturated_pressure` (0..4095, 4000), `rise_dist_down` (0..255, 16),
 `rise_dist_up` (0..255, 24), `reset_distance` (0..255, 45), `height_corr`
 (-20..20, 0), `baseline_fall_ms` (1..1000, 8), `baseline_rise_ms`
-(1..20000, 400), `bridge_ms` (0..500, 40), `confirm_samples` (1..20, 1),
+(1..20000, 400), `backfill_ms` (0..200, 20), `bridge_ms` (0..500, 15), `confirm_samples` (1..20, 1),
 `median_filter` (0..1, 1), `require_touch` (0..1, 1), `pen_down` (0..4095,
 200), `pen_up` (0..4095, 100), `dist_down` (0..255, 12), `dist_up`
 (0..255, 20), `pen_quiet_ms` (0..5000, 500), `pen_width_default` (0..200, 0

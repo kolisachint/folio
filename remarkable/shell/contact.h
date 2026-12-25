@@ -83,7 +83,7 @@ struct ContactConfig {
     // Rise mode.
     int rise = 130;              // excess over baseline that means contact
     int fall = 60;               // excess under which contact ends (< rise)
-    int peakFallPct = 15;        // ...or under this percent of the stroke's peak
+    int peakFallPct = 40;        // ...or under this percent of the stroke's peak
                                  // excess, whichever is higher (0 = off)
     int saturated = 4000;        // filtered pressure that alone means contact
     int distDown = 16;           // down needs distance <= this
@@ -92,7 +92,8 @@ struct ContactConfig {
     int heightCorr = 0;          // added to the pressure per unit of distance
     int baselineFallMs = 8;      // baseline time constant falling to a lower value
     int baselineRiseMs = 400;    // ... rising to a higher one (not in contact)
-    int bridgeMs = 40;           // gaps under this do not end a stroke
+    int backfillMs = 20;         // a stroke starts at most this long before its down
+    int bridgeMs = 15;           // gaps under this do not end a stroke
     int confirmSamples = 1;      // consecutive hits before Down (saturation skips);
                                  // 1: the median-of-3 already needs 2 of 3 raw high
     bool median = true;          // median-of-3 pressure filter
@@ -270,7 +271,26 @@ private:
     {
         ev.backfill.clear();
         int64_t first = ev.seq;
-        const int64_t windowStart = std::max(lowSeq_ + 1, ev.seq - 63);
+        int64_t windowStart = std::max(lowSeq_ + 1, ev.seq - 63);
+        // The pressure falls all the way down to the glass and rises from the
+        // touch on: what lies before its lowest point is the way through the
+        // air, and drawn it is a hook at the start of the letter (measured:
+        // up to 31 px). So the stroke starts at that lowest point, near the
+        // glass, and not longer ago than backfillMs.
+        int low = 0;
+        bool haveLow = false;
+        for (const auto &pr : recent_) {
+            if (pr.first < windowStart || recent_.back().second.tMs - pr.second.tMs > cfg_.backfillMs ||
+                pr.second.distance > cfg_.distDown)
+                continue;
+            if (!haveLow || pr.second.pressure <= low) {
+                haveLow = true;
+                low = pr.second.pressure;
+                first = pr.first;
+            }
+        }
+        windowStart = haveLow ? first : ev.seq;
+        first = ev.seq;
         for (const auto &pr : recent_) {
             if (pr.first < windowStart)
                 continue;

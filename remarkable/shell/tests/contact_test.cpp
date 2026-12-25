@@ -60,6 +60,54 @@ struct Rig {
     }
 };
 
+// The tests of bridging describe a bridge of 40 ms, whatever the default is.
+static ContactConfig bridge40()
+{
+    ContactConfig c;
+    c.bridgeMs = 40;
+    return c;
+}
+
+// Seen in the owner's writing: hooks before a letter, drawn from
+// the way down through the air, and lines between letters after a quick lift.
+static void testNoHooksNoJoins()
+{
+    Rig r;
+    r.det.configure(ContactConfig{});
+    r.hover(50, 3700, 30);
+    ContactEvent down;
+    for (int i = 0; i < 20; ++i) {  // coming down: the pressure falls
+        PenSample s;
+        s.inRange = s.touch = true;
+        s.pressure = 3700 - 5 * i;
+        s.distance = 30 - i * 3 / 2;
+        s.x = i * 3;
+        CHECK(r.feed(s).type == ContactEvent::None);
+    }
+    for (int i = 0; i < 12 && down.type != ContactEvent::Down; ++i) {  // on the glass
+        PenSample s;
+        s.inRange = s.touch = true;
+        s.pressure = 3600 + 40 * i;
+        s.distance = 2;
+        s.x = 60 + i;
+        down = r.feed(s);
+    }
+    CHECK(down.type == ContactEvent::Down);
+    CHECK(!down.backfill.empty() && down.backfill.front().x >= 57);
+    // Written firmly, then a lift of 24 ms: two strokes, no line between.
+    r.press(50, 4095, 6);
+    int ups = 0;
+    for (int i = 0; i < 12; ++i) {
+        PenSample s;
+        s.inRange = s.touch = true;
+        s.pressure = 3650;
+        s.distance = 9;
+        ups += r.feed(s).type == ContactEvent::Up;
+    }
+    CHECK(ups == 1);
+    CHECK(r.press(1, 4095, 3).type != ContactEvent::Move);
+}
+
 static void testHealthyPen()
 {
     // Pressure 0 in the air, a firm rise on contact: works like the old rule.
@@ -87,7 +135,7 @@ static void testFaultyPen()
     // The owner's pen: ~3700 in the air with BTN_TOUCH on, 4095 on contact.
     // Hovering low must not draw; contact must; lifting must end it.
     Rig r;
-    r.det.configure(ContactConfig{});
+    r.det.configure(bridge40());
     r.hover(50, 3600, 12);
     CHECK(!r.det.contact());
     r.hover(50, 3680, 6);  // lower and warmer: baseline follows slowly
@@ -424,7 +472,7 @@ static void testBridge()
     // A quick tap (20 ms down): the up is held for the bridge, then sent;
     // nothing is sent for the held samples, and no second stroke appears.
     Rig r;
-    r.det.configure(ContactConfig{});
+    r.det.configure(bridge40());
     r.hover(50, 3650, 10);
     int downs = 0, ups = 0, moves = 0;
     const auto count = [&](ContactEvent ev) {
@@ -467,7 +515,7 @@ static void testBridge()
     // one: no up/down between, the next sample is a move (so ink joins the
     // two ends). That is the bridge's known cost.
     Rig r2;
-    r2.det.configure(ContactConfig{});
+    r2.det.configure(bridge40());
     r2.hover(50, 3650, 10);
     r2.press(10, 4095, 3);
     for (int i = 0; i < 10; ++i) {  // 20 ms lifted (first sample: median tail)
@@ -504,6 +552,7 @@ static void testBridge()
 
 int main()
 {
+    testNoHooksNoJoins();
     testHealthyPen();
     testFaultyPen();
     testLightSlowStrokeAndBackfill();
