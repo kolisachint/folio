@@ -90,10 +90,13 @@ and palm behaviour come with it, unchanged.
   ends a stroke at once.
 - Live ink (`ink.h`): the shell draws the stroke on its own page copy
   inside the INK areas the core named (up to 4 rectangles; a stroke
-  stays in the area it starts in). Pen black, highlighter gray 187
+  stays in the area it starts in, at the style and width it went down
+  with — a later INK change never redraws it). Pen black, highlighter gray 187
   (darkens only), eraser draws nothing (PEN still goes to the core).
   Places arrive sub-pixel (1/256 px, PEN fields 6/7 when the core's
-  HELLO asks) and pass through the same one-euro filter the core keeps
+  HELLO asks), carried through the detector in `PenSample` xf/yf so
+  backfilled and replayed samples keep their own places even at equal
+  kernel times, and pass through the same one-euro filter the core keeps
   its points with, drawn as anti-aliased segments with the core's
   capsule coverage; on lifting the line ends at the pen's true last
   place. The live line and the finished stroke are the same shape.
@@ -175,8 +178,8 @@ Keys (range, default):
 | `peak_fall_pct` (0..90, 25) | contact also ends under this % of the stroke's peak rise |
 | `glass_fall` (0..2000, 0) | on the glass a stroke ends only under this rise; 0 = off, 30 to try: fewer cut letters, longer stroke ends |
 | `glass_dist` (0..255, 3) | ABS_DISTANCE at or under this is "on the glass" for `glass_fall` |
-| `glass_hold` (0..2000, 30) | on the glass, samples under the normal fall line but at/above this are held (alive, not drawn): light dips survive, lift-off decays draw no tail; 0 = off, 30 to try |
-| `glass_hold_ms` (0..60000, 300) | a glass hold lasts at most this long |
+| `glass_hold` (0..2000, 30) | on the glass, samples under the normal fall line but at/above this are held (alive, not drawn) — below the near-gate line only (see `near_rise`): at/above it at distance <= `near_dist` samples are normal Moves; light dips survive, lift-off decays draw no tail; 0 = off, 30 to try |
+| `glass_hold_ms` (0..60000, 300) | a glass hold lasts at most this long before a moved hold is flushed as replay (a resting pen's hold still ends the stroke); a long hold at a lift replays trimmed of its last 40 ms |
 | `sat_dist` (0..255, 14) | `saturated_pressure` alone means contact only at ABS_DISTANCE at/under this; 16 = off |
 | `near_rise` (0..2000, 0) | the on-the-glass early gate needs this rise; 0 = `early_rise` |
 | `saturated_pressure` (0..4095, 4000) | filtered pressure that alone means contact at once |
@@ -270,7 +273,9 @@ From `contact.h`, `../docs/ARCHITECTURE.md` and `../docs/FACTS.md`
 - Changing a screen-mode item's geometry or mode damages its old and
   new rectangles (measured, `rm.*` logs): placements must stay boring
   — ink items lie over the INK areas in Pen and stay through strokes,
-  and a clean PRESENT takes them off inside its own damage.
+  and a clean PRESENT takes them off inside its own damage. INK off
+  suspends them the same way, so INK coming back on is placed by the
+  next hover, never by a small PRESENT in between.
 - Qt's update gathering (5 ms by default) was costing live ink about
   5 ms: drawing 1.5 ms after the pen's event instead of 6.5 ms with
   `QT_QPA_UPDATE_IDLE_TIME=0`.

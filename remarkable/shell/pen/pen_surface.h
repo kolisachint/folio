@@ -123,10 +123,12 @@ public:
     void onTouchMove(const folio::TouchContact &c, qint64 now);
     void onTouchUp(const folio::TouchContact &c, qint64 now);
     void onTouchCancel(qint64 now); // Qt TouchCancel: everything is gone
-    // Qt TouchBegin: the glass was empty, so anything the palm filter
-    // still holds is stale (a lost release); accepted ones are
-    // cancelled to the core and all held contacts dropped (palm.h).
-    void onTouchBegin(qint64 now);
+    // Qt TouchBegin, with the event's point ids and the ids in state
+    // Pressed: held contacts absent from the event (or pressed anew)
+    // are stale and dropped, accepted ones cancelled to the core; a
+    // contact the event lists in another state is kept (palm.h).
+    void onTouchBegin(qint64 now, const std::vector<int> &presentIds,
+                      const std::vector<int> &pressedIds);
 
 private:
     void onPen(const PenSnapshot &s);
@@ -173,9 +175,6 @@ private:
 
     folio::LiveInk ink_;   // off until the core sends INK
     bool subpixel_ = false;  // the core reads PEN fields 6/7 (HELLO flag)
-    // Recent snapshots' sub-pixel places by kernel time, so a stroke the
-    // contact detector backfills keeps them (its samples carry whole px).
-    std::vector<std::pair<qint64, folio::FPoint>> recent_;
     std::vector<folio::Box> touchAreas_; // as last set by the core
     folio::Box inkDirty_;  // joined box of the ink drawn in this batch, painted once
     ScreenModes modes_;    // does nothing unless enabled

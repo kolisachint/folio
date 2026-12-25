@@ -138,9 +138,14 @@ public:
         // INK off (no areas at all): the writing is over on every mode,
         // so the settle box goes with this PRESENT too - its removal
         // damages its own box, not the whole page. (A non-pen tool with
-        // areas keeps the mode 0 rule below.)
-        if (inkAreas_.empty())
+        // areas keeps the mode 0 rule below.) Suspend the ink items
+        // too: if INK comes back on before the next hover, its Pen
+        // item must not be placed by this next PRESENT (a small one
+        // would put Pen mode over the whole page).
+        if (inkAreas_.empty()) {
             forgetSettle();
+            inkSuspended_ = true;
+        }
         Frame f;
         if (mode == kModeFullClean) {
             f.ghostClear = true;

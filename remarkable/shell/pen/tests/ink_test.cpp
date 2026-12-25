@@ -75,6 +75,26 @@ int main()
         ink.set(1, -50, -50, 0x7fffffff, 0x7fffffff, 0, 0);
         CHECK(ink.on() && ink.rects()[0].x1 == kPageW && ink.rects()[0].y0 == 0);
     }
+    { // A stroke keeps the width (and style) it went down with: an INK
+      // width change mid-stroke, and one while it waits for a PRESENT,
+      // must not redraw it at the new width.
+        LiveInk ink;
+        Page p;
+        ink.setCounted(true);
+        ink.set(1, 0, 0, kPageW, kPageH, kStylePen, 2);
+        ink.down(p.data(), {300, 500});
+        ink.move(p.data(), {500, 500});
+        ink.set(1, 0, 0, kPageW, kPageH, kStylePen, 40); // width changes mid-stroke
+        ink.move(p.data(), {700, 500});
+        ink.up(p.data());
+        CHECK(p.thick(400) == 2 && p.thick(600) == 2);
+        // Waiting stroke redrawn by a PRESENT after another width change:
+        ink.set(1, 0, 0, kPageW, kPageH, kStylePen, 60);
+        p.fill(kPageBox, 255);
+        ink.presented(p.data(), kPageBox, 0); // core has not seen it: back on top
+        CHECK(p.thick(500) == 2);
+        CHECK(p.at(500, 500) < 255 && p.at(500, 480) == 255); // no 60-wide halo
+    }
     { // The highlighter only darkens: print stays, a second pass changes nothing.
         LiveInk ink;
         Page p;

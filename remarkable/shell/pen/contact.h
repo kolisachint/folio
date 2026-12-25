@@ -73,7 +73,16 @@
 //   Without the shell consuming `replay` the same hold joins straight
 //   chords across dips (126 joins >6 px) - better than cuts, worse paths.
 //   A hold lasts at most `glassHoldMs` (300), so a pen resting on the
-//   glass cannot hold a stroke open.
+//   glass cannot hold a stroke open. Two refinements, from the failure
+//   where a firm start (fall line ~99) went light at +85 for 400 ms and
+//   every sample was held then dropped - light writing lost whole:
+//   (a) at/above the near-gate line (`nearRise`, else `earlyRise`) at
+//   distance <= `nearDist` the sample is a normal Move, held samples
+//   replay first - only below that line is anything held; (b) a hold
+//   that ran over 60 ms is real writing: at the cap a moved hold is
+//   flushed as replay instead of cutting, and at an up a long hold is
+//   replayed trimmed (its last 40 ms, the lift decay, stays undrawn,
+//   so no tail comes back). Short holds still drop whole at an up.
 // - Saturation alone (`satDist`, default 14) needs the pen near the glass:
 //   in pen-132136's first seconds and after long pauses the hovering
 //   pressure itself reaches 4000-4095 at distance 16, and the old rule
@@ -103,6 +112,7 @@
 // sends 0). Baseline, confirm and bridge timing all use that clock.
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <deque>
 #include <utility>
@@ -116,6 +126,10 @@ struct PenSample {
     bool rubber = false;   // the rubber end, not the pen end
     bool resync = false;   // first sample after SYN_DROPPED: state was re-read
     int x = 0, y = 0;      // page pixels (raw units are fine for replay)
+    double xf = 0, yf = 0; // the same place, sub-pixel (page px when the
+                           // caller has them; carried untouched through
+                           // backfill/replay so equal-time samples keep
+                           // their own places)
     int pressure = 0;      // ABS_PRESSURE, raw (0..4095)
     int distance = 0;      // ABS_DISTANCE, raw (0..255)
     int tiltX = 0, tiltY = 0;  // ABS_TILT_X/Y, raw (verify)
@@ -181,11 +195,13 @@ struct ContactEvent {
     // Down only: the samples the stroke starts with, oldest first, ending with
     // the sample fed now. Empty for other events.
     std::vector<PenSample> backfill;
-    // Move only, glass hold: the held samples before this one, oldest first,
-    // to be drawn/sent (in order) before the sample fed now, so a recovered
-    // dip keeps its true path instead of a straight chord. Empty unless a
-    // hold just ended. If the stroke ended during the hold the held samples
-    // are dropped, which is the point: the lift-off decay draws no tail.
+    // Move (recovery / cap flush) and Up (long hold, trimmed): glass-
+    // hold samples before this one, oldest first, to be drawn/sent (in
+    // order) before the sample fed now (or before the up), so a
+    // recovered dip keeps its true path instead of a straight chord.
+    // Empty unless a hold just ended. A short hold that ends in an up
+    // is dropped whole, which is the point: the lift-off decay draws
+    // no tail; a long hold's replay is trimmed of its last 40 ms.
     std::vector<PenSample> replay;
 };
 
@@ -223,9 +239,11 @@ public:
 
         if (s.resync) {
             const bool was = contact_;
+            auto rep = trimmedHeldReplay();
             resetState();
             if (was) {
                 ev.type = ContactEvent::Up;
+                ev.replay = rep;
                 noteUp();
             }
             return ev;
@@ -259,6 +277,7 @@ public:
             if (contact_) {
                 contact_ = false;
                 ev.type = ContactEvent::Up;
+                ev.replay = trimmedHeldReplay();
                 noteUp();
             }
             return ev;
@@ -273,6 +292,7 @@ public:
             if (contact_) {
                 contact_ = false;
                 ev.type = ContactEvent::Up;
+                ev.replay = trimmedHeldReplay();
                 noteUp();
             }
             return ev;
@@ -328,6 +348,7 @@ public:
                 gapSince_ = -1;
                 holdSince_ = -1;
                 held_.clear();
+                heldAt_.clear();
                 candCount_ = 0;
                 ev.type = ContactEvent::Down;
                 // If no baseline existed when this approach began (the pen
@@ -355,12 +376,22 @@ public:
         // resting on the glass cannot hold a stroke open for ever.
         if (cfg_.glassHold > 0 && touchOk && s.distance <= cfg_.glassDist &&
             excess >= cfg_.glassHold && !sat) {
-            if (excess >= normalFall) {
+            // At or above the near-gate line on the glass the hand is
+            // writing, not dipping: draw it as a normal Move (held
+            // samples replay first). Holding everything under the
+            // stroke's own fall line lost a whole light stretch
+            // (a firm start, then +85 for 400 ms: all held, then all
+            // dropped at the cap or the lift).
+            const int nearGate = cfg_.nearRise > 0 ? cfg_.nearRise : cfg_.earlyRise;
+            const bool nearMove = nearGate > 0 && excess >= nearGate &&
+                                  s.distance <= cfg_.nearDist;
+            if (excess >= normalFall || nearMove) {
                 holdSince_ = -1;
                 gapSince_ = -1;
                 ev.type = ContactEvent::Move;
                 ev.replay = held_;
                 held_.clear();
+                heldAt_.clear();
                 return ev;
             }
             if (holdSince_ < 0)
@@ -368,7 +399,22 @@ public:
             if (now_ - holdSince_ <= cfg_.glassHoldMs) {
                 gapSince_ = -1;
                 held_.push_back(s);
+                heldAt_.push_back(now_);
                 return ev;  // held: alive, nothing drawn yet
+            }
+            // Cap spent, pen still on the glass at/above glassHold: if
+            // the held stretch actually moved, it was light writing,
+            // not a rest - draw it (replay on this Move) instead of
+            // cutting the stroke. A resting pen (held places equal)
+            // falls through and ends as before.
+            if (heldPathPx() > 12) {
+                holdSince_ = -1;
+                gapSince_ = -1;
+                ev.type = ContactEvent::Move;
+                ev.replay = held_;
+                held_.clear();
+                heldAt_.clear();
+                return ev;
             }
             // Cap spent: fall through to the normal rules. holdSince_ stays
             // in the past (recovery above resets it), so the cap does not
@@ -382,11 +428,18 @@ public:
             onGlass ? double(std::min(cfg_.glassFall, cfg_.fall)) : normalFall;
         const bool ok = touchOk && s.distance <= cfg_.distUp && (excess >= fallNow || sat);
         if (ok) {
+            // Recovery by saturation (sat skips the hold block above)
+            // replays the held samples too, and must reset the hold
+            // clock: otherwise a later dip finds its glassHoldMs
+            // already spent on a hold that already ended.
+            if (sat || excess >= normalFall)
+                holdSince_ = -1;
             gapSince_ = -1;
             ev.type = ContactEvent::Move;
             if (!held_.empty()) {
                 ev.replay = held_;
                 held_.clear();
+                heldAt_.clear();
             }
             return ev;
         }
@@ -398,6 +451,11 @@ public:
             candCount_ = 0;
             lowSeq_ = ev.seq;
             ev.type = ContactEvent::Up;
+            // A long hold that moved was real writing; replay it
+            // trimmed (see trimmedHeldReplay) instead of dropping it
+            // all at the lift. Short holds (the usual lift decay)
+            // still drop whole, so no tail.
+            ev.replay = trimmedHeldReplay();
             noteUp();
         }
         // Otherwise: inside a bridged gap. Nothing is sent for these samples.
@@ -498,6 +556,39 @@ private:
         lowDistSince_ = -1;
         holdSince_ = -1;
         held_.clear();
+                heldAt_.clear();
+    }
+
+    // Path length of the held samples so far, in sample units (page
+    // px in the shell): a resting pen's held places are equal, real
+    // light writing moves.
+    double heldPathPx() const
+    {
+        double n = 0;
+        for (size_t i = 1; i < held_.size(); ++i)
+            n += std::hypot(double(held_[i].x - held_[i - 1].x),
+                            double(held_[i].y - held_[i - 1].y));
+        return n;
+    }
+
+    // Held samples worth drawing at an up, trimmed: only a hold that
+    // ran over 60 ms is real writing worth saving, and its last
+    // 40 ms is the lift decay (pressure falling, hand still
+    // travelling), so it stays undrawn - saving the rest must not
+    // bring tails back. Short holds drop whole, as before. (No
+    // movement guard here: replaying a stationary hold draws
+    // nothing new, and slow writing moves little in 60 ms.)
+    std::vector<PenSample> trimmedHeldReplay() const
+    {
+        if (held_.size() < 2 || heldAt_.size() != held_.size() ||
+            heldAt_.back() - heldAt_.front() <= 60)
+            return {};
+        const int64_t cut = heldAt_.back() - 40;
+        std::vector<PenSample> out;
+        for (size_t i = 0; i < held_.size(); ++i)
+            if (heldAt_[i] <= cut)
+                out.push_back(held_[i]);
+        return out;
     }
 
     void noteUp()
@@ -505,7 +596,10 @@ private:
         haveUp_ = true;
         lastUpNow_ = now_;
         minExcessSinceUp_ = 1e9;
-        held_.clear();  // a hold that ends in an up drops its samples (no tail)
+        // The caller has already taken any trimmed end-of-hold replay
+        // (trimmedHeldReplay); what is left drops with the up (no tail).
+        held_.clear();
+        heldAt_.clear();
     }
 
     ContactConfig cfg_;
@@ -525,7 +619,8 @@ private:
     double minExcessSinceUp_ = 1e9;  // lowest excess since that up (gate (a))
     int64_t lowDistSince_ = -1;   // internal clock since distance <= nearDist (gate (b))
     int64_t holdSince_ = -1;      // internal clock since the current glass hold began
-    std::vector<PenSample> held_;  // glass-hold samples, replayed on recovery
+    std::vector<PenSample> held_;       // glass-hold samples, replayed on recovery
+    std::vector<int64_t> heldAt_;       // internal clock at each held sample
     int64_t now_ = 0;
     int64_t lastRawT_ = 0;
     bool haveT_ = false;

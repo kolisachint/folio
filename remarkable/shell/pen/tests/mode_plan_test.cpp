@@ -227,6 +227,29 @@ int main()
         s.step([&](ModePlan &p) { return p.onPenInRange(true, 5000); });
         CHECK(!s.plan.items()[kItemInk0].on);
     }
+    // The sequence in the review: writing, INK off, a full PRESENT of
+    // a new page, INK on again, then a small PRESENT (a bubble). The
+    // Pen item must not be placed over the whole page by that small
+    // PRESENT; it comes back at the next hover, as after any clean
+    // PRESENT.
+    {
+        Sim s;
+        LiveInk ink;
+        shellOnInk(s.plan, ink, kInkOnly, 0, 49, kPageW, 1824 - 49, kStylePen, 4);
+        s.step([&](ModePlan &p) { return p.onPresent(kModeFullClean, kPage); });
+        s.step([&](ModePlan &p) { return p.onPenInRange(true, 0); });
+        CHECK(s.plan.items()[kItemInk0].on); // writing: Pen item placed
+        shellOnInk(s.plan, ink, kInkOff, 0, 0, 0, 0, kStylePen, 0);
+        s.step([&](ModePlan &p) { return p.onPresent(kModeContent, kPage); }); // new page
+        CHECK(!s.plan.items()[kItemInk0].on);
+        shellOnInk(s.plan, ink, kInkOnly, 0, 49, kPageW, 1824 - 49, kStylePen, 4);
+        const Box bubble{100, 800, 400, 900};
+        s.step([&](ModePlan &p) { return p.onPresent(kModeContent, bubble); });
+        CHECK(!s.plan.items()[kItemInk0].on); // not placed by the small PRESENT
+        s.step([&](ModePlan &p) { return p.onPenInRange(false, 100); });
+        s.step([&](ModePlan &p) { return p.onPenInRange(true, 200); });
+        CHECK(s.plan.items()[kItemInk0].on); // hover restores it, as usual
+    }
     // Screen modes enabled late (pen.conf 0 -> 1 while running): the
     // plan replays everything it currently wants, as newly emitted.
     {
