@@ -49,8 +49,12 @@ bool ScreenModes::enable(QQuickItem *page)
         dlsym(h, "_ZN16EPScreenModeItemC1EP10QQuickItem"));
     const auto setMode = reinterpret_cast<void (*)(void *, int)>(
         dlsym(h, "_ZN16EPScreenModeItem7setModeENS_4ModeE"));
-    if (!ctor || !setMode) {
-        qWarning() << "screen modes: EPScreenModeItem not in the library, plugin default";
+    const auto mode = reinterpret_cast<int (*)(const void *)>(
+        dlsym(h, "_ZNK16EPScreenModeItem4modeEv"));
+    if (!ctor || !setMode || !mode) {
+        qWarning() << "screen modes: EPScreenModeItem symbol(s) missing (ctor" << bool(ctor)
+                   << "setMode" << bool(setMode) << "mode" << bool(mode)
+                   << "), plugin default";
         return false;
     }
     for (Item *item : {&present_, &ink_}) {
@@ -65,18 +69,28 @@ bool ScreenModes::enable(QQuickItem *page)
         item->self = mem;
     }
     setMode_ = setMode;
-    qInfo() << "screen modes: on";
+    mode_ = mode;
+    // The constructor leaves mode Ui (3) at offset 0x10; read it back once
+    // so a library whose layout differs is spotted in the log (verify).
+    qInfo() << "screen modes: on, ctor mode reads back"
+            << mode_(static_cast<QQuickItem *>(present_.self));
     return true;
 }
 
 void ScreenModes::place(Item &item, Mode mode, const QRect &r)
 {
     auto *q = static_cast<QQuickItem *>(item.self);
+    // Geometry first, then the mode: setMode() calls update(), and the node
+    // reads both at the next sync, so both must be settled before the
+    // caller's own update().
     q->setPosition(QPointF(r.topLeft()));
     q->setSize(QSizeF(r.size()));
     if (item.mode != mode) {
         item.mode = mode;
         setMode_(item.self, mode);
+        if (mode_ && mode_(item.self) != mode)
+            qWarning() << "screen modes: mode read-back mismatch, want" << mode << "got"
+                       << mode_(item.self) << "(verify)";
     }
 }
 
@@ -104,6 +118,7 @@ void ScreenModes::present(int presentMode, const QRect &r)
 
 void ScreenModes::ink(const QRect &r)
 {
+    inkRect_ = r;
     if (setMode_)
         place(ink_, Pen, r);
 }

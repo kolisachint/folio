@@ -5,6 +5,14 @@
 // this was first tried). Undocumented, and not seen working in the app yet
 // (verify), so it is off unless the shell runs with --screen-modes. Anything
 // missing in the library leaves the plugin's own choice.
+//
+// Read in libqsgepaper.so (2026-12-25): the item's paint node carries its
+// mode and its own rectangle; the renderer starts from EPScreenModeMap's
+// uiScreenMode (Content, 4) for the whole damaged region and then lets each
+// screen-mode node's rectangle override, in scene-graph order, last wins.
+// So an ink rectangle placed after (above) a present rectangle wins where
+// they overlap. The ink rectangle must stay tight around the stroke: a
+// full-page Pen item would make the whole damage refresh as pen (verify).
 
 #include <QRect>
 
@@ -21,7 +29,9 @@ public:
     // A PRESENT of rectangle r: its mode, one of protocol.h's PresentMode.
     void present(int presentMode, const QRect &r);
     // Where live ink may be drawn; an empty rectangle while there is none.
+    // The rectangle actually placed, so callers need not re-place it.
     void ink(const QRect &r);
+    const QRect &inkRect() const { return inkRect_; }
 
 private:
     struct Item {
@@ -31,5 +41,7 @@ private:
     void place(Item &item, Mode mode, const QRect &r);
 
     Item present_, ink_;
+    QRect inkRect_;  // last rectangle given to ink(), empty when none
     void (*setMode_)(void *, int) = nullptr;
+    int (*mode_)(const void *) = nullptr;  // read-back check, may be null
 };
