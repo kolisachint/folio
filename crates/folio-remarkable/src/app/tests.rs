@@ -1583,6 +1583,11 @@ impl Panel {
         }
     }
     fn check(&mut self, app: &mut Mem, what: &str) {
+        // A sweep is a transient picture: its strips are not the
+        // settled page this compares the panel with, and pacing by
+        // the clock means copying its steps no longer finishes it.
+        // Finish it first (its clean page is copied by the loop below).
+        app.finish_sweep().unwrap();
         copy_presents(app, &mut self.pixels, &mut self.seen);
         assert!(!app.presenter.has_outstanding());
         app.draw_base();

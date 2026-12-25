@@ -204,12 +204,20 @@ impl<L: Link> App<L> {
                 let n = if end { last } else { n + 1 };
                 let (cx, cy, r) = s.disc;
                 let part = clip(sky_rect(cx, cy, r));
-                // Drawn aside: only the disc is new, not what stands there.
-                let mut c = page();
-                sky(&mut c, cx, cy, r, s.part, SKY_STEPS[n]);
-                blit(&mut c, &self.base, s.front);
-                blit(&mut self.base, &c, part);
-                if n < last {
+                if n == last {
+                    // The finished sky is drawn whole. The steps below
+                    // blit what stands in front of the disc back over
+                    // each new step, and its box holds a margin of the
+                    // first step's sky round it (the empty card is
+                    // inset in its box): those margins would keep the
+                    // first sky forever.
+                    self.draw_base();
+                } else {
+                    // Drawn aside: only the disc is new, not what stands there.
+                    let mut c = page();
+                    sky(&mut c, cx, cy, r, s.part, SKY_STEPS[n]);
+                    blit(&mut c, &self.base, s.front);
+                    blit(&mut self.base, &c, part);
                     self.motion.moving = Some(Moving::Sky(s, n));
                 }
                 let c = self.compose();

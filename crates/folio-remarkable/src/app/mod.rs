@@ -501,8 +501,18 @@ impl<L: Link> App<L> {
         let Some(c) = &self.shown else {
             return Ok(());
         };
-        self.presenter
-            .present_ref(c, Some((rect.x, rect.y, rect.w, rect.h)), mode)
+        // As in `present`: a panel of another size (only tests have
+        // one) gets the scaled picture and rectangle. On the tablet
+        // the panel is the page, and the canvas goes by reference.
+        let (w, h) = self.panel;
+        if (w as i32, h as i32) == (W, H) {
+            self.presenter
+                .present_ref(c, Some((rect.x, rect.y, rect.w, rect.h)), mode)
+        } else {
+            let fitted = fit(c, w, h);
+            let r = to_panel((rect.x, rect.y, rect.w, rect.h), w, h);
+            self.presenter.present_ref(&fitted, Some(r), mode)
+        }
     }
 
     /// Presents everything that differs from what is shown, as one
