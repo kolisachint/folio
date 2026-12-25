@@ -19,7 +19,14 @@
 // - Outside the INK areas (bars, buttons, sheets) touches work as
 //   before, with pen_quiet_ms: no new touch down while the pen is in
 //   range or within pen_quiet_ms after it left. The bars and buttons
-//   always work.
+//   always work. Some buttons float INSIDE an INK area (Undo and
+//   Writing tools after writing outside Write mode; Show question and
+//   the page map in Write mode): the core names those rectangles
+//   (setTouchAreas) and a touch beginning there is judged as outside
+//   -- pen_quiet_ms, no size rule, and grown() never takes it back --
+//   while a palm resting on the button still does nothing while the
+//   pen is in range. The pen itself keeps tapping them (PEN is
+//   decided elsewhere).
 // - Contact size, inside the INK areas only: a contact whose major
 //   diameter is larger than palm_size (0 = off) is a palm, and any
 //   second contact beside a live one is ignored too. What the shell
@@ -92,8 +99,20 @@ public:
     // The areas where the pen can write (the INK areas, ink.h). A touch
     // is judged by where it begins, and latched.
     void setInkAreas(const std::vector<Box> &areas) { areas_ = areas; }
+    // Buttons floating inside an INK area (the core's touch areas): a
+    // touch beginning there counts as outside the INK areas.
+    void setTouchAreas(const std::vector<Box> &areas) { touchAreas_ = areas; }
+    bool inTouchArea(int x, int y) const
+    {
+        for (const Box &b : touchAreas_)
+            if (b.has({x, y}))
+                return true;
+        return false;
+    }
     bool inInk(int x, int y) const
     {
+        if (inTouchArea(x, y))
+            return false;
         for (const Box &b : areas_)
             if (b.has({x, y}))
                 return true;
@@ -220,7 +239,7 @@ private:
     struct Held {
         TouchContact contact;
         PalmVerdict verdict;
-        bool ink = false;  // began where the pen can write
+        bool ink = false;  // began in an INK area, not on a floating button
     };
 
     bool nearWithin(int64_t nowMs, int64_t windowMs) const
@@ -237,6 +256,7 @@ private:
 
     PalmConfig cfg_;
     std::vector<Box> areas_;
+    std::vector<Box> touchAreas_;
     std::map<int, Held> contacts_;
     bool penInRange_ = false;
     bool haveNear_ = false;

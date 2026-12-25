@@ -175,6 +175,41 @@ static void testLatchedAcceptance()
     CHECK(!f.onMove(touch(1, 600, 500)).send);
 }
 
+static void testFloatingButtons()
+{
+    // Buttons floating inside an INK area (Undo after writing outside
+    // Write mode; the small map): judged as outside -- pen_quiet_ms,
+    // no size rule, grown() never takes them back.
+    PalmFilter f = inked();
+    f.setTouchAreas({{800, 800, 980, 920}});
+    f.onPenNear(true, 1000);
+    f.onPenNear(false, 1100);
+    // 1000 ms after the pen left: past pen_quiet_ms (500), inside
+    // palm_ms (2000). The button works; the ink beside it does not.
+    CHECK(f.onDown(touch(1, 850, 850, 30), 2100).send);
+    CHECK(!f.onDown(touch(2, 500, 500, 30), 2110).send);
+    // No size rule on the button, and growing there takes nothing back.
+    CHECK(f.grown(touch(1, 852, 850, 90)).empty());
+    CHECK(f.onMove(touch(1, 855, 850, 90)).send);
+    CHECK(f.onUp(1).send);
+    CHECK(f.onDown(touch(3, 850, 850, 90), 2200).send);
+    CHECK(f.onUp(3).send);
+    // A palm resting on the button while the pen is in range still
+    // does nothing (pen_quiet_ms, outside rule).
+    f.onPenNear(true, 3000);
+    CHECK(!f.onDown(touch(4, 850, 850, 30), 3100).send);
+    CHECK(f.verdict(4) == PalmVerdict::RejectedPenNear);
+    f.onPenNear(false, 3200);
+    CHECK(!f.onMove(touch(4, 860, 850, 30)).send);
+    // Latched at the down: a touch that began in the ink stays ink
+    // even if a touch area appears under it afterwards.
+    PalmFilter g = inked();
+    CHECK(g.onDown(touch(1, 850, 850, 20), 0).send);
+    g.setTouchAreas({{800, 800, 980, 920}});
+    CHECK(g.grown(touch(1, 852, 850, 90)).size() == 1);
+    CHECK(!g.onMove(touch(1, 855, 850, 90)).send);
+}
+
 static void testConfig()
 {
     // The settings ride in pen.conf beside pen_quiet_ms; an old file
@@ -205,6 +240,7 @@ int main()
     testSizeOff();
     testAcceptedThenPenArrives();
     testLatchedAcceptance();
+    testFloatingButtons();
     testConfig();
     if (failures) {
         printf("palm test: %d failures\n", failures);
