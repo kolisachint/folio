@@ -5,7 +5,7 @@ use folio_layout::{Canvas, Face, Fonts};
 
 use super::{Act as All, Hits, Rect, Screen};
 use crate::ink::{Area, PEN_DEFAULT};
-use crate::kit::path::{fill, Path};
+use crate::kit::path::{stroke, Path, Stroke};
 use crate::kit::text::{text, text_centre};
 use crate::kit::{self, block, icon, seg, sheet, Button, Icon, INK, LIGHT, PAPER, W};
 use crate::worksheet::{draw_paper_sample, Paper};
@@ -27,7 +27,7 @@ pub enum Tool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
     Tool(Tool),
-    /// Pen 0 to 2: fine, bold, extra bold.
+    /// Pen 0 to 2: fine, medium, bold.
     Pen(usize),
     Undo,
     Turn(i32),
@@ -56,6 +56,9 @@ pub enum Act {
 pub struct Bar {
     pub tool: Tool,
     pub pen: usize,
+    /// The three nibs on the glass now, in screen pixels: what the short
+    /// stroke in each button is drawn with, and what the pen lays down.
+    pub pen_px: [i32; 3],
     pub can_undo: bool,
     /// From 0.
     pub page: usize,
@@ -72,6 +75,9 @@ impl Default for Bar {
         Bar {
             tool: Tool::Pen,
             pen: PEN_DEFAULT,
+            // The default nibs at a scale of about 1 (2, 3 and 5 pixels);
+            // the app sets the widths for the page actually on screen.
+            pen_px: [2, 3, 5],
             can_undo: false,
             page: 0,
             pages: 1,
@@ -143,11 +149,20 @@ pub fn bar(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, d: &Bar) {
         );
     }
     line(c, &mut x);
-    for (i, dot) in [12.0, 22.0, 34.0].into_iter().enumerate() {
+    for i in 0..3 {
         let on = tool == Tool::Pen && d.pen == i;
         place(f, c, &mut x, 78, (None, ""), on, Some(Act::Pen(i)));
-        let p = Path::circle(x as f32 - 39.0, (BAR - 5) as f32 / 2.0, dot / 2.0);
-        fill(c, &p, if on { PAPER } else { INK });
+        // A short stroke of the nib itself, as wide as it writes now;
+        // paper-coloured on the black chosen button, ink otherwise.
+        let cy = (BAR - 5) as f32 / 2.0;
+        let cx = x as f32 - 39.0;
+        let p = Path::line((cx - 24.0, cy), (cx + 24.0, cy));
+        stroke(
+            c,
+            &p,
+            Stroke::round(d.pen_px[i] as f32),
+            if on { PAPER } else { INK },
+        );
     }
     line(c, &mut x);
     let act = if d.can_undo {
@@ -391,6 +406,28 @@ mod tests {
             assert!(hits.of(&All::Write(a)).is_some());
         }
         assert!(hits.of(&All::Write(Act::Turn(1))).is_none());
+    }
+
+    #[test]
+    fn the_pen_buttons_show_the_nibs_at_their_real_width() {
+        let mut f = Fonts::new();
+        let d = Bar::default();
+        let mut c = kit::page();
+        let mut hits = Hits::new();
+        bar(&mut f, &mut c, &mut hits, &d);
+        let at = |x: i32, y: i32| c.pixels[(y * W + x) as usize];
+        let centre = |i: usize| hits.of(&All::Write(Act::Pen(i))).unwrap().centre();
+        // The fine nib (2 px) does not reach as far from its centre as the
+        // bold one (5 px).
+        let (x, y) = centre(0);
+        assert!(at(x, y) < 128, "the fine stroke is ink");
+        assert!(at(x, y - 2) > 200, "and only as wide as the fine nib");
+        let (x, y) = centre(2);
+        assert!(at(x, y - 2) < 128, "the bold stroke reaches further");
+        // The middle nib is chosen: paper-coloured on the black button.
+        let (x, y) = centre(1);
+        assert!(at(x, y) > 200, "the chosen stroke shows on black");
+        assert!(at(x, y - 10) < 50, "on its black button");
     }
 
     #[test]

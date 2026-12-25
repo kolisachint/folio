@@ -24,6 +24,7 @@ pub mod library;
 pub mod link;
 pub mod minimap;
 pub mod pdf_reader;
+pub mod pen;
 pub mod proto;
 pub mod reader;
 pub mod receive;
