@@ -306,8 +306,14 @@ void PenSurface::checkPenConfig()
 
 void PenSurface::useScreenModes()
 {
-    if (!modes_.enabled())
-        modes_.enable(item_);
+    if (modes_.enabled())
+        return;
+    if (!modes_.enable(item_))
+        return;
+    // pen.conf screen_modes 0 -> 1 while running: the plan has been
+    // recording placements against its own emitted state all along,
+    // and the fresh items know none of them. Replay what it wants.
+    applyFrame(plan_.replayPlacements());
 }
 
 void PenSurface::applyFrame(const folio::Frame &frame)
