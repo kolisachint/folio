@@ -1653,11 +1653,7 @@ fn edge_scrub_from_mid_book_preview_move_and_cancel_leave_one_ring() {
     let at = |x: usize, y: usize| p.pixels[y * W as usize + x];
     // Black ring-band rows in a window round a place (the leaves at
     // the edge are gray, not black).
-    let ring_rows = |cy: usize| {
-        (cy - 10..cy + 10)
-            .filter(|&y| at(1386, y) == 0)
-            .count()
-    };
+    let ring_rows = |cy: usize| (cy - 10..cy + 10).filter(|&y| at(1386, y) == 0).count();
     assert_eq!(ring_rows(home_y), 0, "the page's ring is not standing");
     assert!(ring_rows(1200) > 0, "the finger's ring is standing");
     assert_eq!(ring_rows(500), 0, "the preview's ring is gone");

@@ -1686,16 +1686,8 @@ mod tests {
         // A sweep from right to left (the tablet turned 180 degrees):
         // levelling keeps the heading, so the pieces still join, and
         // the whole stays right to left.
-        let prev = hi_piece(
-            &[(520.0, 100.0), (420.0, 106.0), (300.0, 100.0)],
-            1000,
-            100,
-        );
-        let next = hi_piece(
-            &[(282.0, 103.0), (180.0, 98.0), (80.0, 104.0)],
-            1450,
-            100,
-        );
+        let prev = hi_piece(&[(520.0, 100.0), (420.0, 106.0), (300.0, 100.0)], 1000, 100);
+        let next = hi_piece(&[(282.0, 103.0), (180.0, 98.0), (80.0, 104.0)], 1450, 100);
         let whole = joined_highlight(&prev, &next).expect("one right-to-left sweep, cut in two");
         assert_eq!(whole.points().len(), 2, "straightened as a whole");
         assert_eq!(whole.points()[0].0, 520.0);
@@ -1707,11 +1699,7 @@ mod tests {
         let b = hi_piece(&[(300.0, 100.0), (420.0, 100.0), (520.0, 100.0)], 2450, 100);
         let whole = joined_highlight(&a, &b).expect("touching pieces join");
         assert_eq!(whole.points(), [(100.0, 100.0), (520.0, 100.0)]);
-        let back = hi_piece(
-            &[(300.0, 100.0), (200.0, 100.0), (100.0, 100.0)],
-            2450,
-            100,
-        );
+        let back = hi_piece(&[(300.0, 100.0), (200.0, 100.0), (100.0, 100.0)], 2450, 100);
         assert!(
             joined_highlight(&a, &back).is_none(),
             "touching but heading back"
