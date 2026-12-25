@@ -586,7 +586,9 @@ impl Fonts {
         baseline_y: f32,
         text: &str,
     ) -> f32 {
-        self.paint(canvas, face, size_px, x, baseline_y, text, None, false, false)
+        self.paint(
+            canvas, face, size_px, x, baseline_y, text, None, false, false,
+        )
     }
 
     /// Like [`Fonts::draw_text`], but black body text gets the coverage
@@ -604,7 +606,9 @@ impl Fonts {
         baseline_y: f32,
         text: &str,
     ) -> f32 {
-        self.paint(canvas, face, size_px, x, baseline_y, text, None, false, true)
+        self.paint(
+            canvas, face, size_px, x, baseline_y, text, None, false, true,
+        )
     }
 
     /// Like [`Fonts::draw_text`], but the ink is `ink` (0 black, 136 grey,
@@ -679,22 +683,17 @@ impl Fonts {
         let glyphs = self.shaped(face, size_px, text);
         // Copied out (256 bytes, once per run) so the glyph cache can lend
         // its masks while a curve is applied.
-        let table = (curve && self.contrast > 0)
-            .then(|| self.contrast_tables[self.contrast as usize]);
+        let table =
+            (curve && self.contrast > 0).then(|| self.contrast_tables[self.contrast as usize]);
         let mut pen = x;
         for g in glyphs {
             if let Some(m) = self.glyph(g.font, g.skew, size_px, g.id, dark) {
                 let px = (pen + g.x).round() as i32 + m.left;
                 let py = (baseline_y - g.y).round() as i32 - m.top;
                 match (ink, &table) {
-                    (None, Some(table)) => canvas.blend_mask_mapped(
-                        px,
-                        py,
-                        m.width,
-                        m.height,
-                        &m.mask,
-                        table,
-                    ),
+                    (None, Some(table)) => {
+                        canvas.blend_mask_mapped(px, py, m.width, m.height, &m.mask, table)
+                    }
                     (None, None) => canvas.blend_mask(px, py, m.width, m.height, &m.mask),
                     (Some(v), _) => canvas.blend_ink(px, py, m.width, m.height, &m.mask, v),
                 }
@@ -880,7 +879,8 @@ mod tests {
 
     #[test]
     fn contrast_level_zero_draws_exactly_like_plain_text() {
-        for text in ["Reading in margins, millimetres", "पतली रेखाएँ और मोटे अक्षर"] {
+        for text in ["Reading in margins, millimetres", "पतली रेखाएँ और मोटे अक्षर"]
+        {
             let mut f = Fonts::new();
             let mut plain = Canvas::new(500, 90);
             let mut body = Canvas::new(500, 90);
@@ -896,10 +896,24 @@ mod tests {
             let mut f = Fonts::new();
             let mut plain = Canvas::new(500, 90);
             let mut body = Canvas::new(500, 90);
-            f.draw_text(&mut plain, Face::Sans, 20.0, 10.0, 60.0, "millimetres in fine print");
+            f.draw_text(
+                &mut plain,
+                Face::Sans,
+                20.0,
+                10.0,
+                60.0,
+                "millimetres in fine print",
+            );
             f.set_contrast(level);
             assert_eq!(f.contrast(), level);
-            f.draw_text_body(&mut body, Face::Sans, 20.0, 10.0, 60.0, "millimetres in fine print");
+            f.draw_text_body(
+                &mut body,
+                Face::Sans,
+                20.0,
+                10.0,
+                60.0,
+                "millimetres in fine print",
+            );
             assert!(
                 body.pixels.iter().zip(&plain.pixels).all(|(b, p)| b <= p),
                 "level {level} only darkens"
@@ -921,7 +935,10 @@ mod tests {
                 "millimetres",
                 136,
             );
-            assert_eq!(inked.pixels, inked_plain.pixels, "grey ink ignores the curve");
+            assert_eq!(
+                inked.pixels, inked_plain.pixels,
+                "grey ink ignores the curve"
+            );
         }
     }
 
