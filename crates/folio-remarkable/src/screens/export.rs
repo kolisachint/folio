@@ -134,7 +134,11 @@ pub fn draw(f: &mut Fonts, d: &ExportData) -> Drawn {
     outline(c, Rect::new(80, 880, 1244, 620), 5, INK);
     outline(c, Rect::new(94, 894, 1216, 592), 2, INK);
     phone(f, c, &mut hits, d);
-    let s = "The PDF is also in the exported folder, for a USB cable. The worksheet you were sent stays as it was, so it can be used again.";
+    let s = match d.card {
+        // There is no PDF.
+        Card::NoSpace | Card::Failed(_) => "The worksheet you were sent stays as it was, so it can be used again.",
+        _ => "The PDF is also in the exported folder, for a USB cable. The worksheet you were sent stays as it was, so it can be used again.",
+    };
     note(f, c, s, "exported");
     bottom_bar(f, c, &mut hits, None);
     Drawn { canvas, hits }

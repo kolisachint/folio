@@ -88,10 +88,13 @@ enum What {
 
 // ------------------------------------------------------------------- saving
 
+/// How a save went; a file that could not be kept comes back.
+type Kept = Result<(), InkFile>;
+
 /// Writes the ink to the disk, one file after the other.
 #[derive(Default)]
 struct Saver {
-    thread: Option<(Sender<InkFile>, Receiver<Result<(), InkFile>>)>,
+    thread: Option<(Sender<InkFile>, Receiver<Kept>)>,
     /// Files on their way.
     out: usize,
     next: Option<Instant>,
