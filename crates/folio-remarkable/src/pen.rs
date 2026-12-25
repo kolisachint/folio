@@ -136,7 +136,7 @@ mod tests {
              nib_3_mm = 0.8\nhighlighter_mm = 6.1\n",
         );
         assert!((s.nibs[0] - units(0.5)).abs() < 0.01, "{}", s.nibs[0]);
-        assert!((s.nibs[1] - units(0.5)).abs() < 0.01, "{}", s.nibs[1]);
+        assert!((s.nibs[1] - units(0.6)).abs() < 0.01, "{}", s.nibs[1]);
         assert!((s.nibs[2] - units(0.8)).abs() < 0.01, "{}", s.nibs[2]);
         assert!(
             (s.highlighter - units(6.1)).abs() < 0.05,
