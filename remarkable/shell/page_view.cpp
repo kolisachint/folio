@@ -162,6 +162,7 @@ void PageView::touchEvent(QTouchEvent *event)
     }
     event->accept();
     const qint64 now = pen_.nowMs();
+    pen_.noteTouchActivity(now);
     if (event->type() == QEvent::TouchCancel) {
         pen_.onTouchCancel(now);
         fiveTimer_.stop();

@@ -107,6 +107,7 @@ public:
     // Touch points, already mapped to page pixels and carrying their
     // ellipse diameters (page pixels) and pressure. The palm filter
     // decides what is sent; a rejected down is logged once, here.
+    void noteTouchActivity(qint64 now) { lastContactMs_ = now; } // any touch event counts for idle
     void onTouchDown(const folio::TouchContact &c, qint64 now);
     void onTouchMove(const folio::TouchContact &c, qint64 now);
     void onTouchUp(const folio::TouchContact &c, qint64 now);
