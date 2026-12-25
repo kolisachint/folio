@@ -177,7 +177,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "folio-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "folio-doc",
  "folio-hal",
@@ -197,11 +197,11 @@ dependencies = [
 
 [[package]]
 name = "folio-doc"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "folio-hal"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "tempfile",
@@ -209,14 +209,14 @@ dependencies = [
 
 [[package]]
 name = "folio-launch"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "folio-layout"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "folio-doc",
  "harfrust",
@@ -226,7 +226,7 @@ dependencies = [
 
 [[package]]
 name = "folio-parse"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "folio-doc",
  "hayro",
@@ -237,7 +237,7 @@ dependencies = [
 
 [[package]]
 name = "folio-pdf"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "folio-layout",
  "folio-parse",
@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "folio-remarkable"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "folio-doc",
  "folio-layout",
