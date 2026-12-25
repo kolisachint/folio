@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-25
+
 ### Added
 
 - **reMarkable 2: Folio version 6.** The whole app is new, after prototype v6:
