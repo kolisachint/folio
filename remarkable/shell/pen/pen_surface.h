@@ -30,6 +30,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <utility>
 #include <vector>
 
 #include "ink.h"
@@ -58,7 +59,10 @@ public:
 
     // Outgoing results, as plain phases/points/counts (protocol.h
     // numbers). Unset sinks drop their messages, the drawing goes on.
-    using PenSink = std::function<void(int phase, int x, int y, int pressure, int32_t timeMs)>;
+    // fx/fy: the place in 1/256 px when the core asked for sub-pixel
+    // places (HELLO flag), else 0.
+    using PenSink = std::function<void(int phase, int x, int y, int pressure, int32_t timeMs,
+                                       int32_t fx, int32_t fy)>;
     using TouchSink = std::function<void(int phase, int id, int x, int y, int timeMs)>;
     using UpdateSink = std::function<void(const folio::Box &rect)>;
     void setPenSink(PenSink sink) { penSink_ = std::move(sink); }
@@ -92,6 +96,8 @@ public:
     // The core's HELLO pen-ups flag: its PRESENTs count the PEN ups
     // their picture holds (ink.h).
     void setCounted(bool counted) { ink_.setCounted(counted); }
+    // The core reads PEN fields 6/7 as sub-pixel places (HELLO flag).
+    void setSubpixel(bool sub) { subpixel_ = sub; }
 
     // A PRESENT was copied into the page image by the caller: unseen
     // strokes go back on top, the mode plan places its items.
@@ -129,7 +135,8 @@ private:
     void checkPenConfig();
     void applyPenConfig();
     folio::PenConfig mergedPenConfig(const folio::PenConfig &file) const; // + CLI overrides
-    void sendPen(int phase, int x, int y, int pressure, qint64 tMs);
+    void sendPen(int phase, int x, int y, int pressure, qint64 tMs,
+                 int32_t fx = 0, int32_t fy = 0);
     void sendTouch(int phase, const folio::TouchContact &c, qint64 now);
     static const char *verdictName(folio::PalmVerdict v);
 
@@ -159,6 +166,10 @@ private:
     qint64 lastContactMs_;
 
     folio::LiveInk ink_;   // off until the core sends INK
+    bool subpixel_ = false;  // the core reads PEN fields 6/7 (HELLO flag)
+    // Recent snapshots' sub-pixel places by kernel time, so a stroke the
+    // contact detector backfills keeps them (its samples carry whole px).
+    std::vector<std::pair<qint64, folio::FPoint>> recent_;
     std::vector<folio::Box> touchAreas_; // as last set by the core
     folio::Box inkDirty_;  // joined box of the ink drawn in this batch, painted once
     ScreenModes modes_;    // does nothing unless enabled

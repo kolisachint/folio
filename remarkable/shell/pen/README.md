@@ -92,6 +92,11 @@ and palm behaviour come with it, unchanged.
   inside the INK areas the core named (up to 4 rectangles; a stroke
   stays in the area it starts in). Pen black, highlighter gray 187
   (darkens only), eraser draws nothing (PEN still goes to the core).
+  Places arrive sub-pixel (1/256 px, PEN fields 6/7 when the core's
+  HELLO asks) and pass through the same one-euro filter the core keeps
+  its points with, drawn as anti-aliased segments with the core's
+  capsule coverage; on lifting the line ends at the pen's true last
+  place. The live line and the finished stroke are the same shape.
   A PRESENT replaces ink the core has drawn; ink whose PEN up the core
   had not counted when it drew comes back on top.
 - Mode plan (`mode_plan.h`/`screen_modes.*`): which EPScreenModeItem

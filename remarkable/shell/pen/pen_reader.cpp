@@ -222,8 +222,10 @@ void PenReader::run(std::string path)
                 const double nx = std::clamp(double(st.rawY - ylo) / double(yhi - ylo), 0.0, 1.0);
                 const double ny =
                     1.0 - std::clamp(double(st.rawX - xlo) / double(xhi - xlo), 0.0, 1.0);
-                s.x = int(nx * (folio::kPageW - 1) + 0.5);
-                s.y = int(ny * (folio::kPageH - 1) + 0.5);
+                s.xf = nx * (folio::kPageW - 1);
+                s.yf = ny * (folio::kPageH - 1);
+                s.x = int(s.xf + 0.5);
+                s.y = int(s.yf + 0.5);
                 s.inRange = st.penTool || st.rubberTool;
                 s.touch = st.touch;
                 s.rubber = st.rubberTool;

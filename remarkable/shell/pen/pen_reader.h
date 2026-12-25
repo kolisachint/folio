@@ -24,6 +24,7 @@ struct PenSnapshot {
     bool rubber = false;   // BTN_TOOL_RUBBER: the rubber end, not the pen end
     bool resync = false;   // after SYN_DROPPED: state re-read, any stroke must end
     int x = 0, y = 0;      // page pixels, 1404x1872
+    double xf = 0.0, yf = 0.0;  // the same place, sub-pixel (the digitiser is ~11 codes/px)
     int pressure = 0;      // ABS_PRESSURE, raw (0..4095)
     int distance = 0;      // ABS_DISTANCE, raw
     int tiltX = 0, tiltY = 0;  // ABS_TILT_X/Y, raw (verify)

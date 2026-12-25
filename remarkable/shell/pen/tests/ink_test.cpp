@@ -42,7 +42,7 @@ static void stroke(LiveInk &ink, Page &p, Point a, Point b)
 {
     ink.down(p.data(), a);
     ink.move(p.data(), b);
-    ink.up();
+    ink.up(p.data());
 }
 
 int main()
@@ -52,11 +52,12 @@ int main()
             LiveInk ink;
             Page p;
             ink.set(kInkOnly, 0, 0, kPageW, kPageH, kStylePen, w);
-            Box box = ink.down(p.data(), {300, 500});
-            box = box.join(ink.move(p.data(), {700, 500}));
-            CHECK(p.thick(500) == w);
+            Box box = ink.down(p.data(), Point{300, 500});
+            box = box.join(ink.move(p.data(), Point{700, 500}));
+            // Anti-aliased: full width w, plus at most the faint outer pixel row.
+            CHECK(p.thick(500) == w || p.thick(500) == w + 1);
             CHECK(p.dark(box) == p.dark(kPageBox));
-            CHECK(p.at(500, 500) == 0);
+            CHECK(p.at(500, 500) < 128);  // centre dark (a 1px line is half-covered)
         }
     }
     { // Width 0 is the first version's pen and highlighter; too wide is capped.
@@ -103,8 +104,8 @@ int main()
         LiveInk ink;
         Page p;
         ink.set(1, 0, 0, kPageW, kPageH, kStyleEraser, 30);
-        CHECK(ink.on() && ink.down(p.data(), {500, 500}).empty());
-        CHECK(ink.move(p.data(), {600, 500}).empty() && p.dark(kPageBox) == 0);
+        CHECK(ink.on() && ink.down(p.data(), Point{500, 500}).empty());
+        CHECK(ink.move(p.data(), Point{600, 500}).empty() && p.dark(kPageBox) == 0);
     }
     { // A PRESENT that holds stroke 1 leaves strokes 2 and 3 on the page.
         LiveInk ink;
@@ -113,8 +114,8 @@ int main()
         ink.set(1, 0, 0, kPageW, kPageH, kStylePen, 8);
         stroke(ink, p, {100, 100}, {200, 100});
         stroke(ink, p, {100, 200}, {200, 200});
-        ink.down(p.data(), {100, 300});
-        ink.move(p.data(), {150, 300});
+        ink.down(p.data(), Point{100, 300});
+        ink.move(p.data(), Point{150, 300});
         const Box r{0, 0, 180, 400};
         p.fill(r, 255);
         ink.presented(p.data(), r, 1);
@@ -122,8 +123,8 @@ int main()
         CHECK(p.at(150, 200) == 0 && p.at(130, 300) == 0);
         CHECK(p.at(190, 100) == 0);  // outside the PRESENT: untouched
         CHECK(ink.waiting() == 2);
-        ink.move(p.data(), {200, 300});  // and the third goes on
-        ink.up();
+        ink.move(p.data(), Point{200, 300});  // and the third goes on
+        ink.up(p.data());
         CHECK(p.at(190, 300) == 0);
         p.fill(r, 255);
         ink.presented(p.data(), r, 3);
@@ -144,14 +145,15 @@ int main()
         ink.setCounted(true);
         ink.set(1, 0, 0, kPageW, kPageH, kStylePen, 2);
         for (int i = 0; i < 60; ++i) {
-            ink.down(p.data(), {10, 10});
+            ink.down(p.data(), Point{10, 10});
             for (int k = 0; k < 500; ++k)
-                ink.move(p.data(), {10 + k, 10 + k % 7});
-            ink.up();
+                ink.move(p.data(), Point{10 + k, 10 + k % 7}, k * 2);
+            ink.up(p.data());
         }
-        CHECK(ink.waiting() == kMaxInkPoints / 500);
+        // 501 a stroke now: the up-flush to the pen's true end is a point too.
+        CHECK(ink.waiting() == kMaxInkPoints / 501);
         ink.set(1, 0, 0, kPageW, kPageH, kStyleEraser, 0);
-        CHECK(ink.waiting() == kMaxInkPoints / 500);
+        CHECK(ink.waiting() == kMaxInkPoints / 501);
     }
     { // The wire: spare fields survive.
         const Msg m = makeMsg(kInk, kInkMore, 1, 2, 3, 4, kStyleHighlighter, 41);
@@ -160,6 +162,59 @@ int main()
         const Msg n = decode(b);
         CHECK(n.type == kInk && n.f[0] == kInkMore && n.f[5] == 1 && n.f[6] == 41);
         CHECK(b[28] == 41 && b[0] == 7);
+    }
+    { // Sub-pixel places and the filter: a slow, jittery hand draws a steady dot;
+      // a fast hand's line ends where the pen ends (flush on up).
+        LiveInk ink;
+        Page p;
+        ink.set(1, 0, 0, kPageW, kPageH, kStylePen, 3);
+        ink.down(p.data(), FPoint{500 * 256 + 65, 500 * 256 + 65}, 0);
+        for (int i = 1; i < 200; ++i) {
+            const int j = (i % 2 ? 100 : -100);  // +/-0.4 px jitter at 2 ms
+            ink.move(p.data(), FPoint{500 * 256 + 65 + j, 500 * 256 + 65 - j}, i * 2);
+        }
+        ink.up(p.data());
+        // The 3px disc's worth, give or take the AA rim: jitter did not smear.
+        CHECK(p.dark({490, 490, 515, 515}) <= 25);
+        CHECK(p.at(500, 500) == 0);
+    }
+    { // Fast: 300 px/s in 2 ms steps. After up the drawn end is at the pen's
+      // last place, not the filter's lagging one.
+        LiveInk ink;
+        Page p;
+        ink.set(1, 0, 0, kPageW, kPageH, kStylePen, 3);
+        ink.down(p.data(), FPoint{300 * 256, 500 * 256}, 0);
+        for (int i = 1; i <= 100; ++i)
+            ink.move(p.data(), FPoint{(300 + (i * 3) / 5) * 256 + (i * 3 % 5) * 51, 500 * 256}, i * 2);
+        ink.up(p.data());
+        CHECK(p.at(359, 500) == 0);  // pen ended at x=360.4: ink reaches it
+        CHECK(p.at(365, 500) == 255);
+    }
+    { // Anti-aliasing: a diagonal of width 3 has gray edge pixels, like the
+      // core's line, instead of a binary stamp rim.
+        LiveInk ink;
+        Page p;
+        ink.set(1, 0, 0, kPageW, kPageH, kStylePen, 3);
+        ink.down(p.data(), FPoint{300 * 256, 300 * 256}, 0);
+        ink.move(p.data(), FPoint{700 * 256, 700 * 256}, 10);
+        ink.up(p.data());
+        bool gray = false, black = false;
+        for (int y = 480; y < 520 && !gray; ++y)
+            for (int x = 480; x < 520; ++x) {
+                const int v = p.at(x, y);
+                gray = gray || (v > 0 && v < 255);
+                black = black || v == 0;
+            }
+        CHECK(gray && black);
+        CHECK(p.at(500, 500) == 0);
+    }
+    { // The filter numbers are the core's (ink.rs Smooth), so live and stored agree.
+        CHECK(kSmoothMinCutoff == 12.0 && kSmoothBeta == 0.25 && kSmoothDCutoff == 20.0);
+        SmoothAxis a;
+        CHECK(a.push(10.0, 100) == 10.0);
+        const double v = a.push(11.0, 102);
+        // 1 px in 2 ms: speed estimate is still waking up, place moves partway.
+        CHECK(v > 10.0 && v < 11.0);
     }
     printf(failures ? "ink test: %d failed\n" : "ink test: all passed\n", failures);
     return failures ? 1 : 0;

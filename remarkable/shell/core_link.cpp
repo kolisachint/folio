@@ -252,9 +252,9 @@ void CoreLink::sendTouch(int phase, int id, int x, int y, int timeMs)
     send(wire(folio::makeMsg(folio::kTouch, phase, id, x, y, timeMs)).data(), 32);
 }
 
-void CoreLink::sendPen(int phase, int x, int y, int pressure, int timeMs)
+void CoreLink::sendPen(int phase, int x, int y, int pressure, int timeMs, int fx, int fy)
 {
-    send(wire(folio::makeMsg(folio::kPen, phase, x, y, pressure, timeMs)).data(), 32);
+    send(wire(folio::makeMsg(folio::kPen, phase, x, y, pressure, timeMs, fx, fy)).data(), 32);
 }
 
 void CoreLink::sendStop()
