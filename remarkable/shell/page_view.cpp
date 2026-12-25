@@ -401,6 +401,10 @@ void PageView::onPenBatch(const std::vector<PenSnapshot> &batch)
     }
     for (const PenSnapshot &s : batch)
         onPen(s);
+    // A batch that drew nothing (the pen in the air) is not painted: counted,
+    // it would show the time until the next stroke as a delay of the ink.
+    if (traceAt != size_t(-1) && inkDirty_.empty())
+        tracePending_.pop_back();
     if (!inkDirty_.empty()) {
         if (traceAt != size_t(-1))
             tracePending_[traceAt].dirty = toRect(inkDirty_);

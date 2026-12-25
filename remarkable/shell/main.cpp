@@ -161,6 +161,12 @@ int main(int argc, char *argv[])
         return 2;
     }
 
+    // Qt waits this many ms before it draws an update, to gather more of them:
+    // 5 by default. Without the wait live ink is drawn 1.5 ms after the pen's
+    // event instead of 6.5 (measured on the tablet).
+    if (!qEnvironmentVariableIsSet("QT_QPA_UPDATE_IDLE_TIME"))
+        qputenv("QT_QPA_UPDATE_IDLE_TIME", "0");
+
     QGuiApplication app(argc, argv);
     if (corePath.empty())
         corePath = QCoreApplication::applicationDirPath().toStdString() + "/folio-remarkable";

@@ -170,6 +170,10 @@ def pen(x0, y0, x1, y1):
     before = presents()
     steps = [(event(EV_KEY, 320, 1) + event(EV_ABS, 25, 60) + event(EV_ABS, 24, 0)
               + at(x0, y0), 0.03),
+             # Low over the glass without pressure, as a real pen comes down:
+             # the shell learns from this what "in the air" reads (contact.h).
+             (event(EV_ABS, 25, 30) + at(x0, y0), 0.02),
+             (event(EV_ABS, 25, 15) + at(x0, y0), 0.02),
              (event(EV_KEY, 330, 1) + event(EV_ABS, 25, 2) + event(EV_ABS, 24, 1500)
               + at(x0, y0), 0.01)]
     steps += [(at(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n)
