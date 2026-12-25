@@ -26,6 +26,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   touches, pen strokes and screenshots, `make_fixtures.py` makes the
   prototype's library, `compare.py` compares pictures. The shell itself can
   also be built and tested on a computer.
+- **reMarkable 2: checked against the prototype.** `check_states.py` drives
+  the core to all 77 states of prototype v6 and puts them side by side,
+  `soak.py` gives it random input over broken files and kills it now and then.
 - **Wi-Fi battery saving on Get books.** A failed start (no address in
   30 s, Wi-Fi would not turn on, server would not start) turns Wi-Fi off
   at once instead of leaving it on; Try again retries with a fresh wait.
@@ -115,6 +118,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   releases with a device kit (see `docs/device/RELEASE.md`).
 
 ### Changed
+- **reMarkable 2: Folio opens at Home.** Continue opens the last book. A last
+  book that cannot be read no longer stands in the way.
+- **reMarkable 2: small corrections.** A pen stroke lands where the pen was
+  while a page is still being redrawn. A highlight drawn past the end of a
+  short line stays on that line. No ribbon on a page because of a bookmark
+  further on. A PDF called "untitled" or "Microsoft Word - x.docx" shows its
+  file name. The Text sheet opens where it was left.
 - **Devanagari shaping uses harfrust.** It replaces the unmaintained rustybuzz
   (RUSTSEC-2026-0206). Glyph positions and rendered pages are unchanged, and
   shaping is about twice as fast.

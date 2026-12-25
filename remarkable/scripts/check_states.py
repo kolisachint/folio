@@ -386,7 +386,7 @@ def pdf(c, states):
     with Run(c, "pdf", book="tides") as r:
         r.read()
         r.save("pdf")
-        r.pinch(152, 190, 200, 400)
+        r.pinch(152, 190, 100, 200)
         time.sleep(1)
         r.save("pdf.zoom")
         r.pinch(700, 900, 500, 100)
