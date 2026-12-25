@@ -746,12 +746,20 @@ impl<L: Link> App<L> {
         }
     }
 
+    /// Question pages and answer pages of a file with writing.
+    pub(super) fn page_counts(&self, rel: &str) -> Option<(usize, usize)> {
+        match self.pdf().filter(|r| r.rel == rel) {
+            Some(r) => {
+                let w = Some(r.worksheet()).filter(|w| w.has_work())?;
+                Some(w.counts())
+            }
+            None => worksheet::stored_counts(&self.root, rel),
+        }
+    }
+
     /// "2 question pages and 1 answer page" for a file with writing.
     pub(super) fn writing_counts(&self, rel: &str) -> Option<String> {
-        match self.pdf().filter(|r| r.rel == rel) {
-            Some(r) => r.worksheet().has_work().then(|| r.worksheet().count_text()),
-            None => worksheet::stored_counts(&self.root, rel).map(worksheet::count_text),
-        }
+        self.page_counts(rel).map(worksheet::count_text)
     }
 
     /// Takes all writing and answer pages off a file.
@@ -774,7 +782,7 @@ impl<L: Link> App<L> {
                 self.state.set_place(
                     rel,
                     Place {
-                        label: format!("Page 1 of {}", sources.max(1)),
+                        label: format!("page 1 / {}", sources.max(1)),
                         read: Some(1000 / sources.max(1) as u32),
                         ..Place::default()
                     },

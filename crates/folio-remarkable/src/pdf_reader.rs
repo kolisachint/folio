@@ -360,7 +360,7 @@ impl PdfReader {
     }
 
     pub fn place_label(&self) -> String {
-        format!("Page {} of {}", self.page + 1, self.page_count())
+        format!("page {} / {}", self.page + 1, self.page_count())
     }
 
     pub fn progress(&self) -> f32 {
@@ -1431,10 +1431,10 @@ mod tests {
         let (mut r, _d) = open();
         assert_eq!((r.page_count(), r.zoom()), (3, 1.0));
         assert_eq!(r.title, "doc");
-        assert_eq!(r.place_label(), "Page 1 of 3");
+        assert_eq!(r.place_label(), "page 1 / 3");
         assert_eq!(r.turn(false), TouchEffect::AtEnd(false));
         assert!(shown(r.turn(true)) && shown(r.turn(true)));
-        assert_eq!(r.place().label, "Page 3 of 3");
+        assert_eq!(r.place().label, "page 3 / 3");
         assert_eq!(r.place().read, Some(1000));
         assert_eq!(r.turn(true), TouchEffect::AtEnd(true));
         r.go_to_page(99);

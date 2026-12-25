@@ -491,7 +491,7 @@ fn a_pdf_through_the_shell_turns_and_saves() {
     let state = State::load(d.path());
     assert_eq!(state.last_opened().as_deref(), Some("doc.pdf"));
     let p = state.place("doc.pdf");
-    assert_eq!((p.label.as_str(), p.spine), ("Page 2 of 3", 1));
+    assert_eq!((p.label.as_str(), p.spine), ("page 2 / 3", 1));
 }
 
 #[test]
@@ -1476,7 +1476,7 @@ fn a_pdf_opens_whole_and_the_pen_writes_on_it() {
     let d = tempdir().unwrap();
     let mut app = pdf_app(d.path());
     let r = app.pdf().unwrap();
-    assert_eq!((r.page(), r.place_label().as_str()), (0, "Page 1 of 3"));
+    assert_eq!((r.page(), r.place_label().as_str()), (0, "page 1 / 3"));
     assert_eq!(r.title, "Folio PDF fixture");
     assert_eq!(
         (last(&app, INK).f[0], last(&app, INK).f[5]),
@@ -1773,6 +1773,7 @@ fn writing_goes_with_the_file_and_can_be_cleared_without_opening_it() {
     assert!(app.open.is_none() && !app.has_writing("doc.pdf"));
     let there = "School/doc.pdf";
     assert_eq!(app.writing_counts(there).unwrap(), "3 question pages");
+    assert_eq!(app.where_is(there), "page 1 / 3", "no answer pages");
     app.act(Act::Books(books_screen::Act::Clear(there.into())))
         .unwrap();
     assert!(!app.has_writing(there));
@@ -1789,6 +1790,10 @@ fn writing_waits_for_a_removed_file_and_comes_back_with_it() {
     draw(&mut app, &[(300, 900), (500, 900)], 0);
     app.act(write(write_screen::Act::AddNow)).unwrap();
     draw(&mut app, &[(300, 900), (500, 900)], 100);
+    assert_eq!(
+        app.where_is("doc.pdf"),
+        "3 question pages and 1 answer page"
+    );
     // Straight from the page: nothing was saved before.
     app.act(Act::Books(books_screen::Act::Remove("doc.pdf".into())))
         .unwrap();

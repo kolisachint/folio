@@ -53,8 +53,12 @@ impl<L: Link> App<L> {
     }
 
     /// "Chapter Seven · page 41 / 84"; what was saved when the book is not
-    /// open or its pages are not counted yet.
-    fn where_is(&self, rel: &str) -> String {
+    /// open or its pages are not counted yet. A worksheet with answer pages
+    /// says how many it has.
+    pub(super) fn where_is(&self, rel: &str) -> String {
+        if let Some((q, a)) = self.page_counts(rel).filter(|c| c.1 > 0) {
+            return crate::worksheet::count_text((q, a));
+        }
         match self.text().filter(|r| r.rel == rel) {
             Some(r) => r.place_label(),
             None => self.state.place(rel).label,
