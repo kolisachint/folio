@@ -352,14 +352,26 @@ fn a_sweep_is_small_steps_and_a_clean_page() {
     app.turn(true).unwrap();
     assert!(app.turns.sweeping());
     assert_eq!(presents(&app, from).len(), 1, "the first strip at once");
-    // PRESENTED alone does not bring the next strip: the clock does.
+    // PRESENTED alone does not bring the next strip: the clock does,
+    // and the run loop is woken when it is due (`next_due`), not a
+    // whole slice later.
     confirm(&mut app);
+    assert_eq!(
+        app.next_due(),
+        Some(app.now() + Duration::from_millis(160)),
+        "the next strip is due in one step"
+    );
     app.sweep_on().unwrap();
     assert_eq!(presents(&app, from).len(), 1, "not before its time");
     ms.set(5000 + 160);
     app.sweep_on().unwrap();
     assert_eq!(presents(&app, from).len(), 2, "the second strip when due");
     confirm(&mut app);
+    assert_eq!(
+        app.next_due(),
+        Some(app.now() + Duration::from_millis(160)),
+        "the clean page is due in one more step"
+    );
     ms.set(5000 + 320);
     app.sweep_on().unwrap();
     let l = presents(&app, from);
@@ -381,12 +393,20 @@ fn a_sweep_is_small_steps_and_a_clean_page() {
     app.turn(true).unwrap();
     confirm(&mut app);
     assert_eq!(presents(&app, from).len(), 1);
-    // A finger in the middle of one ends it with the clean page.
+    assert_eq!(app.next_due(), None, "nothing moving, nothing due");
+    // A new finger in the middle of one ends it with the clean page;
+    // the rest of a gesture under way does not cut a strip short.
     ms.set(9000);
     app.turn(true).unwrap();
     assert!(app.turns.sweeping());
     confirm(&mut app);
-    app.on_touch(PHASE_DOWN, 1, 700, 300, 0).unwrap();
+    app.on_touch(PHASE_MOVE, 1, 700, 300, 0).unwrap();
+    assert!(app.turns.sweeping(), "a move does not end it");
+    app.on_touch(PHASE_UP, 1, 700, 300, 10).unwrap();
+    assert!(app.turns.sweeping(), "a lift does not end it");
+    app.on_touch(PHASE_CANCEL, 1, 700, 300, 20).unwrap();
+    assert!(app.turns.sweeping(), "a cancel does not end it");
+    app.on_touch(PHASE_DOWN, 1, 700, 300, 30).unwrap();
     assert!(!app.turns.sweeping());
     assert_eq!(last(&app, PRESENT).f[5], MODE_CONTENT);
     confirm(&mut app);
@@ -1379,24 +1399,80 @@ fn scrub_moves_present_only_the_knob_and_the_lift_one_picture() {
         Some(crate::kit::shapes::scrub_share(1250)),
         "the newest move"
     );
+    // When that step is answered the knob is presented for the newest
+    // share at once — the finger has not rested, and no idle work ran.
     confirm(&mut app);
+    let l = presents(&app, from);
+    assert_eq!(l.len(), 2, "the noted move, caught up: {l:?}");
+    assert_eq!(l[1].f[5], MODE_ANIMATION);
+    assert_eq!(
+        app.read.knob_at,
+        Some(crate::kit::shapes::scrub_share(1250))
+    );
+    assert!(app.float.is_none(), "still no small page");
     // The finger rests: now the small page is drawn for that share.
     ms.set(10_130);
     app.idle(true).unwrap();
     assert!(app.float.is_some(), "a small page at rest");
     assert_eq!(place(&app), start, "still not there");
     confirm(&mut app);
+    // Moving again takes the small page away cleanly, in its own
+    // rectangle, before the knob follows to the new share.
+    app.on_touch(PHASE_MOVE, 1, 1000, y, 1200).unwrap();
+    assert!(app.float.is_none(), "the stale small page is gone");
+    let r = crate::screens::read::preview_rect();
+    let m = last(&app, PRESENT);
+    assert_eq!(
+        (m.f[1], m.f[2], m.f[3], m.f[4], m.f[5]),
+        (r.x, r.y, r.w, r.h, MODE_UI),
+        "its rectangle, clean: {m:?}"
+    );
+    confirm(&mut app);
+    assert_eq!(
+        app.read.knob_at,
+        Some(crate::kit::shapes::scrub_share(1000)),
+        "the knob followed"
+    );
     // The lift: exactly one picture, the page and the tools together,
-    // clean over the animation steps.
+    // clean over the animation steps, with no full clean flash.
     let from = app.presenter.link.sent.len();
     app.on_touch(PHASE_UP, 1, 1250, y, 1500).unwrap();
     let l = presents(&app, from);
     assert_eq!(l.len(), 1, "one picture on the lift: {l:?}");
-    assert_eq!(l[0].f[5], MODE_FULL);
+    assert_eq!(l[0].f[5], MODE_CONTENT, "no full clean for a scrub jump");
     assert_eq!((l[0].f[3], l[0].f[4]), (W, H));
     assert!(app.float.is_none() && place(&app) > start);
     assert_eq!(app.sheet, Some(Sheet::Tools), "the tools stay open");
+    // As `open_tools` left them: the sheet's top and hits, ink off.
+    assert_eq!(app.sheet_top, 1353, "the tools' top");
+    assert!(has(&app, &Act::Menus(menus::Act::Scrub)), "its hits");
+    assert_eq!(last(&app, INK).f[0], 0, "no ink under the tools");
     p.check(&mut app, "after the lift");
+}
+
+#[test]
+fn the_small_page_never_meets_the_knob_strips() {
+    // The geometry behind leaving the small page alone while the knob
+    // moves (and taking it away cleanly when it would be stale): its
+    // rectangle ends above the tools' strip and short of the edge ring.
+    let d = tempdir().unwrap();
+    let mut app = long_book(d.path());
+    let r = crate::screens::read::preview_rect();
+    let strip = app.tools_strip();
+    assert!(
+        r.bottom() <= strip.y || r.y >= strip.bottom(),
+        "small page {r:?} meets the tools strip {strip:?}"
+    );
+    assert!(
+        r.right() <= W - 26,
+        "small page {r:?} meets the edge ring's strip"
+    );
+    // And what `preview` draws is that rectangle.
+    let mut c = kit::page();
+    assert_eq!(
+        crate::screens::read::preview(&mut Fonts::new(), &mut c, &kit::page(), "t", "1"),
+        r
+    );
 }
 
 #[test]
