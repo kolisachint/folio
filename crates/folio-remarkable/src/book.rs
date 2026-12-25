@@ -180,18 +180,11 @@ impl Book {
         BookImages { book: self }
     }
 
-    /// The book's cover image, fitted by the image cache: an EPUB's
-    /// named cover, a PDF's first page (its real shape, wide or
-    /// tall), else a Markdown book's first large picture. `None`
-    /// for text books and for any damaged, encrypted or failing
-    /// file (the caller generates a cover).
-    pub fn cover_image(&mut self) -> Option<GrayImage> {
-        self.cover_source(560, 462)
-    }
-
-    /// Like [`Book::cover_image`], with a PDF's first page drawn to fit
-    /// `w` x `h`: the source for `art::store::make`. EPUB pictures come at
-    /// their own size.
+    /// The book's cover image, the source for `art::store::make`: an EPUB's
+    /// named cover at its own size, a PDF's first page (its real shape, wide
+    /// or tall) drawn to fit `w` x `h`, else a Markdown book's first large
+    /// picture. `None` for text books and for any damaged, encrypted or
+    /// failing file (the caller generates a cover).
     pub fn cover_source(&mut self, w: u32, h: u32) -> Option<GrayImage> {
         match &mut self.store {
             Store::Epub(ep) => {
@@ -652,20 +645,20 @@ mod tests {
             .join("../folio-app/tests/fixtures/three-page.pdf");
         fs::copy(&fixture, d.path().join("doc.pdf")).unwrap();
         let mut b = Book::open_safe(d.path(), "doc.pdf").unwrap();
-        let cover = b.cover_image().expect("first page as cover");
+        let cover = b.cover_source(560, 462).expect("first page as cover");
         assert!(cover.w > 0 && cover.h > 0 && cover.w <= 560 && cover.h <= 462);
         assert_eq!(cover.pixels.len(), (cover.w * cover.h) as usize);
         assert!(cover.pixels.iter().any(|&v| v < 128), "page ink present");
         // Text has no cover; a damaged PDF never gets one, nor panics.
         write(d.path(), "notes.txt", b"Hello there.");
         let mut t = Book::open_safe(d.path(), "notes.txt").unwrap();
-        assert!(t.cover_image().is_none());
+        assert!(t.cover_source(560, 462).is_none());
         let mut junk = vec![b"%PDF-1.4 garbage".to_vec(), b"not a pdf".to_vec()];
         for (i, bytes) in junk.drain(..).enumerate() {
             let rel = format!("bad{i}.pdf");
             write(d.path(), &rel, &bytes);
             if let Ok(mut b) = Book::open_safe(d.path(), &rel) {
-                assert!(b.cover_image().is_none(), "{rel}");
+                assert!(b.cover_source(560, 462).is_none(), "{rel}");
             }
         }
     }

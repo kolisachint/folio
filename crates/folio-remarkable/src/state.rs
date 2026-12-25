@@ -259,6 +259,9 @@ pub struct BookState {
     /// Open counter value when last opened (0 = never / unknown).
     #[serde(default)]
     pub opened: u64,
+    /// The same counter when the book arrived (0 = not known).
+    #[serde(default)]
+    pub came: u64,
     /// Read to the end ("Finished").
     #[serde(default)]
     pub finished: bool,
@@ -462,11 +465,28 @@ impl State {
         self.books.get(rel).map(|b| b.opened).unwrap_or(0)
     }
 
+    /// The books arrived now, together. They come before the ones opened
+    /// earlier.
+    pub fn record_came(&mut self, rels: &[String]) {
+        if !rels.is_empty() {
+            self.seq += 1;
+        }
+        for rel in rels {
+            let seq = self.seq;
+            self.book_mut(rel).came = seq;
+        }
+    }
+
+    /// When the book was last opened or, later than that, arrived.
+    pub fn recent_seq(&self, rel: &str) -> u64 {
+        self.books.get(rel).map_or(0, |b| b.opened.max(b.came))
+    }
+
     /// The most recently opened book still known, if any.
     pub fn last_opened(&self) -> Option<String> {
         self.books
             .iter()
-            .filter(|(_, b)| b.opened > 0)
+            .filter(|(rel, b)| b.opened > 0 && !crate::kept::is_away(rel))
             .max_by_key(|(_, b)| b.opened)
             .map(|(rel, _)| rel.clone())
     }

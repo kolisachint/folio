@@ -128,7 +128,10 @@ pub fn lines(
     if let Some(last) = ls.last_mut() {
         if last.ends_with('…') {
             let base = last.trim_end_matches('…').trim_end();
-            if let Some(p) = base.rfind(char::is_whitespace) {
+            let whole = s
+                .match_indices(base)
+                .any(|(i, _)| s[i + base.len()..].starts_with(char::is_whitespace));
+            if let Some(p) = base.rfind(char::is_whitespace).filter(|_| !whole) {
                 let cut = format!("{}…", base[..p].trim_end());
                 if fonts.measure_text(f, px, &cut) <= w {
                     *last = cut;

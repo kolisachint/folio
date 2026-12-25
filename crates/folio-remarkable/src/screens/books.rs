@@ -6,6 +6,7 @@ use folio_layout::{Canvas, Face, Fonts};
 
 use super::covers::{cover, BookFace};
 use super::{bottom_bar, Act as All, Drawn, Hits, Rect, Screen};
+use crate::art::{draw_shelf_row, store::TILE as COVER_BOX, ArtBook};
 use crate::kit::text::{self, cut, lines, one, text, text_right, title_lines};
 use crate::kit::{self, bars, pager, seg, sheet, Button, Icon, H, INK, SECOND, W};
 use crate::state::Sort;
@@ -36,7 +37,7 @@ pub enum Act {
 const LEFT: i32 = 80;
 const WIDE: i32 = 1244;
 pub const COLUMNS: usize = 5;
-const COVER: (i32, i32) = (212, 297);
+const COVER: (i32, i32) = (COVER_BOX.0 as i32, COVER_BOX.1 as i32);
 const GAP: i32 = (WIDE - 5 * COVER.0) / 4;
 const TILE: i32 = 430;
 const SHELF_H: i32 = 132;
@@ -195,7 +196,15 @@ pub fn draw(f: &mut Fonts, d: &BooksData) -> Drawn {
     }
     if d.pages > 1 {
         // Previous and Next stand together in the middle.
-        let (p, n) = pager(f, c, 306, 1098, H - 148 - 104, d.page, d.pages);
+        let (x0, x1) = (LEFT, LEFT + WIDE);
+        let mut probe = Canvas::new(1, 1);
+        let (p, n) = (
+            Button::new("Previous").icon(Icon::Left),
+            Button::new("Next").after(Icon::Right),
+        );
+        let (p, n) = (p.draw(f, &mut probe, 0, 0).w, n.draw(f, &mut probe, 0, 0).w);
+        let x = (x0 + x1 - p - n - 210) / 2;
+        let (p, n) = pager(f, c, x, x + p + n + 210, H - 148 - 104, d.page, d.pages);
         hits.opt(p, All::Books(Act::Turn(-1)));
         hits.opt(n, All::Books(Act::Turn(1)));
     }
@@ -211,7 +220,7 @@ fn board(f: &mut Fonts, c: &mut Canvas, y: i32, b: &Board) {
     kit::block(c, Rect::new(LEFT, base, WIDE, 9), INK);
     let x = LEFT as f32 + 4.0;
     let two = !b.inside.is_empty();
-    let top = (base - 5 - if two { 98 } else { 58 }) as f32;
+    let top = (base - 14 - if two { 98 } else { 58 }) as f32;
     one(
         f,
         c,
@@ -238,7 +247,8 @@ fn board(f: &mut Fonts, c: &mut Canvas, y: i32, b: &Board) {
             SECOND,
         );
     }
-    standing(c, LEFT + 450, base, 640, &b.books);
+    let books: Vec<ArtBook> = b.books.iter().map(BookFace::art).collect();
+    draw_shelf_row(c, &books, Rect::new(LEFT + 450, base - 100, 640, 100));
     let s = format!(
         "{} {}",
         b.count,
@@ -250,36 +260,11 @@ fn board(f: &mut Fonts, c: &mut Canvas, y: i32, b: &Board) {
         Face::Sans,
         28.0,
         (LEFT + WIDE - 4) as f32,
-        base as f32 - 49.0,
+        base as f32 - 58.0,
         40.0,
         &s,
         INK,
     );
-}
-
-/// CALL SITE for the art: spines of books standing on a board, bottoms at
-/// `base`, at most `w` wide and 100 high.
-fn standing(c: &mut Canvas, x: i32, base: i32, w: i32, books: &[BookFace]) {
-    let mut pen = x;
-    for b in books {
-        let k = super::covers::seed(&b.title);
-        let (bw, bh) = (24 + (k % 5) as i32 * 6, 72 + (k / 7 % 5) as i32 * 7);
-        if pen + bw > x + w {
-            break;
-        }
-        let r = Rect::new(pen, base - bh, bw, bh);
-        kit::block(
-            c,
-            r,
-            if k.is_multiple_of(3) {
-                kit::MARK
-            } else {
-                kit::PAPER
-            },
-        );
-        kit::shapes::outline(c, r, 4, INK);
-        pen += bw - 4;
-    }
 }
 
 fn tile(f: &mut Fonts, c: &mut Canvas, r: Rect, t: &Tile) {
@@ -313,7 +298,7 @@ pub fn held(f: &mut Fonts, c: &mut Canvas, d: &HeldData) -> Hits {
     let mut hits = Hits::new();
     let top = sheet(c, 8 + 44 + 300 + 30 + bars::BAR_H);
     let rel = &d.book.rel;
-    cover(f, c, Rect::new(80, top + 44, 214, 300), &d.book);
+    cover(f, c, Rect::new(80, top + 44, COVER.0, COVER.1), &d.book);
     let deva = folio_layout::fonts::has_devanagari(&d.book.title);
     let lh = if deva { 72.0 } else { 62.0 };
     let (x, mut y, w) = (338.0, top as f32 + 44.0, 838.0);
@@ -383,7 +368,7 @@ pub fn held(f: &mut Fonts, c: &mut Canvas, d: &HeldData) -> Hits {
     ));
     items.push((Icon::Bin, "Remove", All::Books(Act::AskRemove(rel.clone()))));
     let labels: Vec<(Icon, &str)> = items.iter().map(|(i, s, _)| (*i, *s)).collect();
-    let cells = bars::cells(f, c, H - bars::BAR_H, &labels, None, true);
+    let cells = bars::cells(f, c, H - bars::BAR_H, &labels, None, false);
     for (r, (_, _, act)) in cells.into_iter().zip(items) {
         hits.add(r, act);
     }
@@ -519,6 +504,7 @@ mod tests {
                 rel: format!("{i}.epub"),
                 title: ["ईदगाह", "The Time Machine and Other Stories of the World"][i % 2].into(),
                 author: "H. G. Wells".into(),
+                thick: 2.0,
                 image: None,
             },
             state: "41%".into(),

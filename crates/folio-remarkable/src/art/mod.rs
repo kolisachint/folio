@@ -18,8 +18,8 @@ pub mod store;
 pub use crate::kit::Rect;
 pub use cover::draw_cover;
 pub use scene::{
-    card_frame, end_scene, first_book_card, home_geo, home_scene, rest_scene, sky, sleeping_cat,
-    stamp, DayPart, HomeGeo,
+    card_frame, end_scene, first_book_card, home_geo, home_scene, rest_scene, sky, sky_rect,
+    sleeping_cat, stamp, DayPart, HomeGeo, FIRST_CARD, FIRST_SKY,
 };
 pub use spine::{
     draw_arrival, draw_shelf_row, draw_spine, lay_arrivals, lay_pile, shelf_row_width, Arrival,

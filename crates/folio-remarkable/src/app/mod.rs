@@ -51,6 +51,7 @@ mod books;
 mod export;
 mod home;
 mod library;
+mod motion;
 mod papers;
 mod pdf;
 mod read;
@@ -153,6 +154,7 @@ pub struct App<L: Link> {
     stale: bool,
 
     touch: touch::Touch,
+    motion: motion::Motion,
     pen: PenTracker,
     pen_since: Option<u64>,
 
@@ -218,6 +220,7 @@ impl<L: Link> App<L> {
             ink_box: None,
             stale: false,
             touch: touch::Touch::default(),
+            motion: motion::Motion::default(),
             pen: PenTracker::new(),
             pen_since: None,
             lib: library::Library::load(root, now),
@@ -434,6 +437,7 @@ impl<L: Link> App<L> {
         // Whatever comes on the panel ends a sweep.
         self.turns.end_sweep();
         self.shown = Some(canvas.clone());
+        self.pressed_is_gone();
         let (w, h) = self.panel;
         let same = (w as i32, h as i32) == (W, H);
         let canvas = if same { canvas } else { fit(&canvas, w, h) };
@@ -520,6 +524,7 @@ impl<L: Link> App<L> {
         self.pen.reset();
         self.pen_since = None;
         self.touch.reset();
+        self.drop_motion();
         // Read needs a book.
         self.screen = match to {
             Screen::Read if self.open.is_none() => Screen::Home,
@@ -571,7 +576,10 @@ impl<L: Link> App<L> {
                 self.save_now();
                 self.show(MODE_FULL)
             }
-            _ => self.go(Screen::Home),
+            _ => {
+                self.start_sky();
+                self.go(Screen::Home)
+            }
         }
     }
 
@@ -580,6 +588,7 @@ impl<L: Link> App<L> {
     /// down.
     pub(crate) fn idle(&mut self, quiet: bool) -> io::Result<()> {
         self.poll_hold()?;
+        self.motion_idle()?;
         if quiet {
             self.settle()?;
             self.turns.calm();
@@ -593,8 +602,8 @@ impl<L: Link> App<L> {
             self.thumbs_idle()?;
         }
         self.library_idle();
-        let busy = self.touch.is_active() || self.turns.sweeping();
-        if busy || self.pen.is_active() || self.write_pen_busy() {
+        let moves = self.is_moving() || self.turns.sweeping() || self.write_pen_busy();
+        if self.pen.is_active() || self.touch.is_active() || moves {
             return Ok(());
         }
         if self.bubble.as_ref().is_some_and(|b| self.now() >= b.until) {
@@ -603,10 +612,11 @@ impl<L: Link> App<L> {
             self.present_changes(c, MODE_CONTENT)?;
         }
         if self.stale {
-            // A page of a PDF shows no numbers that land later.
+            // A page of a PDF shows no numbers that land later; the covers
+            // in the Home menu over it do.
             if self.screen == Screen::Read && self.pdf().is_some() {
                 self.stale = false;
-                return Ok(());
+                return self.update_sheet();
             }
             return self.update();
         }

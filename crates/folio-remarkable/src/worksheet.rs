@@ -782,6 +782,11 @@ impl InkFile {
         &self.path
     }
 
+    /// The book moved before this was written.
+    pub fn move_to(&mut self, path: PathBuf) {
+        self.path = path;
+    }
+
     pub fn write(&self) -> io::Result<()> {
         let path = &self.path;
         let dir = path.parent().unwrap_or(Path::new("."));

@@ -2,26 +2,17 @@
 
 use folio_layout::{Canvas, Face, Fonts};
 
-use super::covers::{cat, pile, sky, spine, BookFace, Tod};
+use super::covers::BookFace;
+use crate::art::{rest_scene, ArtBook};
 use crate::kit::path::{stroke, At, Path, Stroke};
 use crate::kit::text::{self, text, text_centre};
-use crate::kit::{self, block, Rect, H, INK, W};
+use crate::kit::{self, INK};
 
 /// The table at night: the books, the open one on top, and the cat.
-pub fn rest(f: &mut Fonts, books: &[(BookFace, f32)]) -> Canvas {
+pub fn rest(f: &mut Fonts, books: &[BookFace]) -> Canvas {
     let mut c = kit::page();
-    let base = H - 60;
-    let l: Vec<(&str, f32)> = books.iter().map(|(b, t)| (b.title.as_str(), *t)).collect();
-    let places = pile(&l, base, 620.0);
-    let top = places.first().map_or(base, |r| r.y);
-    sky(&mut c, 702, top - 460, 546, Tod::Night);
-    for ((b, _), r) in books.iter().zip(&places) {
-        spine(f, &mut c, *r, b, "");
-    }
-    cat(&mut c, Rect::new(440, top - 430, 524, 436));
-    block(&mut c, Rect::new(0, base, W, 60), INK);
-    // Behind the words nothing is drawn: the disc ends below them.
-    block(&mut c, Rect::new(0, 0, W, 90), kit::PAPER);
+    let l: Vec<ArtBook> = books.iter().map(BookFace::art).collect();
+    rest_scene(&mut c, f, &l);
     let s = "Resting. Tap to go on reading.";
     text_centre(f, &mut c, Face::Sans, 32.0, 702.0, 34.0, 46.0, s, INK);
     c
@@ -72,7 +63,7 @@ mod tests {
             title: "Emma".into(),
             ..Default::default()
         };
-        for c in [rest(&mut f, &[]), rest(&mut f, &[(b, 2.0)]), closed(&mut f)] {
+        for c in [rest(&mut f, &[]), rest(&mut f, &[b]), closed(&mut f)] {
             assert!(c.pixels.contains(&0));
         }
     }

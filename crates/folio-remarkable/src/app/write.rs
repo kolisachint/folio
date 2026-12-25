@@ -196,6 +196,22 @@ impl<L: Link> App<L> {
         self.saved_ink(Some(SAVE_WAIT));
     }
 
+    /// A book is filed under another name: writing that could not be saved so
+    /// far goes there when the disk takes it.
+    pub(super) fn ink_follows(&mut self, from: &str, to: &str) {
+        let left = self
+            .pdf_parts()
+            .filter(|(r, _)| r.rel == from)
+            .and_then(|(r, _)| r.to_save());
+        let old = Worksheet::file_path(&self.root, from);
+        let new = Worksheet::file_path(&self.root, to);
+        let kept = &mut self.write.saver.kept;
+        kept.extend(left);
+        for f in kept.iter_mut().filter(|f| f.path() == old) {
+            f.move_to(new.clone());
+        }
+    }
+
     fn saved_ink(&mut self, wait: Option<Duration>) {
         for r in self.write.saver.results(wait) {
             self.write.saver.failed = r.is_err();
@@ -769,29 +785,6 @@ impl<L: Link> App<L> {
                 }
             }
             Err(e) => eprintln!("folio-remarkable: {}: {e}", path.display()),
-        }
-    }
-
-    /// The file of a PDF moved: its writing and margins go along.
-    pub(super) fn move_writing(&mut self, from: &str, to: &str) {
-        let of = |rel: &str| {
-            [
-                Worksheet::file_path(&self.root, rel),
-                crate::pdf_reader::PdfReader::survey_path(&self.root, rel),
-            ]
-        };
-        for (a, b) in of(from).iter().zip(&of(to)) {
-            if !a.exists() {
-                continue;
-            }
-            // Something may still lie there of a book that is gone.
-            if b.exists() {
-                let aside = b.with_extension(format!("before-{}", crate::state::now_ms()));
-                let _ = std::fs::rename(b, aside);
-            }
-            if let Err(e) = std::fs::rename(a, b) {
-                eprintln!("folio-remarkable: {} did not move: {e}", a.display());
-            }
         }
     }
 

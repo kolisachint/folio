@@ -1,17 +1,18 @@
 //! Home: the book you are reading, large, and up to five others in a pile.
 
-use folio_layout::{Face, Fonts};
+use folio_layout::{Canvas, Face, Fonts};
 
-use super::covers::{cover, pile, sky, spine, BookFace, Tod};
+use super::covers::BookFace;
 use super::{bottom_bar, Act, Drawn, Hits, Rect, Screen};
-use crate::kit::shapes::{dashed, leaves};
+use crate::art::{
+    first_book_card, home_geo, home_scene, ArtBook, DayPart, FIRST_CARD, FIRST_SKY, PILE_MAX,
+};
+use crate::kit::shapes::leaves;
 use crate::kit::text::{self, one, text};
-use crate::kit::{self, icon, Button, Icon, INK, SECOND, W};
+use crate::kit::{self, Button, Icon, INK, SECOND, W};
 
-/// Where the pile stands: the top of the bottom bar.
-pub const BASE: i32 = 1736;
 /// Books in the pile.
-pub const OTHERS: usize = 5;
+pub const OTHERS: usize = PILE_MAX;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
@@ -33,8 +34,6 @@ pub struct Lead {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Other {
     pub book: BookFace,
-    /// 0 (a story) to 4 (a thick novel).
-    pub thick: f32,
     /// Arrived and not opened yet: "New".
     pub fresh: bool,
 }
@@ -45,10 +44,48 @@ pub struct HomeData {
     pub date: String,
     /// Percent; `None` when it cannot be read.
     pub battery: Option<u8>,
-    pub tod: Tod,
+    pub tod: DayPart,
+    /// How far the sky has risen, up to 1.
+    pub sky: f32,
     /// `None`: no books yet.
     pub lead: Option<Lead>,
     pub others: Vec<Other>,
+}
+
+impl HomeData {
+    fn pile(&self) -> Vec<ArtBook<'_>> {
+        let l = self.others.iter().take(OTHERS);
+        l.map(|o| match o.fresh {
+            true => o.book.noted("New"),
+            false => o.book.art(),
+        })
+        .collect()
+    }
+}
+
+/// Where the sky is, to draw it alone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sky {
+    /// Centre and radius.
+    pub disc: (f32, f32, f32),
+    /// What stands in front of it: the cover, or the empty card.
+    pub front: Rect,
+    pub part: DayPart,
+}
+
+pub fn sky_of(d: &HomeData) -> Sky {
+    let (disc, front) = match d.lead {
+        Some(_) => {
+            let geo = home_geo(&d.pile());
+            (geo.sky, geo.cover)
+        }
+        None => (FIRST_SKY, FIRST_CARD),
+    };
+    Sky {
+        disc,
+        front,
+        part: d.tod,
+    }
 }
 
 pub fn draw(f: &mut Fonts, d: &HomeData) -> Drawn {
@@ -67,35 +104,22 @@ pub fn draw(f: &mut Fonts, d: &HomeData) -> Drawn {
     hits.add(close.draw_right(f, &mut c, W - 44, 36), Act::CloseFolio);
     match &d.lead {
         Some(lead) => table(f, &mut c, &mut hits, d, lead),
-        None => first_run(f, &mut c, &mut hits, d.tod),
+        None => first_run(f, &mut c, &mut hits, d),
     }
     bottom_bar(f, &mut c, &mut hits, Some(Screen::Home));
     Drawn { canvas: c, hits }
 }
 
-fn table(f: &mut Fonts, c: &mut folio_layout::Canvas, hits: &mut Hits, d: &HomeData, lead: &Lead) {
-    let lying: Vec<(&str, f32)> = d
-        .others
-        .iter()
-        .take(OTHERS)
-        .map(|o| (o.book.title.as_str(), o.thick))
-        .collect();
-    let places = pile(&lying, BASE, 540.0);
-    let many = places.len() > 2;
-    let top = places.first().map_or(BASE, |r| r.y);
-    let h = (top - if many { 486 } else { 600 }).clamp(640, 960);
-    let w = (h as f32 / 1.4).round() as i32;
-    let r = Rect::new(if many { 150 } else { 110 }, top - h, w, h);
-    let tx = r.right() + 64;
-    let tw = W - 64 - tx;
-    let cx = r.x + w * 44 / 100;
-    sky(c, cx, r.y + 34, 330.min(r.y - 130).min(tx - cx - 24), d.tod);
+fn table(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, d: &HomeData, lead: &Lead) {
+    let others = d.pile();
+    let geo = home_geo(&others);
+    home_scene(c, f, &geo, &lead.book.art(), &others, d.tod, d.sky);
+    let (r, tx, tw) = (geo.cover, geo.text_x, geo.text_w);
     let rel = lead.book.rel.clone();
     let act = match lead.state {
         State::Finished => Act::Restart(rel.clone()),
         _ => Act::Open(rel.clone()),
     };
-    cover(f, c, r, &lead.book);
     hits.book(r, Act::Open(rel.clone()), &rel);
 
     // Title in the largest size that fits, and the author.
@@ -138,23 +162,18 @@ fn table(f: &mut Fonts, c: &mut folio_layout::Canvas, hits: &mut Hits, d: &HomeD
     let go = Button::new(label).main().high(116).px(36.0).wide(tw);
     hits.add(go.draw(f, c, tx, y + 136), act);
 
-    for (o, r) in d.others.iter().zip(&places) {
-        spine(f, c, *r, &o.book, if o.fresh { "New" } else { "" });
+    for (o, r) in d.others.iter().zip(&geo.pile) {
         hits.book(*r, Act::Open(o.book.rel.clone()), &o.book.rel);
     }
-    if places.is_empty() {
+    if geo.pile.is_empty() {
         let s = "Your other books will lie here in a pile.";
         let y = r.y as f32 - 150.0;
         text::block(f, c, Face::Serif, 32.0, x, y, 46.0, w, 3, s, INK);
     }
 }
 
-fn first_run(f: &mut Fonts, c: &mut folio_layout::Canvas, hits: &mut Hits, tod: Tod) {
-    sky(c, 426, 994, 300, tod);
-    let r = Rect::new(164, 1016, 516, 720);
-    kit::block(c, r, kit::PAPER);
-    dashed(c, r.grow(-1), 6.0, 22.0, 16.0, INK);
-    icon(c, Icon::Plus, 346.0, 1296.0, 154.0, INK);
+fn first_run(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, d: &HomeData) {
+    first_book_card(c, d.tod, d.sky);
     let x = 760.0;
     let s = "Your first book goes here";
     let n = text::block(
@@ -171,7 +190,7 @@ fn first_run(f: &mut Fonts, c: &mut folio_layout::Canvas, hits: &mut Hits, tod: 
         INK,
     );
     let mut y = 600.0 + n as f32 * 92.0 + 30.0;
-    let s = "Send it from your phone over Wi-Fi. Folio reads EPUB, PDF, Markdown and text files.";
+    let s = "Send it from your phone over Wi‑Fi. Folio reads EPUB, PDF, Markdown and text files.";
     let n = text::block(f, c, Face::Serif, 36.0, x, y, 54.0, 590.0, 5, s, INK);
     y += n as f32 * 54.0 + 44.0;
     let add = Button::new("Add books").icon(Icon::Plus).main();
@@ -180,10 +199,30 @@ fn first_run(f: &mut Fonts, c: &mut folio_layout::Canvas, hits: &mut Hits, tod: 
     kit::block(c, Rect::new(760, y as i32, 590, 4), INK);
     y += 32.0;
     let s = "Or copy files into the books folder with a USB cable. Then come back here.";
-    let n = text::block(f, c, Face::Serif, 32.0, x, y, 48.0, 590.0, 4, s, INK);
-    y += n as f32 * 48.0 + 28.0;
+    y = marked(f, c, x, y, 590.0, s, "books") + 28.0;
     let look = Button::new("Look again").icon(Icon::Again);
     hits.add(look.draw(f, c, 760, y as i32), Act::Go(Screen::Home));
+}
+
+/// A paragraph of 32 px, lines of 48, with one word bold. Returns where it
+/// ends.
+fn marked(f: &mut Fonts, c: &mut Canvas, x: f32, top: f32, w: f32, s: &str, bold: &str) -> f32 {
+    let space = f.measure_text(Face::Serif, 32.0, " ");
+    let (mut at, mut y) = (0.0, top);
+    for word in s.split(' ') {
+        let face = if word == bold {
+            Face::SerifBold
+        } else {
+            Face::Serif
+        };
+        let n = f.measure_text(face, 32.0, word);
+        if at > 0.0 && at + n > w {
+            (at, y) = (0.0, y + 48.0);
+        }
+        text(f, c, face, 32.0, x + at, y, 48.0, word, INK);
+        at += n + space;
+    }
+    y + 48.0
 }
 
 #[cfg(test)]
@@ -196,6 +235,7 @@ mod tests {
             rel: format!("{t}.epub"),
             title: t.into(),
             author: "Lewis Carroll".into(),
+            thick: 3.0,
             image: None,
         }
     }
@@ -219,7 +259,6 @@ mod tests {
                     others: (0..n)
                         .map(|i| Other {
                             book: book(["Emma", "ईदगाह", "Tides", "मनू बाबा", "Time"][i]),
-                            thick: i as f32,
                             fresh: i == 0,
                         })
                         .collect(),

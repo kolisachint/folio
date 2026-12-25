@@ -96,6 +96,11 @@ pub fn save(
     Ok(())
 }
 
+/// A book has a new name: nothing needs to be counted again.
+pub fn rename(root: &Path, from: &str, to: &str) {
+    let _ = fs::rename(file_path(root, from), file_path(root, to));
+}
+
 /// Takes the oldest files away.
 fn clean(dir: &Path) {
     let Ok(rd) = fs::read_dir(dir) else { return };
@@ -134,6 +139,10 @@ mod tests {
         let k = load(d.path(), &books, "a.txt").unwrap();
         assert_eq!((k.lang, &k.layouts), (Lang::Indic, &layouts));
         assert!(load(d.path(), &books, "b.txt").is_none());
+        // On another shelf it is the same file.
+        fs::rename(books.join("a.txt"), books.join("b.txt")).unwrap();
+        rename(d.path(), "a.txt", "b.txt");
+        assert!(load(d.path(), &books, "b.txt").is_some());
         fs::write(books.join("a.txt"), "another").unwrap();
         assert!(load(d.path(), &books, "a.txt").is_none(), "a new file");
         put(&sound);

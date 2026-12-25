@@ -190,7 +190,7 @@ fn start_with(cfg: Config, free: Free, times: http::Times) -> Result<Session, St
         wake,
         active: AtomicBool::new(false),
         stop: AtomicBool::new(false),
-        closed: AtomicBool::new(false),
+        why: Mutex::new(Why::Open),
         next: AtomicU64::new(1),
         wrong: Mutex::new(0),
         open: Mutex::new(HashMap::new()),
@@ -199,7 +199,13 @@ fn start_with(cfg: Config, free: Free, times: http::Times) -> Result<Session, St
     let sh = Arc::clone(&shared);
     let thread = thread::Builder::new()
         .name("add-books".into())
-        .spawn(move || listen(&listener, &woken, &sh))
+        .spawn(move || {
+            listen(&listener, &woken, &sh);
+            // Who hears that the server closed may rely on it: the port is
+            // given back before that is said.
+            drop(listener);
+            sh.say_closed();
+        })
         .map_err(busy)?;
     Ok(Session {
         shared,
@@ -250,7 +256,9 @@ impl Session {
             out.push(Event::Active);
         }
         if self.thread.as_ref().is_some_and(JoinHandle::is_finished) {
+            // Nothing more is said when the thread ended as it should.
             self.shared.close(reason::FAILED);
+            self.shared.say_closed();
         }
         out.extend(self.events.try_iter());
         out
@@ -259,7 +267,6 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.shared.closed.store(true, Ordering::SeqCst);
         self.shared.halt();
         // The sockets are shut, so the threads end at once unless one is
         // inside a slow disk write. That one is left to end by itself: it
@@ -364,8 +371,7 @@ struct Shared {
     wake: UnixStream,
     active: AtomicBool,
     stop: AtomicBool,
-    /// `Closed` was sent, or nobody is left to read it.
-    closed: AtomicBool,
+    why: Mutex<Why>,
     next: AtomicU64,
     /// Wrong codes so far, over all clients.
     wrong: Mutex<u32>,
@@ -375,6 +381,13 @@ struct Shared {
     /// that nothing appears there after a stop. Holds the uploads done:
     /// the phone's id for it, and what we answered.
     placing: Mutex<VecDeque<(String, String)>>,
+}
+
+/// Why the server stopped by itself, and whether the tablet was told.
+enum Why {
+    Open,
+    Closing(String),
+    Told,
 }
 
 impl Shared {
@@ -393,15 +406,23 @@ impl Shared {
         }
     }
 
+    /// Stops the server. The first reason counts. The tablet is told by
+    /// the listening thread once the port is closed.
     fn close(&self, reason: &str) {
-        // The reason first: once halted, the listener ends, and `poll`
-        // would report that as a failure.
-        if !self.closed.swap(true, Ordering::SeqCst) {
-            self.send(Event::Closed {
-                reason: reason.into(),
-            });
+        {
+            let mut why = lock(&self.why);
+            if matches!(*why, Why::Open) {
+                *why = Why::Closing(reason.into());
+            }
         }
         self.halt();
+    }
+
+    fn say_closed(&self) {
+        let mut why = lock(&self.why);
+        if let Why::Closing(reason) = std::mem::replace(&mut *why, Why::Told) {
+            self.send(Event::Closed { reason });
+        }
     }
 
     fn wake(&self) {

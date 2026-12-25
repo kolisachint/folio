@@ -8,12 +8,16 @@ use std::path::Path;
 use folio_layout::Canvas;
 
 use super::{App, Sheet};
-use crate::highlights::HighlightStore;
+use crate::art::store::TILE;
+use crate::kept;
 use crate::library::{natural_cmp, LibEntry};
 use crate::link::Link;
 use crate::screens::books::{self, Act, Board, BooksData, HeldData, Tile};
 use crate::screens::{Drawn, Hits, Screen};
 use crate::state::Sort;
+
+/// More spines than this do not fit on a board.
+const ON_BOARD: usize = 40;
 
 #[derive(Default)]
 pub(super) struct Books {
@@ -76,7 +80,10 @@ impl<L: Link> App<L> {
                 self.want_shelf_covers();
                 self.update()
             }
-            Act::Hold(rel) => self.open_sheet(Sheet::Book(rel)),
+            Act::Hold(rel) => {
+                self.lib.want(&self.root, vec![(rel.clone(), TILE)]);
+                self.open_sheet(Sheet::Book(rel))
+            }
             Act::AskMove(rel) => self.open_sheet(Sheet::Move(rel)),
             Act::MoveTo { rel, shelf } => self.move_book(&rel, &shelf),
             Act::AskRemove(rel) => self.open_sheet(Sheet::Remove(rel)),
@@ -125,8 +132,8 @@ impl<L: Link> App<L> {
     }
 
     fn want_shelf_covers(&mut self) {
-        let rels = self.books.on_page().to_vec();
-        self.lib.want_covers(&self.root, rels);
+        let l = self.books.on_page().iter().map(|r| (r.clone(), TILE));
+        self.lib.want(&self.root, l.collect());
     }
 
     fn books_data(&self) -> BooksData {
@@ -143,7 +150,11 @@ impl<L: Link> App<L> {
                 name: shelf_name(path).to_string(),
                 inside: inside.join(", "),
                 count: on.len(),
-                books: on.into_iter().take(24).map(|i| self.lib.face(i)).collect(),
+                books: on
+                    .into_iter()
+                    .take(ON_BOARD)
+                    .map(|i| self.lib.face(i, None))
+                    .collect(),
             }
         });
         BooksData {
@@ -156,7 +167,7 @@ impl<L: Link> App<L> {
                 .iter()
                 .filter_map(|rel| self.lib.index(rel))
                 .map(|i| Tile {
-                    book: self.lib.face(i),
+                    book: self.lib.face(i, Some(TILE)),
                     state: self.how_far(&self.lib.entries[i]),
                 })
                 .collect(),
@@ -224,7 +235,7 @@ impl<L: Link> App<L> {
             .chain([format!("{read}% read")])
             .collect();
         HeldData {
-            book: i.map(|i| self.lib.face(i)).unwrap_or_default(),
+            book: i.map(|i| self.lib.face(i, Some(TILE))).unwrap_or_default(),
             shelf: rel
                 .rsplit_once('/')
                 .map_or("", |(d, _)| d)
@@ -243,7 +254,15 @@ impl<L: Link> App<L> {
             Some(i) => self.lib.entries[i].title.clone(),
             None => crate::library::file_title(rel),
         };
-        let locked = why.to_lowercase().contains("password");
+        // What the parsers say is for the log; this is for the reader.
+        let has = |s: &str| why.contains(s);
+        let body = match why {
+            _ if has("damaged") => format!("“{name}” is damaged. Try to send it again."),
+            _ if has("is empty") => format!("“{name}” is empty."),
+            _ if has("too large") => format!("“{name}” is too big for Folio."),
+            _ => why.to_string(),
+        };
+        let locked = has("password");
         self.open_sheet(if locked {
             Sheet::Trouble {
                 title: "This file is locked".into(),
@@ -252,7 +271,7 @@ impl<L: Link> App<L> {
         } else {
             Sheet::Trouble {
                 title: "This file cannot be opened".into(),
-                body: why.to_string(),
+                body,
             }
         })
     }
@@ -276,28 +295,18 @@ impl<L: Link> App<L> {
             });
         }
         self.save_before_slow();
+        self.flush_ink();
         if let Err(e) = std::fs::rename(dir.join(rel), dir.join(&to)) {
             return self.trouble(rel, &format!("It could not be moved: {e}."));
         }
-        self.state.rename(rel, &to);
-        self.flush_ink();
-        self.move_writing(rel, &to);
-        // The highlights: written under the new name before the old file
-        // goes, so a crash leaves two copies and never none.
-        let marks = HighlightStore::load(&self.root, rel);
-        if !marks.is_empty() {
-            match marks.save(&self.root, &to) {
-                Ok(()) => {
-                    let _ = std::fs::remove_file(HighlightStore::file_path(&self.root, rel));
-                }
-                Err(e) => eprintln!("folio-remarkable: moving highlights failed: {e}"),
-            }
-        }
+        kept::rename(&self.root, &mut self.state, rel, &to);
+        self.ink_follows(rel, &to);
+        self.lib.moved(&self.root, rel, Some(&to));
         if self.rel().as_deref() == Some(rel) {
             // It is opened again from its new place.
             self.open = None;
         }
-        self.after_file_change(rel)?;
+        self.after_file_change()?;
         let s = match shelf {
             "" => "Now on no shelf".to_string(),
             s => format!("Now on {}", s.replace('/', ", ")),
@@ -309,7 +318,9 @@ impl<L: Link> App<L> {
     /// again if the same file comes back.
     fn remove_book(&mut self, rel: &str) -> io::Result<()> {
         self.save_before_slow();
+        self.flush_ink();
         let path = self.books_dir().join(rel);
+        let away = kept::away_name(&path);
         // A folder that is one book goes with its pictures.
         let gone = match path.is_dir() {
             true => std::fs::remove_dir_all(&path),
@@ -318,23 +329,28 @@ impl<L: Link> App<L> {
         if let Err(e) = gone {
             return self.trouble(rel, &format!("It could not be removed: {e}."));
         }
+        // A file that could not be read keeps its notes under its path.
+        if let (Ok(away), true) = (away, self.state.opened_seq(rel) > 0) {
+            kept::rename(&self.root, &mut self.state, rel, &away);
+            self.ink_follows(rel, &away);
+        }
+        self.lib.moved(&self.root, rel, None);
         if self.rel().as_deref() == Some(rel) {
             self.open = None;
         }
-        self.after_file_change(rel)?;
+        self.after_file_change()?;
         self.say("Removed", 1600)
     }
 
     /// The folder changed under the list on screen.
-    fn after_file_change(&mut self, rel: &str) -> io::Result<()> {
+    fn after_file_change(&mut self) -> io::Result<()> {
         self.dirty = true;
         self.save_now();
-        self.lib.forget_cover(rel);
         self.sheet = None;
         self.rescan();
         match self.screen {
             Screen::Books => self.list_books(),
-            _ => self.lib.want_home_covers(&self.root, &self.state),
+            _ => self.lib.want_home(&self.root, &self.state),
         }
         self.update()
     }
@@ -401,8 +417,8 @@ fn shelves_in(dir: &Path, entries: &[LibEntry], path: &str) -> Vec<String> {
 
 /// Every shelf under `path`, each before the ones on it.
 fn all_shelves(dir: &Path, entries: &[LibEntry], path: &str, out: &mut Vec<String>) {
-    // Books are looked for this deep only; so are shelves.
-    if path.matches('/').count() >= 7 {
+    // Books are looked for on shelves this deep only.
+    if path.matches('/').count() >= 2 {
         return;
     }
     for s in shelves_in(dir, entries, path) {

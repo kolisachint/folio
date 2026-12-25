@@ -23,10 +23,15 @@ const MAX_FILES: usize = 1200;
 /// Largest side a file may claim.
 const MAX_SIDE: u32 = 2000;
 
-/// Cover boxes with one fixed size: All books, the Home menu, the book
-/// sheet, the end screen. Home's own depends on its pile, see
+/// A cover's box.
+pub type Size = (u32, u32);
+
+/// Cover boxes with one fixed size: All books and the sheet of a held book,
+/// the Home menu, the end screen. Home's own depends on its pile, see
 /// [`super::home_geo`].
-pub const SIZES: [(u32, u32); 4] = [(212, 297), (285, 399), (214, 300), (470, 658)];
+pub const TILE: Size = (212, 297);
+pub const MENU: Size = (285, 399);
+pub const END: Size = (470, 658);
 
 /// Largest picture worth asking a book for (a little over Home's cover).
 pub const SOURCE: (u32, u32) = (720, 1000);
@@ -67,13 +72,13 @@ fn fnv1a(s: &str) -> u64 {
     })
 }
 
-fn file(state: &Path, rel: &str, (w, h): (u32, u32)) -> PathBuf {
+fn file(state: &Path, rel: &str, (w, h): Size) -> PathBuf {
     let name = format!("{:016x}-{w}x{h}.g4", fnv1a(rel));
     state.join("covers").join(name)
 }
 
 /// The cover of `rel` made for the box `size`.
-pub fn read(state: &Path, rel: &str, stamp: Stamp, size: (u32, u32)) -> Found {
+pub fn read(state: &Path, rel: &str, stamp: Stamp, size: Size) -> Found {
     let known = |size| {
         fs::read(file(state, rel, size))
             .ok()
@@ -128,7 +133,7 @@ pub fn make(
     rel: &str,
     stamp: Stamp,
     picture: Option<&GrayImage>,
-    sizes: &[(u32, u32)],
+    sizes: &[Size],
 ) -> Vec<Option<GrayImage>> {
     let dir = state.join("covers");
     let _ = fs::create_dir_all(&dir);
@@ -165,6 +170,48 @@ fn write(path: &Path, rel: &str, stamp: Stamp, p: Option<&GrayImage>) {
     if fs::write(&tmp, &buf).is_err() || fs::rename(&tmp, path).is_err() {
         let _ = fs::remove_file(&tmp);
     }
+}
+
+/// The book's file moved: its covers go along. What cannot be moved is made
+/// again.
+pub fn rename(state: &Path, from: &str, to: &str) {
+    for path in files_of(state, from) {
+        let done = fs::read(&path).ok().and_then(|b| {
+            // The name and its length lie between the numbers and the picture.
+            let (at, end) = (MAGIC.len() + 32, MAGIC.len() + 40);
+            let name = b.get(end..end + from.len())?;
+            (name == from.as_bytes()).then_some(())?;
+            let mut out = b[..at].to_vec();
+            out.extend_from_slice(&(to.len() as u64).to_le_bytes());
+            out.extend_from_slice(to.as_bytes());
+            out.extend_from_slice(&b[end + from.len()..]);
+            let size = path.file_name()?.to_str()?.split_once('-')?.1.to_string();
+            let new = path.with_file_name(format!("{:016x}-{size}", fnv1a(to)));
+            let tmp = new.with_extension(format!("tmp{}", std::process::id()));
+            fs::write(&tmp, &out).ok()?;
+            fs::rename(&tmp, &new).ok()
+        });
+        let _ = done;
+        let _ = fs::remove_file(&path);
+    }
+}
+
+/// The book is gone: so are its covers.
+pub fn forget(state: &Path, rel: &str) {
+    for path in files_of(state, rel) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn files_of(state: &Path, rel: &str) -> Vec<PathBuf> {
+    let start = format!("{:016x}-", fnv1a(rel));
+    let list = fs::read_dir(state.join("covers"));
+    list.into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&start))
+        .map(|e| e.path())
+        .collect()
 }
 
 /// Keeps the newest files within the budget. Other files than covers (also
@@ -245,15 +292,33 @@ mod tests {
     #[test]
     fn no_picture_is_remembered_until_the_book_changes() {
         let d = tempfile::tempdir().unwrap();
-        make(d.path(), "a.txt", STAMP, None, &SIZES);
-        assert_eq!(read(d.path(), "a.txt", STAMP, SIZES[0]), Found::NoPicture);
+        make(d.path(), "a.txt", STAMP, None, &[TILE, END]);
+        assert_eq!(read(d.path(), "a.txt", STAMP, TILE), Found::NoPicture);
         let other = Stamp { len: 11, ..STAMP };
-        assert_eq!(read(d.path(), "a.txt", other, SIZES[0]), Found::Unknown);
-        make(d.path(), "a.txt", other, Some(&picture()), &SIZES[..1]);
+        assert_eq!(read(d.path(), "a.txt", other, TILE), Found::Unknown);
+        make(d.path(), "a.txt", other, Some(&picture()), &[TILE]);
         assert!(matches!(
-            read(d.path(), "a.txt", other, SIZES[0]),
+            read(d.path(), "a.txt", other, TILE),
             Found::Picture(_)
         ));
+    }
+
+    #[test]
+    fn covers_follow_a_book_that_moves() {
+        let d = tempfile::tempdir().unwrap();
+        let sizes = [(21, 29), (40, 56)];
+        make(d.path(), "a.epub", STAMP, Some(&picture()), &sizes);
+        make(d.path(), "b.txt", STAMP, None, &sizes);
+        let was = read(d.path(), "a.epub", STAMP, sizes[1]);
+        rename(d.path(), "a.epub", "हिन्दी/a.epub");
+        rename(d.path(), "b.txt", "x/b.txt");
+        assert!(matches!(was, Found::Picture(_)));
+        assert_eq!(read(d.path(), "हिन्दी/a.epub", STAMP, sizes[1]), was);
+        assert_eq!(read(d.path(), "a.epub", STAMP, sizes[1]), Found::Unknown);
+        assert_eq!(read(d.path(), "x/b.txt", STAMP, sizes[0]), Found::NoPicture);
+        assert_eq!(fs::read_dir(d.path().join("covers")).unwrap().count(), 3);
+        forget(d.path(), "हिन्दी/a.epub");
+        assert_eq!(fs::read_dir(d.path().join("covers")).unwrap().count(), 1);
     }
 
     #[test]

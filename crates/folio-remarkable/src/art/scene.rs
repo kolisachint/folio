@@ -175,10 +175,15 @@ pub fn home_scene(
     }
 }
 
+/// The sky and the empty place of [`first_book_card`].
+pub const FIRST_SKY: (f32, f32, f32) = (426.0, 994.0, 300.0);
+pub const FIRST_CARD: Rect = Rect::new(164, 1016, 516, 720);
+
 /// Home without any book: sky and the empty place with a plus.
 pub fn first_book_card(c: &mut Canvas, part: DayPart, step: f32) {
-    sky(c, 426.0, 994.0, 300.0, part, step);
-    let mut pen = Pen::fitted(c, Rect::new(164, 1016, 516, 720), 516.0, 720.0);
+    let (cx, cy, r) = FIRST_SKY;
+    sky(c, cx, cy, r, part, step);
+    let mut pen = Pen::fitted(c, FIRST_CARD, 516.0, 720.0);
     let card = Path::rect(4.0, 4.0, 508.0, 716.0);
     pen.fill(&card, 255);
     pen.stroke(&card, 6.0, 0, Ends::Sharp, &[22.0, 16.0]);
