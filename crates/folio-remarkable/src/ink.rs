@@ -15,19 +15,41 @@ use folio_layout::Canvas;
 use folio_pdf::export::{smooth_quads, Shape};
 use folio_pdf::{Placement, PAGE_UNITS};
 
+/// Page units in a millimetre on a page of [`PAGE_UNITS`] units: pens are
+/// sized in millimetres as on an A4 page (210 mm wide), whatever the page
+/// under the pen happens to be.
+pub const UNITS_PER_MM: f32 = PAGE_UNITS / 210.0;
+/// The three nibs, thin to thick, in millimetres: a fine pen, the pen most
+/// people write with, and a bold one. None of them is the thick brush the
+/// old sizes (5, 8 and 13 units, about 0.85, 1.35 and 2.2 mm) made of a line.
+pub const NIB_MM: [f32; 3] = [0.3, 0.5, 0.8];
 /// The three pens, thin to thick: name and width in page units.
-pub const PENS: [(&str, f32); 3] = [("Fine", 5.0), ("Bold", 8.0), ("Extra bold", 13.0)];
-/// The pen chosen at first.
+pub const PENS: [(&str, f32); 3] = [
+    ("Fine", NIB_MM[0] * UNITS_PER_MM),
+    ("Medium", NIB_MM[1] * UNITS_PER_MM),
+    ("Bold", NIB_MM[2] * UNITS_PER_MM),
+];
+/// The pen chosen at first: the middle nib, as most writing is done with it.
 pub const PEN_DEFAULT: usize = 1;
-/// Width of the highlighter, in page units.
+/// Width of the highlighter in page units when `pen.conf` says nothing:
+/// 36 units, about 6.1 mm on an A4 page, what it has always been.
 pub const HIGHLIGHT_WIDTH: f32 = 36.0;
 /// What the highlighter makes of white paper.
 pub const HIGHLIGHT_GRAY: u8 = 187;
 
 /// Points closer than this to the last one are not kept while writing.
-const MIN_STEP: f32 = 2.5;
-/// The eraser takes a pen stroke within this of its tip.
-const ERASER: f32 = 15.0;
+/// A page unit on the glass at the usual zoom (the page about as wide as
+/// the screen, a scale near 1) is about a screen pixel, so 1 unit keeps
+/// small handwriting: its corners and the dots of i's survive a line only
+/// a couple of units wide. The old 2.5 assumed a line thick enough to
+/// cover the steps between points.
+const MIN_STEP: f32 = 1.0;
+/// The eraser takes a pen stroke whose edge comes within this of its tip:
+/// past the line by about a millimetre, so the tip can be aimed by eye at
+/// the line it means, and a neighbouring thin line is left alone. The
+/// reach grows with the stroke's own width (see [`Stroke::touched`]
+/// instead of the one reach for every pen the old thick lines had.
+const ERASER: f32 = 6.0;
 /// Most points in one stroke, and strokes on one page. Far past any hand.
 pub const MAX_POINTS: usize = 20_000;
 pub const MAX_STROKES: usize = 50_000;
@@ -158,6 +180,33 @@ impl InkView {
     }
 }
 
+/// How wide a line of `units` page units is on the glass at `scale`, in
+/// whole screen pixels: the shell can only draw whole pixels, so this is
+/// the width of the live line, and the stroke is stored this wide divided
+/// by the scale, so the core draws it no wider or narrower when the pen
+/// lifts. Always at least one pixel, so the finest nib stays visible at
+/// small zooms, and never more than the shell accepts.
+pub fn on_glass(units: f32, scale: f32) -> i32 {
+    ((units * scale).round() as i32).clamp(1, 200)
+}
+
+/// The three nibs on the glass at `scale`. Each nib is at least a pixel
+/// wider than the one before it, so the three stay told apart at a small
+/// zoom too, where rounding alone would draw the fine and the middle nib
+/// the same. At the usual zooms the defaults need no such help: at a scale
+/// of 1 they are 2, 3 and 5 pixels.
+pub fn pen_glass(units: [f32; 3], scale: f32) -> [i32; 3] {
+    let mut px = [0; 3];
+    for i in 0..3 {
+        let w = on_glass(units[i], scale);
+        px[i] = match i {
+            0 => w,
+            _ => w.max(px[i - 1] + 1).min(200),
+        };
+    }
+    px
+}
+
 fn box_of(points: &[(f32, f32)]) -> [f32; 4] {
     points
         .iter()
@@ -228,8 +277,8 @@ impl Stroke {
     /// Whether the eraser moving from `a` to `b` touches the stroke.
     pub fn touched(&self, a: (f32, f32), b: (f32, f32)) -> bool {
         let r = match self.kind {
-            Kind::Pen => ERASER,
-            Kind::Highlight => HIGHLIGHT_WIDTH / 2.0,
+            Kind::Pen => self.width / 2.0 + ERASER,
+            Kind::Highlight => self.width / 2.0,
         };
         let s = box_of(&[a, b]);
         let t = self.bounds;
@@ -376,13 +425,22 @@ pub struct LiveStroke {
 }
 
 impl LiveStroke {
-    /// `width` counts for the pen only; the highlighter has one width.
+    /// `width` is the line's width in page units, as it is kept on disk:
+    /// for the pen, the nib's width on the glass divided by the scale; for
+    /// the highlighter, its own. A highlighter with no usable width gets
+    /// [`HIGHLIGHT_WIDTH`].
     pub fn new(kind: Kind, width: f32, at: (f32, f32)) -> LiveStroke {
         LiveStroke {
             kind,
             width: match kind {
                 Kind::Pen => width,
-                Kind::Highlight => HIGHLIGHT_WIDTH,
+                Kind::Highlight => {
+                    if width.is_finite() && width > 0.0 {
+                        width
+                    } else {
+                        HIGHLIGHT_WIDTH
+                    }
+                }
             },
             points: vec![at],
             drawn: 0,
@@ -464,7 +522,7 @@ impl LiveStroke {
         }
         if self.kind == Kind::Highlight {
             let b = box_of(&self.points);
-            if b[3] - b[1] < HIGHLIGHT_WIDTH {
+            if b[3] - b[1] < self.width {
                 let y = self.points.iter().map(|p| p.1).sum::<f32>() / self.points.len() as f32;
                 self.points = vec![(b[0], y), (b[2], y)];
             }
@@ -921,7 +979,7 @@ mod tests {
     fn a_level_highlight_is_straight_with_cut_ends() {
         let s = write(
             Kind::Highlight,
-            5.0,
+            HIGHLIGHT_WIDTH,
             &[(100.0, 98.0), (160.0, 104.0), (240.0, 95.0), (300.0, 103.0)],
         )
         .finish();
@@ -961,17 +1019,110 @@ mod tests {
 
     #[test]
     fn the_eraser_finds_whole_strokes_near_its_way() {
+        // A pen stroke is reached to its edge plus ERASER past it: a line
+        // 5 units wide, 2.5 + 6 units from its centre.
         let line = Stroke::new(Kind::Pen, 5.0, vec![(100.0, 100.0), (300.0, 100.0)]).unwrap();
-        assert!(line.touched((200.0, 110.0), (200.0, 110.0)));
-        assert!(!line.touched((200.0, 116.0), (200.0, 116.0)));
+        assert!(line.touched((200.0, 108.0), (200.0, 108.0)));
+        assert!(!line.touched((200.0, 110.0), (200.0, 110.0)));
         // A fast move from one side to the other.
         assert!(line.touched((200.0, 20.0), (210.0, 180.0)));
         assert!(!line.touched((320.0, 20.0), (320.0, 180.0)));
+        // The reach follows the width: a thin line is not taken from as
+        // far off as a thick old one, so its neighbours survive.
+        let thin = Stroke::new(Kind::Pen, PENS[0].1, vec![(100.0, 100.0), (300.0, 100.0)]).unwrap();
+        assert!(!thin.touched((200.0, 107.0), (200.0, 107.0)));
+        let thick = Stroke::new(Kind::Pen, 13.0, vec![(100.0, 100.0), (300.0, 100.0)]).unwrap();
+        assert!(thick.touched((200.0, 112.0), (200.0, 112.0)));
         let hi = Stroke::new(Kind::Highlight, 36.0, vec![(100.0, 100.0), (300.0, 100.0)]).unwrap();
         assert!(hi.touched((200.0, 117.0), (200.0, 117.0)));
         assert!(!hi.touched((200.0, 119.0), (200.0, 119.0)));
         let dot = Stroke::new(Kind::Pen, 5.0, vec![(10.0, 10.0)]).unwrap();
         assert!(dot.touched((12.0, 12.0), (12.0, 12.0)));
+    }
+
+    #[test]
+    fn the_default_nibs_are_pen_wide_and_told_apart_on_the_glass() {
+        for (mm, pen) in NIB_MM.into_iter().zip(PENS) {
+            assert!((pen.1 / UNITS_PER_MM - mm).abs() < 0.001, "{}", pen.0);
+        }
+        let units = [PENS[0].1, PENS[1].1, PENS[2].1];
+        // The page about as wide as the screen: 1404 pixels over 1240 units.
+        assert_eq!(pen_glass(units, 1404.0 / PAGE_UNITS), [2, 3, 5]);
+        assert_eq!(pen_glass(units, 1.0), [2, 3, 5]);
+        assert_eq!(pen_glass(units, 2.0), [4, 6, 9]);
+        // Half that zoom still tells them apart, and the finest is there.
+        let small = pen_glass(units, 0.5);
+        assert_eq!(small, [1, 2, 3]);
+        assert!(small.iter().all(|px| *px >= 1));
+    }
+
+    #[test]
+    fn the_live_width_is_the_width_the_core_draws() {
+        // As `pen_down` keeps a stroke: the glass width over the scale.
+        // Drawn at that scale it rounds back to the same whole pixels, so
+        // the line does not jump when the pen lifts.
+        let units = [PENS[0].1, PENS[1].1, PENS[2].1];
+        for scale in [0.5f32, 1.0, 1404.0 / PAGE_UNITS, 2.0] {
+            for (i, px) in pen_glass(units, scale).into_iter().enumerate() {
+                let kept = px as f32 / scale;
+                let s = write(Kind::Pen, kept, &[(10.0, 10.0), (60.0, 12.0)]).finish();
+                assert_eq!(on_glass(s.width(), scale), px, "nib {i} at scale {scale}");
+                // And through the bytes: the grid holds the width to
+                // within half a step, which at these zooms is no pixel.
+                let strokes: Strokes = vec![Arc::new(s)];
+                let mut b = Vec::new();
+                encode(&mut b, &strokes);
+                let (back, whole) = decode(&mut &b[..]);
+                assert!(whole);
+                assert_eq!(
+                    on_glass(back[0].width(), scale),
+                    px,
+                    "nib {i} at scale {scale} after the bytes"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn strokes_written_with_the_old_pens_keep_their_width() {
+        // The widths the old pens wrote (5, 8, 13 units) are in files on
+        // the tablet; the bytes say the width itself, so they come back
+        // as they were and are not redrawn at a nib's width.
+        for width in [5.0f32, 8.0, 13.0, HIGHLIGHT_WIDTH] {
+            let kind = if width == HIGHLIGHT_WIDTH {
+                Kind::Highlight
+            } else {
+                Kind::Pen
+            };
+            let strokes: Strokes = vec![Arc::new(
+                Stroke::new(kind, width, vec![(10.0, 10.0), (110.0, 14.0)]).unwrap(),
+            )];
+            let mut b = Vec::new();
+            encode(&mut b, &strokes);
+            let (back, whole) = decode(&mut &b[..]);
+            assert!(whole);
+            assert_eq!(back[0].width(), width);
+        }
+    }
+
+    #[test]
+    fn small_writing_keeps_its_shape_on_a_thin_line() {
+        // Points a unit apart are kept now, so a corner the width of the
+        // finest nib is not smoothed away.
+        let mut l = LiveStroke::new(Kind::Pen, PENS[0].1, (50.0, 50.0));
+        assert!(!l.add((50.8, 50.0)), "closer than a step");
+        assert!(l.add((51.6, 50.0)));
+        assert!(l.add((53.0, 48.6)));
+        assert!(l.add((54.4, 48.6)));
+        let s = l.finish();
+        assert_eq!(s.points().len(), 4);
+        // A dot of the finest nib still shows.
+        let dot = LiveStroke::new(Kind::Pen, PENS[0].1, (50.0, 50.0)).finish();
+        let mut c = Canvas::new(100, 100);
+        let v = view(1.0, 0.0, 0.0, &c);
+        dot.draw(&mut c, &v);
+        assert_eq!(c.pixels[50 * 100 + 50], 0);
+        assert!(c.pixels[49 * 100 + 50] < 255, "the dot is more than a point");
     }
 
     #[test]
