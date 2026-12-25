@@ -38,8 +38,8 @@ struct PenConfig {
     // which owns the same file; the shell only carries these through (it
     // neither uses them nor logs them as unknown). Missing keys in an older
     // pen.conf simply stay at these defaults.
-    int nib1Milli = 300;         // nib_1_mm
-    int nib2Milli = 500;         // nib_2_mm
+    int nib1Milli = 500;         // nib_1_mm
+    int nib2Milli = 600;         // nib_2_mm
     int nib3Milli = 800;         // nib_3_mm
     int highlighterMilli = 6100; // highlighter_mm
     // Stored now, used by the ink-latency work (another branch) later.

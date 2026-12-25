@@ -132,10 +132,10 @@ mod tests {
     #[test]
     fn the_sizes_come_from_the_file_in_millimetres() {
         let s = parse(
-            "nib_1_mm = 0.3 # the fine one\nnib_2_mm=0.5\n\
+            "nib_1_mm = 0.5 # the everyday one\nnib_2_mm=0.6\n\
              nib_3_mm = 0.8\nhighlighter_mm = 6.1\n",
         );
-        assert!((s.nibs[0] - units(0.3)).abs() < 0.01, "{}", s.nibs[0]);
+        assert!((s.nibs[0] - units(0.5)).abs() < 0.01, "{}", s.nibs[0]);
         assert!((s.nibs[1] - units(0.5)).abs() < 0.01, "{}", s.nibs[1]);
         assert!((s.nibs[2] - units(0.8)).abs() < 0.01, "{}", s.nibs[2]);
         assert!(

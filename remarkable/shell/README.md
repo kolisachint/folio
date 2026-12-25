@@ -60,7 +60,7 @@ Keys (range, default): `contact` (rise|height, rise), `rise_threshold`
 (0..255, 20), `pen_quiet_ms` (0..5000, 500), `palm_ms` (0..10000, 2000),
 `palm_size` (0..1000, 48, 0 = off), `pen_width_default` (0..200, 0
 = core's 4), `highlighter_width_default` (0..200, 0 = 36), and the core's nib widths
-`nib_1_mm`/`nib_2_mm`/`nib_3_mm` (0.1..3.0, 0.3/0.5/0.8) and `highlighter_mm`
+`nib_1_mm`/`nib_2_mm`/`nib_3_mm` (0.1..3.0, 0.5/0.6/0.8) and `highlighter_mm`
 (0.5..30.0, 6.1), which the Rust core reads from this same file and the shell
 only carries through. The stored-only
 `screen_modes` (0..1, 1), `settle_ms` (0..60000, 1500), `trace_ink` (0..1, 0).

@@ -27,7 +27,7 @@ pub enum Tool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
     Tool(Tool),
-    /// Pen 0 to 2: fine, medium, bold.
+    /// Pen 0 to 2: everyday, bold, marker.
     Pen(usize),
     Undo,
     Turn(i32),
@@ -75,9 +75,9 @@ impl Default for Bar {
         Bar {
             tool: Tool::Pen,
             pen: PEN_DEFAULT,
-            // The default nibs at a scale of about 1 (2, 3 and 5 pixels);
+            // The default nibs at a scale of about 1 (3, 4 and 5 pixels);
             // the app sets the widths for the page actually on screen.
-            pen_px: [2, 3, 5],
+            pen_px: [3, 4, 5],
             can_undo: false,
             page: 0,
             pages: 1,
@@ -417,15 +417,15 @@ mod tests {
         bar(&mut f, &mut c, &mut hits, &d);
         let at = |x: i32, y: i32| c.pixels[(y * W + x) as usize];
         let centre = |i: usize| hits.of(&All::Write(Act::Pen(i))).unwrap().centre();
-        // The fine nib (2 px) does not reach as far from its centre as the
-        // bold one (5 px).
-        let (x, y) = centre(0);
-        assert!(at(x, y) < 128, "the fine stroke is ink");
-        assert!(at(x, y - 2) > 200, "and only as wide as the fine nib");
-        let (x, y) = centre(2);
-        assert!(at(x, y - 2) < 128, "the bold stroke reaches further");
-        // The middle nib is chosen: paper-coloured on the black button.
+        // The bold nib (4 px) does not reach as far from its centre as a
+        // 9 px one would, and the marker (5 px) is ink two rows up.
         let (x, y) = centre(1);
+        assert!(at(x, y) < 128, "the bold stroke is ink");
+        assert!(at(x, y - 4) > 200, "and only as wide as its nib");
+        let (x, y) = centre(2);
+        assert!(at(x, y - 2) < 128, "the marker reaches further");
+        // The everyday nib is chosen: paper-coloured on the black button.
+        let (x, y) = centre(0);
         assert!(at(x, y) > 200, "the chosen stroke shows on black");
         assert!(at(x, y - 10) < 50, "on its black button");
     }

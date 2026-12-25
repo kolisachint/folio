@@ -190,7 +190,7 @@ Keys (range, default):
 | `palm_size` (0..1000, 48) | inside INK areas (never on a floating button): major diameter over this many page px is a palm (and a second contact beside it is ignored, as is a touch that grows past it); 0 = off |
 | `pen_width_default` (0..200, 0) | pen width when the core sends INK width 0; 0 = core default (4) |
 | `highlighter_width_default` (0..200, 0) | as above for the highlighter; 0 = 36 |
-| `nib_1_mm` (0.1..3.0, 0.3), `nib_2_mm` (0.5), `nib_3_mm` (0.8), `highlighter_mm` (0.5..30.0, 6.1) | nib widths read by the Rust core from this same file; the shell carries them through unused |
+| `nib_1_mm` (0.1..3.0, 0.5), `nib_2_mm` (0.6), `nib_3_mm` (0.8), `highlighter_mm` (0.5..30.0, 6.1) | nib widths read by the Rust core from this same file; the shell carries them through unused |
 | `screen_modes` (0..1, 1) | 1 = the panel's fast modes for ink and movements (0 counts from the next start) |
 | `settle_ms` (0..60000, 1500) | pen away this long before the inked box is refreshed once, cleanly |
 | `trace_ink` (0..1, 0) | 1 = log how long ink takes, at each pen up |

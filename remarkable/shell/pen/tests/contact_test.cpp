@@ -535,7 +535,7 @@ static void testConfig()
     errs.clear();
     parsePenConfig("rise_threshold = 140\n", c2, errs);
     CHECK(errs.empty());
-    CHECK(c2.nib1Milli == 300 && c2.nib2Milli == 500 && c2.nib3Milli == 800 &&
+    CHECK(c2.nib1Milli == 500 && c2.nib2Milli == 600 && c2.nib3Milli == 800 &&
           c2.highlighterMilli == 6100);
     errs.clear();
     parsePenConfig("nib_1_mm = 0.35\nnib_2_mm = 3\nnib_3_mm = 0.80\nhighlighter_mm = 6.1\n",

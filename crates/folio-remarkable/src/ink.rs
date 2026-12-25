@@ -19,18 +19,18 @@ use folio_pdf::{Placement, PAGE_UNITS};
 /// sized in millimetres as on an A4 page (210 mm wide), whatever the page
 /// under the pen happens to be.
 pub const UNITS_PER_MM: f32 = PAGE_UNITS / 210.0;
-/// The three nibs, thin to thick, in millimetres: a fine pen, the pen most
-/// people write with, and a bold one. None of them is the thick brush the
-/// old sizes (5, 8 and 13 units, about 0.85, 1.35 and 2.2 mm) made of a line.
-pub const NIB_MM: [f32; 3] = [0.3, 0.5, 0.8];
+/// The three nibs, thin to thick, in millimetres, each for its own use: the
+/// everyday pen, a bolder one for headings and single words, and a marker
+/// for diagrams. The owner found 0.3 mm too thin to see.
+pub const NIB_MM: [f32; 3] = [0.5, 0.6, 0.8];
 /// The three pens, thin to thick: name and width in page units.
 pub const PENS: [(&str, f32); 3] = [
-    ("Fine", NIB_MM[0] * UNITS_PER_MM),
-    ("Medium", NIB_MM[1] * UNITS_PER_MM),
-    ("Bold", NIB_MM[2] * UNITS_PER_MM),
+    ("Everyday", NIB_MM[0] * UNITS_PER_MM),
+    ("Bold", NIB_MM[1] * UNITS_PER_MM),
+    ("Marker", NIB_MM[2] * UNITS_PER_MM),
 ];
-/// The pen chosen at first: the middle nib, as most writing is done with it.
-pub const PEN_DEFAULT: usize = 1;
+/// The pen chosen at first: the everyday one.
+pub const PEN_DEFAULT: usize = 0;
 /// Width of the highlighter in page units when `pen.conf` says nothing:
 /// 36 units, about 6.1 mm on an A4 page, what it has always been.
 pub const HIGHLIGHT_WIDTH: f32 = 36.0;
@@ -193,7 +193,7 @@ pub fn on_glass(units: f32, scale: f32) -> i32 {
 /// wider than the one before it, so the three stay told apart at a small
 /// zoom too, where rounding alone would draw the fine and the middle nib
 /// the same. At the usual zooms the defaults need no such help: at a scale
-/// of 1 they are 2, 3 and 5 pixels.
+/// of 1 they are 3, 4 and 5 pixels.
 pub fn pen_glass(units: [f32; 3], scale: f32) -> [i32; 3] {
     let mut px = [0; 3];
     for i in 0..3 {
@@ -1046,9 +1046,9 @@ mod tests {
         }
         let units = [PENS[0].1, PENS[1].1, PENS[2].1];
         // The page about as wide as the screen: 1404 pixels over 1240 units.
-        assert_eq!(pen_glass(units, 1404.0 / PAGE_UNITS), [2, 3, 5]);
-        assert_eq!(pen_glass(units, 1.0), [2, 3, 5]);
-        assert_eq!(pen_glass(units, 2.0), [4, 6, 9]);
+        assert_eq!(pen_glass(units, 1404.0 / PAGE_UNITS), [3, 4, 5]);
+        assert_eq!(pen_glass(units, 1.0), [3, 4, 5]);
+        assert_eq!(pen_glass(units, 2.0), [6, 7, 9]);
         // Half that zoom still tells them apart, and the finest is there.
         let small = pen_glass(units, 0.5);
         assert_eq!(small, [1, 2, 3]);

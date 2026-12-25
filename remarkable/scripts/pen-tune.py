@@ -113,8 +113,8 @@ KEYS = {
     "highlighter_width_default": ("int", 0, 200, 0),
     # The next four are read by the Rust core from the same file; the shell
     # carries them through and does not use them.
-    "nib_1_mm": ("decimal", "0.1", "3.0", "0.3"),
-    "nib_2_mm": ("decimal", "0.1", "3.0", "0.5"),
+    "nib_1_mm": ("decimal", "0.1", "3.0", "0.5"),
+    "nib_2_mm": ("decimal", "0.1", "3.0", "0.6"),
     "nib_3_mm": ("decimal", "0.1", "3.0", "0.8"),
     "highlighter_mm": ("decimal", "0.5", "30.0", "6.1"),
     "screen_modes": ("bool", 0, 1, 1),
