@@ -304,7 +304,7 @@ fn open_pdf(path: &Path, rel: &str, name: &str) -> Result<Book, String> {
             format!("Can't open {name} ({d}): the file is damaged.")
         }
     })?;
-    let title = nonempty(pdf.title().map(str::to_string)).unwrap_or_else(|| stem(rel));
+    let title = own_title(pdf.title().map(str::to_string)).unwrap_or_else(|| stem(rel));
     let author = nonempty(pdf.author().map(str::to_string));
     Ok(Book {
         rel: rel.to_string(),
@@ -320,6 +320,57 @@ fn open_pdf(path: &Path, rel: &str, name: &str) -> Result<Book, String> {
         decodes: 0,
         chapters_read: 0,
     })
+}
+
+/// The title a file gives itself, unless it says nothing.
+fn own_title(title: Option<String>) -> Option<String> {
+    nonempty(title).filter(|t| !junk_title(t))
+}
+
+/// A title that is no title: a file name, or what a program writes when
+/// nobody gave one. The name of the file says more. A real title that ends
+/// like a file name is rare enough to lose.
+pub fn junk_title(title: &str) -> bool {
+    let t = title.trim();
+    let path = t.contains('\\') || t.contains('/') && !t.contains(' ');
+    if path || !t.chars().any(char::is_alphanumeric) {
+        return true;
+    }
+    let t = t.to_lowercase();
+    if t.starts_with("microsoft ") && t.contains(" - ") {
+        return true;
+    }
+    // "Untitled-1", "Document 2", "(Untitled)".
+    let bare = t.trim_matches(|c: char| !c.is_alphabetic());
+    if !t.starts_with(|c: char| c.is_numeric())
+        && [
+            "untitled",
+            "untitled document",
+            "no title",
+            "unnamed",
+            "document",
+            "doc",
+            "presentation",
+            "powerpoint presentation",
+            "slide",
+            "workbook",
+            "title",
+            "pdf",
+            "scan",
+            "print",
+        ]
+        .contains(&bare)
+    {
+        return true;
+    }
+    [
+        ".epub", ".pdf", ".md", ".txt", ".html", ".htm", ".xhtml", ".mobi", ".azw", ".azw3",
+        ".cbz", ".zip", ".doc", ".docx", ".rtf", ".odt", ".pages", ".djvu", ".ppt", ".pptx",
+        ".xls", ".xlsx", ".indd", ".qxd", ".qxp", ".pub", ".tex", ".dvi", ".ps", ".cdr", ".ai",
+        ".psd", ".jpg", ".jpeg", ".png", ".tif", ".tiff",
+    ]
+    .iter()
+    .any(|ext| t.ends_with(ext))
 }
 
 pub struct BookImages<'a> {
@@ -355,7 +406,7 @@ fn open_epub(path: &Path, rel: &str, name: &str) -> Result<Book, String> {
     Ok(Book {
         rel: rel.to_string(),
         format: Format::Epub,
-        title: nonempty(meta.title).unwrap_or_else(|| stem(rel)),
+        title: own_title(meta.title).unwrap_or_else(|| stem(rel)),
         author: nonempty(meta.author),
         name: name.to_string(),
         store: Store::Epub(epub),
@@ -385,7 +436,7 @@ fn md_book(
     Ok(Book {
         rel: rel.to_string(),
         format: Format::Md,
-        title: nonempty(meta.title).unwrap_or(fallback),
+        title: own_title(meta.title).unwrap_or(fallback),
         author: nonempty(meta.author),
         name: name.to_string(),
         store: Store::Md {
@@ -636,6 +687,59 @@ mod tests {
             fs::create_dir_all(parent).unwrap();
         }
         fs::write(p, data).unwrap();
+    }
+
+    #[test]
+    fn a_title_that_says_nothing_gives_way_to_the_file_name() {
+        for junk in [
+            "",
+            " - ",
+            "987-tak-tak_6.html",
+            "some/path/book.epub",
+            "C:\\Users\\me\\sheet",
+            "file:///tmp/x",
+            "Microsoft Word - Sheet 4.docx",
+            "Microsoft PowerPoint - Class 3",
+            "untitled",
+            "Untitled-1",
+            "(Untitled)",
+            "Untitled Document 2",
+            "Document1",
+            "PowerPoint Presentation",
+            "worksheet final.docx",
+            "Layout 3.INDD",
+        ] {
+            assert!(junk_title(junk), "{junk:?}");
+        }
+        for real in [
+            "The Real Title",
+            "Node.js and the Web",
+            "Maths 1/2 and 3/4",
+            "1984",
+            "ईदगाह",
+            "Microsoft: a History",
+            "The Untitled Document",
+            "Documents of State",
+        ] {
+            assert!(!junk_title(real), "{real:?}");
+        }
+        // The open book and the library say the same.
+        let d = tempdir().unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../folio-app/tests/fixtures/three-page.pdf");
+        let pdf = fs::read(&fixture).unwrap();
+        let own = b"(Folio PDF fixture)";
+        let at = pdf.windows(own.len()).position(|w| w == own).unwrap();
+        let mut junk = pdf.clone();
+        // The same length, so that no offset moves.
+        junk[at..at + own.len()].copy_from_slice(b"(Microsoft - a.doc)");
+        write(d.path(), "Tides of June.pdf", &junk);
+        write(d.path(), "real.pdf", &pdf);
+        let title = |rel: &str| Book::open_safe(d.path(), rel).unwrap().title;
+        assert_eq!(title("Tides of June.pdf"), "Tides of June");
+        assert_eq!(title("real.pdf"), "Folio PDF fixture");
+        write(d.path(), "Notes.md", b"---\ntitle: untitled\n---\n\nHello.");
+        assert_eq!(title("Notes.md"), "Notes");
     }
 
     #[test]

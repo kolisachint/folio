@@ -41,7 +41,7 @@ import threading
 import time
 import traceback
 import urllib.parse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -386,7 +386,7 @@ def pdf(c, states):
     with Run(c, "pdf", book="tides") as r:
         r.read()
         r.save("pdf")
-        r.pinch(260, 380, 200, 400)
+        r.pinch(152, 190, 200, 400)
         time.sleep(1)
         r.save("pdf.zoom")
         r.pinch(700, 900, 500, 100)
@@ -449,11 +449,12 @@ def worksheet(c, states):
         r.go((1160, 1758))
         time.sleep(1.2)
         r.write(c.ink["answer1"], answer)
-        r.save("ws.answer")
         r.go((1118, 60))
         time.sleep(1.2)
         r.write(c.ink["answer2"], answer)
-        r.go((905, 60), (1200, 200))
+        r.go((905, 60))
+        r.save("ws.answer")
+        r.go((1200, 200))
         r.save("ws.split")
         r.go((500, 822), (1118, 60), (70, 60))
         r.save("ws.finish")
@@ -607,6 +608,12 @@ def draw_prototype(folder, states):
         sys.exit("check_states: the prototype was not drawn")
 
 
+def score(proto, out, state):
+    p = compare.load(os.path.join(proto, state + ".png"))
+    r = compare.compare(p, compare.load(os.path.join(out, state + ".png"), p.size))
+    return state, r[0], r[3][1]
+
+
 def warm(core, base):
     """Titles, covers and page counts are found once, before the copies."""
     with Host(base, core=core) as h:
@@ -626,7 +633,7 @@ def main():
     ap.add_argument("--proto")
     ap.add_argument("--fixtures")
     ap.add_argument("--core", default=os.path.join(REPO, "target", "debug", "folio-remarkable"))
-    ap.add_argument("--jobs", type=int, default=8)
+    ap.add_argument("--jobs", type=int, default=12)
     ap.add_argument("-h", "--help", action="store_true")
     a = ap.parse_args()
     if a.help or not a.outdir:
@@ -676,12 +683,8 @@ def main():
             times = list(pool.map(run, todo))
         reached = [s for s in wanted if os.path.exists(os.path.join(out, s + ".png"))]
 
-        def score(s):
-            p = compare.load(os.path.join(proto, s + ".png"))
-            r = compare.compare(p, compare.load(os.path.join(out, s + ".png"), p.size))
-            return s, r[0], r[3][1]
-        with ThreadPoolExecutor(4) as pool:
-            scores = list(pool.map(score, reached))
+        with ProcessPoolExecutor(4) as pool:
+            scores = list(pool.map(score, [proto] * len(reached), [out] * len(reached), reached))
     sheets(out, proto, [(s, v) for s, v, _ in scores])
     lines = ["%5.1f  %-16s most at y %d" % (v, s, y) for s, v, y in sorted(scores,
                                                                        key=lambda r: r[1])]

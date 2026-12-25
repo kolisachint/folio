@@ -27,6 +27,7 @@ Playwright and its Chromium (NODE_PATH, or `npm root -g`). Nothing else.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -271,7 +272,15 @@ def build(html, tmp, root):
         elif b["locked"]:
             locked_pdf(path)
         else:
-            shutil.copyfile(os.path.join(tmp, b["same"] + ".pdf"), path)
+            with open(os.path.join(tmp, b["same"] + ".pdf"), "rb") as f:
+                pdf = f.read()
+            if b["same"] != b["id"]:
+                # Its own title, of the same length: no offset may move.
+                old = re.search(rb"/Title \([^)]*\)", pdf).group()
+                new = b"/Title (%s)" % b["title"].encode()
+                pdf = pdf.replace(old, new.ljust(len(old)))
+            with open(path, "wb") as f:
+                f.write(pdf)
         os.utime(path, (BASE_TIME - 60 * n,) * 2)
         chapter, block, char = b["place"]
         total = b["pages"]

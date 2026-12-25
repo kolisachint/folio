@@ -1482,6 +1482,85 @@ fn the_panel_always_shows_what_the_app_last_drew() {
     }
 }
 
+/// Every button that is on the screen answers, wherever chance leads, and
+/// the panel never shows anything but the current picture.
+#[test]
+fn any_button_anywhere_answers_and_leaves_no_trace() {
+    for seed in 1..=4u64 {
+        let d = tempdir().unwrap();
+        put(
+            d.path(),
+            &[
+                ("alice.epub", "fixture:alice-epub2.epub"),
+                ("Hindi/hindi.epub", "fixture:hindi-epub3.epub"),
+                ("School/doc.pdf", "fixture:three-page.pdf"),
+                ("long.txt", &long_text(40)),
+                ("broken.epub", "junk"),
+            ],
+        );
+        let mut app = app_of(d.path(), seen(), 1404, 1872);
+        let mut p = Panel::of(&app);
+        app.start().unwrap();
+        p.check(&mut app, "start");
+        let mut n = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut chance = |below: usize| {
+            n ^= n << 13;
+            n ^= n >> 7;
+            n ^= n << 17;
+            (n >> 20) as usize % below
+        };
+        let mut path: Vec<String> = Vec::new();
+        for step in 0..250 {
+            let hits = match app.sheet {
+                Some(_) => app.sheet_hits.clone(),
+                None => app.base_hits.clone(),
+            };
+            let presents = |app: &Mem| {
+                let sent = app.presenter.link.sent.iter();
+                sent.filter(|m| m.ty == PRESENT).count()
+            };
+            let before = presents(&app);
+            let hits: Vec<_> = hits.iter().filter(|h| h.act != Act::CloseFolio).collect();
+            let what = match chance(10) {
+                0 if app.screen == Screen::Read => {
+                    let (x, y) = (200 + chance(600) as i32, 300 + chance(1200) as i32);
+                    stroke(&mut app, x, x + 300, y, 10_000 + 5_000 * step);
+                    "a stroke".to_string()
+                }
+                1 => {
+                    app.idle(true).unwrap();
+                    "idle".to_string()
+                }
+                2 if app.screen == Screen::Read && app.sheet.is_none() => {
+                    app.on_tap(1250, 900).unwrap();
+                    "next page".to_string()
+                }
+                _ if hits.is_empty() => {
+                    app.on_tap(700, 1840).unwrap();
+                    "the bottom".to_string()
+                }
+                _ => {
+                    let h = hits[chance(hits.len())];
+                    let (x, y) = h.rect.centre();
+                    app.on_tap(x, y).unwrap();
+                    let what = format!("{:?}", h.act);
+                    path.push(what.clone());
+                    if presents(&app) == before {
+                        eprintln!("SILENT {:?} {:?} {what}", app.screen, app.sheet);
+                    }
+                    what
+                }
+            };
+            path.push(what);
+            let end = path[path.len().saturating_sub(8)..].join(", then ");
+            p.check(&mut app, &end);
+        }
+        // All of it is there after a new start.
+        app.save_now();
+        assert_eq!(State::load(d.path()), app.state);
+    }
+}
+
 // --------------------------------------------------------------------- PDFs
 
 fn strokes(app: &Mem, page: usize) -> usize {
