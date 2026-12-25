@@ -91,8 +91,10 @@ public:
     qint64 nowMs() const; // monotonic ms, the kernel pen clock
 
     // The core's HELLO pen-ups flag: its PRESENTs count the PEN ups
-    // their picture holds (ink.h).
-    void setCounted(bool counted) { ink_.setCounted(counted); }
+    // their picture holds (ink.h). The counted false -> true edge is
+    // the core connecting: ups before it were never sent, so the
+    // count and waiting strokes are aligned to its zero (ink.h).
+    void setCounted(bool counted);
 
     // A PRESENT was copied into the page image by the caller: unseen
     // strokes go back on top, the mode plan places its items.

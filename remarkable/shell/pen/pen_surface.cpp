@@ -146,6 +146,13 @@ int PenSurface::cancelAcceptedTouches(const char *why, qint64 now)
 
 // ---------------------------------------------------------------- config
 
+void PenSurface::setCounted(bool counted)
+{
+    if (counted && !ink_.counted())
+        ink_.coreConnected(); // core starts counting ups at 0; align
+    ink_.setCounted(counted);
+}
+
 void PenSurface::setPenConfigFile(const QString &path)
 {
     penConfPath_ = path;
