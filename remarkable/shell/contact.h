@@ -43,6 +43,25 @@
 //   quarter of `rise` are handed back as backfill, so the stroke starts at
 //   its true beginning, not at the threshold crossing. The core still gets
 //   the samples' own timestamps.
+// - Early down at `earlyRise` (80) under two gates instead of waiting for
+//   the full `rise` (130), measured on both recordings (pen_replay):
+//   (a) within `earlyAfterUpMs` (250) of the last up, at distance
+//   <= `earlyDist` (8), and only once the excess since that up has dipped
+//   under half of `earlyRise` - a genuine new rise, not the hover level
+//   the pen warmed to during the last stroke bouncing back over the line
+//   (the faulty-pen test's lift sits at +52 and must not redraw);
+//   (b) at distance <= `nearDist` (2) held for `nearMs` (10) - the pen has
+//   been on the glass while the pressure builds. Every wider gate tried
+//   (a bare lower threshold, slope, turn from the pressure trough, looser
+//   distance gates) bought its milliseconds with ink drawn in the air in
+//   the hovering stretch of pen-114410 (73-100 s: 0.12 s there now), which
+//   costs the owner more than the delay. The gates above keep that stretch
+//   at 0.13 s / 3 strokes and leave firm-sample misses unchanged. The
+//   median delay the replay tool reports falls 11->9 ms and p90 37->30 ms
+//   on pen-114410, 13->12 ms and 32->28 ms on pen-124218. (The replay
+//   delay is measured from the last dip in the noisy rise, so it understates
+//   the whole rise; the early down still fire at the same excess crossing
+//   either way.) `earlyRise` 0, or >= `rise`, turns both gates off.
 // - Leaving range, or a distance past `resetDistance`, ends any stroke at
 //   once and drops the baseline: the next approach starts a fresh one.
 // - SYN_DROPPED (resync sample): any stroke ends, the baseline and the filter
@@ -96,6 +115,12 @@ struct ContactConfig {
     int bridgeMs = 15;           // gaps under this do not end a stroke
     int confirmSamples = 1;      // consecutive hits before Down (saturation skips);
                                  // 1: the median-of-3 already needs 2 of 3 raw high
+    int earlyRise = 80;          // excess that means contact under the gates below
+                                 // (0, or >= rise, turns the gates off)
+    int earlyAfterUpMs = 250;    // gate (a): within this long after the last up
+    int earlyDist = 8;           // gate (a): ... and at distance <= this
+    int nearDist = 2;            // gate (b): distance <= this ...
+    int nearMs = 10;             // gate (b): ... held this long means on the glass
     bool median = true;          // median-of-3 pressure filter
     bool requireTouch = true;    // BTN_TOUCH must be set (healthy pens need it;
                                  // the owner's pen always sets it)
@@ -151,8 +176,10 @@ public:
         if (s.resync) {
             const bool was = contact_;
             resetState();
-            if (was)
+            if (was) {
                 ev.type = ContactEvent::Up;
+                noteUp();
+            }
             return ev;
         }
         if (cfg_.mode == ContactMode::Height)
@@ -178,11 +205,13 @@ public:
             candCount_ = 0;
             gapSince_ = -1;
             recent_.clear();
+            lowDistSince_ = -1;
             // A fresh approach starts a fresh backfill window.
             lowSeq_ = seq_ - 1;
             if (contact_) {
                 contact_ = false;
                 ev.type = ContactEvent::Up;
+                noteUp();
             }
             return ev;
         }
@@ -191,12 +220,22 @@ public:
             candCount_ = 0;
             gapSince_ = -1;
             recent_.clear();
+            lowDistSince_ = -1;
             lowSeq_ = seq_ - 1;
             if (contact_) {
                 contact_ = false;
                 ev.type = ContactEvent::Up;
+                noteUp();
             }
             return ev;
+        }
+        // Gate (b) clock: how long the pen has sat at the glass. Runs in
+        // contact too, so a lift out of a stroke starts with it already held.
+        if (s.distance <= cfg_.nearDist) {
+            if (lowDistSince_ < 0)
+                lowDistSince_ = now_;
+        } else {
+            lowDistSince_ = -1;
         }
 
         const double v = double(filtered_) + double(cfg_.heightCorr) * double(s.distance);
@@ -211,6 +250,8 @@ public:
             baseline_ += (v - baseline_) * std::min(1.0, double(dt) / double(cfg_.baselineRiseMs));
         }
         const double excess = v - baseline_;
+        if (!contact_ && haveUp_ && excess < minExcessSinceUp_)
+            minExcessSinceUp_ = excess;
         const bool touchOk = !cfg_.requireTouch || s.touch;
         const bool sat = filtered_ >= cfg_.saturated;
 
@@ -218,7 +259,15 @@ public:
             // Last sample still near the baseline: the stroke starts after it.
             if (excess < double(cfg_.rise) / 4.0)
                 lowSeq_ = ev.seq;
-            const bool hit = touchOk && s.distance <= cfg_.distDown && (excess >= cfg_.rise || sat);
+            const bool early = cfg_.earlyRise > 0 && cfg_.earlyRise < cfg_.rise &&
+                               touchOk && excess >= cfg_.earlyRise &&
+                               ((s.distance <= cfg_.earlyDist && haveUp_ &&
+                                 now_ - lastUpNow_ <= cfg_.earlyAfterUpMs &&
+                                 minExcessSinceUp_ < double(cfg_.earlyRise) / 2.0) ||
+                                (s.distance <= cfg_.nearDist && lowDistSince_ >= 0 &&
+                                 now_ - lowDistSince_ >= cfg_.nearMs));
+            const bool hit = touchOk && s.distance <= cfg_.distDown &&
+                             (excess >= cfg_.rise || sat || early);
             if (!hit) {
                 candCount_ = 0;
                 return ev;
@@ -259,6 +308,7 @@ public:
             candCount_ = 0;
             lowSeq_ = ev.seq;
             ev.type = ContactEvent::Up;
+            noteUp();
         }
         // Otherwise: inside a bridged gap. Nothing is sent for these samples.
         return ev;
@@ -352,6 +402,17 @@ private:
         gapSince_ = -1;
         recent_.clear();
         lowSeq_ = -1;
+        haveUp_ = false;
+        lastUpNow_ = 0;
+        minExcessSinceUp_ = 1e9;
+        lowDistSince_ = -1;
+    }
+
+    void noteUp()
+    {
+        haveUp_ = true;
+        lastUpNow_ = now_;
+        minExcessSinceUp_ = 1e9;
     }
 
     ContactConfig cfg_;
@@ -366,6 +427,10 @@ private:
     int64_t gapSince_ = -1;
     int64_t seq_ = 0;
     int64_t lowSeq_ = -1;
+    bool haveUp_ = false;         // an up was emitted since the last reset
+    int64_t lastUpNow_ = 0;       // internal clock at that up (gate (a))
+    double minExcessSinceUp_ = 1e9;  // lowest excess since that up (gate (a))
+    int64_t lowDistSince_ = -1;   // internal clock since distance <= nearDist (gate (b))
     int64_t now_ = 0;
     int64_t lastRawT_ = 0;
     bool haveT_ = false;
