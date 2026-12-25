@@ -364,6 +364,75 @@ impl<L: Link> App<L> {
         }
     }
 
+    /// The scrub line's number and line at a share, for the knob that
+    /// follows a finger: only what changes with the share, none of the
+    /// rest of the tools (its nearest bookmarks, its buttons). The
+    /// line's ticks and marks are the same at every share.
+    pub(super) fn scrub_line(&mut self, share: f32) -> (String, Scrub) {
+        let marks = self.marks();
+        let back = self.read.back;
+        match &mut self.open {
+            Some(OpenBook::Text(r)) => {
+                let under = r.place_at(share);
+                let number = under
+                    .and_then(|(s, p)| r.book_page_of(s, p).zip(r.book_pages()))
+                    .map(|(p, all)| format!("{p} of {all}"))
+                    .unwrap_or_default();
+                let ticks = r.tick_fractions();
+                (
+                    number,
+                    Scrub {
+                        at: share,
+                        ticks: if ticks.len() > MOST_TICKS {
+                            Vec::new()
+                        } else {
+                            ticks
+                        },
+                        pages: false,
+                        bookmarks: marks
+                            .iter()
+                            .filter_map(|m| r.share_of(m.spine as usize, m.pos()))
+                            .collect(),
+                        back: back.and_then(|(_, s, p)| r.share_of(s, p)),
+                    },
+                )
+            }
+            Some(OpenBook::Pdf(r)) => {
+                let all = r.page_count().max(1);
+                let share_of = |p: usize| p as f32 / all as f32;
+                let mid = |p: usize| (p as f32 + 0.5) / all as f32;
+                (
+                    format!("{} of {all}", page_at(share, all) + 1),
+                    Scrub {
+                        at: share,
+                        ticks: if all > MOST_TICKS {
+                            Vec::new()
+                        } else {
+                            (0..all).map(share_of).collect()
+                        },
+                        pages: true,
+                        bookmarks: marks.iter().map(|m| mid(m.spine as usize)).collect(),
+                        back: back.map(|(_, s, _)| mid(s)),
+                    },
+                )
+            }
+            None => (String::new(), Scrub::default()),
+        }
+    }
+
+    /// The tools' number for the page on screen, before a finger moves
+    /// the knob from it.
+    pub(super) fn scrub_current_number(&self) -> String {
+        match &self.open {
+            Some(OpenBook::Text(r)) => r
+                .page_numbers()
+                .map(|(p, all)| format!("{p} of {all}"))
+                .unwrap_or_default(),
+            Some(OpenBook::Pdf(r)) => format!("{} of {}", r.page() + 1, r.page_count().max(1)),
+            None => String::new(),
+        }
+    }
+
     /// The four bookmarks nearest to the page on screen, without its own,
     /// in reading order. Nearest by pages, or by letters while pages are
     /// counted.

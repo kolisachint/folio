@@ -61,6 +61,9 @@ impl<L: Link> App<L> {
 
     /// One TOUCH message.
     pub fn on_touch(&mut self, phase: i32, id: i32, x: i32, y: i32, ms: i64) -> io::Result<()> {
+        // A finger ends a sweep at once: the clean page, then the
+        // finger acts on it.
+        self.finish_sweep()?;
         let (x, y) = self.on_page(x, y);
         if self.reading() && self.pdf().is_some() {
             return self.pdf_touch(phase, id, x, y, ms);
@@ -143,7 +146,9 @@ impl<L: Link> App<L> {
         if let Some(h) = self.hit(x, y) {
             self.motion.from = (h.hold.is_some() && self.sheet.is_none()).then_some(h.rect);
             if h.act == Act::Menus(submenu::Act::Scrub) {
-                self.scrub_to(scrub_share(x))?;
+                // A tap: no knob step first, the lift's picture is the
+                // only one.
+                self.note_scrub(scrub_share(x));
                 return self.end_float(true);
             }
             return self.act(h.act);
@@ -192,7 +197,11 @@ impl<L: Link> App<L> {
             self.touch.drag = None;
         }
         match what {
+            // The last move is noted, not presented: the lift's one
+            // picture supersedes a knob step at the same place.
+            Drag::Scrub if end => self.note_scrub(scrub_share(x)),
             Drag::Scrub => self.scrub_to(scrub_share(x))?,
+            Drag::Edge if end => self.note_scrub(edge_share(y)),
             Drag::Edge => self.scrub_to(edge_share(y))?,
             Drag::Page if end => {
                 return match zones::move_of(from, by) {
@@ -257,6 +266,7 @@ impl<L: Link> App<L> {
         _pressure: i32,
         ms: i32,
     ) -> io::Result<()> {
+        self.finish_sweep()?;
         let (x, y) = self.on_page(x, y);
         let ms = ms.max(0) as u64;
         // The pen marks what is seen.

@@ -23,8 +23,11 @@ use crate::proto::{Msg, MODE_ANIMATION, MODE_CONTENT, MODE_UI, PRESENTED};
 use crate::screens::home::Sky;
 use crate::screens::{covers, submenu, Act, Hit};
 
-/// Between two steps: the panel needs about this long for one.
-const STEP: Duration = Duration::from_millis(100);
+/// Between two steps of a movement: the panel needs about this long
+/// for one refresh the eye can follow (verify on the panel), and
+/// PRESENTED only says the shell copied the step. The Sweep
+/// (`turns`) is paced by the same step.
+pub(super) const STEP: Duration = Duration::from_millis(160);
 /// A cover is outlined when a finger rests on it this long, so that a swipe
 /// over the covers changes nothing.
 const REST: Duration = Duration::from_millis(120);
@@ -106,22 +109,29 @@ impl<L: Link> App<L> {
     }
 
     fn show_pressed(&mut self, r: Rect, book: bool) -> io::Result<()> {
+        // One copy only, to put the button back: the picture on the
+        // panel is changed in place, not cloned again to present it.
         let Some(was) = self.shown.clone() else {
             return Ok(());
         };
-        let mut c = was.clone();
-        let out = if book {
-            let o = OUTLINE;
-            kit::block(&mut c, Rect::new(r.x - o, r.y - o, r.w + 2 * o, o), 0);
-            kit::block(&mut c, Rect::new(r.x - o, r.bottom(), r.w + 2 * o, o), 0);
-            kit::block(&mut c, Rect::new(r.x - o, r.y, o, r.h), 0);
-            kit::block(&mut c, Rect::new(r.right(), r.y, o, r.h), 0);
-            clip(Rect::new(r.x - o, r.y - o, r.w + 2 * o, r.h + 2 * o))
-        } else {
-            invert_button(&mut c, r);
-            clip(r)
+        let out = {
+            let Some(c) = self.shown.as_mut() else {
+                return Ok(());
+            };
+            if book {
+                let o = OUTLINE;
+                kit::block(c, Rect::new(r.x - o, r.y - o, r.w + 2 * o, o), 0);
+                kit::block(c, Rect::new(r.x - o, r.bottom(), r.w + 2 * o, o), 0);
+                kit::block(c, Rect::new(r.x - o, r.y, o, r.h), 0);
+                kit::block(c, Rect::new(r.right(), r.y, o, r.h), 0);
+                clip(Rect::new(r.x - o, r.y - o, r.w + 2 * o, r.h + 2 * o))
+            } else {
+                invert_button(c, r);
+                clip(r)
+            }
         };
-        self.present(c, Some(box4(out)), MODE_UI)?;
+        self.turns.end_sweep();
+        self.present_shown(out, MODE_UI)?;
         self.motion.pressed = Some((out, was));
         Ok(())
     }
@@ -130,7 +140,22 @@ impl<L: Link> App<L> {
     pub(super) fn unpress(&mut self) -> io::Result<()> {
         self.motion.touched = None;
         match self.motion.pressed.take() {
-            Some((r, was)) => self.present(was, Some(box4(r)), MODE_UI),
+            Some((r, mut was)) => {
+                self.turns.end_sweep();
+                // Put the picture back by swapping, not by cloning it
+                // into a present.
+                let swapped = match self.shown.as_mut() {
+                    Some(shown) => {
+                        std::mem::swap(shown, &mut was);
+                        true
+                    }
+                    None => false,
+                };
+                match swapped {
+                    true => self.present_shown(r, MODE_UI),
+                    false => self.present(was, Some(box4(r)), MODE_UI),
+                }
+            }
             None => Ok(()),
         }
     }
@@ -188,21 +213,54 @@ impl<L: Link> App<L> {
             }
             Some(Moving::Lands { spine, place, at }) => {
                 let steps = book_lands(place);
-                let mut c = self.compose();
                 if end || at >= steps.len() {
-                    // It lies. Everything it fell past is drawn clean.
+                    // It lies. Everything it fell past is drawn clean:
+                    // the base back over the whole path, in place.
                     let all = steps.iter().map(|s| s.place).fold(place, union);
-                    return self.present(c, Some(box4(clip(all))), MODE_CONTENT);
+                    let all = clip(all);
+                    let shown = match self.shown.as_mut() {
+                        Some(shown) => {
+                            blit(shown, &self.base, all);
+                            true
+                        }
+                        None => false,
+                    };
+                    match shown {
+                        true => self.present_shown(all, MODE_CONTENT),
+                        false => self.present(self.compose(), Some(box4(all)), MODE_CONTENT),
+                    }
+                } else {
+                    let step = steps[at];
+                    let part = clip(step.dirty);
+                    if self.shown.is_none() {
+                        let mut c = self.compose();
+                        kit::block(&mut c, place, PAPER);
+                        put(&mut c, &spine, step.place.x, step.place.y);
+                        self.motion.moving = Some(Moving::Lands {
+                            spine,
+                            place,
+                            at: at + 1,
+                        });
+                        return self.present(c, Some(box4(part)), MODE_ANIMATION);
+                    }
+                    // The base back where it was, the spine's place
+                    // emptied, the spine where it has fallen to: the
+                    // picture on the panel changed in place.
+                    {
+                        let Some(shown) = self.shown.as_mut() else {
+                            return Ok(());
+                        };
+                        blit(shown, &self.base, part);
+                        kit::block(shown, place, PAPER);
+                        put(shown, &spine, step.place.x, step.place.y);
+                    }
+                    self.motion.moving = Some(Moving::Lands {
+                        spine,
+                        place,
+                        at: at + 1,
+                    });
+                    self.present_shown(part, MODE_ANIMATION)
                 }
-                kit::block(&mut c, place, PAPER);
-                put(&mut c, &spine, steps[at].place.x, steps[at].place.y);
-                let part = box4(clip(steps[at].dirty));
-                self.motion.moving = Some(Moving::Lands {
-                    spine,
-                    place,
-                    at: at + 1,
-                });
-                self.present(c, Some(part), MODE_ANIMATION)
             }
         }
     }
@@ -308,20 +366,27 @@ impl<L: Link> App<L> {
         if l.next > 0 && !self.motion.due(now) || self.presenter.has_outstanding() {
             return Ok(());
         }
-        let Some(mut c) = self.shown.clone() else {
+        if self.shown.is_none() {
             return Ok(());
-        };
+        }
         let to = l.places[l.next];
-        scale(
-            &mut c,
-            to,
-            &l.cover,
-            Rect::new(0, 0, TILE.0 as i32, TILE.1 as i32),
-        );
+        self.pressed_is_gone();
+        // The cover scaled onto the picture on the panel, in place:
+        // presenting it clones nothing, as with the Sweep.
+        {
+            let Some(c) = self.shown.as_mut() else {
+                return Ok(());
+            };
+            scale(
+                c,
+                to,
+                &l.cover,
+                Rect::new(0, 0, TILE.0 as i32, TILE.1 as i32),
+            );
+        }
         l.next += 1;
         self.motion.last = Some(now);
-        self.pressed_is_gone();
-        self.present(c, Some(box4(clip(to))), MODE_ANIMATION)
+        self.present_shown(clip(to), MODE_ANIMATION)
     }
 
     /// Hears that a picture is on the panel, while a handler is still busy.

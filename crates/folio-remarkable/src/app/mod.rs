@@ -463,6 +463,21 @@ impl<L: Link> App<L> {
         Ok(())
     }
 
+    /// Presents `rect` of the picture already shown, in place: the
+    /// caller changed that canvas step by step, so there is nothing to
+    /// clone or compose. Ends no sweep and forgets no pressed button;
+    /// callers that must do either say so themselves. The frame rule
+    /// still holds: [`Presenter::present_ref`] queues a copy while a
+    /// PRESENT is outstanding.
+    fn present_shown(&mut self, rect: kit::Rect, mode: i32) -> io::Result<()> {
+        self.view_presented();
+        let Some(c) = &self.shown else {
+            return Ok(());
+        };
+        self.presenter
+            .present_ref(c, Some((rect.x, rect.y, rect.w, rect.h)), mode)
+    }
+
     /// Presents everything that differs from what is shown, as one
     /// rectangle, and the live ink with it.
     fn present_changes(&mut self, canvas: Canvas, mode: i32) -> io::Result<()> {
@@ -587,6 +602,10 @@ impl<L: Link> App<L> {
     pub(crate) fn idle(&mut self, quiet: bool) -> io::Result<()> {
         self.poll_hold()?;
         self.motion_idle()?;
+        // A finger resting on the scrub line, and a sweep between its
+        // steps, are work that waits for a pause between messages.
+        self.scrub_idle()?;
+        self.sweep_on()?;
         if quiet {
             self.settle()?;
             self.turns.calm();
