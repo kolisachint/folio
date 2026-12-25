@@ -4,7 +4,9 @@ pub mod canvas;
 pub mod fonts;
 
 pub use canvas::{quantize16, Canvas};
-pub use fonts::{pt_to_px, Face, Family, Fonts, LineMetrics, OutlineStep};
+pub use fonts::{
+    pt_to_px, Face, Family, Fonts, LineMetrics, OutlineStep, CONTRAST_EXPONENTS, CONTRAST_MAX,
+};
 pub mod layout;
 pub mod linebreak;
 

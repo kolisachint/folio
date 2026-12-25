@@ -80,6 +80,37 @@ impl Canvas {
         }
     }
 
+    /// Like [`Canvas::blend_mask`], but each coverage value is first mapped
+    /// through `table` (a coverage curve: `table[a]` replaces `a`).
+    pub fn blend_mask_mapped(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        mask: &[u8],
+        table: &[u8; 256],
+    ) {
+        for my in 0..h as i32 {
+            let cy = y + my;
+            if cy < 0 || cy >= self.height as i32 {
+                continue;
+            }
+            for mx in 0..w as i32 {
+                let cx = x + mx;
+                if cx < 0 || cx >= self.width as i32 {
+                    continue;
+                }
+                let a = table[mask[(my as u32 * w + mx as u32) as usize] as usize] as u32;
+                if a == 0 {
+                    continue;
+                }
+                let p = &mut self.pixels[(cy as u32 * self.width + cx as u32) as usize];
+                *p = ((*p as u32 * (255 - a)) / 255) as u8;
+            }
+        }
+    }
+
     /// Binary PGM (P5). macOS Preview opens it.
     pub fn to_pgm(&self) -> Vec<u8> {
         let mut out = format!("P5\n{} {}\n255\n", self.width, self.height).into_bytes();
@@ -135,6 +166,39 @@ mod tests {
         assert_eq!(levels.len(), 16);
         assert_eq!(quantize16(0), 0);
         assert_eq!(quantize16(255), 255);
+    }
+
+    #[test]
+    fn mapped_blend_with_identity_table_is_plain_blend() {
+        let mut identity = [0u8; 256];
+        for (i, t) in identity.iter_mut().enumerate() {
+            *t = i as u8;
+        }
+        let mask = [0u8, 17, 128, 254, 255, 64];
+        let mut a = Canvas::new(6, 1);
+        let mut b = Canvas::new(6, 1);
+        a.blend_mask(0, 0, 6, 1, &mask);
+        b.blend_mask_mapped(0, 0, 6, 1, &mask, &identity);
+        assert_eq!(a.pixels, b.pixels);
+    }
+
+    #[test]
+    fn mapped_blend_darkens_and_keeps_endpoints() {
+        // Coverage curve a -> 255 * (a/255)^0.5: 0 and 255 stay, 64 rises.
+        let mut table = [0u8; 256];
+        for (i, t) in table.iter_mut().enumerate() {
+            *t = (255.0 * (i as f32 / 255.0).powf(0.5)).round() as u8;
+        }
+        assert_eq!(table[0], 0);
+        assert_eq!(table[255], 255);
+        let mut a = Canvas::new(3, 1);
+        let mut b = Canvas::new(3, 1);
+        let mask = [64u8, 128, 255];
+        a.blend_mask(0, 0, 3, 1, &mask);
+        b.blend_mask_mapped(0, 0, 3, 1, &mask, &table);
+        assert!(b.pixels[0] < a.pixels[0] && b.pixels[1] < a.pixels[1]);
+        assert_eq!(b.pixels[2], a.pixels[2]);
+        assert_eq!(b.pixels[2], 0);
     }
 
     #[test]

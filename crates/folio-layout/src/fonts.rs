@@ -349,6 +349,12 @@ pub struct Fonts {
     /// Parsed fonts. One [`FontRef`] per font, so that swash finds its own
     /// tables for it again; a new one each time would start from nothing.
     refs: HashMap<Font, FontRef<'static>>,
+    /// Body-text contrast level (0 to 3); see [`Fonts::set_contrast`].
+    contrast: u8,
+    /// Coverage curve per level, built once in [`Fonts::new`]. The glyph
+    /// cache stores raw coverage, so a level change needs no cache clear:
+    /// the curve is applied when a mask is blended, never when it is made.
+    contrast_tables: [[u8; 256]; 4],
 }
 
 /// Font, slanted, quarter-pixel size, glyph, darker.
@@ -362,6 +368,27 @@ const WORDS_MAX: usize = 24_000;
 
 /// Width of the outline that darker text gets around each glyph.
 const DARK_STROKE_PX: f32 = 0.9;
+
+/// Coverage-curve exponent per body-text contrast level (0 to 3), applied
+/// as `255 * (a/255)^exp` to a glyph's coverage `a` at blend time. Level 0
+/// is the identity. Levels 1 to 3 were picked from renders at sizes 20 to
+/// 40 in both body faces: thin strokes get clearly darker at every size,
+/// and at 20 px no counter fills or matra gap closes even at level 3.
+pub const CONTRAST_EXPONENTS: [f32; 4] = [1.0, 0.85, 0.70, 0.55];
+
+/// The highest body-text contrast level ([`CONTRAST_EXPONENTS`] has one
+/// entry per level, 0 included).
+pub const CONTRAST_MAX: u8 = 3;
+
+/// One coverage curve: 0 and 255 stay fixed, midtones rise toward full
+/// coverage as `exp` drops below 1.
+fn contrast_table(exp: f32) -> [u8; 256] {
+    let mut table = [0u8; 256];
+    for (a, t) in table.iter_mut().enumerate() {
+        *t = (255.0 * (a as f32 / 255.0).powf(exp)).round() as u8;
+    }
+    table
+}
 
 impl Default for Fonts {
     fn default() -> Self {
@@ -382,7 +409,27 @@ impl Fonts {
             words: HashMap::new(),
             words_n: 0,
             refs: HashMap::new(),
+            contrast: 0,
+            contrast_tables: [
+                contrast_table(CONTRAST_EXPONENTS[0]),
+                contrast_table(CONTRAST_EXPONENTS[1]),
+                contrast_table(CONTRAST_EXPONENTS[2]),
+                contrast_table(CONTRAST_EXPONENTS[3]),
+            ],
         }
+    }
+
+    /// The body-text contrast level (0 to 3); 0 is no curve.
+    pub fn contrast(&self) -> u8 {
+        self.contrast
+    }
+
+    /// Sets the body-text contrast level applied by
+    /// [`Fonts::draw_text_body`]. A level above 3 is held at 3. The curve
+    /// tables are built once in [`Fonts::new`], and the glyph cache stores
+    /// raw coverage, so this costs nothing per glyph or per page turn.
+    pub fn set_contrast(&mut self, level: u8) {
+        self.contrast = level.min(CONTRAST_MAX);
     }
 
     pub fn line_metrics(&self, face: Face, size_px: f32) -> LineMetrics {
@@ -539,7 +586,25 @@ impl Fonts {
         baseline_y: f32,
         text: &str,
     ) -> f32 {
-        self.paint(canvas, face, size_px, x, baseline_y, text, None, false)
+        self.paint(canvas, face, size_px, x, baseline_y, text, None, false, false)
+    }
+
+    /// Like [`Fonts::draw_text`], but black body text gets the coverage
+    /// curve of the level set by [`Fonts::set_contrast`]: a glyph's coverage
+    /// `a` is blended as `table[a]`, so thin strokes come out darker
+    /// without growing. Level 0 draws exactly what [`Fonts::draw_text`]
+    /// draws. This is for book body text only; the caller decides the
+    /// scope, and nothing else in this crate applies the curve.
+    pub fn draw_text_body(
+        &mut self,
+        canvas: &mut Canvas,
+        face: Face,
+        size_px: f32,
+        x: f32,
+        baseline_y: f32,
+        text: &str,
+    ) -> f32 {
+        self.paint(canvas, face, size_px, x, baseline_y, text, None, false, true)
     }
 
     /// Like [`Fonts::draw_text`], but the ink is `ink` (0 black, 136 grey,
@@ -555,7 +620,17 @@ impl Fonts {
         text: &str,
         ink: u8,
     ) -> f32 {
-        self.paint(canvas, face, size_px, x, baseline_y, text, Some(ink), false)
+        self.paint(
+            canvas,
+            face,
+            size_px,
+            x,
+            baseline_y,
+            text,
+            Some(ink),
+            false,
+            false,
+        )
     }
 
     /// Like [`Fonts::draw_text_ink`], a little bolder: every glyph gets a
@@ -571,11 +646,23 @@ impl Fonts {
         text: &str,
         ink: u8,
     ) -> f32 {
-        self.paint(canvas, face, size_px, x, baseline_y, text, Some(ink), true)
+        self.paint(
+            canvas,
+            face,
+            size_px,
+            x,
+            baseline_y,
+            text,
+            Some(ink),
+            true,
+            false,
+        )
     }
 
     /// Shared body of the draw functions. `ink` None blends the glyph masks
-    /// as black; `Some` blends them in that ink.
+    /// as black; `Some` blends them in that ink. `curve` blends black masks
+    /// through this level's coverage table instead (see
+    /// [`Fonts::draw_text_body`]); it never applies to inked text.
     #[allow(clippy::too_many_arguments)]
     fn paint(
         &mut self,
@@ -587,16 +674,29 @@ impl Fonts {
         text: &str,
         ink: Option<u8>,
         dark: bool,
+        curve: bool,
     ) -> f32 {
         let glyphs = self.shaped(face, size_px, text);
+        // Copied out (256 bytes, once per run) so the glyph cache can lend
+        // its masks while a curve is applied.
+        let table = (curve && self.contrast > 0)
+            .then(|| self.contrast_tables[self.contrast as usize]);
         let mut pen = x;
         for g in glyphs {
             if let Some(m) = self.glyph(g.font, g.skew, size_px, g.id, dark) {
                 let px = (pen + g.x).round() as i32 + m.left;
                 let py = (baseline_y - g.y).round() as i32 - m.top;
-                match ink {
-                    None => canvas.blend_mask(px, py, m.width, m.height, &m.mask),
-                    Some(v) => canvas.blend_ink(px, py, m.width, m.height, &m.mask, v),
+                match (ink, &table) {
+                    (None, Some(table)) => canvas.blend_mask_mapped(
+                        px,
+                        py,
+                        m.width,
+                        m.height,
+                        &m.mask,
+                        table,
+                    ),
+                    (None, None) => canvas.blend_mask(px, py, m.width, m.height, &m.mask),
+                    (Some(v), _) => canvas.blend_ink(px, py, m.width, m.height, &m.mask, v),
                 }
             }
             pen += g.advance;
@@ -753,6 +853,83 @@ mod tests {
         assert!(c.pixels.iter().any(|&p| p < 64), "some ink drawn");
         let m = f.line_metrics(Face::Serif, px);
         assert!(m.ascent > 0.0 && m.descent > 0.0);
+    }
+
+    #[test]
+    fn contrast_tables_are_curves_that_only_darken() {
+        let f = Fonts::new();
+        assert_eq!(f.contrast(), 0, "the default is no curve");
+        for (level, table) in f.contrast_tables.iter().enumerate() {
+            assert_eq!(table[0], 0, "level {level}");
+            assert_eq!(table[255], 255, "level {level}");
+            assert!(
+                table.windows(2).all(|w| w[0] <= w[1]),
+                "level {level} is monotonic"
+            );
+            for (a, t) in table.iter().enumerate() {
+                assert!(*t >= a as u8, "level {level} never lightens {a}");
+            }
+        }
+        assert_eq!(f.contrast_tables[0][128], 128, "level 0 is the identity");
+        assert!(
+            f.contrast_tables[1][128] < f.contrast_tables[2][128]
+                && f.contrast_tables[2][128] < f.contrast_tables[3][128],
+            "higher levels darken more"
+        );
+    }
+
+    #[test]
+    fn contrast_level_zero_draws_exactly_like_plain_text() {
+        for text in ["Reading in margins, millimetres", "पतली रेखाएँ और मोटे अक्षर"] {
+            let mut f = Fonts::new();
+            let mut plain = Canvas::new(500, 90);
+            let mut body = Canvas::new(500, 90);
+            f.draw_text(&mut plain, Face::Serif, 34.0, 10.0, 60.0, text);
+            f.draw_text_body(&mut body, Face::Serif, 34.0, 10.0, 60.0, text);
+            assert_eq!(plain.pixels, body.pixels, "level 0: {text}");
+        }
+    }
+
+    #[test]
+    fn contrast_darkens_body_text_and_never_lightens_it() {
+        for level in [1u8, 2, 3] {
+            let mut f = Fonts::new();
+            let mut plain = Canvas::new(500, 90);
+            let mut body = Canvas::new(500, 90);
+            f.draw_text(&mut plain, Face::Sans, 20.0, 10.0, 60.0, "millimetres in fine print");
+            f.set_contrast(level);
+            assert_eq!(f.contrast(), level);
+            f.draw_text_body(&mut body, Face::Sans, 20.0, 10.0, 60.0, "millimetres in fine print");
+            assert!(
+                body.pixels.iter().zip(&plain.pixels).all(|(b, p)| b <= p),
+                "level {level} only darkens"
+            );
+            assert!(
+                body.pixels.iter().zip(&plain.pixels).any(|(b, p)| b < p),
+                "level {level} darkens something"
+            );
+            // Inked text is not curved, whatever the level.
+            let mut inked = Canvas::new(500, 90);
+            f.draw_text_ink(&mut inked, Face::Sans, 20.0, 10.0, 60.0, "millimetres", 136);
+            let mut inked_plain = Canvas::new(500, 90);
+            Fonts::new().draw_text_ink(
+                &mut inked_plain,
+                Face::Sans,
+                20.0,
+                10.0,
+                60.0,
+                "millimetres",
+                136,
+            );
+            assert_eq!(inked.pixels, inked_plain.pixels, "grey ink ignores the curve");
+        }
+    }
+
+    #[test]
+    fn contrast_level_is_held_at_the_maximum() {
+        let mut f = Fonts::new();
+        f.set_contrast(99);
+        assert_eq!(f.contrast(), CONTRAST_MAX);
     }
 
     #[test]

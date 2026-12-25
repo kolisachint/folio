@@ -287,6 +287,9 @@ enum Op {
         dy: f32,
         /// Drawn a little bolder ([`Fine::dark`]).
         dark: bool,
+        /// Book body text, eligible for the contrast curve at render time.
+        /// Omitted from the Debug form with the other hit-testing fields.
+        body: bool,
     },
     /// `dy` relative to the line top.
     Rect {
@@ -573,6 +576,10 @@ struct Flow {
     skip_chars: usize,
     /// Scale the first word by this (0 = off).
     first_word_scale: f32,
+    /// Book body text (paragraphs and what flows like them), as opposed to
+    /// headings and titles. Body ops are drawn through the contrast curve
+    /// when the caller asks for one (see [`Fonts::draw_text_body`]).
+    body: bool,
 }
 
 /// One inline segment: text, its style, and whether its chars count
@@ -810,6 +817,7 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
                             ink: 0,
                             dy: 0.0,
                             dark: false,
+                            body: flow.body,
                         });
                     }
                     pen += w;
@@ -832,6 +840,7 @@ fn inline(ctx: &mut Ctx, segs: &[Seg], flow: &Flow, x0: f32, w: f32, char_base: 
                                     ink: 0,
                                     dy: 0.0,
                                     dark: false,
+                                    body: flow.body,
                                 });
                             }
                             pen += w;
@@ -927,6 +936,7 @@ fn body_flow(ctx: &Ctx, indent: f32) -> Flow {
         drop_lines: 0,
         skip_chars: 0,
         first_word_scale: 0.0,
+        body: true,
     }
 }
 
@@ -1040,6 +1050,7 @@ fn flatten(
                 drop_lines: 0,
                 skip_chars: 0,
                 first_word_scale: 0.0,
+                body: false,
             };
             out.extend(inline(ctx, &runs_to_segs(text), &flow, x0, w, char_base));
         }
@@ -1115,6 +1126,7 @@ fn flatten(
                     ink: 0,
                     dy: 0.0,
                     dark: false,
+                    body: true,
                 });
             }
         }
@@ -1161,6 +1173,7 @@ fn flatten(
                 drop_lines: 0,
                 skip_chars: 0,
                 first_word_scale: 0.0,
+                body: true,
             };
             let mut lines = inline(ctx, &seg, &flow, x0 + 0.3 * px, w - 0.6 * px, char_base);
             for l in &mut lines {
@@ -1343,6 +1356,7 @@ fn opening_lines(ctx: &mut Ctx, runs: &[Run], name: bool, last: bool) -> Vec<Lin
         Flow {
             size: px * OPENING_NAME_EM,
             align: Align::Left,
+            body: false,
             ..body_flow(ctx, 0.0)
         }
     } else {
@@ -1351,6 +1365,7 @@ fn opening_lines(ctx: &mut Ctx, runs: &[Run], name: bool, last: bool) -> Vec<Lin
             lh_factor: OPENING_TITLE_LH,
             deva_bonus: false,
             align: Align::Left,
+            body: false,
             ..body_flow(ctx, 0.0)
         }
     };
@@ -1746,11 +1761,14 @@ pub fn render_clipped(fonts: &mut Fonts, page: &Page, canvas: &mut Canvas, dy: i
                     ink,
                     dy,
                     dark,
+                    body,
                     ..
                 } => {
                     let base = (top + line.ascent + dy).round();
                     if *dark {
                         fonts.draw_text_dark(canvas, *face, *size, *x, base, text, *ink);
+                    } else if *body && *ink == 0 {
+                        fonts.draw_text_body(canvas, *face, *size, *x, base, text);
                     } else if *ink == 0 {
                         fonts.draw_text(canvas, *face, *size, *x, base, text);
                     } else {
@@ -2383,6 +2401,54 @@ mod tests {
             assert!(cut.pixels[row].iter().all(|&p| p == 255), "ink at row {y}");
         }
         assert!(cut.pixels.iter().any(|&p| p < 128), "some text kept");
+    }
+
+    #[test]
+    fn contrast_curves_body_text_only() {
+        let s = Settings::default();
+        let ch = chapter(vec![
+            Block::Heading {
+                level: 3,
+                text: vec![Run::plain("A heading in fine print")],
+            },
+            para(&words(60)),
+        ]);
+        let render_at = |level: u8| {
+            let mut f = Fonts::new();
+            f.set_contrast(level);
+            let page = paginate_from(&mut f, &s, &ch, (0, 0), &mut NoImages);
+            let mut c = Canvas::new(s.width, s.height);
+            render(&mut f, &page, &mut c);
+            (page, c)
+        };
+        let (page, plain) = render_at(0);
+        let (_, curved) = render_at(3);
+        let rows_of = |(y, line): &(f32, Line)| {
+            let top = (page.origin.1 + y) as u32;
+            top..top + line.height as u32
+        };
+        // The heading (first line) is pixel-identical at both levels.
+        let head = rows_of(&page.lines[0]);
+        for y in head {
+            let row = (y * s.width) as usize..((y + 1) * s.width) as usize;
+            assert_eq!(
+                plain.pixels[row.clone()],
+                curved.pixels[row],
+                "heading row {y} must not curve"
+            );
+        }
+        // Body lines only ever darken, and do darken.
+        let mut darker = false;
+        for pair in page.lines.iter().skip(1) {
+            for y in rows_of(pair) {
+                let row = (y * s.width) as usize..((y + 1) * s.width) as usize;
+                for (b, p) in curved.pixels[row.clone()].iter().zip(&plain.pixels[row]) {
+                    assert!(b <= p, "curved body pixel lighter than plain");
+                    darker |= b < p;
+                }
+            }
+        }
+        assert!(darker, "body text darkened at level 3");
     }
 
     #[test]
