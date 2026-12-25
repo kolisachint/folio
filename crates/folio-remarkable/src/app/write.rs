@@ -811,6 +811,28 @@ impl<L: Link> App<L> {
         let bounds = [b[0] - r, b[1] - r, b[2] + r, b[3] + r];
         let kept = std::sync::Arc::new(stroke.clone());
         let page = s.pane.page;
+        // A piece that joins the last stroke levels the whole line
+        // again: the redraw below must cover the old piece and the
+        // joined stroke too, or the first piece stays at its old
+        // height on the screen.
+        let mut bounds = bounds;
+        if let Some(whole) = self.pdf().and_then(|r| {
+            let last = r.worksheet().pages().get(page)?.ink.last()?;
+            let whole = ink::joined_highlight(last, &stroke)?;
+            let grow = |b: [f32; 4], w: f32| [b[0] - w, b[1] - w, b[2] + w, b[3] + w];
+            let (a, b) = (
+                grow(last.bounds(), last.width() / 2.0),
+                grow(whole.bounds(), whole.width() / 2.0),
+            );
+            Some([
+                bounds[0].min(a[0]).min(b[0]),
+                bounds[1].min(a[1]).min(b[1]),
+                bounds[2].max(a[2]).max(b[2]),
+                bounds[3].max(a[3]).max(b[3]),
+            ])
+        }) {
+            bounds = whole;
+        }
         let added = self
             .pdf_parts()
             .is_some_and(|(r, _)| r.add_stroke(page, stroke));

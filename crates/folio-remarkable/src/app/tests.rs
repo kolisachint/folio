@@ -2410,6 +2410,22 @@ fn sub_pixel_pen_places_are_kept_through_to_the_stroke() {
 }
 
 #[test]
+fn a_joined_highlighter_piece_redraws_the_whole_line() {
+    // The second piece joins the first and levels the whole sweep
+    // again; the redraw must cover the first piece too, or it stays
+    // at its old height on the screen (shown != a fresh picture).
+    let d = tempdir().unwrap();
+    let (mut app, _) = writing(d.path());
+    press(&mut app, |a| {
+        *a == write(write_screen::Act::Tool(write_screen::Tool::Highlight))
+    });
+    draw(&mut app, &[(300, 900), (450, 908), (600, 900)], 0);
+    draw(&mut app, &[(618, 914), (750, 920), (880, 914)], 100);
+    assert_eq!(strokes(&app, 0), 1, "one joined sweep");
+    as_drawn_new(&mut app);
+}
+
+#[test]
 fn strokes_are_drawn_kept_rubbed_out_and_taken_back() {
     let d = tempdir().unwrap();
     let (mut app, _) = writing(d.path());
