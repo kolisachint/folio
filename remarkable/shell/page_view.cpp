@@ -48,11 +48,17 @@ PageView::PageView(QQuickItem *parent)
     connect(&fiveTimer_, &QTimer::timeout, this, &PageView::exitRequested);
 
     // The mode 1 ghost blink must wait until the new picture is drawn;
-    // the pen surface owns the pending blink.
+    // the pen surface owns the pending blink. Hooked by slot name and
+    // unhooked from the old window, so a window change cannot double it
+    // (a lambda with UniqueConnection is refused by Qt 6).
     connect(this, &QQuickItem::windowChanged, this, [this](QQuickWindow *w) {
-        if (w)
-            connect(w, &QQuickWindow::frameSwapped, this, [this] { pen_.onFrameSwapped(); },
-                    Qt::UniqueConnection);
+        if (frameWindow_ == w)
+            return;
+        if (frameWindow_)
+            disconnect(frameWindow_, &QQuickWindow::frameSwapped, this, &PageView::onFrameSwapped);
+        frameWindow_ = w;
+        if (frameWindow_)
+            connect(frameWindow_, &QQuickWindow::frameSwapped, this, &PageView::onFrameSwapped);
     });
 
     pen_.startReader();
@@ -61,6 +67,11 @@ PageView::PageView(QQuickItem *parent)
 PageView::~PageView()
 {
     pen_.stopReader(); // join the reader thread before the item goes away
+}
+
+void PageView::onFrameSwapped()
+{
+    pen_.onFrameSwapped();
 }
 
 void PageView::setPenConfigFile(const QString &path)
