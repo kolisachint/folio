@@ -1615,6 +1615,54 @@ fn edge_scrub_cancel_before_preview_restores_the_ring() {
 }
 
 #[test]
+fn edge_scrub_from_mid_book_preview_move_and_cancel_leave_one_ring() {
+    // From the middle of a book: the page's ring stands between the
+    // preview's share and the next move's, so a stale ring there is
+    // outside any one step's rectangle and only a full-diff leave
+    // (and cancel) keeps the panel to one ring at the finger.
+    let d = tempdir().unwrap();
+    let mut app = long_book(d.path());
+    while app.counting() {
+        app.idle(true).unwrap();
+    }
+    for _ in 0..30 {
+        if app.text().unwrap().fraction_read() >= 0.4 {
+            break;
+        }
+        app.turn(true).unwrap();
+    }
+    confirm(&mut app);
+    let ms = hand_clock(&mut app);
+    ms.set(20_000);
+    let fraction = app.text().unwrap().fraction_read();
+    let home_y = crate::kit::shapes::edge_y(fraction) as usize;
+    assert!((800..1000).contains(&home_y), "mid-book ring at {home_y}");
+    let mut p = Panel::of(&app);
+    p.check(&mut app, "a mid-book page");
+    let start = place(&app);
+    app.on_touch(PHASE_DOWN, 1, 1380, 900, 0).unwrap();
+    app.on_touch(PHASE_MOVE, 1, 1380, 500, 300).unwrap();
+    confirm(&mut app);
+    ms.set(20_130);
+    app.idle(true).unwrap();
+    assert!(app.float.is_some(), "a small page at rest");
+    confirm(&mut app);
+    app.on_touch(PHASE_MOVE, 1, 1380, 1200, 600).unwrap();
+    confirm(&mut app);
+    copy_presents(&mut app, &mut p.pixels, &mut p.seen);
+    let at = |x: usize, y: usize| p.pixels[y * W as usize + x];
+    // Black ring-band rows in a window round a place (the leaves at
+    // the edge are gray, not black).
+    let ring_rows = |cy: usize| (cy - 10..cy + 10).filter(|&y| at(1386, y) == 0).count();
+    assert_eq!(ring_rows(home_y), 0, "the page's ring is not standing");
+    assert!(ring_rows(1200) > 0, "the finger's ring is standing");
+    assert_eq!(ring_rows(500), 0, "the preview's ring is gone");
+    app.on_touch(PHASE_CANCEL, 1, 1380, 1200, 900).unwrap();
+    assert_eq!(place(&app), start, "a cancel goes nowhere");
+    p.check(&mut app, "mid-book edge scrub cancelled");
+}
+
+#[test]
 fn two_fingers_change_the_text_size_once() {
     let d = tempdir().unwrap();
     let mut app = long_book(d.path());
@@ -2407,6 +2455,22 @@ fn sub_pixel_pen_places_are_kept_through_to_the_stroke() {
     );
     assert_eq!(ink[0].span(), Some((0, 100)));
     assert_eq!(ink[1].span(), Some((1000, 1100)));
+}
+
+#[test]
+fn a_joined_highlighter_piece_redraws_the_whole_line() {
+    // The second piece joins the first and levels the whole sweep
+    // again; the redraw must cover the first piece too, or it stays
+    // at its old height on the screen (shown != a fresh picture).
+    let d = tempdir().unwrap();
+    let (mut app, _) = writing(d.path());
+    press(&mut app, |a| {
+        *a == write(write_screen::Act::Tool(write_screen::Tool::Highlight))
+    });
+    draw(&mut app, &[(300, 900), (450, 908), (600, 900)], 0);
+    draw(&mut app, &[(618, 914), (750, 920), (880, 914)], 100);
+    assert_eq!(strokes(&app, 0), 1, "one joined sweep");
+    as_drawn_new(&mut app);
 }
 
 #[test]

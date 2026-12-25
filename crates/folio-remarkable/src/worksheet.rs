@@ -869,6 +869,7 @@ impl InkFile {
                 return Err(e);
             }
         }
+        keep_v1_copy(path);
         if self.set_aside && path.exists() {
             let keep = (1..10_000)
                 .map(|n| path.with_extension(format!("ink.damaged-{n}")))
@@ -887,6 +888,45 @@ impl InkFile {
             let _ = d.sync_all();
         }
         Ok(())
+    }
+}
+
+/// Keeps the version 1 file beside a version 2 write over it, as
+/// `<name>.ink.v1`: an older build opens a version 2 file as empty and
+/// damaged, so the first write over a version 1 file leaves it a copy
+/// it can still read. Never overwrites an existing copy (create-new
+/// only), syncs it, and on failure logs and leaves the save to go
+/// ahead. The name is never a worksheet file, a damaged set-aside
+/// (`…ink.damaged-1`), or a stale temp: nothing reads or removes it.
+fn keep_v1_copy(path: &Path) {
+    let backup = path.with_extension("ink.v1");
+    let mut head = [0u8; MAGIC.len() + 2];
+    let Ok(mut f) = fs::File::open(path) else {
+        return;
+    };
+    if f.read_exact(&mut head).is_err()
+        || head[..MAGIC.len()] != MAGIC[..]
+        || u16::from_le_bytes([head[MAGIC.len()], head[MAGIC.len() + 1]]) != 1
+    {
+        return;
+    }
+    let copied = (|| -> io::Result<()> {
+        let mut out = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup)?;
+        let mut src = fs::File::open(path)?;
+        io::copy(&mut src, &mut out)?;
+        out.sync_all()
+    })();
+    if let Err(e) = copied {
+        if e.kind() != io::ErrorKind::AlreadyExists {
+            eprintln!(
+                "folio-remarkable: keeping a version 1 copy of {} failed: {e}",
+                path.display()
+            );
+            let _ = fs::remove_file(&backup);
+        }
     }
 }
 
@@ -1697,6 +1737,70 @@ mod tests {
         assert_eq!(w.pages()[0].ink.len(), 2);
         assert_eq!(w.pages()[0].ink[0].points(), stroke(10.0, 20.0).points());
         assert_eq!(w.pages()[0].ink[1].span(), None);
+    }
+
+    #[test]
+    fn the_first_version_2_write_over_a_version_1_file_keeps_it_beside_it() {
+        // A hand-built version 1 file, as an older build wrote it.
+        let dir = tempfile::tempdir().unwrap();
+        let path = Worksheet::file_path(dir.path(), "a.pdf");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut o = MAGIC.to_vec();
+        o.extend(1u16.to_le_bytes());
+        let mut b = Vec::new();
+        ink::put_var(&mut b, 1);
+        ink::put_var(&mut b, 1);
+        record(&mut o, b'H', &b);
+        b.clear();
+        b.push(0);
+        ink::put_var(&mut b, 0);
+        ink::put_var(&mut b, 1);
+        record(&mut o, b'L', &b);
+        b.clear();
+        b.push(0);
+        ink::put_var(&mut b, 0);
+        let inked: Strokes = vec![
+            Arc::new(stroke(10.0, 20.0)),
+            Arc::new(
+                Stroke::new(Tool::Highlight, 36.0, vec![(100.0, 100.0), (300.0, 100.0)]).unwrap(),
+            ),
+        ];
+        ink::encode(&mut b, &inked, ink::GRID_OLD, false);
+        record(&mut o, b'I', &b);
+        record(&mut o, b'E', &[]);
+        fs::write(&path, &o).unwrap();
+        let backup = path.with_extension("ink.v1");
+
+        let (mut w, how) = Worksheet::load(&path, 1).unwrap();
+        assert_eq!(how, Loaded::Whole);
+        let old = w.pages()[0].ink.clone();
+        assert_eq!(old.len(), 2);
+        w.add_stroke(0, stroke(500.0, 500.0));
+        w.save(&path).unwrap();
+        // The copy is byte for byte the version 1 file, and synced.
+        assert_eq!(fs::read(&backup).unwrap(), o, "the version 1 copy");
+        // Loading the version 2 file gives every old stroke exactly
+        // as version 1 did: kind, width, points, order.
+        let (back, how) = Worksheet::load(&path, 1).unwrap();
+        assert_eq!(how, Loaded::Whole);
+        let now = &back.pages()[0].ink;
+        assert_eq!(now.len(), 3);
+        for (a, b) in old.iter().zip(now.iter()) {
+            assert_eq!(
+                (a.kind(), a.width(), a.points()),
+                (b.kind(), b.width(), b.points())
+            );
+        }
+        // A second save does not touch the copy.
+        let (mut w, _) = Worksheet::load(&path, 1).unwrap();
+        w.add_stroke(0, stroke(600.0, 600.0));
+        w.save(&path).unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), o, "still the first copy");
+        // It is not taken for a worksheet or a damaged file, and the
+        // stale-temp clean-up leaves it alone.
+        crate::state::cleanup_stale_tmp(&dir.path().join("state"));
+        assert_eq!(fs::read(&backup).unwrap(), o);
+        assert!(Worksheet::exists(dir.path(), "a.pdf"));
     }
 
     #[test]

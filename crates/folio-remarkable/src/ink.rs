@@ -765,14 +765,20 @@ impl LiveStroke {
 
 /// A level highlight becomes one straight line at its mean height,
 /// from its first to its last x: what a sweep along a text line is meant
-/// to do, hand wobble and all. Anything taller keeps its points.
+/// to do, hand wobble and all. Anything taller keeps its points. The
+/// ends stay in the sweep's own order (right to left when the tablet
+/// is turned), so a following piece can still tell which end of this
+/// one it continues from.
 fn level_highlight(points: &[(f32, f32)], width: f32) -> Vec<(f32, f32)> {
     let b = box_of(points);
     if points.len() < 2 || b[3] - b[1] >= width {
         return points.to_vec();
     }
     let y = points.iter().map(|p| p.1).sum::<f32>() / points.len() as f32;
-    vec![(b[0], y), (b[2], y)]
+    match (points.first(), points.last()) {
+        (Some(a), Some(z)) if z.0 < a.0 => vec![(b[2], y), (b[0], y)],
+        _ => vec![(b[0], y), (b[2], y)],
+    }
 }
 
 /// How soon after one highlight piece the next may pick the same line up
@@ -836,18 +842,21 @@ pub fn joined_highlight(prev: &Stroke, next: &Stroke) -> Option<Stroke> {
         return None;
     }
     let reach = (prev.width * 0.5).max(8.0);
-    let (d_prev, d_bridge, d_next) = (
+    let (d_prev, d_next) = (
         end_direction(&prev.points, false, reach)?,
-        (
-            (b.0 - a.0) / bridge.max(1.0e-6),
-            (b.1 - a.1) / bridge.max(1.0e-6),
-        ),
         end_direction(&next.points, true, reach)?,
     );
     let dot = |u: (f32, f32), v: (f32, f32)| u.0 * v.0 + u.1 * v.1;
     // On the same heading (within about 45 degrees) at every joint, and
-    // the new piece starts on the line the old one was travelling.
-    if dot(d_prev, d_bridge) < 0.7 || dot(d_bridge, d_next) < 0.7 {
+    // the new piece starts on the line the old one was travelling. A
+    // bridge that is all but nothing has no heading to test: the two
+    // pieces' own headings must agree instead.
+    let heading_ok = bridge < 1.0 && dot(d_prev, d_next) >= 0.7
+        || bridge >= 1.0 && {
+            let d_bridge = ((b.0 - a.0) / bridge, (b.1 - a.1) / bridge);
+            dot(d_prev, d_bridge) >= 0.7 && dot(d_bridge, d_next) >= 0.7
+        };
+    if !heading_ok {
         return None;
     }
     let lateral = ((b.0 - a.0) * d_prev.1 - (b.1 - a.1) * d_prev.0).abs();
@@ -1670,6 +1679,31 @@ mod tests {
             l.finish()
         };
         assert!(joined_highlight(&prev, &pen).is_none());
+    }
+
+    #[test]
+    fn highlight_pieces_join_right_to_left_and_when_they_touch() {
+        // A sweep from right to left (the tablet turned 180 degrees):
+        // levelling keeps the heading, so the pieces still join, and
+        // the whole stays right to left.
+        let prev = hi_piece(&[(520.0, 100.0), (420.0, 106.0), (300.0, 100.0)], 1000, 100);
+        let next = hi_piece(&[(282.0, 103.0), (180.0, 98.0), (80.0, 104.0)], 1450, 100);
+        let whole = joined_highlight(&prev, &next).expect("one right-to-left sweep, cut in two");
+        assert_eq!(whole.points().len(), 2, "straightened as a whole");
+        assert_eq!(whole.points()[0].0, 520.0);
+        assert_eq!(whole.points()[1].0, 80.0);
+        assert_eq!(whole.span(), Some((1000, 1650)));
+        // Pieces that touch exactly: the bridge is nothing, so it has
+        // no heading; the pieces' own headings decide.
+        let a = hi_piece(&[(100.0, 100.0), (200.0, 100.0), (300.0, 100.0)], 2000, 100);
+        let b = hi_piece(&[(300.0, 100.0), (420.0, 100.0), (520.0, 100.0)], 2450, 100);
+        let whole = joined_highlight(&a, &b).expect("touching pieces join");
+        assert_eq!(whole.points(), [(100.0, 100.0), (520.0, 100.0)]);
+        let back = hi_piece(&[(300.0, 100.0), (200.0, 100.0), (100.0, 100.0)], 2450, 100);
+        assert!(
+            joined_highlight(&a, &back).is_none(),
+            "touching but heading back"
+        );
     }
 
     #[test]
