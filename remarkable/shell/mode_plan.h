@@ -136,7 +136,7 @@ public:
             presentOn_ = true;
             presentMode_ = mode == kModeAnimation ? kItemAnimation : kItemUi;
         }
-        f.placements = emit();
+        f.placements = changedItems();
         if (!r.empty())
             f.updates = {r};
         return f;
@@ -157,7 +157,7 @@ public:
             settleAt_ = -1;
             applyPendingInk();
             Frame f;
-            f.placements = emit();
+            f.placements = changedItems();
             return f;
         }
         if (settleMs_ > 0 && !inkedBox_.empty())
@@ -187,7 +187,7 @@ public:
         inkedBox_ = {};
         settleContent_ = true;
         Frame f;
-        f.placements = emit();
+        f.placements = changedItems();
         f.updates = {settleRect_};
         return f;
     }
@@ -258,7 +258,7 @@ private:
     }
 
     // Diff the wanted placements against what was last emitted.
-    std::vector<Placement> emit()
+    std::vector<Placement> changedItems()
     {
         std::array<ModeItemState, kItemCount> want{};
         want[kItemPresent] = {presentOn_, presentOn_ ? presentUnion_ : Box{},
