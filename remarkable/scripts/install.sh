@@ -100,7 +100,7 @@ for unit in folio folio-app; do
     state=$(rsh "systemctl is-active $unit 2>/dev/null || true")
     case "$state" in
         active|activating|deactivating|reloading)
-            die "refusing: the $unit unit is $state; stop it on the tablet first" ;;
+            die "refusing: the $unit unit is $state; run stop.sh first" ;;
     esac
     echo "$unit unit: ${state:-unknown}"
 done
@@ -158,7 +158,8 @@ RENAMED=1
 echo "installed to $REMOTE: $FILES"
 echo "books/ and state/ were not touched; nothing was started."
 if [ "$COPY_LAUNCH" -eq 1 ]; then
-    echo "folio-launch was replaced: run 'systemctl restart folio-launch' on the tablet."
+    echo "folio-launch (the five-finger start) was replaced. Start the new one:"
+    echo "  ssh -i ~/.ssh/remarkable root@$HOST 'systemctl restart folio-launch'"
 fi
 echo
 echo "Run (on the tablet, as root, over ssh):"
