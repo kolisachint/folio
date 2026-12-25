@@ -1575,7 +1575,10 @@ fn edge_scrub_preview_moves_and_cancel_leave_one_ring() {
         "the ring at the finger"
     );
     app.on_touch(PHASE_MOVE, 1, 1380, 1200, 600).unwrap();
-    assert!(app.float.is_none(), "moved on: the small page is taken away");
+    assert!(
+        app.float.is_none(),
+        "moved on: the small page is taken away"
+    );
     confirm(&mut app);
     assert_eq!(
         app.read.knob_at,
