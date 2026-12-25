@@ -167,6 +167,8 @@ Keys (range, default):
 | `rise_threshold` (1..2000, 130) | rise over baseline that means down |
 | `fall_threshold` (0..2000, 60) | rise under this ends contact |
 | `peak_fall_pct` (0..90, 25) | contact also ends under this % of the stroke's peak rise |
+| `glass_fall` (0..2000, 0) | on the glass a stroke ends only under this rise; 0 = off, 30 to try: fewer cut letters, longer stroke ends |
+| `glass_dist` (0..255, 3) | ABS_DISTANCE at or under this is "on the glass" for `glass_fall` |
 | `saturated_pressure` (0..4095, 4000) | filtered pressure that alone means contact at once |
 | `rise_dist_down` (0..255, 16) | ABS_DISTANCE at/under for a rise-mode down |
 | `rise_dist_up` (0..255, 24) | ABS_DISTANCE at/under keeps rise-mode contact |

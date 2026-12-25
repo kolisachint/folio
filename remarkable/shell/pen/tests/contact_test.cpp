@@ -108,6 +108,25 @@ static void testNoHooksNoJoins()
     CHECK(r.press(1, 4095, 3).type != ContactEvent::Move);
 }
 
+// glass_fall: a hand that presses less while the pen is on the glass goes on
+// writing; the same pressure higher up is a lift.
+static void testGlassFall()
+{
+    for (const int glass : {0, 30}) {
+        for (const int height : {1, 9}) {
+            Rig r;
+            ContactConfig c;
+            c.glassFall = glass;
+            r.det.configure(c);
+            r.hover(50, 3600, 20);
+            r.press(20, 4090, 4);
+            CHECK(r.det.contact());
+            r.press(30, 3650, height);  // 50 over the hover level, for 60 ms
+            CHECK(r.det.contact() == (glass > 0 && height == 1));
+        }
+    }
+}
+
 static void testHealthyPen()
 {
     // Pressure 0 in the air, a firm rise on contact: works like the old rule.
@@ -629,6 +648,7 @@ static void testBridge()
 
 int main()
 {
+    testGlassFall();
     testNoHooksNoJoins();
     testHealthyPen();
     testFaultyPen();

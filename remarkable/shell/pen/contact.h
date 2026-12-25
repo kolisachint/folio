@@ -104,6 +104,9 @@ struct ContactConfig {
     int fall = 60;               // excess under which contact ends (< rise)
     int peakFallPct = 25;        // ...or under this percent of the stroke's peak
                                  // excess, whichever is higher (0 = off)
+    int glassFall = 0;           // excess under which contact ends while the pen is on the
+                                 // glass (0 = off: the two rules above, at any height)
+    int glassDist = 3;           // ABS_DISTANCE at or under this is on the glass
     int saturated = 4000;        // filtered pressure that alone means contact
     int distDown = 16;           // down needs distance <= this
     int distUp = 24;             // contact holds while distance <= this
@@ -292,8 +295,13 @@ public:
         // lift; falling under a share of the stroke's own peak ends it too.
         if (excess > peak_)
             peak_ = excess;
+        // On the glass a hand that presses less is still writing; a lift
+        // shows in the height within a few samples. So near the glass only
+        // `glassFall` ends a stroke, above it the stricter rule does.
+        const bool onGlass = cfg_.glassFall > 0 && s.distance <= cfg_.glassDist;
         const double fallNow =
-            std::max(double(cfg_.fall), peak_ * double(cfg_.peakFallPct) / 100.0);
+            onGlass ? double(std::min(cfg_.glassFall, cfg_.fall))
+                    : std::max(double(cfg_.fall), peak_ * double(cfg_.peakFallPct) / 100.0);
         const bool ok = touchOk && s.distance <= cfg_.distUp && (excess >= fallNow || sat);
         if (ok) {
             gapSince_ = -1;

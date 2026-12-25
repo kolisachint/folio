@@ -96,6 +96,8 @@ KEYS = {
     "early_dist": ("int", 0, 255, 8),
     "near_dist": ("int", 0, 255, 2),
     "near_ms": ("int", 0, 500, 10),
+    "glass_fall": ("int", 0, 2000, 0),
+    "glass_dist": ("int", 0, 255, 3),
     "bridge_ms": ("int", 0, 500, 15),
     "confirm_samples": ("int", 1, 20, 1),
     "median_filter": ("bool", 0, 1, 1),

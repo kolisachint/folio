@@ -104,6 +104,10 @@ inline const std::vector<PenKeySpec> &penKeySpecs()
          "near_dist: early_rise also counts with ABS_DISTANCE at or under this"},
         {"near_ms", PenKeyKind::Int, 0, 500,
          "near_ms: ... for at least this long"},
+        {"glass_fall", PenKeyKind::Int, 0, 2000,
+         "glass_fall: a stroke on the glass (glass_dist) ends only when the rise falls under this: fewer cut letters, longer stroke ends (0 = off; try 30)"},
+        {"glass_dist", PenKeyKind::Int, 0, 255,
+         "glass_dist: ABS_DISTANCE at or under this counts as on the glass for glass_fall"},
         {"bridge_ms", PenKeyKind::Int, 0, 500,
          "bridge_ms: contact gaps under this do not end the stroke"},
         {"confirm_samples", PenKeyKind::Int, 1, 20,
@@ -180,6 +184,8 @@ inline bool penConfigGetInt(const PenConfig &c, const std::string &key, int &out
     else if (key == "baseline_fall_ms") out = k.baselineFallMs;
     else if (key == "baseline_rise_ms") out = k.baselineRiseMs;
     else if (key == "bridge_ms") out = k.bridgeMs;
+    else if (key == "glass_fall") out = k.glassFall;
+    else if (key == "glass_dist") out = k.glassDist;
     else if (key == "early_rise") out = k.earlyRise;
     else if (key == "early_after_up_ms") out = k.earlyAfterUpMs;
     else if (key == "early_dist") out = k.earlyDist;
@@ -219,6 +225,8 @@ inline bool penConfigSetInt(PenConfig &c, const std::string &key, int v)
     else if (key == "baseline_fall_ms") k.baselineFallMs = v;
     else if (key == "baseline_rise_ms") k.baselineRiseMs = v;
     else if (key == "bridge_ms") k.bridgeMs = v;
+    else if (key == "glass_fall") k.glassFall = v;
+    else if (key == "glass_dist") k.glassDist = v;
     else if (key == "early_rise") k.earlyRise = v;
     else if (key == "early_after_up_ms") k.earlyAfterUpMs = v;
     else if (key == "early_dist") k.earlyDist = v;
