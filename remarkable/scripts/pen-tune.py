@@ -91,6 +91,8 @@ KEYS = {
     "dist_down": ("int", 0, 255, 12),
     "dist_up": ("int", 0, 255, 20),
     "pen_quiet_ms": ("int", 0, 5000, 500),
+    "palm_ms": ("int", 0, 10000, 2000),
+    "palm_size": ("int", 0, 1000, 200),
     "pen_width_default": ("int", 0, 200, 0),
     "highlighter_width_default": ("int", 0, 200, 0),
     # The next four are read by the Rust core from the same file; the shell

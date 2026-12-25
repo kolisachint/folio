@@ -25,6 +25,7 @@ qt_add_executable(folio-shell
     pen/mode_plan.h
     pen/contact.h
     pen/pen_config.h
+    pen/palm.h
     pen/screen_modes.h
     pen/screen_modes.cpp
 )

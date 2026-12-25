@@ -29,6 +29,9 @@ namespace folio {
 struct PenConfig {
     ContactConfig contact;
     int penQuietMs = 500;            // no new touch downs this long after the pen left
+    int palmMs = 2000;               // in an INK area: pen near this long, no touch downs (palm.h)
+    int palmSizePx = 200;            // in an INK area: major diameter over this (page px) is a palm;
+                                     // 0 = off. (verify: no fingertip/palm recording yet)
     int penWidthDefault = 0;         // INK width 0 for the pen; 0 = the core's 4
     int highlighterWidthDefault = 0; // INK width 0 for the highlighter; 0 = 36
     // Nib widths in thousandths of a millimetre. Read by the Rust core,
@@ -110,7 +113,15 @@ inline const std::vector<PenKeySpec> &penKeySpecs()
          "dist_up: height mode ABS_DISTANCE that keeps contact"},
         {"pen_quiet_ms", PenKeyKind::Int, 0, 5000,
          "pen_quiet_ms: no new touch downs while the pen is in range and for this "
-         "long after it leaves (palm rejection)"},
+         "long after it leaves, outside the INK areas (bars, buttons)"},
+        {"palm_ms", PenKeyKind::Int, 0, 10000,
+         "palm_ms: inside an INK area, a touch that begins while the pen is in range "
+         "or within this long after is ignored for its whole life (zoom only when the "
+         "pen is away)"},
+        {"palm_size", PenKeyKind::Int, 0, 1000,
+         "palm_size: inside an INK area, a contact with a major diameter over this many "
+         "page pixels is a palm and is ignored (likewise any second contact beside it); "
+         "0 = off (verify: Qt reports the major axis only, scaled; recording to come)"},
         {"pen_width_default", PenKeyKind::Int, 0, 200,
          "pen_width_default: pen width when the core sends INK width 0; 0 = core default (4). "
          "Widths the core sends (e.g. after zoom) are not touched"},
@@ -166,6 +177,8 @@ inline bool penConfigGetInt(const PenConfig &c, const std::string &key, int &out
     else if (key == "dist_down") out = k.heightDistDown;
     else if (key == "dist_up") out = k.heightDistUp;
     else if (key == "pen_quiet_ms") out = c.penQuietMs;
+    else if (key == "palm_ms") out = c.palmMs;
+    else if (key == "palm_size") out = c.palmSizePx;
     else if (key == "pen_width_default") out = c.penWidthDefault;
     else if (key == "highlighter_width_default") out = c.highlighterWidthDefault;
     else if (key == "nib_1_mm") out = c.nib1Milli;
@@ -198,6 +211,8 @@ inline bool penConfigSetInt(PenConfig &c, const std::string &key, int v)
     else if (key == "dist_down") k.heightDistDown = v;
     else if (key == "dist_up") k.heightDistUp = v;
     else if (key == "pen_quiet_ms") c.penQuietMs = v;
+    else if (key == "palm_ms") c.palmMs = v;
+    else if (key == "palm_size") c.palmSizePx = v;
     else if (key == "pen_width_default") c.penWidthDefault = v;
     else if (key == "highlighter_width_default") c.highlighterWidthDefault = v;
     else if (key == "nib_1_mm") c.nib1Milli = v;
