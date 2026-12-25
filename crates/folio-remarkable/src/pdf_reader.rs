@@ -402,10 +402,6 @@ impl PdfReader {
         self.faded = faded;
     }
 
-    pub fn is_writing(&self) -> bool {
-        self.writing
-    }
-
     /// The bar comes or goes; the page is whole again.
     pub fn set_writing(&mut self, on: bool) {
         self.writing = on;

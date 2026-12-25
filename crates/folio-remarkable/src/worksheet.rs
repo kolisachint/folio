@@ -405,11 +405,6 @@ impl Worksheet {
         Some(page.min(self.pages.len().saturating_sub(1)))
     }
 
-    /// Forgets the steps, as closing the PDF does. The writing stays.
-    pub fn forget_history(&mut self) {
-        self.history.clear();
-    }
-
     // ---------------------------------------------------- answer pages
 
     /// Adds `count` answer pages (1 to 4 on the sheet) for the question that

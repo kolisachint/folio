@@ -648,24 +648,6 @@ pub fn highlight_rects(
     out.into_iter().map(|(ri, _, r)| (ri, r)).collect()
 }
 
-/// Darken-only fill of `rects` with [`HIGHLIGHT_GRAY`]: every pixel
-/// becomes `min(pixel, 200)`, so black text over the band stays black.
-pub fn draw_bands(canvas: &mut folio_layout::Canvas, rects: &[(usize, Rect)]) {
-    for (_, r) in rects {
-        let x0 = r.x.max(0);
-        let y0 = r.y.max(0);
-        let x1 = (r.x + r.w).min(canvas.width as i32);
-        let y1 = (r.y + r.h).min(canvas.height as i32);
-        for y in y0..y1 {
-            let row = y as u32 * canvas.width;
-            for x in x0..x1 {
-                let p = &mut canvas.pixels[(row + x as u32) as usize];
-                *p = (*p).min(HIGHLIGHT_GRAY);
-            }
-        }
-    }
-}
-
 // ---------------------------------------------------------------- pen
 
 /// Collects one pen stroke: down, moves, up. Cancel discards it.
@@ -1214,19 +1196,5 @@ mod tests {
         // A fresh down restarts collection.
         t.feed(PHASE_DOWN, 1, 1);
         assert_eq!(t.feed(PHASE_UP, 9, 9).unwrap(), vec![(1, 1), (9, 9)]);
-    }
-
-    #[test]
-    fn bands_darken_only_and_text_stays_black() {
-        let mut c = folio_layout::Canvas::new(4, 2);
-        c.fill(255);
-        let rects = vec![(0, Rect::new(1, 0, 2, 2))];
-        draw_bands(&mut c, &rects);
-        assert_eq!(c.pixels[1], 204);
-        assert_eq!(c.pixels[0], 255);
-        // Black pixels inside the band stay black (min, not overwrite).
-        c.pixels[1] = 0;
-        draw_bands(&mut c, &rects);
-        assert_eq!(c.pixels[1], 0);
     }
 }

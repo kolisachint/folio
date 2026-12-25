@@ -119,10 +119,6 @@ impl LibMetaCache {
         Ok(())
     }
 
-    pub fn is_dirty(&self) -> bool {
-        self.dirty
-    }
-
     pub fn len(&self) -> usize {
         self.map.len()
     }
