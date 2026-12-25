@@ -808,6 +808,40 @@ fn a_movement_ends_clean_and_at_once_under_a_finger() {
 }
 
 #[test]
+fn a_cover_arriving_while_the_sky_rises_stays_on_the_panel() {
+    // The sky's last step redraws Home whole and records it in
+    // `shown`; it must present everything that changed, not only the
+    // disc, or a title/cover that arrived meanwhile is in `shown`
+    // but never on the panel (and no later update finds a difference).
+    let d = tempdir().unwrap();
+    fs::create_dir_all(d.path().join("books")).unwrap();
+    let mut app = app_of(d.path(), State::default(), 1404, 1872);
+    app.motion.on = true;
+    let ms = hand_clock(&mut app);
+    let mut p = Panel::of(&app);
+    app.start().unwrap();
+    copy_presents(&mut app, &mut p.pixels, &mut p.seen);
+    assert!(app.is_moving(), "the sky rises");
+    // A book arrives while it rises; the clock stands still, so no
+    // sky step is due, and the stale fresh Home is held behind it.
+    put(d.path(), &[("new.txt", "# Arrived Title\n\nSome text.\n")]);
+    app.rescan();
+    settle(&mut app);
+    copy_presents(&mut app, &mut p.pixels, &mut p.seen);
+    assert!(app.is_moving(), "still rising");
+    for _ in 0..6 {
+        if !app.is_moving() {
+            break;
+        }
+        ms.set(ms.get() + 160);
+        app.idle(true).unwrap();
+        copy_presents(&mut app, &mut p.pixels, &mut p.seen);
+    }
+    assert!(!app.is_moving());
+    p.check(&mut app, "the sky with a late cover");
+}
+
+#[test]
 fn a_sent_book_lands_and_a_cover_comes_nearer() {
     let d = tempdir().unwrap();
     let (mut app, script, ms) = add_app(d.path());
