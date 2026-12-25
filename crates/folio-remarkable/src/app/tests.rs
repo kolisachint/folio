@@ -1544,6 +1544,69 @@ fn a_past_due_step_never_waits_zero() {
 }
 
 #[test]
+fn edge_scrub_preview_moves_and_cancel_leave_one_ring() {
+    let d = tempdir().unwrap();
+    let mut app = long_book(d.path());
+    // The page numbers land in the footer when counting finishes;
+    // settle them before the panel comparisons.
+    while app.counting() {
+        app.idle(true).unwrap();
+    }
+    confirm(&mut app);
+    let ms = hand_clock(&mut app);
+    ms.set(10_000);
+    let mut p = Panel::of(&app);
+    p.check(&mut app, "the page");
+    let start = place(&app);
+    app.on_touch(PHASE_DOWN, 1, 1380, 900, 0).unwrap();
+    app.on_touch(PHASE_MOVE, 1, 1380, 500, 300).unwrap();
+    confirm(&mut app);
+    assert!(app.float.is_none());
+    // The finger rests: a small page, and the ring back at the
+    // finger's share once the step is answered (not left at the
+    // page's place, and not doubled at the next move).
+    ms.set(10_130);
+    app.idle(true).unwrap();
+    assert!(app.float.is_some(), "a small page at rest");
+    confirm(&mut app);
+    assert_eq!(
+        app.read.knob_at,
+        Some(crate::kit::shapes::edge_share(500)),
+        "the ring at the finger"
+    );
+    app.on_touch(PHASE_MOVE, 1, 1380, 1200, 600).unwrap();
+    assert!(app.float.is_none(), "moved on: the small page is taken away");
+    confirm(&mut app);
+    assert_eq!(
+        app.read.knob_at,
+        Some(crate::kit::shapes::edge_share(1200)),
+        "one ring, at the finger"
+    );
+    app.on_touch(PHASE_CANCEL, 1, 1380, 1200, 900).unwrap();
+    assert_eq!(place(&app), start, "a cancel goes nowhere");
+    p.check(&mut app, "edge scrub cancelled after a preview");
+}
+
+#[test]
+fn edge_scrub_cancel_before_preview_restores_the_ring() {
+    let d = tempdir().unwrap();
+    let mut app = long_book(d.path());
+    confirm(&mut app);
+    let mut p = Panel::of(&app);
+    p.check(&mut app, "the page");
+    let start = place(&app);
+    app.on_touch(PHASE_DOWN, 1, 1380, 900, 0).unwrap();
+    app.on_touch(PHASE_MOVE, 1, 1380, 400, 300).unwrap();
+    confirm(&mut app);
+    assert!(app.float.is_none(), "no preview yet");
+    app.on_touch(PHASE_CANCEL, 1, 1380, 400, 600).unwrap();
+    assert_eq!(place(&app), start);
+    // The ring the first step rubbed out is back on the panel, not
+    // only in what the app believes is shown.
+    p.check(&mut app, "edge scrub cancelled before a preview");
+}
+
+#[test]
 fn two_fingers_change_the_text_size_once() {
     let d = tempdir().unwrap();
     let mut app = long_book(d.path());
