@@ -1732,6 +1732,27 @@ fn a_pinch_in_a_pdf_is_not_disturbed_by_the_pen() {
 }
 
 #[test]
+fn each_nib_writes_as_wide_as_the_live_line() {
+    let d = tempdir().unwrap();
+    let (mut app, _) = writing(d.path());
+    let scale = app.pdf_parts().unwrap().0.panes()[0].at.scale;
+    let nibs = crate::pen::PenSizes::default().nibs;
+    let mut before = 0;
+    for i in 0..3 {
+        app.act(write(write_screen::Act::Pen(i))).unwrap();
+        draw(&mut app, &[(300, 900), (600, 900)], 100 * i as i32);
+        let ink = &app.pdf().unwrap().worksheet().pages()[0].ink;
+        let width = ink.last().unwrap().width();
+        // The width kept, at this zoom, is the whole-pixel width the
+        // shell drew live: the line does not jump as the pen lifts.
+        let px = (width * scale).round() as i32;
+        assert_eq!(px, crate::ink::pen_glass(nibs, scale)[i], "nib {i}");
+        assert!(px > before, "nib {i} is wider than the one before");
+        before = px;
+    }
+}
+
+#[test]
 fn a_stroke_lands_on_the_picture_that_was_seen() {
     let d = tempdir().unwrap();
     let mut app = pdf_app(d.path());

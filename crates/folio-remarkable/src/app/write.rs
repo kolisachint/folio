@@ -21,6 +21,7 @@ use crate::ink::{self, InkView, LiveStroke};
 use crate::kit::{Rect, H, W};
 use crate::link::{rect_union, Link};
 use crate::pdf_reader::{area_of, Pane};
+use crate::pen::{PenFile, PenSizes};
 use crate::proto::{
     INK_STYLE_ERASER, INK_STYLE_HIGHLIGHTER, INK_STYLE_PEN, MODE_CONTENT, MODE_UI, PHASE_CANCEL,
     PHASE_DOWN, PHASE_UP,
@@ -53,6 +54,8 @@ pub(super) struct Write {
     /// The page that was written on while reading: Undo stands on it.
     pub wrote_on: Option<usize>,
     bar: Bar,
+    /// `state/pen.conf`, read when the bar opens and after a stroke.
+    pens: Option<PenFile>,
     add: AddPages,
     stroke: Option<Stroke>,
     /// The pen's last message, and the end of the last stroke.
@@ -318,13 +321,50 @@ impl<L: Link> App<L> {
         self.zoom_is_known();
     }
 
+    /// `state/pen.conf`, begun on first use: one stat, and a read only
+    /// when the file changed since the last look.
+    fn pen_file(&mut self) -> &mut PenFile {
+        let path = self.root.join("state/pen.conf");
+        self.write
+            .pens
+            .get_or_insert_with(|| PenFile::new(path))
+    }
+
+    /// The nib sizes as last read; nothing is re-read here.
+    fn pen_sizes(&mut self) -> PenSizes {
+        self.pen_file().sizes()
+    }
+
+    /// Looks at `pen.conf` again. Never while a stroke is on the way: a
+    /// stroke is written with the sizes it started with.
+    fn refresh_pens(&mut self) {
+        if self.write.stroke.is_some() {
+            return;
+        }
+        self.pen_file().refresh();
+    }
+
+    /// The three nibs on the glass at the page's zoom now, for the bar.
+    /// Opening the bar is a moment `pen.conf` is looked at again.
+    fn pen_px(&mut self) -> [i32; 3] {
+        self.refresh_pens();
+        let sizes = self.pen_sizes();
+        let scale = self
+            .pdf_parts()
+            .and_then(|(r, _)| r.panes().last().map(|p| p.at.scale))
+            .unwrap_or(1.0);
+        ink::pen_glass(sizes.nibs, scale)
+    }
+
     /// Draws the bar, and what stands on the page, over it.
     pub(super) fn draw_writing(&mut self, c: &mut Canvas, hits: &mut Hits) {
+        let pen_px = self.pen_px();
         let Some(r) = self.pdf() else { return };
         let (w, page) = (r.worksheet(), r.page());
         let bar = Bar {
             tool: self.write.bar.tool,
             pen: self.write.bar.pen,
+            pen_px,
             can_undo: w.can_undo(),
             page,
             pages: w.len(),
@@ -441,6 +481,7 @@ impl<L: Link> App<L> {
 
     /// Another tool or pen: only the bar changes.
     fn bar_changed(&mut self) -> io::Result<()> {
+        self.write.bar.pen_px = self.pen_px();
         let mut hits = Hits::new();
         let mut c = std::mem::replace(&mut self.base, Canvas::new(1, 1));
         write::bar(&mut self.fonts, &mut c, &mut hits, &self.write.bar);
@@ -505,6 +546,7 @@ impl<L: Link> App<L> {
     pub(super) fn write_ink(&mut self) -> Option<LiveInk> {
         let tool = self.tool();
         let pen = self.write.bar.pen;
+        let sizes = self.pen_sizes();
         let (r, _) = self.pdf_parts()?;
         if r.is_picture_book() {
             return None;
@@ -514,11 +556,11 @@ impl<L: Link> App<L> {
         let scale = panes.last()?.at.scale;
         let rects = panes.iter().map(Pane::paper).collect();
         Some(match tool {
-            Tool::Pen => (rects, INK_STYLE_PEN, on_glass(ink::PENS[pen].1, scale)),
+            Tool::Pen => (rects, INK_STYLE_PEN, ink::pen_glass(sizes.nibs, scale)[pen]),
             Tool::Highlight => (
                 rects,
                 INK_STYLE_HIGHLIGHTER,
-                on_glass(ink::HIGHLIGHT_WIDTH, scale),
+                on_glass(sizes.highlighter, scale),
             ),
             // Rubbing out leaves no ink.
             Tool::Eraser => (rects, INK_STYLE_ERASER, 0),
@@ -577,6 +619,9 @@ impl<L: Link> App<L> {
 
     fn pen_down(&mut self, x: i32, y: i32) {
         let (tool, pen) = (self.tool(), self.write.bar.pen);
+        // The sizes this stroke is written with, taken now: `pen.conf` is
+        // looked at again when the bar opens and after the stroke.
+        let sizes = self.pen_sizes();
         let Some((r, _)) = self.pdf_parts() else {
             return;
         };
@@ -591,16 +636,18 @@ impl<L: Link> App<L> {
         let pane = panes.into_iter().find(|p| p.paper().contains(x, y));
         self.write.stroke = pane.map(|pane| {
             let view = pane.ink_view(pane.area);
-            let line = |kind, units: f32| {
-                let px = on_glass(units, live);
+            // The stroke is kept as wide on the glass as the shell draws
+            // it live (see `on_glass` in `crate::ink`), so the line the
+            // core draws when the pen lifts is the line that was there.
+            let line = |kind, px: i32| {
                 let nudge = if px % 2 == 1 { 0.5 } else { 0.0 };
                 let at = view.to_page(x as f32 + nudge, y as f32 + nudge);
                 let l = LiveStroke::new(kind, px as f32 / view.scale, at);
                 (What::Line(l), nudge)
             };
             let (what, nudge) = match tool {
-                Tool::Pen => line(ink::Kind::Pen, ink::PENS[pen].1),
-                Tool::Highlight => line(ink::Kind::Highlight, ink::HIGHLIGHT_WIDTH),
+                Tool::Pen => line(ink::Kind::Pen, ink::pen_glass(sizes.nibs, live)[pen]),
+                Tool::Highlight => line(ink::Kind::Highlight, on_glass(sizes.highlighter, live)),
                 Tool::Eraser => {
                     let last = view.to_page(x as f32, y as f32);
                     let (lost, shown) = (None, None);
@@ -690,6 +737,9 @@ impl<L: Link> App<L> {
         let Some(s) = self.write.stroke.take() else {
             return self.clear_ink();
         };
+        // The stroke is done: `pen.conf` may be looked at again, so the
+        // next one is written with new sizes.
+        self.refresh_pens();
         let live = match s.what {
             What::Line(l) => l,
             What::Rub { lost, .. } => {
