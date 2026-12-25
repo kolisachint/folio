@@ -438,9 +438,43 @@ impl<L: Link> Presenter<L> {
         self.present(PendingScreen::partial(canvas, rect))
     }
 
+    /// Present `canvas` without taking or cloning it, when nothing is
+    /// outstanding: its rectangle is copied into the frame at once, so
+    /// the caller may change it as soon as the PRESENTED arrives (it
+    /// must not before). While one is outstanding the screen is queued
+    /// as an owned copy, as in [`Presenter::present`]. A movement that
+    /// changes one picture step by step (the Sweep, a falling book)
+    /// presents this way instead of cloning the page every step.
+    pub fn present_ref(
+        &mut self,
+        canvas: &Canvas,
+        rect: Option<(i32, i32, i32, i32)>,
+        mode: i32,
+    ) -> io::Result<()> {
+        if self.outstanding.is_some() {
+            return self.present(PendingScreen {
+                canvas: canvas.clone(),
+                mode,
+                rect,
+            });
+        }
+        let ups = self.link.pen_ups();
+        self.write_frame(canvas, rect, mode, ups)
+    }
+
     fn send_now(&mut self, screen: PendingScreen, pen_ups: u32) -> io::Result<()> {
-        let (w, h) = (screen.canvas.width, screen.canvas.height);
-        let (px, py, pw, ph) = match screen.rect {
+        self.write_frame(&screen.canvas, screen.rect, screen.mode, pen_ups)
+    }
+
+    fn write_frame(
+        &mut self,
+        canvas: &Canvas,
+        rect: Option<(i32, i32, i32, i32)>,
+        mode: i32,
+        pen_ups: u32,
+    ) -> io::Result<()> {
+        let (w, h) = (canvas.width, canvas.height);
+        let (px, py, pw, ph) = match rect {
             Some((x, y, rw, rh)) => {
                 let x0 = x.max(0);
                 let y0 = y.max(0);
@@ -458,8 +492,8 @@ impl<L: Link> Presenter<L> {
                 let src = cy * stride + px as usize;
                 let dst = src;
                 let len = pw as usize;
-                if src + len <= screen.canvas.pixels.len() && dst + len <= frame.len() {
-                    frame[dst..dst + len].copy_from_slice(&screen.canvas.pixels[src..src + len]);
+                if src + len <= canvas.pixels.len() && dst + len <= frame.len() {
+                    frame[dst..dst + len].copy_from_slice(&canvas.pixels[src..src + len]);
                 }
             }
         }
@@ -468,9 +502,8 @@ impl<L: Link> Presenter<L> {
             self.seq = 1;
         }
         let seq = self.seq;
-        self.link.send_msg(
-            &Msg::present(seq as i32, px, py, pw, ph, screen.mode).with_pen_ups(pen_ups),
-        )?;
+        self.link
+            .send_msg(&Msg::present(seq as i32, px, py, pw, ph, mode).with_pen_ups(pen_ups))?;
         self.outstanding = Some((seq, Instant::now()));
         Ok(())
     }
@@ -732,6 +765,37 @@ mod tests {
         assert_eq!(m.f[1..6], [0, 0, 3, 2, 0], "union rect: {m:?}");
         assert_eq!(p.link.frame_mut()[0], 3);
         assert_eq!(p.link.frame_mut()[2], 3);
+    }
+
+    #[test]
+    fn present_ref_copies_the_rect_at_once_and_queues_while_outstanding() {
+        let mut p = Presenter::new(MemoryLink::new(4, 3));
+        p.present(PendingScreen::full(canvas(10), 0)).unwrap();
+        let seq1 = p.link.sent[0].f[0];
+        p.on_presented(seq1).unwrap();
+        // Nothing outstanding: the rectangle lands in the frame at once,
+        // from the caller's canvas, which keeps its own pixels.
+        let mut c = canvas(20);
+        p.present_ref(&c, Some((1, 1, 2, 1)), 3).unwrap();
+        let m = p.link.sent[1];
+        assert_eq!(m.f[1..6], [1, 1, 2, 1, 3], "rect and mode: {m:?}");
+        let mut expect = [10u8; 12];
+        expect[5] = 20;
+        expect[6] = 20;
+        assert_eq!(p.link.frame_mut(), &expect[..]);
+        // The caller may not change the frame yet, but its own canvas is
+        // a different buffer: changing it touches nothing in the frame.
+        c.fill(30);
+        assert_eq!(p.link.frame_mut(), &expect[..]);
+        // While that PRESENT is outstanding, a by-reference present is
+        // queued as a copy and sent whole when PRESENTED lands.
+        p.present_ref(&c, Some((0, 0, 1, 1)), 3).unwrap();
+        assert_eq!(p.link.sent.len(), 2, "nothing sent yet");
+        p.on_presented(p.link.sent[1].f[0]).unwrap();
+        let m = p.link.sent[2];
+        assert_eq!(m.f[1..6], [0, 0, 1, 1, 3], "queued rect: {m:?}");
+        assert_eq!(p.link.frame_mut()[0], 30, "the queued copy landed");
+        assert_eq!(p.link.frame_mut()[5], 20, "outside the rect untouched");
     }
 
     #[test]
