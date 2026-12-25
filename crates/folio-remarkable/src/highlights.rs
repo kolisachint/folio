@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::kit::Rect;
 use crate::proto::{PHASE_CANCEL, PHASE_DOWN, PHASE_MOVE, PHASE_UP};
+use crate::state::{read_or_set_aside, set_aside};
 
 /// Gray of the highlight band: drawn darken-only, so black text stays
 /// black on top of it.
@@ -141,25 +142,19 @@ impl HighlightStore {
     }
 
     /// Loads the book's highlights. A missing file means none; a file
-    /// that does not parse (or has the wrong version) is renamed aside
-    /// to `<name>.json.corrupt` and none are returned.
+    /// that cannot be read, does not parse or has the wrong version is
+    /// renamed aside to `<name>.json.corrupt` and none are returned.
     pub fn load(root: &Path, rel: &str) -> Self {
         let path = Self::file_path(root, rel);
-        let bytes = match fs::read(&path) {
-            Ok(b) => b,
-            Err(_) => return Self::default(),
+        let Some(bytes) = read_or_set_aside(&path) else {
+            return Self::default();
         };
         match serde_json::from_slice::<HlFile>(&bytes) {
             Ok(f) if f.v == 1 => HighlightStore {
                 highlights: f.highlights,
             },
             _ => {
-                eprintln!(
-                    "folio-remarkable: {} is unreadable; setting it aside",
-                    path.display()
-                );
-                let aside = path.with_extension("json.corrupt");
-                let _ = fs::rename(&path, &aside);
+                set_aside(&path);
                 Self::default()
             }
         }
