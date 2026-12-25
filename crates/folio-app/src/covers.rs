@@ -1116,6 +1116,8 @@ mod tests {
 
         // The next draw gives it up, and the books after it are made by a new worker.
         assert!(s.get("ok.epub").is_none());
+        // Plenty of time for the healthy work, however busy the machine is.
+        s.timing.give_up = GIVE_UP;
         s.wait();
         s.poll();
         assert!(s.get("ok.epub").is_some(), "the queue went on");
@@ -1174,6 +1176,8 @@ mod tests {
         thread::sleep(Duration::from_millis(200));
         assert!(s.get("hang.epub").is_none(), "given up: no picture yet");
         s.forget_missing(&["hang.epub".to_string()]);
+        // Plenty of time for the healthy work, however busy the machine is.
+        s.timing.give_up = GIVE_UP;
         assert!(s.get("hang.epub").is_none(), "queued again");
         s.wait();
         s.poll();
@@ -1191,12 +1195,12 @@ mod tests {
             ("ok.epub", "o"),
         ]);
         let mut s = store(&books, &cache, hang_names_starting_with_h);
-        s.timing.give_up = Duration::from_millis(100);
         // A cover that works is made before the hangs.
         assert!(s.get("done.epub").is_none());
         s.wait();
         assert!(s.poll());
         assert!(s.get("done.epub").is_some());
+        s.timing.give_up = Duration::from_millis(100);
 
         for rel in ["h1.epub", "h2.epub", "h3.epub", "h4.epub"] {
             assert!(s.get(rel).is_none());

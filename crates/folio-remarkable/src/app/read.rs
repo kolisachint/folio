@@ -38,6 +38,8 @@ pub(super) struct Read {
     pub bands: Vec<(usize, Rect)>,
     /// What Undo brings back; there until the next tap or turn.
     pub undo: Option<Vec<Highlight>>,
+    /// Highlights that could not be saved, by book: tried again.
+    pub unsaved: Vec<(String, HighlightStore)>,
     /// Where "Back to page" goes.
     pub back: Option<(usize, Pos)>,
     /// The share of the book under the finger on the scrub line, and when
@@ -57,6 +59,7 @@ impl Read {
             lines: Vec::new(),
             bands: Vec::new(),
             undo: None,
+            unsaved: Vec::new(),
             back: None,
             at: None,
             floated: now,
@@ -75,17 +78,21 @@ impl<L: Link> App<L> {
         self.flush_ink();
         let place = self.state.place(rel);
         let open = if book.format == Format::Pdf {
-            let r = PdfReader::open(book, &place, &self.root)?;
+            let r = PdfReader::open_with(book, &place, &self.root, self.unsaved_ink(rel))?;
             OpenBook::Pdf(Box::new(r))
         } else {
             let known = counts::load(&self.root, &self.books_dir(), rel);
             let set = self.state.set;
             let mut r = Reader::open_known(book, &mut self.fonts, &set, &place, known)?;
-            r.highlights = HighlightStore::load(&self.root, rel);
+            let left = self.read.unsaved.iter().find(|u| u.0 == rel);
+            r.highlights = match left {
+                Some((_, marks)) => marks.clone(),
+                None => HighlightStore::load(&self.root, rel),
+            };
             r.resolve_current_spine();
             OpenBook::Text(Box::new(r))
         };
-        self.open = Some(open);
+        self.put_book(Some(open));
         self.read.back = None;
         self.write.on = false;
         self.write.wrote_on = None;
@@ -102,6 +109,10 @@ impl<L: Link> App<L> {
             false => self.cover_lifts(rel)?,
         };
         self.save_before_slow();
+        if self.lib.index(rel).is_none() {
+            // Not looked at yet: notes that wait for it come back first.
+            self.rescan();
+        }
         // The server stops before a book is read.
         if self.screen == Screen::Add {
             self.leave_add();
@@ -171,6 +182,10 @@ impl<L: Link> App<L> {
         if self.read.tip {
             let (canvas, hits) = read::tip(&mut self.fonts);
             return Drawn { canvas, hits };
+        }
+        // Which bookmarks lie on the page is known once it is laid out.
+        if let Some((r, fonts, set)) = self.text_parts() {
+            r.page(fonts, &set);
         }
         let undo = self.read.undo.is_some();
         let marks = self.marks();
@@ -540,11 +555,20 @@ impl<L: Link> App<L> {
     }
 
     pub(super) fn save_marks(&mut self) {
+        let mut left = std::mem::take(&mut self.read.unsaved);
         if let Some(r) = self.text() {
-            if let Err(e) = r.highlights.save(&self.root, &r.rel) {
+            // What is open now is newer.
+            left.retain(|u| u.0 != r.rel);
+            left.push((r.rel.clone(), r.highlights.clone()));
+        }
+        left.retain(|(rel, marks)| {
+            let saved = marks.save(&self.root, rel);
+            if let Err(e) = &saved {
                 eprintln!("folio-remarkable: saving highlights failed: {e}");
             }
-        }
+            saved.is_err()
+        });
+        self.read.unsaved = left;
     }
 
     /// The highlight under a point, a little grown for a finger.

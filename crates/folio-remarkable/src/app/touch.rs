@@ -239,6 +239,15 @@ impl<L: Link> App<L> {
 
     // ------------------------------------------------------------------ pen
 
+    /// The small map of the page is under a point, and can be seen.
+    fn on_map(&mut self, x: i32, y: i32) -> bool {
+        let there = self.pdf().is_some_and(|r| r.map_holds(x, y));
+        there && {
+            let seen = self.seen_panes();
+            self.pdf_parts().is_some_and(|(r, _)| r.panes() == seen)
+        }
+    }
+
     /// One PEN message.
     pub fn on_pen(
         &mut self,
@@ -256,9 +265,8 @@ impl<L: Link> App<L> {
         if on_page {
             // The bar, the buttons and the map are for tapping; the rest is
             // paper.
-            let paper = self.touch.pen_down.is_none()
-                && self.hit(x, y).is_none()
-                && !self.pdf().is_some_and(|r| r.map_holds(x, y));
+            let paper =
+                self.touch.pen_down.is_none() && self.hit(x, y).is_none() && !self.on_map(x, y);
             if paper || self.write_pen_busy() {
                 return self.write_pen(phase, x, y);
             }

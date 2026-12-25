@@ -108,6 +108,14 @@ the clock are fixed, so pictures can be compared. `make_fixtures.py` needs
 Playwright with Chromium for the PDFs. The core reads and writes in `--root`:
 make the fixtures again for a fresh start.
 
+`check_states.py OUTDIR` drives the core to all 77 states of the prototype,
+gives each a score, and puts prototype and app side by side on sheets
+(`--proto DIR` keeps the prototype's pictures for the next run). It needs a
+debug build, `cargo build -p folio-remarkable`, because the server listens only
+on the tablet's Wi-Fi in a release. `soak.py` taps, holds, drags, pinches and
+writes at random over a library with broken files in it, kills the core now and
+then, and says what went wrong.
+
 The times are of the computer, not of the tablet, and the picture is the frame,
 not the panel. The whole shell runs on a computer too: `shell/README.md`.
 

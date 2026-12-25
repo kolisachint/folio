@@ -131,7 +131,7 @@ pub fn draw(f: &mut Fonts, d: &AddData) -> Drawn {
         (0, n) => format!("{n} books"),
         (more, _) => format!("and {more} more in All books"),
     };
-    text_right(f, c, Face::Sans, 29.0, 1292.0, 958.0, 60.0, &right, INK);
+    text_right(f, c, Face::Sans, 29.0, 1292.0, 964.0, 60.0, &right, INK);
     if d.items.is_empty() {
         let s = "Each book you send lands on the table below. Tap it to start reading.";
         text::block(

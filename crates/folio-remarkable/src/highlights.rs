@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::kit::Rect;
 use crate::proto::{PHASE_CANCEL, PHASE_DOWN, PHASE_MOVE, PHASE_UP};
+use crate::state::{read_or_set_aside, set_aside};
 
 /// Gray of the highlight band: drawn darken-only, so black text stays
 /// black on top of it.
@@ -141,25 +142,19 @@ impl HighlightStore {
     }
 
     /// Loads the book's highlights. A missing file means none; a file
-    /// that does not parse (or has the wrong version) is renamed aside
-    /// to `<name>.json.corrupt` and none are returned.
+    /// that cannot be read, does not parse or has the wrong version is
+    /// renamed aside to `<name>.json.corrupt` and none are returned.
     pub fn load(root: &Path, rel: &str) -> Self {
         let path = Self::file_path(root, rel);
-        let bytes = match fs::read(&path) {
-            Ok(b) => b,
-            Err(_) => return Self::default(),
+        let Some(bytes) = read_or_set_aside(&path) else {
+            return Self::default();
         };
         match serde_json::from_slice::<HlFile>(&bytes) {
             Ok(f) if f.v == 1 => HighlightStore {
                 highlights: f.highlights,
             },
             _ => {
-                eprintln!(
-                    "folio-remarkable: {} is unreadable; setting it aside",
-                    path.display()
-                );
-                let aside = path.with_extension("json.corrupt");
-                let _ = fs::rename(&path, &aside);
+                set_aside(&path);
                 Self::default()
             }
         }
@@ -653,24 +648,6 @@ pub fn highlight_rects(
     out.into_iter().map(|(ri, _, r)| (ri, r)).collect()
 }
 
-/// Darken-only fill of `rects` with [`HIGHLIGHT_GRAY`]: every pixel
-/// becomes `min(pixel, 200)`, so black text over the band stays black.
-pub fn draw_bands(canvas: &mut folio_layout::Canvas, rects: &[(usize, Rect)]) {
-    for (_, r) in rects {
-        let x0 = r.x.max(0);
-        let y0 = r.y.max(0);
-        let x1 = (r.x + r.w).min(canvas.width as i32);
-        let y1 = (r.y + r.h).min(canvas.height as i32);
-        for y in y0..y1 {
-            let row = y as u32 * canvas.width;
-            for x in x0..x1 {
-                let p = &mut canvas.pixels[(row + x as u32) as usize];
-                *p = (*p).min(HIGHLIGHT_GRAY);
-            }
-        }
-    }
-}
-
 // ---------------------------------------------------------------- pen
 
 /// Collects one pen stroke: down, moves, up. Cancel discards it.
@@ -752,9 +729,34 @@ pub fn stroke_range(
     if stroke_length(points) < MIN_STROKE_PX {
         return None;
     }
+    let mut points = flatten(lines, points);
+    let mut lines = lines;
+    let y = points[0].1;
+    if points.iter().all(|p| p.1 == y) {
+        // Of the lines it touches, the one it lies on. Where that line is
+        // short, the stroke goes on past its end, not up to the line before.
+        let off = |l: &PageTextLine| {
+            let y = y as f32;
+            (l.y_top - y).max(y - l.y_top - l.height).max(0.0)
+        };
+        let touched = points
+            .iter()
+            .filter_map(|p| hit_test(fonts, lines, p.0, p.1));
+        let mut on: Vec<usize> = touched.map(|(_, li)| li).collect();
+        on.dedup();
+        let li = on
+            .into_iter()
+            .min_by(|a, b| off(&lines[*a]).total_cmp(&off(&lines[*b])))?;
+        lines = &lines[li..=li];
+        let spans = &lines[0].spans;
+        let (lo, hi) = (spans.first()?.x as i32, spans.last()?.end_x as i32);
+        for p in &mut points {
+            p.0 = p.0.clamp(lo, hi.max(lo));
+        }
+    }
     let mut first: Option<Pos> = None;
     let mut last: Option<Pos> = None;
-    for (x, y) in flatten(lines, points) {
+    for (x, y) in points {
         if let Some((pos, _)) = hit_test(fonts, lines, x, y) {
             if first.is_none() {
                 first = Some(pos);
@@ -869,6 +871,11 @@ mod tests {
         assert_eq!(safe_file_name("sample.md"), "sample.md");
     }
 
+    fn line_text(l: &PageTextLine) -> String {
+        let words: Vec<&str> = l.spans.iter().map(|s| s.text.as_str()).collect();
+        words.join(" ")
+    }
+
     #[test]
     fn hit_test_english_finds_the_word_at_the_pixel() {
         let ch = chapter_of(vec![para(EN)]);
@@ -935,6 +942,34 @@ mod tests {
         let pts = vec![(xb, y), ((xq + xb) / 2, y), (xq, y)];
         let (s2, e2) = stroke_range(&mut fonts, &lines, &ct, &pts).unwrap();
         assert_eq!((s, e), (s2, e2));
+    }
+
+    #[test]
+    fn a_flat_stroke_past_the_end_of_a_short_line_stays_on_it() {
+        let end = |l: &PageTextLine| l.spans.last().unwrap().end_x as i32;
+        let (ch, mut fonts, lines) = (0..20)
+            .map(|n| {
+                let ch = chapter_of(vec![para(&format!("{EN}{}", " word".repeat(n)))]);
+                let (fonts, lines) = setup(&ch);
+                (ch, fonts, lines)
+            })
+            .find(|(_, _, l)| end(l.last().unwrap()) + 200 < end(&l[0]))
+            .expect("a short last line");
+        let text = ChapterText::build(&ch);
+        let line = lines.last().unwrap();
+        let (x0, x1) = (line.spans[0].x as i32, end(line));
+        let whole = line_text(line);
+        for part in [0.1, 0.5, 0.9] {
+            let y = (line.y_top + line.height * part) as i32;
+            let there: Vec<_> = (0..60)
+                .map(|i| (x0 + 5 + i * (x1 + 200 - x0) / 60, y))
+                .collect();
+            let back: Vec<_> = there.iter().rev().copied().collect();
+            for points in [there, back] {
+                let (s, e) = stroke_range(&mut fonts, &lines, &text, &points).unwrap();
+                assert_eq!(text.extract(s, e).unwrap(), whole, "at {part}");
+            }
+        }
     }
 
     #[test]
@@ -1219,19 +1254,5 @@ mod tests {
         // A fresh down restarts collection.
         t.feed(PHASE_DOWN, 1, 1);
         assert_eq!(t.feed(PHASE_UP, 9, 9).unwrap(), vec![(1, 1), (9, 9)]);
-    }
-
-    #[test]
-    fn bands_darken_only_and_text_stays_black() {
-        let mut c = folio_layout::Canvas::new(4, 2);
-        c.fill(255);
-        let rects = vec![(0, Rect::new(1, 0, 2, 2))];
-        draw_bands(&mut c, &rects);
-        assert_eq!(c.pixels[1], 204);
-        assert_eq!(c.pixels[0], 255);
-        // Black pixels inside the band stay black (min, not overwrite).
-        c.pixels[1] = 0;
-        draw_bands(&mut c, &rects);
-        assert_eq!(c.pixels[1], 0);
     }
 }

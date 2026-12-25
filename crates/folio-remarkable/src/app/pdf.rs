@@ -7,7 +7,7 @@ use std::time::Instant;
 use super::{App, Float, OpenBook, Sheet};
 use crate::kit::{self, H, W};
 use crate::link::Link;
-use crate::pdf_reader::{on_a_page, zoom_label, TouchEffect};
+use crate::pdf_reader::{on_a_page, zoom_label, Pane, TouchEffect};
 use crate::proto::{MODE_ANIMATION, MODE_CONTENT, MODE_FULL};
 use crate::screens::pdf::{self, Act};
 use crate::screens::{read, Drawn, Hits, Screen};
@@ -17,6 +17,19 @@ use crate::state::{Fade, Weight};
 pub(super) struct PdfArea {
     /// The zoom last named in a bubble.
     named: f32,
+    /// Where the pages lie on the picture the panel has, on the one on its
+    /// way there, and on the one that waits for it.
+    seen: Option<View>,
+    sent: Option<View>,
+    waits: Option<Option<View>>,
+}
+
+/// Where the pages of a PDF lie on one picture.
+#[derive(Debug, Clone, PartialEq)]
+struct View {
+    rel: String,
+    pages: usize,
+    panes: Vec<Pane>,
 }
 
 /// The page at a share of the scrub line, on which each page has an equal
@@ -46,6 +59,51 @@ impl<L: Link> App<L> {
             }
         }
         Drawn { canvas, hits }
+    }
+
+    /// Where the pages lie now, if a PDF is on screen.
+    fn view_now(&mut self) -> Option<View> {
+        if self.screen != Screen::Read {
+            return None;
+        }
+        let (r, _) = self.pdf_parts()?;
+        Some(View {
+            rel: r.rel.clone(),
+            pages: r.page_count(),
+            panes: r.panes(),
+        })
+    }
+
+    /// A picture goes to the panel, or waits until the one before is there.
+    pub(super) fn view_presented(&mut self) {
+        let view = self.view_now();
+        match self.presenter.has_outstanding() {
+            true => self.pdf.waits = Some(view),
+            false => self.pdf.sent = view,
+        }
+    }
+
+    /// The picture sent last is on the panel; one that waited is sent.
+    pub(super) fn view_seen(&mut self) {
+        self.pdf.seen = self.pdf.sent.take();
+        if let Some(v) = self.pdf.waits.take() {
+            self.pdf.sent = v;
+        }
+    }
+
+    /// Where the pages lie on the picture in front of the owner. While a new
+    /// one is still drawn that is the old one, and the pen writes on that.
+    pub(super) fn seen_panes(&mut self) -> Vec<Pane> {
+        let Some(now) = self.view_now() else {
+            return Vec::new();
+        };
+        let old = self.pdf.seen.as_ref();
+        match old.filter(|v| self.presenter.has_outstanding() && v.rel == now.rel) {
+            // Pages come only after the one on screen, but any may have gone.
+            Some(v) if v.pages > now.pages => Vec::new(),
+            Some(v) => v.panes.clone(),
+            None => now.panes,
+        }
     }
 
     pub(super) fn set_pdf_look(&mut self) {

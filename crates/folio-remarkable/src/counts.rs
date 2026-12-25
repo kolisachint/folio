@@ -63,7 +63,10 @@ pub fn load(root: &Path, books: &Path, rel: &str) -> Option<Known> {
     let k: Known = serde_json::from_slice(&bytes).ok()?;
     let same =
         k.v == VERSION && Some(k.build) == build() && Some(k.book) == stamp(&books.join(rel));
-    (same && k.outline.is_sound()).then_some(k)
+    // A counted chapter has a first page.
+    let counted = |c: &Counted| c.iter().flatten().all(|s| s.first() == Some(&(0, 0)));
+    let sound = k.outline.is_sound() && k.layouts.iter().all(|l| counted(&l.1));
+    (same && sound).then_some(k)
 }
 
 /// Keeps it. A book that is a folder is not kept.
@@ -145,6 +148,9 @@ mod tests {
         assert!(load(d.path(), &books, "b.txt").is_some());
         fs::write(books.join("a.txt"), "another").unwrap();
         assert!(load(d.path(), &books, "a.txt").is_none(), "a new file");
+        let none = vec![(Settings::default(), vec![Some(Vec::new())])];
+        save(d.path(), &books, "a.txt", Lang::Indic, &sound, none).unwrap();
+        assert!(load(d.path(), &books, "a.txt").is_none(), "no first page");
         put(&sound);
         fs::write(file_path(d.path(), "a.txt"), "{").unwrap();
         assert!(load(d.path(), &books, "a.txt").is_none(), "damaged");

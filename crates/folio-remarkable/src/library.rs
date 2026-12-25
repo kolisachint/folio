@@ -11,8 +11,7 @@ use std::fs;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
-use crate::book::Book;
-use crate::book::Format;
+use crate::book::{junk_title, Book, Format};
 use crate::libmeta::{fingerprint, LibMeta, LibMetaCache};
 use crate::state::State;
 
@@ -179,7 +178,7 @@ pub fn meta_of(books_dir: &Path, rel: &str, book: Option<&Book>) -> LibMeta {
     if let Some(b) = book {
         // Some books carry a source file name as their metadata title
         // (`987-tak-tak_6.html`): the cleaned file name reads better.
-        if !looks_like_file_name(&b.title) {
+        if !junk_title(&b.title) {
             m.title.clone_from(&b.title);
         }
         m.author.clone_from(&b.author);
@@ -205,27 +204,6 @@ pub fn meta_of(books_dir: &Path, rel: &str, book: Option<&Book>) -> LibMeta {
 
 pub fn books_dir(root: &Path) -> std::path::PathBuf {
     root.join("books")
-}
-
-/// A title that is really a file name: a path, or a stem with a book-ish
-/// ending. A real title that happens to end in one of these is rare
-/// enough that the file name is the safer listing.
-fn looks_like_file_name(title: &str) -> bool {
-    let t = title.trim();
-    if t.is_empty() || t.contains(['/', '\\']) {
-        return true;
-    }
-    let lower = t.to_ascii_lowercase();
-    // What office programs write into a PDF.
-    if lower == "untitled" || lower.starts_with("microsoft ") && lower.contains(" - ") {
-        return true;
-    }
-    [
-        ".epub", ".pdf", ".md", ".txt", ".html", ".htm", ".xhtml", ".mobi", ".azw", ".azw3",
-        ".cbz", ".zip", ".doc", ".docx", ".rtf", ".djvu",
-    ]
-    .iter()
-    .any(|ext| lower.ends_with(ext))
 }
 
 /// The title of a book not opened yet: its file name.
@@ -648,13 +626,6 @@ mod tests {
 
     #[test]
     fn a_metadata_title_that_is_a_file_name_gives_way_to_the_file_name() {
-        assert!(looks_like_file_name("987-tak-tak_6.html"));
-        assert!(looks_like_file_name("some/path/book.epub"));
-        assert!(looks_like_file_name(""));
-        assert!(!looks_like_file_name("The Real Title"));
-        assert!(!looks_like_file_name("Node.js and the Web"));
-        assert!(looks_like_file_name("Microsoft Word - Sheet 4"));
-        assert!(looks_like_file_name("untitled"));
         let d = tempdir().unwrap();
         let books = d.path().join("books");
         write(

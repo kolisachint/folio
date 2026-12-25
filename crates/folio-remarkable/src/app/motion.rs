@@ -329,7 +329,7 @@ impl<L: Link> App<L> {
     fn pump(&mut self) -> io::Result<()> {
         while self.presenter.link.poll_ready() {
             match self.presenter.link.recv_msg_timeout(Duration::ZERO)? {
-                Recv::Msg(m) if m.ty == PRESENTED => self.presenter.on_presented(m.f[0])?,
+                Recv::Msg(m) if m.ty == PRESENTED => self.on_presented(m.f[0])?,
                 Recv::Msg(m) => self.motion.later.push_back(m),
                 // The end is still there for the run loop to read.
                 Recv::Timeout | Recv::Eof => break,

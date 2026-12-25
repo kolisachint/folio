@@ -193,6 +193,16 @@ impl PdfReader {
     /// Opens the PDF carried by `book` at the saved `place`, with what was
     /// written on it. `root` holds the state.
     pub fn open(book: Book, place: &Place, root: &Path) -> Result<PdfReader, String> {
+        PdfReader::open_with(book, place, root, None)
+    }
+
+    /// `unsaved`: writing on it that is newer than what is on the disk.
+    pub fn open_with(
+        book: Book,
+        place: &Place,
+        root: &Path,
+        unsaved: Option<&InkFile>,
+    ) -> Result<PdfReader, String> {
         let rel = book.rel.clone();
         let title = book.title.clone();
         let mut pdf = book.into_pdf().ok_or("not a PDF book")?;
@@ -202,7 +212,11 @@ impl PdfReader {
             .and_then(|t| Survey::from_text(&t))
             .is_some_and(|s| pdf.set_survey(s));
         let ink_file = Worksheet::file_path(root, &rel);
-        let sheet = match Worksheet::load(&ink_file, pdf.page_count()) {
+        let stored = match unsaved {
+            Some(f) => Ok((Worksheet::of_unsaved(f, pdf.page_count()), Loaded::Whole)),
+            None => Worksheet::load(&ink_file, pdf.page_count()),
+        };
+        let sheet = match stored {
             Ok((w, how)) => {
                 if how == Loaded::Damaged {
                     eprintln!("folio-remarkable: the writing on {rel} is read as far as it goes");
@@ -386,10 +400,6 @@ impl PdfReader {
         }
         self.pdf.set_darker(darker);
         self.faded = faded;
-    }
-
-    pub fn is_writing(&self) -> bool {
-        self.writing
     }
 
     /// The bar comes or goes; the page is whole again.

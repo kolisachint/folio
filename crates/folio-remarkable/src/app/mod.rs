@@ -431,6 +431,7 @@ impl<L: Link> App<L> {
 
     /// Presents `canvas`, or its part `rect`, on the real panel.
     fn present(&mut self, canvas: Canvas, rect: Option<Box4>, mode: i32) -> io::Result<()> {
+        self.view_presented();
         if rect.is_none() {
             self.ink_box = None;
         }
@@ -450,6 +451,16 @@ impl<L: Link> App<L> {
                 p
             }
         })
+    }
+
+    /// The panel has a picture.
+    fn on_presented(&mut self, seq: i32) -> io::Result<()> {
+        let before = self.presenter.waits_for();
+        self.presenter.on_presented(seq)?;
+        if self.presenter.waits_for() != before {
+            self.view_seen();
+        }
+        Ok(())
     }
 
     /// Presents everything that differs from what is shown, as one
@@ -564,23 +575,10 @@ impl<L: Link> App<L> {
         }
     }
 
-    /// Start: the page of the last book; Home when there is none or it
-    /// does not open.
+    /// Start: Home, with the sky. The last book leads it.
     pub fn start(&mut self) -> io::Result<()> {
-        match self.state.last_opened() {
-            Some(rel) if self.load_book(&rel).is_ok() => {
-                self.state.record_opened(&rel);
-                self.screen = Screen::Read;
-                self.enter_read();
-                self.note_place();
-                self.save_now();
-                self.show(MODE_FULL)
-            }
-            _ => {
-                self.start_sky();
-                self.go(Screen::Home)
-            }
-        }
+        self.start_sky();
+        self.go(Screen::Home)
     }
 
     /// One slice of work between messages. `quiet`: nothing waits on the

@@ -363,7 +363,7 @@ class Host:
         with self.lock:
             return Result(name, start, end, self.presents[mark:])
 
-    def settled(self, mark, since):
+    def settled(self, mark, since, timeout=None):
         """Waits for a PRESENT after number `mark`, then for quiet."""
         with self.lock:
             while True:
@@ -375,7 +375,7 @@ class Host:
                 if len(self.presents) > mark:
                     left = max(self.presents[-1][0], since) + self.settle - now
                 else:
-                    left = since + self.timeout - now
+                    left = since + (timeout or self.timeout) - now
                 if left <= 0:
                     return
                 self.lock.wait(left)
@@ -385,7 +385,7 @@ class Host:
         """Waits for the first screen."""
         with self.lock:
             start = self.t0
-        self.settled(0, start + 12)
+        self.settled(0, start, 12)
         with self.lock:
             return Result("start", start, start, self.presents[:])
 

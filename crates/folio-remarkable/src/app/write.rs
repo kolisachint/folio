@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use folio_layout::Canvas;
 
-use super::{App, LiveInk, Sheet};
+use super::{App, LiveInk, OpenBook, Sheet};
 use crate::ink::{self, InkView, LiveStroke};
 use crate::kit::{Rect, H, W};
 use crate::link::{rect_union, Link};
@@ -104,7 +104,8 @@ struct Saver {
 }
 
 impl Saver {
-    fn send(&mut self, f: InkFile) {
+    /// `Err`: there is no thread to take it.
+    fn send(&mut self, f: InkFile) -> Kept {
         if self.thread.is_none() {
             let (to, files) = channel::<InkFile>();
             let (done, from) = channel();
@@ -124,19 +125,22 @@ impl Saver {
                 self.thread = Some((to, from));
             }
         }
-        self.out += 1;
-        if let Some((to, _)) = &self.thread {
-            if to.send(f).is_ok() {
-                return;
-            }
-        }
+        let f = match &self.thread {
+            Some((to, _)) => match to.send(f) {
+                Ok(()) => {
+                    self.out += 1;
+                    return Ok(());
+                }
+                Err(e) => e.0,
+            },
+            None => f,
+        };
         self.thread = None;
-        self.out -= 1;
-        self.failed = true;
+        Err(f)
     }
 
     /// What came back; with `wait`, until everything has.
-    fn results(&mut self, wait: Option<Duration>) -> Vec<Result<(), InkFile>> {
+    fn results(&mut self, wait: Option<Duration>) -> Vec<Kept> {
         let until = wait.map(|d| Instant::now() + d);
         let mut l = Vec::new();
         while self.out > 0 {
@@ -180,7 +184,10 @@ impl<L: Link> App<L> {
         if !files.is_empty() {
             let s = &mut self.write.saver;
             s.next = Some(clock + if s.failed { SAVE_AGAIN } else { SAVE_EVERY });
-            files.into_iter().for_each(|f| s.send(f));
+            let went: Vec<Kept> = files.into_iter().map(|f| s.send(f)).collect();
+            went.into_iter()
+                .filter(Kept::is_err)
+                .for_each(|r| self.came_back(r));
         }
     }
 
@@ -196,9 +203,12 @@ impl<L: Link> App<L> {
         self.saved_ink(Some(SAVE_WAIT));
     }
 
-    /// A book is filed under another name: writing that could not be saved so
-    /// far goes there when the disk takes it.
+    /// A book is filed under another name: writing and highlights that could
+    /// not be saved so far go there when the disk takes them.
     pub(super) fn ink_follows(&mut self, from: &str, to: &str) {
+        for u in self.read.unsaved.iter_mut().filter(|u| u.0 == from) {
+            u.0 = to.to_string();
+        }
         let left = self
             .pdf_parts()
             .filter(|(r, _)| r.rel == from)
@@ -214,13 +224,45 @@ impl<L: Link> App<L> {
 
     fn saved_ink(&mut self, wait: Option<Duration>) {
         for r in self.write.saver.results(wait) {
-            self.write.saver.failed = r.is_err();
-            let Err(f) = r else { continue };
-            match self.pdf_parts() {
-                Some((r, _)) if r.owns(&f) => r.not_saved(&f),
-                _ => self.write.saver.kept.push(f),
-            }
+            self.came_back(r);
         }
+    }
+
+    /// How a save went. What was not written is tried again.
+    fn came_back(&mut self, r: Kept) {
+        self.write.saver.failed = r.is_err();
+        let Err(f) = r else { return };
+        match self.pdf_parts() {
+            Some((r, _)) if r.owns(&f) => r.not_saved(&f),
+            _ => self.write.saver.kept.push(f),
+        }
+    }
+
+    /// Another book comes in the place of the open one, or none. Writing that
+    /// could not be saved stays in memory until the disk takes it.
+    pub(super) fn put_book(&mut self, open: Option<OpenBook>) {
+        let left = self.pdf_parts().and_then(|(r, _)| r.to_save());
+        self.open = open;
+        // What was read from there is the newest.
+        let kept = std::mem::take(&mut self.write.saver.kept);
+        let pdf = self.pdf();
+        let kept: Vec<InkFile> = kept
+            .into_iter()
+            .filter(|f| !pdf.is_some_and(|r| r.owns(f)))
+            .chain(left)
+            .collect();
+        self.write.saver.kept = kept;
+    }
+
+    /// The newest writing on a PDF, when it is not on the disk yet.
+    pub(super) fn unsaved_ink(&self, rel: &str) -> Option<&InkFile> {
+        let path = Worksheet::file_path(&self.root, rel);
+        self.write
+            .saver
+            .kept
+            .iter()
+            .rev()
+            .find(|f| f.path() == path)
     }
 
     /// Between messages.
@@ -544,8 +586,9 @@ impl<L: Link> App<L> {
             return;
         }
         r.reset_gesture();
-        let live = r.panes().last().map_or(1.0, |p| p.at.scale);
-        let pane = r.pane_at(x, y);
+        let panes = self.seen_panes();
+        let live = panes.last().map_or(1.0, |p| p.at.scale);
+        let pane = panes.into_iter().find(|p| p.paper().contains(x, y));
         self.write.stroke = pane.map(|pane| {
             let view = pane.ink_view(pane.area);
             let line = |kind, units: f32| {
@@ -685,7 +728,10 @@ impl<L: Link> App<L> {
             // Undo and "Writing tools" come up.
             self.write.wrote_on = Some(page);
             self.update()?;
-        } else if kind == ink::Kind::Pen && !self.meets_controls(&s.view, bounds) {
+        } else if kind == ink::Kind::Pen
+            && self.lies_there(&s.pane)
+            && !self.meets_controls(&s.view, bounds)
+        {
             // A pen stroke lies over all the others: it alone is drawn.
             kept.draw(&mut self.base, &s.view);
             let c = self.compose();
@@ -708,6 +754,12 @@ impl<L: Link> App<L> {
         self.update()
     }
 
+    /// The page still lies where it did when the pen came down.
+    fn lies_there(&mut self, pane: &Pane) -> bool {
+        self.pdf_parts()
+            .is_some_and(|(r, _)| r.panes().contains(pane))
+    }
+
     /// Whether something stands on the page there that the ink goes under.
     fn meets_controls(&self, view: &InkView, b: [f32; 4]) -> bool {
         let a = view.area(b, 2.0);
@@ -721,7 +773,7 @@ impl<L: Link> App<L> {
 
     /// Draws the box `b` of a page again and shows it.
     fn redraw(&mut self, pane: &Pane, view: &InkView, b: [f32; 4], mode: i32) -> io::Result<()> {
-        if self.meets_controls(view, b) {
+        if !self.lies_there(pane) || self.meets_controls(view, b) {
             self.draw_base();
         } else {
             let a = view.area(b, 2.0);
@@ -773,6 +825,9 @@ impl<L: Link> App<L> {
             return;
         }
         let path = Worksheet::file_path(&self.root, rel);
+        // An older save must not bring it back.
+        self.saved_ink(Some(SAVE_WAIT));
+        self.write.saver.kept.retain(|f| f.path() != path);
         let sources = worksheet::stored_counts(&self.root, rel).map_or(0, |c| c.0);
         match Worksheet::load(&path, sources) {
             Ok((mut w, _)) => {

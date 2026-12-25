@@ -38,6 +38,9 @@ pub(super) struct Library {
     drawn: Instant,
     /// Oldest first.
     covers: Vec<(String, Size, Cover)>,
+    /// Books that got their notes back at the last look: where those waited,
+    /// and the book.
+    back: Vec<(String, String)>,
 }
 
 impl Library {
@@ -50,6 +53,7 @@ impl Library {
             landed: false,
             drawn: now,
             covers: Vec::new(),
+            back: Vec::new(),
         }
     }
 
@@ -77,7 +81,8 @@ impl Library {
             changed = !came.is_empty();
         }
         let (mut entries, mut unread) = folder::scan_cached(&dir, state, &self.cache);
-        if crate::kept::come_back(root, state, &entries) {
+        self.back = crate::kept::come_back(root, state, &entries);
+        if !self.back.is_empty() {
             (entries, unread) = folder::scan_cached(&dir, state, &self.cache);
             changed = true;
         }
@@ -268,14 +273,18 @@ impl<L: Link> App<L> {
     }
 
     pub(super) fn rescan(&mut self) {
-        if self.lib.scan(&self.root, &mut self.state) {
+        let changed = self.lib.scan(&self.root, &mut self.state);
+        for (from, to) in std::mem::take(&mut self.lib.back) {
+            self.ink_follows(&from, &to);
+        }
+        if changed {
             // Files of notes moved with it: the state must not lag behind.
             self.save_now();
         }
     }
 
     /// The Home menu lies over a page.
-    fn menu_shows_books(&self) -> bool {
+    pub(super) fn menu_shows_books(&self) -> bool {
         self.screen == Screen::Read && self.sheet == Some(Sheet::Menu(Tab::Home))
     }
 

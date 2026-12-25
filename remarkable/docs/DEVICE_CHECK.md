@@ -1,0 +1,71 @@
+# First check on the reMarkable 2
+
+What a computer cannot show. About 15 minutes. Install as the kit's `README.md`
+says, and keep the cable in for the first start. Note what is wrong with the
+step number; a photo helps. Your books, places and notes from before are kept.
+
+Stop and go back at any time: five fingers on the screen for 2 seconds, or
+`bash stop.sh` on the computer.
+
+## Start and stop
+
+1. [ ] `bash install.sh` ends with "installed to /home/root/folio".
+2. [ ] `bash run.sh`: Folio shows a screen within a few seconds.
+3. [ ] The book you read last is at its old place, with its old highlights.
+4. [ ] Home, Close Folio: the tablet's own screen comes back, and works.
+5. [ ] Start again. Five fingers for 2 seconds: the same.
+
+## The panel
+
+6. [ ] Ten page turns: quick enough? Old letters shining through?
+7. [ ] Menus open and close cleanly, with no gray left behind.
+8. [ ] Pressing a button shows at once that it is pressed.
+9. [ ] Gray parts (highlights, covers) look right, small text is sharp.
+
+## Pen and hand (use a copy of a worksheet)
+
+10. [ ] A PDF, Write: ink follows the pen, in all three widths, and does not
+        jump or vanish when you lift it.
+11. [ ] Highlighter, eraser and Undo.
+12. [ ] Write a few lines with your hand resting on the glass: no page turn, no
+        stray marks.
+13. [ ] In a book, draw over a line with the pen: it is highlighted.
+14. [ ] Two fingers zoom a PDF, one finger moves it.
+
+## Wi-Fi
+
+15. [ ] Add books: the phone opens the page from the code and sends an EPUB and
+        a PDF. Both can be opened.
+16. [ ] Write on a worksheet, Done, Export: the phone gets the PDF, with the
+        writing in it.
+
+## Longer use
+
+17. [ ] `bash enable.sh`: five fingers held still for 1.5 seconds start Folio.
+        Restart the tablet; it still works.
+18. [ ] Leave it alone for 30 minutes: Folio ends, the tablet's own screen is
+        back and the tablet sleeps as usual.
+19. [ ] An hour of reading: how much battery does it use?
+
+## How long things should take
+
+Estimated, not measured: instructions of the ARM program counted in an
+emulator, at 0.5 to 0.9 instructions per cycle and 1.0 to 1.2 GHz, so 1 to 2
+seconds for a thousand million. The panel's own time comes on top.
+
+| What | Million instructions | Estimate |
+|---|---|---|
+| Page turn in a book | 25 to 30 | under 0.1 s |
+| A menu, the tools | 45 to 100 | 0.1 to 0.2 s |
+| New text size, first page | 120 | 0.1 to 0.3 s |
+| Start, first page | 80 | 0.1 to 0.2 s |
+| PDF turn to a page made ready | 5 | under 0.1 s (and 0.4 s wait for a second tap) |
+| Scan of 150 dpi, a new page | 660 | 0.6 to 1.3 s |
+| Colour scan of 300 dpi, a new page | 2350 | 2 to 5 s |
+| Colour scan of 300 dpi, opened the first time | 5600 | 5 to 11 s |
+
+The first time a library of some hundred books is there, covers are made in the
+background for some minutes. Folio stays usable.
+
+If a step is far slower than this, send the log (kit `README.md`, "When
+something is wrong") and the name of the step.

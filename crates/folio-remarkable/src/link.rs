@@ -377,6 +377,11 @@ impl<L: Link> Presenter<L> {
         self.outstanding.is_some()
     }
 
+    /// The PRESENT that is not confirmed yet.
+    pub fn waits_for(&self) -> Option<u32> {
+        self.outstanding.map(|(seq, _)| seq)
+    }
+
     /// True when a PRESENTED is more than `limit` overdue.
     pub fn timed_out(&self, limit: Duration) -> bool {
         self.outstanding.is_some_and(|(_, at)| at.elapsed() > limit)
