@@ -1022,10 +1022,20 @@ fn usb_connected_refuses_uploads_and_stops_the_server() {
     plug_in(&mut app);
     assert!(app.upload.is_none());
     assert!(!app.wifi.enabled);
-    assert!(
-        std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
-        "the upload server is stopped while connected"
+    // The port is free now, so the server of another test may get it for a
+    // moment, or on Linux the socket may connect to itself. A server that was
+    // not stopped answers on and on.
+    let stopped = (0..50).any(
+        |_| match std::net::TcpStream::connect(("127.0.0.1", port)) {
+            Err(_) => true,
+            Ok(s) if s.local_addr().ok() == s.peer_addr().ok() => true,
+            Ok(_) => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                false
+            }
+        },
     );
+    assert!(stopped, "the upload server is stopped while connected");
 
     // The Wi-Fi button is not offered while connected, so it cannot start a server.
     assert!(!on_screen(&app, &Action::Wifi));
