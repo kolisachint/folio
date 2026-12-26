@@ -2342,6 +2342,55 @@ fn a_dragged_zoomed_pdf_is_shown_once_the_helper_has_drawn_it() {
 }
 
 #[test]
+fn the_loop_wakes_sooner_only_while_pages_are_drawn_ahead() {
+    let d = tempdir().unwrap();
+    put(d.path(), &[("doc.pdf", "fixture:three-page.pdf")]);
+    let mut app = home(d.path());
+    app.draw_ahead = true;
+    app.act(Act::Open("doc.pdf".into())).unwrap();
+    confirm(&mut app);
+    assert_eq!(app.due_wait(), run::RECV_SLICE, "nothing asked for");
+    let pending = |app: &Mem| app.pdf().unwrap().helper_pending();
+    app.idle(true).unwrap();
+    assert!(pending(&app));
+    assert_eq!(app.due_wait(), run::HELPER_SLICE);
+    let rest = |app: &mut Mem| {
+        let end = Instant::now() + Duration::from_secs(60);
+        while pending(app) {
+            assert!(Instant::now() < end, "still at work");
+            app.idle(true).unwrap();
+            confirm(app);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(app.due_wait(), run::RECV_SLICE, "nothing to do");
+    };
+    rest(&mut app);
+    // Away from the page, what is under way is still taken in.
+    app.pdf_set(Some(2.0));
+    app.show(MODE_CONTENT).unwrap();
+    confirm(&mut app);
+    app.idle(true).unwrap();
+    app.go(Screen::Home).unwrap();
+    confirm(&mut app);
+    rest(&mut app);
+}
+
+#[test]
+fn a_message_is_followed_by_the_next_page_being_asked_for() {
+    let d = tempdir().unwrap();
+    put(d.path(), &[("doc.pdf", "fixture:three-page.pdf")]);
+    let mut app = home(d.path());
+    app.draw_ahead = true;
+    app.act(Act::Open("doc.pdf".into())).unwrap();
+    // The panel still has not shown the page.
+    assert!(app.presenter.has_outstanding());
+    assert!(!app.pdf().unwrap().helper_pending());
+    app.presenter.link.push(msg(999, &[]));
+    assert_eq!(app.step(), None);
+    assert!(app.pdf().unwrap().helper_pending());
+}
+
+#[test]
 fn the_next_pdf_page_is_drawn_ahead() {
     let d = tempdir().unwrap();
     let mut app = pdf_app(d.path());

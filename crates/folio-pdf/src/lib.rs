@@ -71,6 +71,8 @@ pub const MAX_DIM: u32 = 8192;
 pub const MAX_PAGE_POINTS: f32 = 1_000_000.0;
 /// Most renderings remembered as failed by the helper.
 const MAX_FAILED: usize = 32;
+/// Most small pictures kept for [`Pdf::small_kept`].
+const MAX_SMALLS: usize = 4;
 #[derive(Debug)]
 pub enum Error {
     /// The file could not be read (missing, a directory, permissions).
@@ -161,6 +163,10 @@ impl Key {
     }
 }
 
+/// A view of a page: the page, where it lies, its size, and how many pixels
+/// more on every side.
+pub type View = (usize, Placement, (u32, u32), (u32, u32));
+
 /// A rendering that holds the view asked for: the view's top left corner is
 /// pixel `(x, y)` of `image`. 0 black, 255 white, the panel's 16 levels.
 pub struct Print<'a> {
@@ -197,6 +203,8 @@ pub struct Pdf {
     /// Renderings the helper could not make, each with its `darker`: not
     /// asked for again. Newest last.
     failed: Vec<(Key, bool)>,
+    /// Small pictures, each with its `darker`; the latest used first.
+    smalls: Vec<(Key, bool, GrayImage)>,
     /// Pages looked at or drawn on the caller's thread.
     inline: Cell<u64>,
 }
@@ -263,6 +271,7 @@ impl Pdf {
             darker: false,
             helper: None,
             failed: Vec::new(),
+            smalls: Vec::new(),
             inline: Cell::new(0),
         })
     }
@@ -282,6 +291,7 @@ impl Pdf {
             darker: self.darker,
             helper: None,
             failed: Vec::new(),
+            smalls: Vec::new(),
             inline: Cell::new(0),
         })
     }
@@ -316,7 +326,17 @@ impl Pdf {
         self.inline.get()
     }
 
-    /// Takes in what the helper has finished.
+    /// Whether the helper is at something, or has finished something that is
+    /// not taken in yet ([`Pdf::take_in`]).
+    pub fn helper_pending(&self) -> bool {
+        self.helper.as_ref().is_some_and(Helper::pending)
+    }
+
+    /// Takes in what the helper has finished. Never renders.
+    pub fn take_in(&mut self) {
+        self.collect();
+    }
+
     fn collect(&mut self) {
         let Some(h) = &self.helper else {
             return;
@@ -325,12 +345,13 @@ impl Pdf {
         for d in done {
             match d {
                 Done::Look(page, ink) => self.note_ink(page, ink),
-                Done::Draw(key, darker, None) => {
+                Done::Draw(key, darker, None) | Done::Small(key, darker, None) => {
                     if self.failed.len() >= MAX_FAILED {
                         self.failed.remove(0);
                     }
                     self.failed.push((key, darker));
                 }
+                Done::Small(key, darker, Some(image)) => self.keep_small(key, darker, image),
                 Done::Draw(key, darker, Some(image)) => {
                     let front = self.cache.first().map_or(0, |e| e.1.pixels.len());
                     let held = self.cache.iter().any(|e| e.0.holds(&key).is_some());
@@ -429,7 +450,7 @@ impl Pdf {
     }
 
     /// Whether the margins of `page` were looked for.
-    fn is_seen(&self, page: usize) -> bool {
+    pub fn is_seen(&self, page: usize) -> bool {
         self.page_ink.contains_key(&page)
             || self.survey.as_ref().is_some_and(|s| s.seen(page).is_some())
     }
@@ -621,6 +642,26 @@ impl Pdf {
             .is_some_and(|h| h.coming(|k, d| d == darker && k.holds(&key).is_some()))
     }
 
+    /// Says which views are still wanted, the most wanted first: what holds
+    /// them is the last to go when room is needed. Nothing is rendered.
+    pub fn hold_on_to(&mut self, views: &[View]) {
+        // Behind the one on the screen, which stays where it is.
+        let mut next = 1;
+        for (page, at, size, room) in views {
+            let Ok(key) = self.key(*page, at, *size, *room) else {
+                continue;
+            };
+            match self.cache.iter().position(|e| e.0.holds(&key).is_some()) {
+                Some(i) if i >= next => {
+                    let e = self.cache.remove(i);
+                    self.cache.insert(next, e);
+                    next += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn holds(&self, key: &Key) -> bool {
         self.cache.iter().any(|e| e.0.holds(key).is_some())
     }
@@ -653,6 +694,57 @@ impl Pdf {
     /// The whole of `page` as a small picture, at most `w` x `h`, with
     /// nothing around it. Not kept.
     pub fn small(&self, page: usize, w: u32, h: u32) -> Result<GrayImage, Error> {
+        self.draw(&self.small_key(page, w, h)?)
+    }
+
+    /// [`Pdf::small`] from the few that are kept, else drawn now and kept.
+    pub fn small_kept(&mut self, page: usize, w: u32, h: u32) -> Result<GrayImage, Error> {
+        self.collect();
+        let key = self.small_key(page, w, h)?;
+        if let Some(i) = self.small_at(&key) {
+            let e = self.smalls.remove(i);
+            let image = e.2.clone();
+            self.smalls.insert(0, e);
+            return Ok(image);
+        }
+        if let Some(h) = &self.helper {
+            // Drawn here now; one that only waits is given up.
+            h.claim(|_| false, |t| matches!(t, Task::Small(k, _) if *k == key));
+        }
+        let image = self.draw(&key)?;
+        self.keep_small(key, self.darker, image.clone());
+        Ok(image)
+    }
+
+    /// Has the helper make [`Pdf::small_kept`]'s picture ahead. `true`: it is
+    /// at work. Nothing is rendered here.
+    pub fn small_ahead(&mut self, page: usize, w: u32, h: u32) -> bool {
+        self.collect();
+        let Ok(key) = self.small_key(page, w, h) else {
+            return false;
+        };
+        let known = self.small_at(&key).is_some() || self.failed.contains(&(key, self.darker));
+        let Some(h) = self.helper.as_ref().filter(|_| !known) else {
+            return false;
+        };
+        h.offer(Task::Small(key, self.darker));
+        true
+    }
+
+    fn small_at(&self, key: &Key) -> Option<usize> {
+        let darker = self.darker;
+        self.smalls
+            .iter()
+            .position(|e| e.0 == *key && e.1 == darker)
+    }
+
+    fn keep_small(&mut self, key: Key, darker: bool, image: GrayImage) {
+        self.smalls.retain(|e| (e.0, e.1) != (key, darker));
+        self.smalls.insert(0, (key, darker, image));
+        self.smalls.truncate(MAX_SMALLS);
+    }
+
+    fn small_key(&self, page: usize, w: u32, h: u32) -> Result<Key, Error> {
         validate_dims(w, h)?;
         let (pw, ph) = self.doc_page_size(page)?;
         let scale = (w as f32 / pw).min(h as f32 / ph);
@@ -660,7 +752,7 @@ impl Pdf {
             return Err(invalid("bad scale"));
         }
         let side = |v: f32, most: u32| ((v * scale).round() as u32).clamp(1, most);
-        self.draw(&Key {
+        Ok(Key {
             page,
             scale_bits: scale.to_bits(),
             x: 0,
@@ -675,6 +767,7 @@ impl Pdf {
         if self.darker != darker {
             self.darker = darker;
             self.cache.clear();
+            self.smalls.clear();
         }
     }
 

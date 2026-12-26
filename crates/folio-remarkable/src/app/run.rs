@@ -18,6 +18,9 @@ const PRESENT_TIMEOUT: Duration = Duration::from_secs(5);
 /// with the app's clock.
 pub(super) const SLOW_HANDLER: Duration = Duration::from_millis(300);
 pub(super) const RECV_SLICE: Duration = Duration::from_millis(50);
+/// The same while the thread that draws PDF pages ahead is at work or has
+/// something to hand over, so that it is not left without the next task.
+pub(super) const HELPER_SLICE: Duration = Duration::from_millis(10);
 /// Close Folio waits this long for its last picture to be on the panel.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
@@ -143,22 +146,27 @@ impl<L: Link> App<L> {
     }
 
     /// How long the next recv may wait: until the next timed step is
-    /// due, a whole slice when nothing is due (or a step is
+    /// due, a whole slice (a short one while pages are drawn ahead)
+    /// when nothing is due (or a step is
     /// outstanding, whose PRESENTED wakes the wait at once). A step
     /// already due gets a 1 ms floor, never 0, so a state idle work
     /// cannot advance (none is known; this is the belt to that
     /// braces) cannot spin the loop at full CPU.
     pub(super) fn due_wait(&self) -> Duration {
+        let slice = match self.pdf().is_some_and(|r| r.helper_pending()) {
+            true => HELPER_SLICE,
+            false => RECV_SLICE,
+        };
         match (self.presenter.has_outstanding(), self.next_due()) {
             (false, Some(due)) => {
                 let left = due.saturating_duration_since(self.now());
                 if left.is_zero() {
                     Duration::from_millis(1)
                 } else {
-                    left.min(RECV_SLICE)
+                    left.min(slice)
                 }
             }
-            _ => RECV_SLICE,
+            _ => slice,
         }
     }
 
@@ -219,8 +227,9 @@ impl<L: Link> App<L> {
                 if end.is_some() || more {
                     return end;
                 }
-                // The last of some quick turns: now the page is drawn.
-                match self.guarded(|app| app.settle()) {
+                // The last of some quick turns: now the page is drawn, and
+                // the next ones are asked for without waiting for a slice.
+                match self.guarded(|app| app.settle().and_then(|()| app.pdf_next())) {
                     Ok(()) => None,
                     Err(e) => self.fail("present failed", e),
                 }

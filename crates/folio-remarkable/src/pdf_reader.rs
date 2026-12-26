@@ -76,6 +76,12 @@ const WHOLE_AHEAD_MAX: u64 = 12_000_000;
 const REST: Duration = Duration::from_millis(1500);
 /// Longest a drag waits for the helper before the place is drawn here.
 const MOVE_WAIT: Duration = Duration::from_millis(400);
+/// At most three whole enlarged pages are wanted at once (the one before, this
+/// one and the next) beside three views, and they fit in the cache: nothing
+/// wanted has to push out another.
+const _: () = assert!(
+    3 * WHOLE_AHEAD_MAX + 3 * (W as u64 * H as u64) <= folio_pdf::DEFAULT_CACHE_BYTES as u64
+);
 
 /// What one touch wants the app to do.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -158,6 +164,16 @@ impl Pane {
 
 pub fn area_of(r: Rect) -> Area {
     Area::new(r.x, r.y, r.right(), r.bottom())
+}
+
+/// One thing for the helper to have ready.
+enum Want {
+    /// The margins of a page.
+    Look(usize),
+    /// The small page of the map.
+    Map(usize),
+    /// A view of a page: where it lies, its size, and more on every side.
+    View(usize, Placement, (u32, u32), (u32, u32)),
 }
 
 pub struct PdfReader {
@@ -344,6 +360,21 @@ impl PdfReader {
     /// ([`Pdf::start_helper`]).
     pub fn start_helper(&mut self, prepare: fn()) {
         self.pdf.start_helper(prepare);
+    }
+
+    pub fn has_helper(&self) -> bool {
+        self.pdf.has_helper()
+    }
+
+    /// Whether the helper is at work or has something to hand over
+    /// ([`PdfReader::take_in`]).
+    pub fn helper_pending(&self) -> bool {
+        self.pdf.helper_pending()
+    }
+
+    /// Takes in what the helper has finished. Never renders.
+    pub fn take_in(&mut self) {
+        self.pdf.take_in();
     }
 
     #[cfg(test)]
@@ -679,14 +710,20 @@ impl PdfReader {
 
     /// Where a step on the same page leads. None: to the next page.
     fn step(&mut self, forward: bool) -> Option<f32> {
-        let (f, at) = self.view();
+        self.view();
+        self.step_on(self.page, (self.cx, self.cy), forward)
+    }
+
+    /// [`PdfReader::step`] from `(cx, cy)`, already in range, on any page.
+    fn step_on(&mut self, page: usize, (cx, cy): (f32, f32), forward: bool) -> Option<f32> {
+        let (f, at) = self.place_at(page, self.zoom, (cx, cy));
         let (vh, bh) = (self.window().h as f32, (f.shown[3] - f.shown[1]) * at.scale);
         if self.zoom <= 1.0 || bh + 68.0 <= vh {
             return None;
         }
         let by = (vh - OVERLAP) / bh * if forward { 1.0 } else { -1.0 };
-        let (_, to) = self.place_at(self.page, self.zoom, (self.cx, self.cy + by));
-        ((to.cy - self.cy).abs() >= 0.02).then_some(to.cy)
+        let (_, to) = self.place_at(page, self.zoom, (cx, cy + by));
+        ((to.cy - cy).abs() >= 0.02).then_some(to.cy)
     }
 
     /// Zooms so that the page point under `at` on the glass stays there.
@@ -1185,11 +1222,21 @@ impl PdfReader {
     }
 
     /// The print of a page, `w` pixels wide; white for an answer page.
-    fn small(&self, page: usize, w: u32) -> Option<GrayImage> {
-        match self.sheet.pages().get(page)?.kind {
-            Kind::Source(s) => self.pdf.small(s, w, w * 8).ok(),
-            Kind::Answer { .. } => None,
-        }
+    fn small(&mut self, page: usize, w: u32) -> Option<GrayImage> {
+        self.pdf.small_kept(self.source(page)?, w, w * 8).ok()
+    }
+
+    /// Asks the helper for the map's small picture of a page. `true`: it is at
+    /// work.
+    fn map_ahead(&mut self, page: usize) -> bool {
+        let Some(s) = self.source(page) else {
+            return false;
+        };
+        let Ok(height) = self.pdf.page_units_height(s) else {
+            return false;
+        };
+        let w = minimap::place(height).w as u32;
+        self.pdf.small_ahead(s, w, w * 8)
     }
 
     /// Any page, whole and with its ink, at most `w` x `h`, for lists.
@@ -1379,59 +1426,106 @@ impl PdfReader {
     }
 
     /// [`PdfReader::work_ahead`] with a helper: it is asked for the first
-    /// thing that is missing. On an enlarged page the whole of it and the page
-    /// before wait until the hand has `rested`. With the page on the glass,
-    /// what is wanted here is well within the cache, so nothing wanted pushes
-    /// out another.
+    /// thing that is missing.
     fn ask_ahead(&mut self, rested: bool) {
-        if self.is_split() || self.unlooked(self.page) {
+        if self.is_split() {
             return;
         }
-        let win = self.window();
-        let win = (win.w as u32, win.h as u32);
-        let zoomed = self.zoom > 1.0;
-        if zoomed {
-            self.view();
-            if let Some(cy) = self.step(true) {
-                let (_, at) = self.place_at(self.page, self.zoom, (self.cx, cy));
-                if self.ahead(self.page, &at, win, (0, 0)) {
-                    return;
-                }
-            }
-        }
-        if self.ask_neighbour(Some(self.page + 1), 0.0, win) || (zoomed && !rested) {
+        // Looking may find that the helper is gone.
+        self.pdf.take_in();
+        if !self.pdf.has_helper() {
             return;
         }
-        if zoomed {
-            let busy = match self.whole_of(self.page) {
-                // Every drag and step over the page is then a copy.
-                Some((all, size)) => self.ahead(self.page, &all, size, (0, 0)),
-                // The surroundings, for a drag.
-                None => {
-                    let (_, at) = self.view();
-                    self.ahead(self.page, &at, win, (win.0 / 4, win.1 / 4))
-                }
+        let wanted = self.wanted(rested);
+        let views: Vec<_> = wanted
+            .iter()
+            .filter_map(|w| match *w {
+                Want::View(page, at, size, room) => Some((self.source(page)?, at, size, room)),
+                _ => None,
+            })
+            .collect();
+        // So that what arrives pushes out only what is not on this list.
+        self.pdf.hold_on_to(&views);
+        for w in wanted {
+            let busy = match w {
+                Want::Look(page) => self.unlooked(page),
+                Want::Map(page) => self.map_ahead(page),
+                Want::View(page, at, size, room) => self.ahead(page, &at, size, room),
             };
             if busy {
                 return;
             }
         }
-        if !self.ask_neighbour(self.page.checked_sub(1), 1.0, win) && !zoomed {
-            self.ask_neighbour(Some(self.page + 2), 0.0, win);
-        }
     }
 
-    /// Asks the helper to look at another page, or to draw the view of it that
-    /// a turn would show. `true`: it is at work.
-    fn ask_neighbour(&mut self, page: Option<usize>, cy: f32, win: (u32, u32)) -> bool {
-        let Some(page) = page.filter(|p| *p < self.page_count()) else {
-            return false;
+    /// What should be ready, the most wanted first. On an enlarged page the
+    /// whole of it, of the next one, and the page before wait until the hand
+    /// has `rested`.
+    fn wanted(&mut self, rested: bool) -> Vec<Want> {
+        let mut list = Vec::new();
+        if self.unseen(self.page) {
+            list.push(Want::Look(self.page));
+            return list;
+        }
+        let win = self.window();
+        let win = (win.w as u32, win.h as u32);
+        let next = Some(self.page + 1).filter(|p| *p < self.page_count());
+        let prev = self.page.checked_sub(1);
+        if self.zoom <= 1.0 {
+            self.want_view(&mut list, next, 0.0, win);
+            self.want_view(&mut list, prev, 1.0, win);
+            for (by, now) in [(2, true), (3, rested)] {
+                let page = Some(self.page + by).filter(|p| now && *p < self.page_count());
+                self.want_view(&mut list, page, 0.0, win);
+            }
+            return list;
+        }
+        list.push(Want::Map(self.page));
+        let (_, here) = self.view();
+        if let Some(cy) = self.step(true) {
+            let (_, at) = self.place_at(self.page, self.zoom, (self.cx, cy));
+            list.push(Want::View(self.page, at, win, (0, 0)));
+        }
+        self.want_view(&mut list, next, 0.0, win);
+        list.extend(next.map(Want::Map));
+        if !rested {
+            return list;
+        }
+        match self.whole_of(self.page) {
+            // Every drag and step over the page is then a copy.
+            Some((all, size)) => list.push(Want::View(self.page, all, size, (0, 0))),
+            // The surroundings, for a drag.
+            None => list.push(Want::View(self.page, here, win, (win.0 / 4, win.1 / 4))),
+        }
+        if let Some(page) = next.filter(|p| !self.unseen(*p)) {
+            match self.whole_of(page) {
+                Some((all, size)) => list.push(Want::View(page, all, size, (0, 0))),
+                // At least the step after the first.
+                None => {
+                    let (_, top) = self.place_at(page, self.zoom, (self.cx, 0.0));
+                    if let Some(cy) = self.step_on(page, (top.cx, top.cy), true) {
+                        let (_, at) = self.place_at(page, self.zoom, (top.cx, cy));
+                        list.push(Want::View(page, at, win, (0, 0)));
+                    }
+                }
+            }
+        }
+        self.want_view(&mut list, prev, 1.0, win);
+        list
+    }
+
+    /// Adds to the list the view of another page that a turn would show, or
+    /// first a look at that page.
+    fn want_view(&mut self, list: &mut Vec<Want>, page: Option<usize>, cy: f32, win: (u32, u32)) {
+        let Some(page) = page else {
+            return;
         };
-        if self.unlooked(page) {
-            return true;
+        if self.unseen(page) {
+            list.push(Want::Look(page));
+            return;
         }
         let (_, at) = self.place_at(page, self.zoom, (self.cx, cy));
-        self.ahead(page, &at, win, (0, 0))
+        list.push(Want::View(page, at, win, (0, 0)));
     }
 
     /// Asks the helper for a view of a page. `true`: it is at work.
@@ -1450,13 +1544,17 @@ impl PdfReader {
         }
     }
 
+    /// The margins of `page` are needed and not found yet.
+    fn unseen(&self, page: usize) -> bool {
+        self.source(page).is_some_and(|s| {
+            self.margins != Margins::Printed && !self.is_picture_book() && !self.pdf.is_seen(s)
+        })
+    }
+
     /// The margins of `page` are needed and not found yet; the helper is asked
     /// to find them. Never true without a helper.
     fn unlooked(&mut self, page: usize) -> bool {
-        let Some(s) = self.source(page) else {
-            return false;
-        };
-        self.margins != Margins::Printed && !self.is_picture_book() && self.pdf.look_ahead(s)
+        self.unseen(page) && self.source(page).is_some_and(|s| self.pdf.look_ahead(s))
     }
 
     /// Everything of an enlarged page that a view at this zoom can show, as
@@ -2333,19 +2431,82 @@ mod tests {
         let (turned, asked) = (r.stirred, r.pdf.helper_asked());
         settle_at(&mut r, turned + REST - Duration::from_millis(1));
         let cx = r.cx;
-        // The next step and the next page, and no more.
-        assert_eq!(r.pdf.helper_asked(), asked + 2);
+        // The next step, the next page and its map, and no more.
+        assert_eq!(r.pdf.helper_asked(), asked + 3);
         assert!(drawn_at(&mut r, 3, (cx, 0.0)), "the next page");
+        assert!(!drawn_at(&mut r, 3, (1.0, 1.0)), "not the whole of it");
         assert!(!drawn_at(&mut r, 2, (0.0, 1.0)), "not the whole page");
         assert!(!drawn_at(&mut r, 1, (cx, 1.0)), "nor the page before");
         // Later slices with no input come round to them.
         settle_at(&mut r, turned + REST);
-        assert_eq!(r.pdf.helper_asked(), asked + 4);
+        assert_eq!(r.pdf.helper_asked(), asked + 6);
         assert!(drawn_at(&mut r, 2, (0.0, 1.0)), "the whole page");
+        assert!(drawn_at(&mut r, 3, (1.0, 1.0)), "the whole next page");
         assert!(drawn_at(&mut r, 1, (cx, 1.0)), "the page before");
         // A drag starts the rest again.
         touches(&mut r, &[(D, 1, 900, 900, 0), (M, 1, 800, 800, 200)]);
         assert!(r.stirred > turned);
+    }
+
+    /// Everything that is wanted at rest is there, all at once.
+    fn all_drawn(r: &mut PdfReader) {
+        for w in r.wanted(true) {
+            match w {
+                Want::View(page, at, (w, h), room) => {
+                    let mut at = at;
+                    (at.x, at.y) = (at.x + room.0 as f32, at.y + room.1 as f32);
+                    let s = r.source(page).unwrap();
+                    let size = (w + 2 * room.0, h + 2 * room.1);
+                    assert!(r.pdf.is_drawn(s, &at, size.0, size.1), "page {page}");
+                }
+                Want::Map(page) => assert!(!r.map_ahead(page), "map {page}"),
+                Want::Look(page) => panic!("page {page} not looked at"),
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_wanted_never_pushes_out_what_is_wanted() {
+        for writing in [false, true] {
+            for zoom in [1.0, 2.0, 2.1, MAX_ZOOM] {
+                let (mut r, _, _d) = helped(7);
+                r.set_writing(writing);
+                r.set_zoom_at(zoom, (700.0, 900.0));
+                for forward in [true, true, true, true, false, false] {
+                    picture(&mut r);
+                    settle(&mut r);
+                    all_drawn(&mut r);
+                    let asked = r.pdf.helper_asked();
+                    for _ in 0..20 {
+                        assert!(!r.work_ahead_at(r.stirred + REST));
+                    }
+                    assert_eq!(r.pdf.helper_asked(), asked, "{writing} {zoom}");
+                    assert!(r.pdf.cache_bytes() <= folio_pdf::DEFAULT_CACHE_BYTES);
+                    r.next_page(forward);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_drawn_whole_ahead_is_not_drawn_again_when_it_comes() {
+        for zoom in [2.0, 2.1] {
+            let (mut r, _, _d) = helped(5);
+            r.set_zoom_at(zoom, (700.0, 900.0));
+            picture(&mut r);
+            settle(&mut r);
+            let drawn = r.pdf.inline_renders();
+            r.next_page(true);
+            picture(&mut r);
+            while r.step(true).is_some() {
+                r.turn(true);
+                picture(&mut r);
+            }
+            assert_eq!(r.pdf.inline_renders(), drawn, "zoom {zoom}");
+            for centre in [(0.0, 0.0), (1.0, 1.0), (0.3, 0.6)] {
+                assert!(drawn_at(&mut r, 1, centre), "{centre:?}");
+            }
+        }
     }
 
     /// Holds a helper back before it takes anything on.

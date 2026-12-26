@@ -317,6 +317,10 @@ impl<L: Link> App<L> {
 
     /// Between messages: a tap that waited for a second one, and work ahead.
     pub(super) fn pdf_idle(&mut self) -> io::Result<()> {
+        // Taken in whatever is on the screen, so that the loop can rest again.
+        if let Some((r, _)) = self.pdf_parts() {
+            r.take_in();
+        }
         if !self.reading() || self.pen_is_near() {
             return Ok(());
         }
@@ -328,8 +332,24 @@ impl<L: Link> App<L> {
         if self.reading() && self.pdf().is_some_and(|r| r.owes_move()) {
             return self.pdf_effect(TouchEffect::Moving);
         }
+        self.pdf_work()
+    }
+
+    /// Right after a message: the thread that draws ahead gets its next task.
+    pub(super) fn pdf_next(&mut self) -> io::Result<()> {
+        let helped = self.pdf().is_some_and(|r| r.has_helper());
+        if !helped || self.pen_is_near() {
+            return Ok(());
+        }
+        self.pdf_work()
+    }
+
+    /// One slice of work ahead, when the page is at rest. Without a thread for
+    /// it, not while the panel is busy.
+    fn pdf_work(&mut self) -> io::Result<()> {
         let still = self.pdf().is_some_and(|r| !r.is_touched());
-        if still && self.reading() && !self.presenter.has_outstanding() {
+        let free = !self.presenter.has_outstanding() || self.pdf().is_some_and(|r| r.has_helper());
+        if still && self.reading() && free {
             let known = self.pdf_parts().is_some_and(|(r, _)| r.work_ahead());
             if known {
                 // The margins are found: the page takes its size.

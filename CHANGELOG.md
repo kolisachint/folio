@@ -15,9 +15,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   0.3 s for a second one, which zooms.
 - **reMarkable 2: PDF drawing ahead.** Pages are drawn ahead on a second,
   low-priority thread, so taps, drags and quick page turns do not wait for it.
-  On a zoomed page the next step and the next page come first. Once you stop for
-  a moment the whole page is drawn ahead, where it is not too large, so moving
-  it and stepping over it need no drawing. A drag waits only briefly for a place
+  On a zoomed page the next step, the next page and its page map come first.
+  Once you stop for a moment the whole page and then the whole next page are
+  drawn ahead, where they are not too large, so moving and stepping over them
+  need no drawing. A drag waits only briefly for a place
   that is not drawn yet.
 
 ### Fixed

@@ -27,6 +27,8 @@ pub(crate) enum Task {
     Look(usize),
     /// Draw a rendering; with bolder print when `true`.
     Draw(Key, bool),
+    /// The same for a small picture, which is kept apart from the cache.
+    Small(Key, bool),
 }
 
 /// What became of a task.
@@ -34,6 +36,7 @@ pub(crate) enum Done {
     Look(usize, PageInk),
     /// `None`: the page did not render.
     Draw(Key, bool, Option<GrayImage>),
+    Small(Key, bool, Option<GrayImage>),
 }
 
 #[derive(Default)]
@@ -128,13 +131,19 @@ impl Helper {
         asked
             .filter_map(|t| match t {
                 Task::Draw(k, darker) => Some((k, darker)),
-                Task::Look(_) => None,
+                Task::Look(_) | Task::Small(..) => None,
             })
             .chain(desk.done.iter().filter_map(|d| match d {
                 Done::Draw(k, darker, Some(_)) => Some((*k, *darker)),
                 _ => None,
             }))
             .any(|(k, darker)| fits(&k, darker))
+    }
+
+    /// Work under way, or finished and not collected.
+    pub(crate) fn pending(&self) -> bool {
+        let desk = self.shared.desk();
+        desk.now.is_some() || desk.todo.is_some() || !desk.done.is_empty()
     }
 
     pub(crate) fn busy(&self) -> bool {
@@ -212,6 +221,10 @@ fn do_task(doc: &PdfDoc, task: Task) -> Done {
         Task::Draw(key, darker) => {
             let image = catch_unwind(AssertUnwindSafe(|| draw_key(doc, &key, darker)));
             Done::Draw(key, darker, image.ok().and_then(Result::ok))
+        }
+        Task::Small(key, darker) => {
+            let image = catch_unwind(AssertUnwindSafe(|| draw_key(doc, &key, darker)));
+            Done::Small(key, darker, image.ok().and_then(Result::ok))
         }
     }
 }
@@ -457,6 +470,30 @@ mod tests {
         assert!(pdf.print_ahead(1, &a, VIEW, (0, 0)).unwrap());
         assert_eq!(pdf.helper_asked(), asked);
         assert!(!pdf.is_coming(1, &a, VIEW.0, VIEW.1));
+    }
+
+    #[test]
+    fn a_small_picture_made_ahead_is_the_one_made_here() {
+        let (mut plain, mut pdf) = (open(9, None), helped(9));
+        for darker in [false, true] {
+            pdf.set_darker(darker);
+            plain.set_darker(darker);
+            assert!(pdf.small_ahead(1, 196, 1568));
+            idle(&pdf);
+            assert!(pdf.helper_pending(), "not collected");
+            assert!(!pdf.small_ahead(1, 196, 1568), "kept");
+            assert!(!pdf.helper_pending());
+            let before = pdf.inline_renders();
+            let want = plain.small(1, 196, 1568).unwrap();
+            assert!(pdf.small_kept(1, 196, 1568).unwrap() == want);
+            assert_eq!(pdf.inline_renders(), before);
+        }
+        // Only a few are kept, the latest used.
+        for page in 2..9 {
+            pdf.small_kept(page, 196, 1568).unwrap();
+        }
+        assert_eq!(pdf.smalls.len(), crate::MAX_SMALLS);
+        assert_eq!(pdf.cache_len(), 0, "apart from the cache");
     }
 
     #[test]
