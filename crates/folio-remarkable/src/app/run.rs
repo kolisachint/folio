@@ -110,6 +110,7 @@ impl<L: Link> App<L> {
     fn leave(&mut self, code: i32, quit: bool) -> Option<i32> {
         self.save_before_slow();
         self.save_now();
+        self.keep_counts();
         self.leave_add();
         self.leave_export();
         self.flush_ink();
@@ -164,7 +165,7 @@ impl<L: Link> App<L> {
         if stopped_by_signal() || self.closed() {
             return self.leave(0, true);
         }
-        // While pages are counted the pauses between messages are for that.
+        // While pages may be counted the pauses between messages are for that.
         // Otherwise the wait ends when the next timed step is due, so a
         // sweep, a movement or a resting scrub is not left waiting out a
         // whole slice; with nothing due (or a step still outstanding,
@@ -174,7 +175,7 @@ impl<L: Link> App<L> {
         // has to be chosen before there is a message to guard); a
         // panic there is handled here and now, as the guarded idle
         // work below handles one: the book ends on Home.
-        let wait = match self.counting() {
+        let wait = match self.may_count() {
             true => Duration::from_millis(1),
             false => match catch_unwind(AssertUnwindSafe(|| self.due_wait())) {
                 Ok(d) => d,

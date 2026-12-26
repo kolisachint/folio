@@ -62,6 +62,8 @@ pub struct Reader {
     counted: Counted,
     /// The same for settings used before, newest last.
     before: Vec<(Settings, Counted)>,
+    /// A chapter was counted since the counts were last written.
+    unkept: bool,
     /// Another chapter being counted between messages.
     counting: Option<(Text, Vec<Pos>)>,
     /// The chapter [`Reader::peek`] last read.
@@ -367,6 +369,7 @@ impl Reader {
             turns: 0,
             counted: vec![None; files],
             before: Vec::new(),
+            unkept: false,
             counting: None,
             peeked: None,
             toc: book.toc(),
@@ -491,6 +494,7 @@ impl Reader {
             None => {
                 self.count_done = true;
                 self.counted[self.text.spine] = Some(self.starts.clone());
+                self.unkept = true;
             }
         }
         self.count_done
@@ -538,7 +542,10 @@ impl Reader {
                     starts.push(end);
                     self.counting = Some((t, starts));
                 }
-                None => self.counted[t.spine] = Some(starts),
+                None => {
+                    self.counted[t.spine] = Some(starts);
+                    self.unkept = true;
+                }
             }
         }
         self.all_known()
@@ -571,13 +578,25 @@ impl Reader {
         self.count_done
     }
 
-    /// What is worth keeping for the next time, once all is known.
+    /// What is worth keeping for the next time: with the outline known,
+    /// every chapter counted since the last [`Reader::counts_kept`].
     pub fn to_keep(&self, set: &Settings) -> Option<(&Outline, Vec<(Settings, Counted)>)> {
-        let outline = self.outline.as_ref().filter(|_| self.all_counted())?;
+        let outline = self.outline.as_ref().filter(|_| self.unkept)?;
         let mut l = self.before.clone();
-        l.retain(|(_, c)| c.iter().all(|c| c.is_some()));
+        l.retain(|(_, c)| c.iter().any(|c| c.is_some()));
         l.push((*set, self.counted.clone()));
         Some((outline, l))
+    }
+
+    /// The counts at the settings of now.
+    #[cfg(test)]
+    pub fn to_keep_all(&self, set: &Settings) -> (Settings, Counted) {
+        (*set, self.counted.clone())
+    }
+
+    /// [`Reader::to_keep`] is on the disk.
+    pub fn counts_kept(&mut self) {
+        self.unkept = false;
     }
 
     /// Pages in the book, once every chapter is counted.

@@ -250,6 +250,7 @@ impl<L: Link> App<L> {
     /// Another book comes in the place of the open one, or none. Writing that
     /// could not be saved stays in memory until the disk takes it.
     pub(super) fn put_book(&mut self, open: Option<OpenBook>) {
+        self.keep_counts();
         let left = self.pdf_parts().and_then(|(r, _)| r.to_save());
         self.open = open;
         // What was read from there is the newest.

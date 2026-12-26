@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use folio_layout::{Face, PageTextLine, Pos};
 
 use super::zones::{zone, Zone};
-use super::{App, Float, LiveInk, OpenBook, Sheet, FLOAT_EVERY, SCRUB_REST};
+use super::{App, Float, LiveInk, OpenBook, Sheet, COUNT_AFTER_INPUT, FLOAT_EVERY, SCRUB_REST};
 use crate::book::{Book, Format};
 use crate::book_page::{self, PageInfo};
 use crate::counts;
@@ -173,6 +173,7 @@ impl<L: Link> App<L> {
 
     pub(super) fn leave_read(&mut self) {
         self.count_time();
+        self.keep_counts();
         self.read.undo = None;
         self.read.tip = false;
         self.end_writing();
@@ -262,20 +263,35 @@ impl<L: Link> App<L> {
         }
     }
 
-    /// Pages are still counted.
+    /// Pages are still to be counted.
     pub(super) fn counting(&self) -> bool {
         self.text().is_some_and(|r| !r.all_known())
     }
 
-    fn keep_counts(&self) {
-        let Some(r) = self.text() else { return };
+    /// Counting may run now: there is work, and no finger or pen is busy
+    /// or was a moment ago.
+    pub(super) fn may_count(&self) -> bool {
+        let busy = self.touch.is_active()
+            || self.touch.pen_down.is_some()
+            || self.pen.is_active()
+            || self.write_pen_busy();
+        let recent = |at| self.now().saturating_duration_since(at) < COUNT_AFTER_INPUT;
+        self.counting() && !busy && !self.last_input.is_some_and(recent)
+    }
+
+    /// Writes what is counted, whole or in part, when there is news.
+    pub(super) fn keep_counts(&mut self) {
+        let books = self.books_dir();
         let set = self.state.set;
+        let Some(OpenBook::Text(r)) = &mut self.open else {
+            return;
+        };
         let Some((outline, layouts)) = r.to_keep(&set) else {
             return;
         };
-        let books = self.books_dir();
-        if let Err(e) = counts::save(&self.root, &books, &r.rel, r.lang, outline, layouts) {
-            eprintln!("folio-remarkable: keeping the page counts failed: {e}");
+        match counts::save(&self.root, &books, &r.rel, r.lang, outline, layouts) {
+            Ok(()) => r.counts_kept(),
+            Err(e) => eprintln!("folio-remarkable: keeping the page counts failed: {e}"),
         }
     }
 

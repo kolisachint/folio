@@ -1,7 +1,8 @@
 //! What was learned by reading a whole book, kept in `state/pages/`: its
 //! chapters, and the start of every page at the last few text settings.
 //! Counting a long novel takes the tablet about a minute of idle time, so
-//! it is done once for each setting, not at every opening.
+//! it is done once for each setting, not at every opening. A book left half
+//! counted keeps its counted chapters.
 //!
 //! Only a help: a file that is missing, damaged, or made by another build
 //! or for another version of the book is counted again.

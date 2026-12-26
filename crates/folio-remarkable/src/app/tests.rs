@@ -3103,3 +3103,57 @@ fn a_changed_picture_gives_the_smallest_box() {
         assert_eq!(diff_rect(&a, &b), Some((x as i32, 5, 1, 1)));
     }
 }
+
+#[test]
+fn pages_are_not_counted_under_a_finger_or_right_after() {
+    let d = tempdir().unwrap();
+    let mut app = reading(d.path(), "big.txt", &long_text(2800));
+    confirm(&mut app);
+    let ms = hand_clock(&mut app);
+    ms.set(10_000);
+    assert!(app.counting() && app.may_count());
+    app.on_touch(PHASE_DOWN, 1, 700, 900, 0).unwrap();
+    ms.set(20_000);
+    assert!(app.counting() && !app.may_count(), "a finger is down");
+    app.on_touch(PHASE_CANCEL, 1, 700, 900, 100).unwrap();
+    confirm(&mut app);
+    ms.set(20_999);
+    assert!(!app.may_count(), "a moment ago");
+    assert!(app.due_wait() > Duration::from_millis(1));
+    for _ in 0..3 {
+        assert_eq!(app.step(), None);
+    }
+    assert!(app.text().unwrap().book_pages().is_none());
+    ms.set(21_000);
+    assert!(app.may_count());
+    while app.counting() {
+        app.idle(true).unwrap();
+    }
+}
+
+#[test]
+fn a_book_left_half_counted_keeps_its_chapters() {
+    let d = tempdir().unwrap();
+    let mut app = reading(d.path(), "alice.epub", "fixture:alice-epub2.epub");
+    let (r, fonts, set) = app.text_parts().unwrap();
+    r.count_all(fonts, &set);
+    while r.to_keep(&set).is_none() {
+        r.count_book_slice(fonts, &set, Duration::from_millis(1));
+    }
+    assert!(!r.all_counted(), "only part of it");
+    app.put_book(None);
+    let k = crate::counts::load(d.path(), &app.books_dir(), "alice.epub").expect("kept");
+    let kept = k.layouts.last().unwrap().1.clone();
+    assert!(kept.iter().any(Option::is_some) && kept.iter().any(Option::is_none));
+    app.act(Act::Open("alice.epub".into())).unwrap();
+    let r = app.text().unwrap();
+    let (_, now) = r.to_keep_all(&app.state.set);
+    for (old, new) in kept.iter().zip(&now) {
+        assert!(old.is_none() || old == new, "not counted again");
+    }
+    assert!(app.counting(), "the rest is still to do");
+    while app.counting() {
+        app.count_idle();
+    }
+    assert!(app.text().unwrap().page_numbers().is_some());
+}
