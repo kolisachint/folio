@@ -76,6 +76,10 @@ If the stock UI is ever left down, on the tablet:
 The scripts do not touch power management; the running shell may put the tablet
 to sleep (below).
 
+To update, run `install.sh` again. If you use the five-finger start and its
+last line says `NOW RUN`, run `bash remarkable/launch/enable.sh` as well: only
+that writes the units on the tablet.
+
 ## Start without a computer
 
 With the watcher enabled, a five-finger hold on the screen starts Folio:
@@ -103,9 +107,11 @@ screen is left or has been quiet for 10 minutes. When Folio ends, Wi-Fi is as
 you had it. If you had it off (flight mode), Folio turns it on only when you tap
 "Turn on Wi-Fi", for that screen.
 
-While it is off because of Folio, `state/wifi-was-on` exists. After a crash or an
-empty battery `wifi-restore.sh` turns Wi-Fi on again: when the Folio unit ends,
-and when the tablet starts if the five-finger watcher is enabled.
+While it is off because of Folio, `state/wifi-was-on` exists; while Folio has it
+on for an owner who had it off, `state/wifi-was-off` does. After a crash or an
+empty battery `wifi-restore.sh` puts Wi-Fi back: when the Folio unit ends, and
+when the tablet starts if the five-finger watcher is enabled. Folio itself
+ignores a marker written before the last restart and takes Wi-Fi as it finds it.
 
 ## Try it on a computer
 

@@ -16,6 +16,7 @@ n=$(grep -c '^ssh ' "$FAKE_LOG")
 [ -n "${FAKE_SSH_EXIT:-}" ] && exit "$FAKE_SSH_EXIT"
 for cmd; do :; done
 cmd2=$(printf '%s\n' "$cmd" | sed -e "s#/home/root/folio#$FAKE_ROOT/folio#g" \
+    -e "s#/etc/systemd/system#$FAKE_ROOT/etc/systemd/system#g" \
     -e "s#/proc/device-tree/model#$FAKE_ROOT/model#g")
 exec sh -c "$cmd2"
 EOF

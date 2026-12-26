@@ -35,7 +35,10 @@ has no such limit.
     bash install.sh
 
 It never touches books, notes or reading places. If you use the five-finger
-start, `install.sh` ends with one more command to copy.
+start, `install.sh` ends with one more command to copy. If its last line says
+`NOW RUN`, run the `enable.sh` command it names, too:
+
+    bash enable.sh
 
 ## Books
 

@@ -193,6 +193,30 @@ else
     ok "install never starts or stops a unit"
 fi
 
+last_line() { printf '%s\n' "$OUT" | tail -n 1; }
+new_tablet install-old-unit
+fresh_kit
+mkdir -p "$FAKE_ROOT/etc/systemd/system"
+echo '[Service]' > "$FAKE_ROOT/etc/systemd/system/folio-app.service"
+run_install
+expect_rc "install over an old folio-app unit succeeds" 0
+case "$(last_line)" in
+    "NOW RUN: bash $REPO/remarkable/scripts/../launch/enable.sh "*) ok "the last line says to run enable.sh" ;;
+    *) bad "the last line says to run enable.sh" "$OUT" ;;
+esac
+expect_same "the files are installed all the same" "$KIT/wifi-restore.sh" "$FAKE_ROOT/folio/wifi-restore.sh"
+: > "$KIT/enable.sh"
+cp "$REPO/remarkable/scripts/install.sh" "$REPO/remarkable/scripts/lib-ssh.sh" "$KIT/"
+OUT=$(bash "$KIT/install.sh" --host tablet.local 2>&1)
+case "$(last_line)" in
+    "NOW RUN: bash $KIT/enable.sh --host tablet.local "*) ok "in a kit it names the kit's enable.sh" ;;
+    *) bad "in a kit it names the kit's enable.sh" "$OUT" ;;
+esac
+echo 'ExecStopPost=-wifi-restore.sh' > "$FAKE_ROOT/etc/systemd/system/folio-app.service"
+fresh_kit
+run_install
+if printf '%s\n' "$OUT" | grep -q 'NOW RUN'; then bad "a new unit needs no enable.sh" "$OUT"; else ok "a new unit needs no enable.sh"; fi
+
 new_tablet install-model
 fresh_kit
 printf 'Kindle 5\000' > "$FAKE_ROOT/model"
