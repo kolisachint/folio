@@ -11,6 +11,7 @@
 #   bin/folio-remarkable   (folio-core-rm2)
 #   bin/folio-shell        (folio-shell-rm2)
 #   run-on-tablet.sh       (folio-shell-rm2)
+#   wifi-restore.sh        (from this repo, remarkable/launch/)
 #   BUILD.txt              (run id, commit, sha256 sums)
 #
 # Refuses unless both binaries are 32-bit ARM ELF files (file(1)), the
@@ -126,8 +127,9 @@ mkdir -p "$OUT/bin"
 cp "$TMP/core/folio-remarkable" "$OUT/bin/folio-remarkable"
 cp "$TMP/shell/folio-shell" "$OUT/bin/folio-shell"
 cp "$TMP/shell/run-on-tablet.sh" "$OUT/run-on-tablet.sh"
-chmod 755 "$OUT/bin/folio-remarkable" "$OUT/bin/folio-shell" "$OUT/run-on-tablet.sh"
-SUMS="bin/folio-remarkable bin/folio-shell run-on-tablet.sh"
+cp "$(dirname "$0")/../launch/wifi-restore.sh" "$OUT/wifi-restore.sh"
+chmod 755 "$OUT/bin/folio-remarkable" "$OUT/bin/folio-shell" "$OUT/run-on-tablet.sh" "$OUT/wifi-restore.sh"
+SUMS="bin/folio-remarkable bin/folio-shell run-on-tablet.sh wifi-restore.sh"
 if [ "$HAS_LAUNCH" -eq 1 ]; then
     cp "$TMP/core/folio-launch" "$OUT/bin/folio-launch"
     chmod 755 "$OUT/bin/folio-launch"

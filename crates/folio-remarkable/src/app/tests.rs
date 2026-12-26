@@ -21,6 +21,8 @@ use crate::receiver::{Event, Script};
 use crate::screens::add::Card;
 use crate::screens::{books as books_screen, submenu as menus, write as write_screen};
 use crate::state::{Bookmark, Sort};
+use crate::wifi::{fake::Fake, Wifi};
+use std::sync::Arc;
 
 type Mem = App<MemoryLink>;
 
@@ -2919,7 +2921,7 @@ fn the_pen_taps_on_a_page_that_is_read_and_dots_after_a_stroke() {
 /// Idle work until the PDF is made and given out.
 fn exported(app: &mut Mem) {
     let until = Instant::now() + Duration::from_secs(20);
-    while app.export_busy() || app.export.data().card == crate::screens::add::Card::Starting {
+    while app.export_busy() || matches!(app.export.data().card, Card::Starting | Card::Waking) {
         confirm(app);
         app.idle(true).unwrap();
         std::thread::sleep(Duration::from_millis(5));
@@ -3169,6 +3171,108 @@ fn ten_quiet_minutes_close_it_and_try_again_starts_it() {
     script.set_wifi(false);
     retry(&mut app);
     assert_eq!((script.running(), app.add.card()), (0, &Card::NoWifi));
+}
+
+/// The same with a fake radio in the given state.
+fn wifi_app(d: &Path, on: bool) -> (Mem, Script, Rc<Cell<u64>>, Fake) {
+    let mut app = home(d);
+    let script = Script::default();
+    app.receiver = Box::new(script.clone());
+    let radio = Fake::new(Some(on));
+    app.wifi = Wifi::new(Arc::new(radio.clone()), d);
+    app.wifi.settle();
+    let ms = hand_clock(&mut app);
+    press(&mut app, |a| *a == Act::Go(Screen::Add));
+    app.idle(true).unwrap();
+    (app, script, ms, radio)
+}
+
+/// The radio answers, then a second passes and the app looks again.
+fn second(app: &mut Mem, ms: &Cell<u64>) {
+    app.wifi.settle();
+    ms.set(ms.get() + 1000);
+    app.idle(true).unwrap();
+    app.wifi.settle();
+}
+
+#[test]
+fn add_books_turns_wifi_on_and_off_again() {
+    let d = tempdir().unwrap();
+    let marker = d.path().join("state/wifi-was-on");
+    let (mut app, script, ms, radio) = wifi_app(d.path(), true);
+    assert_eq!((app.add.card(), script.running()), (&Card::Waking, 0));
+    second(&mut app, &ms);
+    assert_eq!((radio.on(), script.running()), (Some(true), 1));
+    // Ten quiet minutes.
+    ms.set(ms.get() + 600_000);
+    app.idle(true).unwrap();
+    app.wifi.settle();
+    assert_eq!((app.add.card(), radio.on()), (&Card::Closed, Some(false)));
+    app.act(Act::Add(crate::screens::add::Act::Retry)).unwrap();
+    app.idle(true).unwrap();
+    second(&mut app, &ms);
+    assert_eq!((radio.on(), script.running()), (Some(true), 1));
+    app.go(Screen::Home).unwrap();
+    app.wifi.settle();
+    assert_eq!((radio.on(), script.running()), (Some(false), 0));
+    assert!(marker.exists());
+    app.presenter.link.push(Msg::new(STOP));
+    assert_eq!(app.step(), Some(0));
+    assert_eq!((radio.on(), marker.exists()), (Some(true), false));
+}
+
+#[test]
+fn add_books_asks_before_it_turns_on_what_the_owner_had_off() {
+    let d = tempdir().unwrap();
+    let (mut app, script, ms, radio) = wifi_app(d.path(), false);
+    assert_eq!(app.add.card(), &Card::WifiOff);
+    second(&mut app, &ms);
+    assert!(radio.sets().is_empty());
+    press(&mut app, |a| {
+        *a == Act::Add(crate::screens::add::Act::TurnOnWifi)
+    });
+    app.idle(true).unwrap();
+    second(&mut app, &ms);
+    assert_eq!((radio.on(), script.running()), (Some(true), 1));
+    app.go(Screen::Home).unwrap();
+    app.wifi.settle();
+    assert_eq!(radio.on(), Some(false));
+}
+
+#[test]
+fn no_network_in_half_a_minute_turns_wifi_off() {
+    let d = tempdir().unwrap();
+    let (mut app, script, ms, radio) = wifi_app(d.path(), true);
+    script.set_wifi(false);
+    for _ in 0..29 {
+        second(&mut app, &ms);
+    }
+    assert_eq!((app.add.card(), radio.on()), (&Card::Waking, Some(true)));
+    second(&mut app, &ms);
+    assert_eq!((app.add.card(), radio.on()), (&Card::NoWifi, Some(false)));
+    script.set_wifi(true);
+    app.act(Act::Add(crate::screens::add::Act::Retry)).unwrap();
+    app.idle(true).unwrap();
+    second(&mut app, &ms);
+    assert_eq!(script.running(), 1);
+}
+
+#[test]
+fn export_has_wifi_only_while_the_phone_can_fetch() {
+    let d = tempdir().unwrap();
+    let (mut app, _) = writing(d.path());
+    let script = Script::default();
+    app.receiver = Box::new(script.clone());
+    let radio = Fake::new(Some(true));
+    app.wifi = Wifi::new(Arc::new(radio.clone()), d.path());
+    app.wifi.settle();
+    app.go(Screen::Export).unwrap();
+    exported(&mut app);
+    assert_eq!((radio.on(), script.running()), (Some(true), 1));
+    app.act(Act::Export(crate::screens::export::Act::Back))
+        .unwrap();
+    app.wifi.settle();
+    assert_eq!((radio.on(), script.running()), (Some(false), 0));
 }
 
 #[test]

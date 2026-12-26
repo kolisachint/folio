@@ -4,8 +4,9 @@
 #
 # This does what remarkable/shell/run-on-tablet.sh does today: stop
 # xochitl, then run the shell with the same environment, logging to
-# state/folio.log. When the unit ends, however it ends, ExecStopPost
-# resets xochitl's failed-start counter and starts xochitl again.
+# state/folio.log. When the unit ends, however it ends, ExecStopPost gives
+# Wi-Fi back (wifi-restore.sh), then resets xochitl's failed-start counter
+# and starts xochitl again.
 #
 # Safety, deliberately:
 # - No After=/Before=/Requires=/Wants= on xochitl (or anything else):
@@ -63,6 +64,7 @@ ExecStartPre=/usr/bin/mkdir -p /home/root/folio/books /home/root/folio/state
 # shell is exec'd, so stopping this unit signals the shell itself,
 # which stops the core cleanly (KillMode=mixed below).
 ExecStart=/bin/sh -c '/usr/bin/systemctl is-active --quiet folio && exit 1; [ "$$(wc -c 2>/dev/null </home/root/folio/state/folio.log)" -gt 1048576 ] 2>/dev/null && mv -f /home/root/folio/state/folio.log /home/root/folio/state/folio.log.1; i=0; while [ $$i -lt 15 ]; do a=$$(/usr/bin/systemctl show -P ActiveEnterTimestampMonotonic xochitl); u=$$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 999); [ $$((u - a / 1000000)) -ge 15 ] && break; sleep 1; i=$$((i + 1)); done; /usr/bin/systemctl stop xochitl || exit 1; exec /home/root/folio/bin/folio-shell -platform epaper --core /home/root/folio/bin/folio-remarkable --root /home/root/folio >>/home/root/folio/state/folio.log 2>&1'
+ExecStopPost=-/usr/bin/env timeout 5 /bin/sh /home/root/folio/wifi-restore.sh
 ExecStopPost=-/bin/sh -c '/usr/bin/systemctl reset-failed xochitl; /usr/bin/systemctl is-active --quiet folio || exec /usr/bin/systemctl start xochitl'
 TimeoutStopSec=20
 KillMode=mixed

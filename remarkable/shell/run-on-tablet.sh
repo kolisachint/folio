@@ -5,9 +5,10 @@
 # created when absent; the log is state/folio.log.
 #
 # The work runs as a transient unit, so an SSH drop does not strand the tablet.
-# Inside the unit: stop xochitl, then run the shell. ExecStopPost clears the
-# start counter and starts xochitl again when the unit ends, however it ends
-# (normal exit, crash, RuntimeMaxSec, or the SSH session going away).
+# Inside the unit: stop xochitl, then run the shell. When the unit ends, however
+# it ends (normal exit, crash, RuntimeMaxSec, or the SSH session going away),
+# ExecStopPost gives Wi-Fi back (wifi-restore.sh), clears the start counter and
+# starts xochitl again.
 # Nothing is enabled at boot.
 #
 # Usage: sh run-on-tablet.sh [--pen-down N] [--pen-up N] [--root DIR]
@@ -125,6 +126,7 @@ echo "== $(date) folio-shell start: $*" >> "$LOG"
   --property=LimitCORE=0 \
   --property=RuntimeMaxSec=7200 \
   --property=TimeoutStopSec=20 \
+  --property="ExecStopPost=-/usr/bin/env timeout 5 /bin/sh $DIR/wifi-restore.sh" \
   --property="ExecStopPost=-$SYSTEMCTL reset-failed xochitl" \
   --property="ExecStopPost=$SYSTEMCTL start xochitl" \
   --setenv=HOME=/home/root \

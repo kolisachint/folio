@@ -18,6 +18,7 @@ pub enum Act {
     GrayPrint(bool),
     /// "Try again" when the phone cannot reach the tablet.
     Retry,
+    TurnOnWifi,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -155,6 +156,11 @@ fn phone(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, d: &ExportData) {
                 "Getting ready…",
                 at.as_deref().unwrap_or("This takes a few seconds."),
             ),
+            Card::Waking => ("Getting ready…", "Turning Wi-Fi on…"),
+            Card::WifiOff => (
+                "Wi-Fi is off",
+                "Folio can turn it on while this page is open.",
+            ),
             Card::NoWifi => (
                 "No Wi-Fi",
                 "Turn it on in reMarkable’s own settings, then come back.",
@@ -179,10 +185,14 @@ fn phone(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, d: &ExportData) {
             body,
             INK,
         );
-        if d.card != Card::Starting {
-            let b = Button::new("Try again").icon(Icon::Again).main();
+        if !matches!(d.card, Card::Starting | Card::Waking) {
+            let (label, act) = match d.card {
+                Card::WifiOff => ("Turn on Wi-Fi", Act::TurnOnWifi),
+                _ => ("Try again", Act::Retry),
+            };
+            let b = Button::new(label).icon(Icon::Again).main();
             let r = b.draw(f, c, 176, 1116 + n as i32 * 56);
-            hits.add(r, All::Export(Act::Retry));
+            hits.add(r, All::Export(act));
         }
         return;
     };
@@ -286,8 +296,15 @@ mod tests {
             h: 293,
             pixels: vec![200; 226 * 293],
         };
-        for (card, sent) in [(open.clone(), false), (open, true), (Card::NoWifi, false)] {
+        for (card, sent) in [
+            (open.clone(), false),
+            (open, true),
+            (Card::NoWifi, false),
+            (Card::WifiOff, false),
+            (Card::Waking, false),
+        ] {
             let retry = card == Card::NoWifi;
+            let asks = card == Card::WifiOff;
             let d = ExportData {
                 pages: vec![(Some(img.clone()), "Question 1".into()); 4],
                 more: 3,
@@ -298,6 +315,7 @@ mod tests {
             let out = draw(&mut f, &d);
             assert_hits(&out.hits);
             assert_eq!(out.hits.of(&All::Export(Act::Retry)).is_some(), retry);
+            assert_eq!(out.hits.of(&All::Export(Act::TurnOnWifi)).is_some(), asks);
         }
         assert_hits(&draw(&mut f, &ExportData::default()).hits);
     }

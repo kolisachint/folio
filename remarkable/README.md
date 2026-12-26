@@ -95,6 +95,18 @@ Disable it again with:
 An OS update removes the watcher (its units live on the root partition).
 Run enable.sh again after an update. Books and notes in /home stay.
 
+## Wi-Fi and Add books
+
+Folio keeps Wi-Fi off while it runs. Add books and Export turn it on to send to
+and from the phone, wait up to 30 s for an address, and turn it off when the
+screen is left or has been quiet for 10 minutes. When Folio ends, Wi-Fi is as
+you had it. If you had it off (flight mode), Folio turns it on only when you tap
+"Turn on Wi-Fi", for that screen.
+
+While it is off because of Folio, `state/wifi-was-on` exists. After a crash or an
+empty battery `wifi-restore.sh` turns Wi-Fi on again: when the Folio unit ends,
+and when the tablet starts if the five-finger watcher is enabled.
+
 ## Try it on a computer
 
 The core runs on any Linux or macOS computer. `scripts/host_run.py` plays the

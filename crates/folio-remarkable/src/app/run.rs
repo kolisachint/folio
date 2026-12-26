@@ -25,6 +25,8 @@ pub(super) const HELPER_SLICE: Duration = Duration::from_millis(10);
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 /// Asleep nothing is timed: only a message or SIGTERM matters.
 const ASLEEP_SLICE: Duration = Duration::from_secs(1);
+/// Quitting waits this long to give Wi-Fi back.
+const WIFI_WAIT: Duration = Duration::from_secs(2);
 
 fn stopped_by_signal() -> bool {
     SIGTERM.load(std::sync::atomic::Ordering::SeqCst)
@@ -60,9 +62,13 @@ fn run<L: Link>(mut link: L, root: &Path, clock: Clock, lively: bool) -> i32 {
     app.motion.on = lively;
     app.draw_ahead = lively;
     app.battery.note("start", "");
+    if lively {
+        app.wifi = crate::wifi::Wifi::tablet(root);
+    }
     if let Err(e) = app.start_guarded() {
         eprintln!("folio-remarkable: cannot present the first screen: {e}");
         app.save_now();
+        app.wifi.finish(WIFI_WAIT);
         return 1;
     }
     loop {
@@ -123,11 +129,20 @@ impl<L: Link> App<L> {
         self.leave_add();
         self.leave_export();
         self.flush_ink();
+        self.wifi.finish(WIFI_WAIT);
+        self.note_wifi();
         self.battery.note("stop", "");
         if quit {
             let _ = self.presenter.link.send_msg(&Msg::quit());
         }
         Some(code)
+    }
+
+    /// Puts a switch of the radio in the battery log.
+    pub(super) fn note_wifi(&mut self) {
+        if let Some(on) = self.wifi.take_change() {
+            self.battery.note(if on { "wifi-on" } else { "wifi-off" }, "");
+        }
     }
 
     fn fail(&mut self, what: &str, e: impl std::fmt::Display) -> Option<i32> {

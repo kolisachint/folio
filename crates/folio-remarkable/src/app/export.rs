@@ -21,6 +21,7 @@ use crate::receiver::{Config, Event, OutFile, Session, StartError, PORT};
 use crate::screens::add::Card;
 use crate::screens::export::{self, Act, ExportData, THUMB};
 use crate::screens::{Drawn, Screen};
+use crate::wifi::Reach;
 use crate::worksheet::ExportWhat;
 
 /// Progress is shown for a PDF that takes longer than this, and as often.
@@ -104,6 +105,7 @@ impl<L: Link> App<L> {
 
     pub(super) fn leave_export(&mut self) {
         self.export = Export::default();
+        self.wifi.leave();
     }
 
     /// The choices changed: other small pages, another PDF.
@@ -122,6 +124,9 @@ impl<L: Link> App<L> {
         x.build = None;
         x.made = None;
         x.due = !pages.is_empty();
+        if !x.due {
+            self.wifi.pause();
+        }
         x.wanted = pages.iter().take(shown).map(|p| p.0).collect();
         x.data = ExportData {
             answers_only: what.answers_only,
@@ -151,7 +156,12 @@ impl<L: Link> App<L> {
                 self.export.what.gray_print = v;
                 self.new_export();
             }
-            Act::Retry => {
+            Act::Retry | Act::TurnOnWifi => {
+                if a == Act::TurnOnWifi {
+                    self.wifi.ask();
+                } else {
+                    self.wifi.retry();
+                }
                 self.export.session = None;
                 self.export.data.card = Card::Starting;
                 self.export.due = self.export.made.is_none();
@@ -178,6 +188,10 @@ impl<L: Link> App<L> {
         let (mut changed, mut told) = self.build_news();
         changed |= self.serve_export();
         changed |= self.phone_news();
+        let card = &self.export.data.card;
+        if !matches!(card, Card::Starting | Card::Waking | Card::Open { .. }) {
+            self.wifi.pause();
+        }
         if quiet && !changed && !self.touch.is_active() && !self.presenter.has_outstanding() {
             told |= self.draw_wanted();
         }
@@ -282,23 +296,37 @@ impl<L: Link> App<L> {
         let Some(m) = &self.export.made else {
             return false;
         };
-        if self.export.data.card != Card::Starting {
+        let card = &self.export.data.card;
+        if !matches!(card, Card::Starting | Card::Waking) {
             return false;
         }
-        let title = self.pdf().map_or(String::new(), |r| r.title.clone());
-        let started = match self.receiver.wifi_address() {
-            Some(addr) => self.receiver.start(Config {
-                root: self.root.clone(),
-                addr,
-                port: PORT,
-                out: Some(OutFile {
-                    path: m.path.clone(),
-                    title: format!("{title}, answered"),
-                    pages: m.pages,
-                }),
-            }),
-            None => Err(StartError::NoWifi),
+        let now = self.now();
+        let receiver = &self.receiver;
+        let addr = match self.wifi.reach(now, || receiver.wifi_address()) {
+            Reach::Up(addr) => Ok(addr),
+            Reach::Waiting if *card == Card::Waking => return false,
+            Reach::Waiting => Err(Card::Waking),
+            Reach::Off => Err(Card::WifiOff),
+            Reach::No => Err(Card::NoWifi),
         };
+        let title = self.pdf().map_or(String::new(), |r| r.title.clone());
+        let started = addr.and_then(|addr| {
+            self.receiver
+                .start(Config {
+                    root: self.root.clone(),
+                    addr,
+                    port: PORT,
+                    out: Some(OutFile {
+                        path: m.path.clone(),
+                        title: format!("{title}, answered"),
+                        pages: m.pages,
+                    }),
+                })
+                .map_err(|e| match e {
+                    StartError::NoWifi => Card::NoWifi,
+                    StartError::Busy(why) => Card::Failed(why),
+                })
+        });
         self.export.data.card = match started {
             Ok(s) => {
                 let card = Card::Open {
@@ -309,8 +337,7 @@ impl<L: Link> App<L> {
                 self.export.session = Some(s);
                 card
             }
-            Err(StartError::NoWifi) => Card::NoWifi,
-            Err(StartError::Busy(why)) => Card::Failed(why),
+            Err(card) => card,
         };
         self.export.active = Some(self.now());
         true

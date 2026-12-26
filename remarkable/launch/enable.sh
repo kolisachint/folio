@@ -4,7 +4,8 @@
 #
 #   remarkable/launch/enable.sh [--host 10.11.99.1] [--bin PATH] [--yes]
 #
-# Copies folio-launch to /home/root/folio/bin and folio-app.service +
+# Copies folio-launch to /home/root/folio/bin, wifi-restore.sh to
+# /home/root/folio and folio-app.service +
 # folio-launch.service to /etc/systemd/system, enables and starts the
 # watcher (folio-app itself is never enabled: it stops xochitl, so it
 # must only ever be started on demand by the watcher). Shows the plan
@@ -65,7 +66,8 @@ esac
 
 SSH_OPTS=(-i "$HOME/.ssh/remarkable" -o IdentitiesOnly=yes -o BatchMode=yes
           -o ConnectTimeout=6 -o StrictHostKeyChecking=yes)
-REMOTE_BIN_DIR=/home/root/folio/bin
+REMOTE_DIR=/home/root/folio
+REMOTE_BIN_DIR=$REMOTE_DIR/bin
 REMOTE_UNIT_DIR=/etc/systemd/system
 
 rsh() { ssh "${SSH_OPTS[@]}" "root@$HOST" "$@"; }
@@ -82,9 +84,12 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd -P)
 ROOT=$(cd "$SCRIPT_DIR/../.." && pwd -P)
 UNIT_APP="$SCRIPT_DIR/folio-app.service"
 UNIT_LAUNCH="$SCRIPT_DIR/folio-launch.service"
+# The units run it; it lies beside this script, in the repo and in a kit.
+RESTORE="$SCRIPT_DIR/wifi-restore.sh"
 
 [ -f "$UNIT_APP" ] || die "no unit at $UNIT_APP"
 [ -f "$UNIT_LAUNCH" ] || die "no unit at $UNIT_LAUNCH"
+[ -f "$RESTORE" ] || die "no script at $RESTORE"
 grep -q 'folio-shell' "$UNIT_APP" || die "$UNIT_APP does not run folio-shell; refusing"
 grep -q 'folio-launch' "$UNIT_LAUNCH" || die "$UNIT_LAUNCH does not run folio-launch; refusing"
 
@@ -132,6 +137,7 @@ cat <<EOF
 This will, on root@$HOST:
   1. copy $BIN
      -> $REMOTE_BIN_DIR/folio-launch (sha256 checked on the tablet)
+     and wifi-restore.sh -> $REMOTE_DIR/
   2. copy folio-app.service and folio-launch.service
      -> $REMOTE_UNIT_DIR/ (from $SCRIPT_DIR)
   3. systemctl daemon-reload
@@ -150,7 +156,7 @@ fi
 
 PID=$$
 RENAMED=0
-TMP_FILES="$REMOTE_BIN_DIR/folio-launch.new-$PID $REMOTE_UNIT_DIR/folio-app.service.new-$PID $REMOTE_UNIT_DIR/folio-launch.service.new-$PID"
+TMP_FILES="$REMOTE_BIN_DIR/folio-launch.new-$PID $REMOTE_DIR/wifi-restore.sh.new-$PID $REMOTE_UNIT_DIR/folio-app.service.new-$PID $REMOTE_UNIT_DIR/folio-launch.service.new-$PID"
 cleanup() {
     if [ "$RENAMED" -eq 0 ]; then
         for f in $TMP_FILES; do
@@ -194,6 +200,7 @@ copy_one() {
 }
 
 copy_one "$BIN" "$REMOTE_BIN_DIR/folio-launch.new-$PID" "$REMOTE_BIN_DIR/folio-launch" 755
+copy_one "$RESTORE" "$REMOTE_DIR/wifi-restore.sh.new-$PID" "$REMOTE_DIR/wifi-restore.sh" 755
 copy_one "$UNIT_APP" "$REMOTE_UNIT_DIR/folio-app.service.new-$PID" "$REMOTE_UNIT_DIR/folio-app.service" 644
 copy_one "$UNIT_LAUNCH" "$REMOTE_UNIT_DIR/folio-launch.service.new-$PID" "$REMOTE_UNIT_DIR/folio-launch.service" 644
 RENAMED=1

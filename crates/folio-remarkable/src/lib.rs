@@ -34,4 +34,5 @@ pub mod receive;
 pub mod receiver;
 pub mod screens;
 pub mod state;
+pub mod wifi;
 pub mod worksheet;

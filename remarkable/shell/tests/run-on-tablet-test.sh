@@ -81,7 +81,10 @@ EOF
                  --property=RuntimeMaxSec=7200 '--property=ExecStopPost=[^ ]*systemctl start xochitl'; do
         echo "$calls" | grep '^systemd-run ' | grep -q -e "$opt" || ok=0
       done
-      echo "$calls" | grep -qx 'systemctl start xochitl' || ok=0 ;;
+      echo "$calls" | grep -qx 'systemctl start xochitl' || ok=0
+      # Wi-Fi is given back before xochitl starts.
+      echo "$calls" | grep '^systemd-run ' \
+        | grep -q 'ExecStopPost=-/usr/bin/env timeout 5 /bin/sh [^ ]*/wifi-restore.sh .*start xochitl' || ok=0 ;;
     log-big)
       # renamed over the older copy, a new log begun, and Folio started
       [ "$old_size" -eq 1048577 ] && [ "$new_size" -lt 1000 ] || ok=0

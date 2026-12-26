@@ -203,6 +203,8 @@ pub struct App<L: Link> {
     export: export::Export,
     /// The book server for Add books.
     receiver: Box<dyn crate::receiver::Receiver>,
+    /// Absent unless [`run_real`] gives the tablet's.
+    wifi: crate::wifi::Wifi,
 }
 
 /// Where the pen leaves live ink: the places, the style, and the width in
@@ -270,6 +272,7 @@ impl<L: Link> App<L> {
             write: write::Write::default(),
             export: export::Export::default(),
             receiver: crate::receiver::server(),
+            wifi: crate::wifi::Wifi::absent(),
         }
     }
 
@@ -733,6 +736,8 @@ impl<L: Link> App<L> {
             self.settle()?;
             self.turns.calm();
         }
+        self.wifi.poll();
+        self.note_wifi();
         self.add_idle()?;
         self.export_idle(quiet)?;
         self.tell_active()?;

@@ -13,6 +13,7 @@ use crate::kit::{self, block, qr, Button, Icon, INK, SECOND};
 pub enum Act {
     /// "Try again", "Open again".
     Retry,
+    TurnOnWifi,
 }
 
 /// What the card shows.
@@ -20,12 +21,16 @@ pub enum Act {
 pub enum Card {
     #[default]
     Starting,
+    /// Waiting for Wi-Fi to come up.
+    Waking,
     Open {
         url: String,
         address: String,
         code: String,
     },
     NoWifi,
+    /// The owner had it off: Folio asks before it turns it on.
+    WifiOff,
     NoSpace,
     /// Ten minutes without anything.
     Closed,
@@ -177,6 +182,12 @@ fn card(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, card: &Card) {
             return;
         }
         Card::Starting => ("Getting ready…", "This takes a few seconds.", ""),
+        Card::Waking => ("Getting ready…", "Turning Wi-Fi on…", ""),
+        Card::WifiOff => (
+            "Wi-Fi is off",
+            "Folio can turn it on while this page is open.",
+            "Turn on Wi-Fi",
+        ),
         Card::NoWifi => (
             "No Wi-Fi",
             "Turn it on in reMarkable’s own settings, then come back.",
@@ -212,7 +223,11 @@ fn card(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, card: &Card) {
     if !again.is_empty() {
         let y = y as i32 + 126 + n as i32 * 56;
         let b = Button::new(again).icon(Icon::Again).main();
-        hits.add(b.draw(f, c, 176, y), All::Add(Act::Retry));
+        let act = match card {
+            Card::WifiOff => Act::TurnOnWifi,
+            _ => Act::Retry,
+        };
+        hits.add(b.draw(f, c, 176, y), All::Add(act));
     }
 }
 
@@ -280,5 +295,12 @@ mod tests {
         }
         let out = draw(&mut f, &AddData::default());
         assert!(out.hits.of(&All::Add(Act::Retry)).is_none());
+        for (card, asks) in [(Card::Waking, false), (Card::WifiOff, true)] {
+            let items = Vec::new();
+            let out = draw(&mut f, &AddData { card, items });
+            assert_hits(&out.hits);
+            assert_eq!(out.hits.of(&All::Add(Act::TurnOnWifi)).is_some(), asks);
+            assert!(out.hits.of(&All::Add(Act::Retry)).is_none());
+        }
     }
 }
