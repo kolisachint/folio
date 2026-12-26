@@ -100,7 +100,7 @@ void failures()
     CHECK(!SleepPolicy::slept(999) && SleepPolicy::slept(1000));
     CHECK(p.suspendTick(at + 19999).act == Act::Wait);
     CHECK(p.suspendTick(at + 20000).act == Act::Fail);
-    p.failed();
+    CHECK(p.phase() == Phase::Awake && p.pending());
     // No more automatic attempts, even after new contact; the button still tries.
     CHECK(p.due(10 * kMin, 0, 0, kBattery).act == Act::Wait);
     CHECK(p.due(30 * kMin, 20 * kMin, 0, kBattery).waitMs == -1);
@@ -184,6 +184,38 @@ void buttonWakes()
     CHECK(p.quietWakes() == 0);
 }
 
+void lateAndAborted()
+{
+    // A power key with no suspend 3 s later: cancelled, not a failure.
+    SleepPolicy p(kMin, 0);
+    const int64_t at = toSuspend(p, kMin, 0);
+    p.powerKey(at + 1000);
+    p.powerKey(at + 2000);  // the first one counts
+    CHECK(p.suspendTick(at + 3999).act == Act::Wait);
+    CHECK(p.suspendTick(at + 4000).act == Act::Cancel);
+    CHECK(p.phase() == Phase::Awake && p.pending());
+    CHECK(!p.lateResume(999) && p.lateResume(1000));
+    CHECK(p.due(at + 5000, 0, 0, kBattery).act == Act::Wait);
+    CHECK(p.due(at + 4000 + kMin, 0, 0, kBattery).act == Act::Ask);
+    // It happens late after all.
+    p.resumed(at + 70000, 0, 30, kBattery);
+    CHECK(!p.pending() && !p.lateResume(30000) && p.phase() == Phase::Awake);
+    CHECK(p.ignoringKeys(at + 70000));
+
+    // A key near the 20 s limit still cancels rather than fails.
+    SleepPolicy a(kMin, 0);
+    const int64_t t = toSuspend(a, kMin, 0);
+    a.powerKey(t + 19000);
+    CHECK(a.suspendTick(t + 20000).act == Act::Wait);
+    CHECK(a.suspendTick(t + 22000).act == Act::Cancel);
+    // The next suspend replaces the pending one, with no key left over.
+    const int64_t next = toSuspend(a, t + 22000 + kMin, 0);
+    CHECK(!a.pending());
+    CHECK(a.suspendTick(next + 3000).act == Act::Wait);
+    a.failed();  // alarm or systemctl: nothing left to wait for
+    CHECK(!a.pending());
+}
+
 void testMode()
 {
     SleepPolicy p(5000, 30);
@@ -221,6 +253,7 @@ int main()
     wakes();
     quits();
     buttonWakes();
+    lateAndAborted();
     testMode();
     key();
     printf("sleep_policy_test: ok\n");

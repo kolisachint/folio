@@ -243,9 +243,14 @@ linked in.
 - Failure: no good alarm, `systemctl` fails or no sleep within 20 s: WAKE 1, and
   no more automatic attempts this session (the button still tries). The idle
   exit then applies.
-- Every quit clears the alarm the shell set, except one after `systemctl
-  suspend` started and before the resume was seen: the tablet may still sleep,
-  and the alarm only wakes it.
+- A power key during `systemctl suspend` with no sleep 3 s later: WAKE 1, not a
+  failure.
+- After the 20 s limit or that key, the queued suspend may still happen: the
+  alarm stays set, and a late sleep is handled as a wake before the next key
+  press or idle check.
+- Every quit clears the alarm the shell set, except while a `systemctl
+  suspend` is under way or may still happen and no resume was seen: the alarm
+  only wakes the tablet.
 - Test on the tablet: `--sleep-test N` (10 to 600) sets the alarm N s ahead,
   allows external power and takes that wake as an ordinary one;
   `--sleep-seconds N`, only with it, replaces the sleep minutes. Every step is

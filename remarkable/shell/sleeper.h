@@ -39,6 +39,7 @@ private:
     void ask(int reason);
     void suspend();
     void resume(qint64 gap);
+    bool lateResume(); // a given-up suspend happened after all
     void fail(const char *why);
     void stop(); // the session is over
     bool setAlarm(int seconds);

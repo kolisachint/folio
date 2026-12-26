@@ -43,6 +43,7 @@ public:
     static constexpr int64_t kAnswerMs = 5000;    // wait for ASLEEP
     static constexpr int64_t kPanelMs = 1500;     // for the panel to show the rest screen
     static constexpr int64_t kResumeMs = 20000;   // suspend must have happened by then
+    static constexpr int64_t kAbortMs = 3000;     // ...or by this long after a power key
     static constexpr int64_t kGapMs = 1000;       // BOOTTIME - MONOTONIC growth of a sleep
     static constexpr int64_t kQuietWakeMs = 60000;  // idle time after an untouched wake
     static constexpr int64_t kKeyDeadMs = 3000;   // keys ignored after a resume
@@ -69,6 +70,10 @@ public:
     int quietWakes() const { return quietWakes_; }
     // The power button woke the tablet from the last sleep.
     bool ownerWoke() const { return ownerWoke_; }
+    // A suspend was given up on but is still queued: it may happen late. Its
+    // alarm stays set, and a gap counted from its start is its resume.
+    bool pending() const { return pending_; }
+    bool lateResume(int64_t gap) const { return pending_ && slept(gap); }
 
     // Why sleeping is not allowed now, or nullptr.
     const char *refusal(const Power &p) const
@@ -122,6 +127,8 @@ public:
     {
         if (phase_ == Phase::Suspending) {
             keyAt_ = t;
+            if (abortKeyAt_ == kNever)
+                abortKeyAt_ = t;
         } else if (phase_ == Phase::Awake && t >= wokeAt_ - kKeyBeforeMs &&
                    t < wokeAt_ + kKeyDeadMs) {
             ownerWoke_ = true;
@@ -169,7 +176,8 @@ public:
             if (!why) {
                 phase_ = Phase::Suspending;
                 since_ = now;
-                keyAt_ = kNever;
+                keyAt_ = abortKeyAt_ = kNever;
+                pending_ = false;  // this suspend replaces an older one
                 return {Act::Suspend, -1, nullptr};
             }
         }
@@ -182,11 +190,25 @@ public:
     // Suspending: gap = how much BOOTTIME - MONOTONIC grew since the start.
     static bool slept(int64_t gap) { return gap >= kGapMs; }
 
+    // No gap yet. A power key means the owner is there and the suspend was
+    // likely aborted: Cancel (WAKE 1, not a failure) 3 s after it. With no key,
+    // Fail at 20 s. Either way the queued suspend is pending().
     Step suspendTick(int64_t now)
     {
-        if (phase_ == Phase::Suspending && now - since_ >= kResumeMs)
-            return {Act::Fail, -1, "no suspend within 20 s"};
-        return wait(-1);
+        if (phase_ != Phase::Suspending)
+            return wait(-1);
+        if (abortKeyAt_ != kNever) {
+            if (now - abortKeyAt_ < kAbortMs)
+                return wait(-1);
+            notNow(now);
+            pending_ = true;
+            return {Act::Cancel, -1, "power button, and no suspend"};
+        }
+        if (now - since_ < kResumeMs)
+            return wait(-1);
+        failed();
+        pending_ = true;
+        return {Act::Fail, -1, "no suspend within 20 s"};
     }
 
     // The alarm or the suspend did not work.
@@ -194,6 +216,7 @@ public:
     {
         phase_ = Phase::Awake;
         failed_ = true;
+        pending_ = false;
     }
 
     // The tablet slept and is back. Quit = give the tablet to the stock UI.
@@ -203,6 +226,7 @@ public:
             quietWakes_ = 0;
         ownerWoke_ = keyAt_ >= now - kKeyBeforeMs;
         keyAt_ = kNever;
+        pending_ = false;
         quietWakes_ = ownerWoke_ ? 0 : quietWakes_ + 1;
         wokeAt_ = now;
         phase_ = Phase::Awake;
@@ -234,7 +258,9 @@ private:
     int64_t notBefore_ = 0;
     int64_t wokeAt_ = kNever;  // last resume
     int64_t keyAt_ = kNever;   // last power key event during the suspend
+    int64_t abortKeyAt_ = kNever;  // first power key event during the suspend
     bool ownerWoke_ = false;
+    bool pending_ = false;
     int quietWakes_ = 0;              // wakes in a row with no contact
     bool failed_ = false;
 };

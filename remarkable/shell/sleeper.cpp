@@ -97,6 +97,8 @@ Sleeper::Sleeper(CoreLink *link, PageView *page, qint64 idleMs, int testSeconds,
     systemctl_.setProcessChannelMode(QProcess::ForwardedChannels);
     connect(&systemctl_, &QProcess::finished, this,
             [this](int code, QProcess::ExitStatus status) {
+                if (stopped_)
+                    return;
                 if (status == QProcess::NormalExit && code == 0)
                     return;  // queued: the resume check says what happened
                 qWarning() << "sleep: systemctl ended with" << code;
@@ -109,7 +111,7 @@ Sleeper::Sleeper(CoreLink *link, PageView *page, qint64 idleMs, int testSeconds,
                     fail("systemctl failed");
             });
     connect(&systemctl_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
-        if (e == QProcess::FailedToStart &&
+        if (!stopped_ && e == QProcess::FailedToStart &&
             policy_.phase() == folio::SleepPolicy::Phase::Suspending)
             fail("systemctl did not start");
     });
@@ -131,14 +133,16 @@ void Sleeper::stop()
     if (stopped_)
         return;
     stopped_ = true;
+    // ~QProcess may still emit finished, which must not touch the alarm.
+    systemctl_.disconnect(this);
     due_.stop();
     step_.stop();
     if (keyNote_)
         keyNote_->setEnabled(false);
-    // Quitting while `systemctl suspend` is under way: the tablet may still
-    // sleep, so the alarm stays unless the resume has happened. A set alarm only
+    // Quitting while a `systemctl suspend` is under way or queued: the tablet may
+    // still sleep, so the alarm stays unless the resume has happened. A set alarm only
     // wakes the tablet; a cleared one loses the safety net.
-    if (policy_.phase() == folio::SleepPolicy::Phase::Suspending &&
+    if ((policy_.phase() == folio::SleepPolicy::Phase::Suspending || policy_.pending()) &&
         !folio::SleepPolicy::slept(sleptGapMs() - gapBefore_)) {
         if (alarmSet_)
             qInfo() << "sleep: quitting during a suspend, wake alarm left set";
@@ -195,6 +199,8 @@ bool Sleeper::readKey(bool &pressed)
 void Sleeper::onPowerKey()
 {
     bool pressed = false;
+    if (!stopped_)
+        lateResume(); // first: it reads and drops the keys
     while (readKey(pressed)) {
     }
     if (!pressed || stopped_)
@@ -208,9 +214,19 @@ void Sleeper::onPowerKey()
     }
 }
 
+bool Sleeper::lateResume()
+{
+    const qint64 gap = sleptGapMs() - gapBefore_;
+    if (!policy_.lateResume(gap))
+        return false;
+    qInfo() << "sleep: the suspend happened late";
+    resume(gap);
+    return true;
+}
+
 void Sleeper::arm()
 {
-    if (stopped_)
+    if (stopped_ || lateResume()) // resume() arms
         return;
     const qint64 now = monoMs();
     const folio::SleepPolicy::Step s =
@@ -256,15 +272,28 @@ void Sleeper::onAsleep(int ok)
 
 void Sleeper::onStep()
 {
-    if (stopped_)
+    if (stopped_ || lateResume())
         return;
     const qint64 now = monoMs();
     if (policy_.phase() == folio::SleepPolicy::Phase::Suspending) {
         const qint64 gap = sleptGapMs() - gapBefore_;
-        if (folio::SleepPolicy::slept(gap))
+        if (folio::SleepPolicy::slept(gap)) {
             resume(gap);
-        else if (const auto s = policy_.suspendTick(now); s.act == folio::SleepPolicy::Act::Fail)
-            fail(s.why);
+            return;
+        }
+        // Given up on, but maybe still queued: the alarm and gapBefore_ stay.
+        const folio::SleepPolicy::Step s = policy_.suspendTick(now);
+        if (s.act == folio::SleepPolicy::Act::Wait)
+            return;
+        if (s.act == folio::SleepPolicy::Act::Fail)
+            qWarning() << "sleep: failed:" << s.why << "- no more automatic attempts";
+        else
+            qInfo() << "sleep: cancelled:" << s.why;
+        step_.stop();
+        if (systemctl_.state() != QProcess::NotRunning)
+            systemctl_.kill();
+        link_->sendWake(folio::kWakeNotSlept, 0);
+        arm();
         return;
     }
     // Readings only matter at the end of the panel wait; they are two tiny reads.
