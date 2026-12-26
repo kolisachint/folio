@@ -13,7 +13,8 @@
 #     /etc/systemd/system/folio-app.service and
 #     /home/root/folio/bin/folio-launch;
 #   - daemon-reload, and clears the two units' failed state.
-# Books, notes and everything else in /home are untouched. Safe to
+# Books, notes and everything else in /home are untouched (wifi-restore.sh
+# stays: run-on-tablet.sh uses it too). Safe to
 # run twice: missing files and inactive units are fine. Shows the
 # plan and asks for "yes" (--yes skips) before removing anything.
 #

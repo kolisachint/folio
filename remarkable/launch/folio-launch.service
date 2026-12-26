@@ -33,6 +33,9 @@ StartLimitBurst=5
 
 [Service]
 Type=exec
+# After a restart with Folio's Wi-Fi still off (an empty battery): give it
+# back. It does nothing while a Folio unit runs, and may fail.
+ExecStartPre=-/usr/bin/env timeout 5 /bin/sh /home/root/folio/wifi-restore.sh
 ExecStart=/home/root/folio/bin/folio-launch
 Restart=on-failure
 RestartSec=30

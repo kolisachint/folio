@@ -5,7 +5,8 @@
 #
 #   remarkable/scripts/install.sh [--host 10.11.99.1] [--help]
 #
-# Copies bin/folio-remarkable, bin/folio-shell, run-on-tablet.sh and BUILD.txt.
+# Copies bin/folio-remarkable, bin/folio-shell, run-on-tablet.sh,
+# wifi-restore.sh and BUILD.txt.
 # Refuses unless:
 #   - the model starts with "reMarkable 2";
 #   - /home has at least 50 MB free;
@@ -58,7 +59,7 @@ else
     KIT="$(cd "$HERE/../.." && pwd -P)/target/remarkable-kit"
     [ -f "$KIT/BUILD.txt" ] || die "no kit at $KIT; run remarkable/scripts/fetch-build.sh first"
 fi
-FILES="bin/folio-remarkable bin/folio-shell run-on-tablet.sh BUILD.txt"
+FILES="bin/folio-remarkable bin/folio-shell run-on-tablet.sh wifi-restore.sh BUILD.txt"
 
 # --- Check the local kit against BUILD.txt -----------------------------------
 
@@ -68,7 +69,7 @@ done
 # bin/folio-launch is optional: it is in the kit only when the artifact had it.
 HAS_LAUNCH=0
 [ -f "$KIT/bin/folio-launch" ] && HAS_LAUNCH=1
-SUMS="bin/folio-remarkable bin/folio-shell run-on-tablet.sh"
+SUMS="bin/folio-remarkable bin/folio-shell run-on-tablet.sh wifi-restore.sh"
 [ "$HAS_LAUNCH" -eq 1 ] && SUMS="$SUMS bin/folio-launch"
 for rel in $SUMS; do
     # BUILD.txt lines are "<64 hex>  <path>": the path starts at column 67.

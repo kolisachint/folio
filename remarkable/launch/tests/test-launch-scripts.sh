@@ -201,7 +201,7 @@ for unit in $APP $LAU; do
 done
 # ExecStopPost order: within its line, reset-failed must come before
 # the xochitl start.
-order=$(grep '^ExecStopPost=' "$LAUNCH_DIR/$APP" | awk '{ r=index($0,"reset-failed xochitl"); s=index($0,"systemctl start xochitl"); print (r > 0 && s > r) ? "ok" : "bad" }')
+order=$(grep '^ExecStopPost=.*reset-failed' "$LAUNCH_DIR/$APP" | awk '{ r=index($0,"reset-failed xochitl"); s=index($0,"systemctl start xochitl"); print (r > 0 && s > r) ? "ok" : "bad" }')
 if [ "$order" = ok ]; then
     ok "folio-app resets xochitl's counter before starting it"
 else
@@ -262,6 +262,61 @@ rm -f "$BIN/mv"
 expect_rc "a failed rename does not block the start" 0
 if [ "$(size_of "$LOGF")" = 1048587 ]; then ok "the shell still ran after a failed rename"; else bad "the shell still ran after a failed rename" "$OUT"; fi
 
+echo "== wifi-restore"
+RESTORE="$LAUNCH_DIR/wifi-restore.sh"
+if sh -n "$RESTORE" 2>/dev/null; then ok "parses: wifi-restore.sh"; else bad "parses: wifi-restore.sh"; fi
+for unit in $APP $LAU; do
+    check_line $unit "=-/usr/bin/env timeout 5 /bin/sh /home/root/folio/wifi-restore.sh" "$unit gives Wi-Fi back, bounded and harmless"
+done
+first=$(grep '^ExecStopPost=' "$LAUNCH_DIR/$APP" | head -n 1)
+case "$first" in *wifi-restore.sh) ok "folio-app gives Wi-Fi back before xochitl starts" ;; *) bad "folio-app gives Wi-Fi back before xochitl starts" "$first" ;; esac
+if grep -qi suspend "$RESTORE"; then bad "wifi-restore has no power commands"; else ok "wifi-restore has no power commands"; fi
+# A fake nmcli that fails its first FAKE_NMCLI_FAILS calls.
+cat > "$BIN/nmcli" <<'EOF'
+#!/bin/sh
+echo "nmcli $*" >> "$FAKE_LOG"
+[ "$(grep -c '^nmcli ' "$FAKE_LOG")" -gt "${FAKE_NMCLI_FAILS:-0}" ]
+EOF
+printf '#!/bin/sh\nexit 0\n' > "$BIN/sleep"
+chmod +x "$BIN/nmcli" "$BIN/sleep"
+wifi_tablet() {
+    new_tablet "$1"
+    mkdir -p "$FAKE_ROOT/folio/state"
+    cp "$RESTORE" "$FAKE_ROOT/folio/"
+    MARKER="$FAKE_ROOT/folio/state/wifi-was-on"
+    : > "$MARKER"
+}
+run_restore() { OUT=$(sh "$FAKE_ROOT/folio/wifi-restore.sh" 2>&1); RC=$?; }
+nmcli_calls() { grep -c '^nmcli ' "$FAKE_LOG" || true; }
+wifi_tablet wifi-on
+run_restore
+expect_rc "the marker turns Wi-Fi on" 0
+if grep -qx 'nmcli radio wifi on' "$FAKE_LOG"; then ok "with nmcli radio wifi on"; else bad "with nmcli radio wifi on" "$(cat "$FAKE_LOG")"; fi
+expect_absent "and the marker goes" "$MARKER"
+wifi_tablet wifi-none
+rm -f "$MARKER"
+run_restore
+expect_rc "no marker: nothing to do" 0
+if [ "$(nmcli_calls)" = 0 ]; then ok "no marker: Wi-Fi is left alone"; else bad "no marker: Wi-Fi is left alone" "$(cat "$FAKE_LOG")"; fi
+wifi_tablet wifi-late
+FAKE_NMCLI_FAILS=2 run_restore
+expect_rc "a NetworkManager that is late is asked again" 0
+expect_absent "then the marker goes" "$MARKER"
+wifi_tablet wifi-fails
+FAKE_NMCLI_FAILS=99 run_restore
+expect_rc "an nmcli that fails" 1
+expect_exists "keeps the marker" "$MARKER"
+for unit in folio folio-app; do
+    wifi_tablet "wifi-live-$unit"
+    printf 'active' > "$FAKE_ROOT/units/$unit.state"
+    run_restore
+    if [ "$(nmcli_calls)" = 0 ] && [ -e "$MARKER" ]; then ok "left alone while $unit runs"; else bad "left alone while $unit runs" "$(cat "$FAKE_LOG")"; fi
+    printf 'deactivating' > "$FAKE_ROOT/units/$unit.state"
+    run_restore
+    expect_absent "given back when $unit ends" "$MARKER"
+done
+rm -f "$BIN/nmcli" "$BIN/sleep"
+
 echo "== enable"
 new_tablet enable-ok
 run_enable --yes
@@ -269,6 +324,7 @@ expect_rc "enable succeeds" 0
 expect_same "binary installed" "$FAKE_BIN" "$FAKE_ROOT/folio/bin/folio-launch"
 expect_same "folio-app unit installed" "$LAUNCH_DIR/folio-app.service" "$FAKE_ROOT/etc/systemd/system/folio-app.service"
 expect_same "folio-launch unit installed" "$LAUNCH_DIR/folio-launch.service" "$FAKE_ROOT/etc/systemd/system/folio-launch.service"
+expect_same "wifi-restore.sh installed" "$LAUNCH_DIR/wifi-restore.sh" "$FAKE_ROOT/folio/wifi-restore.sh"
 expect_exists "watcher enabled marker" "$FAKE_ROOT/enabled/folio-launch"
 expect_absent "folio-app NOT enabled" "$FAKE_ROOT/enabled/folio-app"
 if grep -q 'systemctl start folio-launch.service' "$FAKE_LOG"; then ok "watcher started"; else bad "watcher started" "$(cat "$FAKE_LOG")"; fi
@@ -327,7 +383,7 @@ expect_out "help shows usage" "remarkable/launch/enable.sh"
 echo "== enable from an unpacked kit"
 KITDIR="$WORK/a kit"
 mkdir -p "$KITDIR/bin"
-cp "$LAUNCH_DIR"/enable.sh "$LAUNCH_DIR"/disable.sh "$LAUNCH_DIR"/*.service "$KITDIR/"
+cp "$LAUNCH_DIR"/enable.sh "$LAUNCH_DIR"/disable.sh "$LAUNCH_DIR"/wifi-restore.sh "$LAUNCH_DIR"/*.service "$KITDIR/"
 cp "$FAKE_BIN" "$KITDIR/bin/folio-launch"
 new_tablet enable-kit
 OUT=$(bash "$KITDIR/enable.sh" --yes 2>&1); RC=$?

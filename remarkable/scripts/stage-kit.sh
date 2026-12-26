@@ -12,6 +12,7 @@
 #   README.md              how to install, and how to go back
 #   bin/                   folio-remarkable, folio-shell, folio-launch
 #   run-on-tablet.sh       the safe runner, copied to the tablet
+#   wifi-restore.sh        gives Wi-Fi back after Folio, copied to the tablet
 #   BUILD.txt              version, commit, run and the sha256 of every file
 #                          that goes to the tablet; install.sh checks it
 #   install.sh add-books.sh run.sh stop.sh lib-ssh.sh    for the computer
@@ -83,7 +84,7 @@ cp "$SHELL_DIR/run-on-tablet.sh" "$KIT/"
 cp "$ROOT/remarkable/kit/README.md" "$KIT/README.md"
 # The scripts lie flat in the kit, so their help must not name repo folders.
 for s in scripts/install.sh scripts/add-books.sh scripts/run.sh scripts/stop.sh \
-         scripts/lib-ssh.sh launch/enable.sh launch/disable.sh; do
+         scripts/lib-ssh.sh launch/enable.sh launch/disable.sh launch/wifi-restore.sh; do
     sed -e '/^#/s#remarkable/scripts/##g' -e '/^#/s#remarkable/launch/##g' \
         "$ROOT/remarkable/$s" > "$KIT/$(basename "$s")"
 done
@@ -101,7 +102,7 @@ chmod 755 "$KIT/bin"/* "$KIT"/*.sh
     echo "staged: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo
     echo "sha256 (hash, two spaces, path inside the kit):"
-    (cd "$KIT" && shasum -a 256 bin/folio-remarkable bin/folio-shell run-on-tablet.sh bin/folio-launch)
+    (cd "$KIT" && shasum -a 256 bin/folio-remarkable bin/folio-shell run-on-tablet.sh wifi-restore.sh bin/folio-launch)
 } > "$KIT/BUILD.txt"
 
 tar -czf "$OUT/$NAME.tar.gz" -C "$OUT" "$NAME"

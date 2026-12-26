@@ -13,6 +13,7 @@ use crate::receiver::{Config, Event, Session, StartError, PORT};
 use crate::screens::add::{self, Act, AddData, Card, Item, What};
 use crate::screens::covers::BookFace;
 use crate::screens::{Drawn, Screen};
+use crate::wifi::Reach;
 
 /// Without a page load or an upload byte for this long, the server stops.
 /// The shell quits only after its own idle time from then (`tell_active`).
@@ -118,16 +119,17 @@ impl<L: Link> App<L> {
     /// Stops the server.
     pub(super) fn leave_add(&mut self) {
         self.add.session = None;
+        self.wifi.leave();
     }
 
     pub(super) fn add_act(&mut self, a: Act) -> io::Result<()> {
         match a {
-            Act::Retry => {
-                self.add.session = None;
-                self.add.card = Card::Starting;
-                self.update()
-            }
+            Act::Retry => self.wifi.retry(),
+            Act::TurnOnWifi => self.wifi.ask(),
         }
+        self.add.session = None;
+        self.add.card = Card::Starting;
+        self.update()
     }
 
     pub(super) fn draw_add(&mut self) -> Drawn {
@@ -165,15 +167,24 @@ impl<L: Link> App<L> {
         }
         let now = self.now();
         let a = &mut self.add;
-        if a.card == Card::Starting {
-            let started = match self.receiver.wifi_address() {
-                Some(addr) => self.receiver.start(Config {
-                    root: self.root.clone(),
-                    addr,
-                    port: PORT,
-                    out: None,
-                }),
-                None => Err(StartError::NoWifi),
+        if matches!(a.card, Card::Starting | Card::Waking) {
+            let receiver = &self.receiver;
+            let started = match self.wifi.reach(now, || receiver.wifi_address()) {
+                Reach::Waiting if a.card == Card::Waking => return Ok(()),
+                Reach::Waiting => Err(Card::Waking),
+                Reach::Off => Err(Card::WifiOff),
+                Reach::No => Err(Card::NoWifi),
+                Reach::Up(addr) => receiver
+                    .start(Config {
+                        root: self.root.clone(),
+                        addr,
+                        port: PORT,
+                        out: None,
+                    })
+                    .map_err(|e| match e {
+                        StartError::NoWifi => Card::NoWifi,
+                        StartError::Busy(why) => Card::Failed(why),
+                    }),
             };
             match started {
                 Ok(s) => {
@@ -184,8 +195,10 @@ impl<L: Link> App<L> {
                     };
                     a.session = Some(s);
                 }
-                Err(StartError::NoWifi) => a.card = Card::NoWifi,
-                Err(StartError::Busy(why)) => a.card = Card::Failed(why),
+                Err(card) => a.card = card,
+            }
+            if !matches!(a.card, Card::Waking | Card::Open { .. }) {
+                self.wifi.pause();
             }
             a.last_active = (self.clock)();
             return self.update();
@@ -255,6 +268,7 @@ impl<L: Link> App<L> {
             // Stopped: a file on its way will not come.
             a.session = None;
             a.rows.retain(|r| !matches!(r.kind, Kind::Receiving(..)));
+            self.wifi.pause();
         }
         if arrived {
             // A new book is in the folder; its title comes from the

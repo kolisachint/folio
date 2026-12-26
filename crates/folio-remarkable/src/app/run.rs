@@ -23,6 +23,8 @@ pub(super) const RECV_SLICE: Duration = Duration::from_millis(50);
 pub(super) const HELPER_SLICE: Duration = Duration::from_millis(10);
 /// Close Folio waits this long for its last picture to be on the panel.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
+/// Quitting waits this long to give Wi-Fi back.
+const WIFI_WAIT: Duration = Duration::from_secs(2);
 
 fn stopped_by_signal() -> bool {
     SIGTERM.load(std::sync::atomic::Ordering::SeqCst)
@@ -57,9 +59,13 @@ fn run<L: Link>(mut link: L, root: &Path, clock: Clock, lively: bool) -> i32 {
     let mut app = App::with_clock(link, root, w, h, state, clock);
     app.motion.on = lively;
     app.draw_ahead = lively;
+    if lively {
+        app.wifi = crate::wifi::Wifi::tablet(root);
+    }
     if let Err(e) = app.start_guarded() {
         eprintln!("folio-remarkable: cannot present the first screen: {e}");
         app.save_now();
+        app.wifi.finish(WIFI_WAIT);
         return 1;
     }
     loop {
@@ -120,6 +126,7 @@ impl<L: Link> App<L> {
         self.leave_add();
         self.leave_export();
         self.flush_ink();
+        self.wifi.finish(WIFI_WAIT);
         if quit {
             let _ = self.presenter.link.send_msg(&Msg::quit());
         }

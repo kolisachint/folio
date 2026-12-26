@@ -71,6 +71,8 @@ mkdir -p "$REPO/remarkable/scripts"
 (cd "$REPO" && git init -q && printf '/target\n' > .gitignore)
 cp "$HERE"/fetch-build.sh "$HERE"/install.sh "$HERE"/add-books.sh "$HERE"/lib-ssh.sh \
    "$HERE"/run.sh "$HERE"/stop.sh "$REPO/remarkable/scripts/"
+mkdir -p "$REPO/remarkable/launch"
+cp "$SRC_ROOT/remarkable/launch/wifi-restore.sh" "$REPO/remarkable/launch/"
 KIT="$REPO/target/remarkable-kit"
 GOOD_KIT="$WORK/kit-good"
 
@@ -130,7 +132,7 @@ grep -q 'select(.event != "pull_request")' "$FAKE_LOG" && ok "a pull request's r
 RM_BRANCH=other run_fetch
 grep -q -- '--branch other' "$FAKE_LOG" && ok "RM_BRANCH chooses the branch" || bad "RM_BRANCH chooses the branch" "$(cat "$FAKE_LOG")"
 run_fetch
-for f in bin/folio-remarkable bin/folio-shell run-on-tablet.sh BUILD.txt; do
+for f in bin/folio-remarkable bin/folio-shell run-on-tablet.sh wifi-restore.sh BUILD.txt; do
     [ -f "$KIT/$f" ] && ok "kit has $f" || bad "kit has $f"
 done
 expect_out "BUILD.txt has the run id" "run: 42"
@@ -177,7 +179,7 @@ cp "$FAKE_ROOT/folio/state/keep.txt" "$WORK/keep-state"
 cp "$FAKE_ROOT/folio/books/keep.epub" "$WORK/keep-book"
 run_install
 expect_rc "install to a reMarkable 2 succeeds" 0
-for f in bin/folio-remarkable bin/folio-shell run-on-tablet.sh BUILD.txt; do
+for f in bin/folio-remarkable bin/folio-shell run-on-tablet.sh wifi-restore.sh BUILD.txt; do
     expect_same "installed $f matches the kit" "$KIT/$f" "$FAKE_ROOT/folio/$f"
 done
 expect_no_leftovers "no temporary files left after install"
@@ -508,7 +510,7 @@ expect_rc "stage-kit does not write over a kit" 1
 UNPACKED="$WORK/My Downloads/folio-remarkable-kit-1.2.3"
 mkdir -p "$WORK/My Downloads"
 tar -xzf "$REL/folio-remarkable-kit-1.2.3.tar.gz" -C "$WORK/My Downloads"
-want="BUILD.txt README.md add-books.sh bin/folio-launch bin/folio-remarkable bin/folio-shell disable.sh enable.sh folio-app.service folio-launch.service install.sh lib-ssh.sh licenses/LICENSE licenses/OFL.txt licenses/THIRD_PARTY_LICENSES run-on-tablet.sh run.sh stop.sh"
+want="BUILD.txt README.md add-books.sh bin/folio-launch bin/folio-remarkable bin/folio-shell disable.sh enable.sh folio-app.service folio-launch.service install.sh lib-ssh.sh licenses/LICENSE licenses/OFL.txt licenses/THIRD_PARTY_LICENSES run-on-tablet.sh run.sh stop.sh wifi-restore.sh"
 got=$(cd "$UNPACKED" && find . -type f | sed 's#^\./##' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')
 [ "$got" = "$want" ] && ok "the kit holds exactly its files" || bad "the kit holds exactly its files" "$got"
 grep -q '^acrate .*MIT' "$UNPACKED/licenses/THIRD_PARTY_LICENSES" && ok "the kit has the licence list" || bad "the kit has the licence list"
@@ -535,7 +537,7 @@ echo state > "$FAKE_ROOT/folio/state/keep.txt"
 in_kit install.sh
 expect_rc "kit: install" 0
 expect_out "kit: install says which kit it took" "kit: $UNPACKED"
-for f in bin/folio-remarkable bin/folio-shell run-on-tablet.sh BUILD.txt; do
+for f in bin/folio-remarkable bin/folio-shell run-on-tablet.sh wifi-restore.sh BUILD.txt; do
     expect_same "kit: installed $f" "$UNPACKED/$f" "$FAKE_ROOT/folio/$f"
 done
 [ "$(cat "$FAKE_ROOT/folio/state/keep.txt")" = state ] && ok "kit: state/ untouched" || bad "kit: state/ untouched"
