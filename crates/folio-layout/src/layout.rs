@@ -257,6 +257,12 @@ pub struct GrayImage {
 /// Supplies decoded images by the `src` the parser resolved.
 pub trait ImageSource {
     fn load(&mut self, src: &str) -> Option<GrayImage>;
+
+    /// The size of what `load` would return. Measuring pages
+    /// ([`page_starts`], [`measure_cached`]) asks only this.
+    fn size(&mut self, src: &str) -> Option<(u32, u32)> {
+        self.load(src).map(|i| (i.w, i.h))
+    }
 }
 
 /// An [`ImageSource`] with no images; every image shows its alt text.
@@ -489,6 +495,8 @@ struct Ctx<'a> {
     style: PageStyle,
     /// Tallest image; less for the logos on a picture page.
     image_h: f32,
+    /// Only heights are wanted: images are sized, not decoded.
+    measure: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -526,6 +534,7 @@ impl<'a> Ctx<'a> {
                     && (style.justify_all_sizes || s.size_px <= JUSTIFY_MAX_PX),
             style,
             image_h: s.content_h(),
+            measure: false,
         }
     }
 
@@ -940,12 +949,36 @@ fn body_flow(ctx: &Ctx, indent: f32) -> Flow {
     }
 }
 
+/// The size of an `iw` x `ih` image scaled to fit `max_w` x `max_h`, at
+/// most `most` times.
+fn scaled_size(iw: u32, ih: u32, max_w: f32, max_h: f32, most: f32) -> (u32, u32) {
+    let (iw, ih) = (iw.max(1), ih.max(1));
+    let s = (max_w / iw as f32).min(max_h / ih as f32).min(most);
+    let w = ((iw as f32 * s) as u32).max(1);
+    let h = ((ih as f32 * s) as u32).max(1);
+    (w, h)
+}
+
+/// An image of a size alone, for measuring.
+fn unpainted((w, h): (u32, u32)) -> GrayImage {
+    GrayImage {
+        w,
+        h,
+        pixels: Vec::new(),
+    }
+}
+
+/// The image at `src`; without pixels when only measuring.
+fn source_image(ctx: &mut Ctx, src: &str) -> Option<GrayImage> {
+    if ctx.measure {
+        ctx.images.size(src).map(unpainted)
+    } else {
+        ctx.images.load(src)
+    }
+}
+
 fn scale_image(img: &GrayImage, max_w: f32, max_h: f32) -> GrayImage {
-    let s = (max_w / img.w.max(1) as f32)
-        .min(max_h / img.h.max(1) as f32)
-        .min(2.0);
-    let w = ((img.w as f32 * s) as u32).max(1);
-    let h = ((img.h as f32 * s) as u32).max(1);
+    let (w, h) = scaled_size(img.w, img.h, max_w, max_h, 2.0);
     let mut pixels = Vec::with_capacity((w * h) as usize);
     for y in 0..h {
         let sy = ((y as u64 * img.h as u64) / h as u64).min(img.h.saturating_sub(1) as u64) as u32;
@@ -967,9 +1000,7 @@ fn scale_image(img: &GrayImage, max_w: f32, max_h: f32) -> GrayImage {
 /// samples when enlarging and averages when shrinking.
 pub fn smooth_image(img: &GrayImage, max_w: f32, max_h: f32, most: f32) -> GrayImage {
     let (iw, ih) = (img.w.max(1), img.h.max(1));
-    let s = (max_w / iw as f32).min(max_h / ih as f32).min(most);
-    let w = ((iw as f32 * s) as u32).max(1);
-    let h = ((ih as f32 * s) as u32).max(1);
+    let (w, h) = scaled_size(iw, ih, max_w, max_h, most);
     if img.pixels.len() < (iw * ih) as usize {
         return scale_image(img, max_w, max_h);
     }
@@ -1245,10 +1276,22 @@ fn flatten(
                 }],
             });
         }
-        Block::Image { src, alt } => match ctx.images.load(src) {
+        Block::Image { src, alt } => match source_image(ctx, src) {
             Some(img) => {
                 let small = ctx.style.small_image_px;
-                let img = if small == 0 {
+                let img = if ctx.measure {
+                    let most = if small > 0 && img.w.max(img.h) <= small {
+                        1.0
+                    } else {
+                        2.0
+                    };
+                    let max_h = if small == 0 {
+                        ctx.content_h
+                    } else {
+                        ctx.image_h
+                    };
+                    unpainted(scaled_size(img.w, img.h, w, max_h, most))
+                } else if small == 0 {
                     scale_image(&img, w, ctx.content_h)
                 } else {
                     let most = if img.w.max(img.h) <= small { 1.0 } else { 2.0 };
@@ -1420,7 +1463,7 @@ fn picture_page(ctx: &mut Ctx, ch: &Chapter) -> Option<Picture> {
     let mut best: Option<(usize, GrayImage)> = None;
     for (i, b) in ch.blocks.iter().enumerate() {
         if let Block::Image { src, .. } = b {
-            if let Some(img) = ctx.images.load(src) {
+            if let Some(img) = source_image(ctx, src) {
                 let area = |g: &GrayImage| u64::from(g.w) * u64::from(g.h);
                 if best.as_ref().is_none_or(|(_, o)| area(&img) > area(o)) {
                     best = Some((i, img));
@@ -1458,7 +1501,12 @@ fn picture_page(ctx: &mut Ctx, ch: &Chapter) -> Option<Picture> {
     if room < 0.35 * ctx.content_h {
         return None;
     }
-    let img = smooth_image(&img, ctx.style.picture_w_px, room, 4.0);
+    let max_w = ctx.style.picture_w_px;
+    let img = if ctx.measure {
+        unpainted(scaled_size(img.w, img.h, max_w, room, 4.0))
+    } else {
+        smooth_image(&img, max_w, room, 4.0)
+    };
     let x = ctx.style.picture_left_px + (ctx.style.picture_w_px - img.w as f32) / 2.0;
     Some(Picture {
         block,
@@ -1489,7 +1537,8 @@ pub fn paginate_from(
     start: Pos,
     images: &mut dyn ImageSource,
 ) -> Page {
-    paginate_with(fonts, s, ch, start, images, &mut None, PageStyle::default())
+    let style = PageStyle::default();
+    paginate_with(fonts, s, ch, start, images, &mut None, style, false)
 }
 
 /// Like [`paginate_from`] with an explicit [`PageStyle`].
@@ -1501,7 +1550,7 @@ pub fn paginate_from_styled(
     images: &mut dyn ImageSource,
     style: PageStyle,
 ) -> Page {
-    paginate_with(fonts, s, ch, start, images, &mut None, style)
+    paginate_with(fonts, s, ch, start, images, &mut None, style, false)
 }
 
 /// Lays out a page like [`paginate_from`], reusing the block lines in `cache`.
@@ -1529,12 +1578,25 @@ pub fn paginate_cached_styled(
     cache: &mut PageCache,
     style: PageStyle,
 ) -> Page {
-    if cache.settings.as_ref() != Some(s) || cache.style != style {
-        cache.settings = Some(s.clone());
-        cache.style = style;
-        cache.block = None;
-    }
-    paginate_with(fonts, s, ch, start, images, &mut cache.block, style)
+    cache.restart_for(s, style, false);
+    paginate_with(fonts, s, ch, start, images, &mut cache.block, style, false)
+}
+
+/// [`paginate_cached`] for counting pages: the same `start`, `end` and
+/// `at_chapter_end`, but images are only sized ([`ImageSource::size`]), so
+/// the page must not be drawn (its images would be missing). A cache passed
+/// to both starts over at each change, so lines without pixels are never drawn.
+pub fn measure_cached(
+    fonts: &mut Fonts,
+    s: &Settings,
+    ch: &Chapter,
+    start: Pos,
+    images: &mut dyn ImageSource,
+    cache: &mut PageCache,
+) -> Page {
+    let style = PageStyle::default();
+    cache.restart_for(s, style, true);
+    paginate_with(fonts, s, ch, start, images, &mut cache.block, style, true)
 }
 
 /// Block lines for [`paginate_cached`]. A long block is laid out once, not
@@ -1543,6 +1605,7 @@ pub fn paginate_cached_styled(
 pub struct PageCache {
     settings: Option<Settings>,
     style: PageStyle,
+    measure: bool,
     block: BlockMemo,
 }
 
@@ -1556,6 +1619,16 @@ impl PageCache {
     pub fn clear(&mut self) {
         *self = Self::default();
     }
+
+    /// Drops the lines if they were made another way.
+    fn restart_for(&mut self, s: &Settings, style: PageStyle, measure: bool) {
+        if self.settings.as_ref() != Some(s) || self.style != style || self.measure != measure {
+            self.settings = Some(s.clone());
+            self.style = style;
+            self.measure = measure;
+            self.block = None;
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1567,8 +1640,10 @@ fn paginate_with(
     images: &mut dyn ImageSource,
     memo: &mut BlockMemo,
     style: PageStyle,
+    measure: bool,
 ) -> Page {
     let mut ctx = Ctx::with_style(fonts, images, s, style);
+    ctx.measure = measure;
     let images = |b: &&Block| matches!(b, Block::Image { .. });
     if ch.blocks.iter().filter(images).count() > 2 {
         ctx.style.small_image_px /= 2;
@@ -1618,45 +1693,30 @@ fn paginate_with(
             // First body paragraph of the chapter: every block
             // before it is a heading or a title-repeating paragraph
             // (Alice opens heading, title paragraph, then body).
-            let para_text = |blk: &Block| -> Option<String> {
-                match blk {
-                    Block::Paragraph(runs) => Some(runs.iter().map(|r| r.text.as_str()).collect()),
-                    _ => None,
-                }
-            };
-            let heading_texts: Vec<String> = ch.blocks[..b]
-                .iter()
-                .filter_map(|x| match x {
+            // `all` stops at the first body paragraph, so later blocks
+            // do not scan the chapter again.
+            let is_title_para = |blk: &Block| -> bool {
+                let Block::Paragraph(runs) = blk else {
+                    return false;
+                };
+                let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+                let t = text.trim();
+                ch.blocks[..b].iter().any(|x| match x {
                     Block::Heading { text, .. } => {
-                        Some(text.iter().map(|r| r.text.as_str()).collect::<String>())
+                        let h: String = text.iter().map(|r| r.text.as_str()).collect();
+                        let h = h.trim();
+                        h.eq_ignore_ascii_case(t)
+                            || h.to_ascii_lowercase().ends_with(&t.to_ascii_lowercase())
                     }
-                    _ => None,
+                    _ => false,
                 })
-                .collect();
-            let is_title_para = para_text(&ch.blocks[b]).is_some_and(|t| {
-                let t = t.trim();
-                heading_texts.iter().any(|h| {
-                    let h = h.trim();
-                    h.eq_ignore_ascii_case(t)
-                        || h.to_ascii_lowercase().ends_with(&t.to_ascii_lowercase())
-                        || t.eq_ignore_ascii_case(h)
-                })
-            });
+            };
             let first_para = !plain
                 && matches!(ch.blocks[b], Block::Paragraph(_))
-                && !is_title_para
-                && ch.blocks[..b].iter().all(|x| match x {
-                    Block::Heading { .. } => true,
-                    Block::Paragraph(_) => para_text(x).is_some_and(|t| {
-                        let t = t.trim();
-                        heading_texts.iter().any(|h| {
-                            let h = h.trim();
-                            h.eq_ignore_ascii_case(t)
-                                || h.to_ascii_lowercase().ends_with(&t.to_ascii_lowercase())
-                        })
-                    }),
-                    _ => false,
-                });
+                && ch.blocks[..b]
+                    .iter()
+                    .all(|x| matches!(x, Block::Heading { .. }) || is_title_para(x))
+                && !is_title_para(&ch.blocks[b]);
             let lines = match &ch.blocks[b] {
                 _ if picture.as_ref().is_some_and(|p| p.block == b) => {
                     picture.take().map(|p| vec![p.line]).unwrap_or_default()
@@ -1785,6 +1845,10 @@ pub fn render_clipped(fonts: &mut Fonts, page: &Page, canvas: &mut Canvas, dy: i
                     );
                 }
                 Op::Image { x, img } => {
+                    // A measured page has sizes only.
+                    if img.pixels.len() < (img.w * img.h) as usize {
+                        continue;
+                    }
                     let (x0, y0) = (x.round() as i32, top.round() as i32);
                     for iy in 0..img.h as i32 {
                         for ix in 0..img.w as i32 {
@@ -1825,11 +1889,22 @@ pub fn page_starts_from(
     from: Pos,
     images: &mut dyn ImageSource,
 ) -> Vec<Pos> {
+    measure_starts(fonts, s, ch, from, images, PageStyle::default())
+}
+
+fn measure_starts(
+    fonts: &mut Fonts,
+    s: &Settings,
+    ch: &Chapter,
+    from: Pos,
+    images: &mut dyn ImageSource,
+    style: PageStyle,
+) -> Vec<Pos> {
     let mut starts = vec![from];
     let mut memo: BlockMemo = None;
     loop {
         let at = starts.last().copied().unwrap_or(from);
-        let p = paginate_with(fonts, s, ch, at, images, &mut memo, PageStyle::default());
+        let p = paginate_with(fonts, s, ch, at, images, &mut memo, style, true);
         if p.at_chapter_end || p.end <= p.start {
             return starts;
         }
@@ -2828,6 +2903,106 @@ mod tests {
             }
             at = p.end;
         }
+    }
+
+    /// Images named "WxH"; any other name is missing. Counts the loads.
+    struct Named(usize);
+    impl ImageSource for Named {
+        fn load(&mut self, src: &str) -> Option<GrayImage> {
+            self.0 += 1;
+            let (w, h) = self.size(src)?;
+            Some(GrayImage {
+                w,
+                h,
+                pixels: vec![90; (w * h) as usize],
+            })
+        }
+        fn size(&mut self, src: &str) -> Option<(u32, u32)> {
+            let (w, h) = src.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        }
+    }
+
+    #[test]
+    fn measured_starts_match_decoded_pages_and_load_nothing() {
+        let pic = |src: &str| Block::Image {
+            src: src.into(),
+            alt: "a picture ".repeat(30),
+        };
+        let mut long = vec![head("Title"), para("Title")];
+        for src in [
+            "40x30", "600x800", "90x900", "900x90", "1x1", "gone", "280x140",
+        ] {
+            long.push(para(&words(70)));
+            long.push(pic(src));
+        }
+        long.push(para(&words(200)));
+        let chapters = [
+            chapter(long),
+            chapter(vec![pic("280x140"), para("One short line.")]),
+            chapter(vec![pic("90x40"), pic("200x400"), para("Two.")]),
+        ];
+        let small = Settings::default();
+        let big = Settings {
+            size_px: 40.0,
+            roomy: true,
+            ..Settings::default()
+        };
+        let picture = PageStyle {
+            small_image_px: 100,
+            picture_left_px: 20.0,
+            picture_w_px: 560.0,
+            ..opening_style()
+        };
+        let fine = PageStyle {
+            fine: Some(Fine {
+                line_px: 36.0,
+                deva_line_px: 40.0,
+                hyphenate: true,
+                para_gap_px: 0.0,
+                dark: false,
+            }),
+            ..picture
+        };
+        let mut f = Fonts::new();
+        for ch in &chapters {
+            for s in [&small, &big] {
+                for style in [PageStyle::default(), picture, fine] {
+                    let mut drawn = vec![(0, 0)];
+                    loop {
+                        let at = drawn[drawn.len() - 1];
+                        let p = paginate_from_styled(&mut f, s, ch, at, &mut Named(0), style);
+                        if p.at_chapter_end || p.end <= p.start {
+                            break;
+                        }
+                        drawn.push(p.end);
+                    }
+                    let mut images = Named(0);
+                    let measured = measure_starts(&mut f, s, ch, (0, 0), &mut images, style);
+                    assert_eq!(measured, drawn, "{s:?} {style:?}");
+                    assert_eq!(images.0, 0, "measuring loads nothing");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_shared_cache_never_draws_measured_lines() {
+        let ch = chapter(vec![Block::Image {
+            src: "40x30".into(),
+            alt: String::new(),
+        }]);
+        let (mut f, s) = (Fonts::new(), Settings::default());
+        let (mut images, mut cache) = (Named(0), PageCache::new());
+        let m = measure_cached(&mut f, &s, &ch, (0, 0), &mut images, &mut cache);
+        assert_eq!(images.0, 0);
+        let p = paginate_cached(&mut f, &s, &ch, (0, 0), &mut images, &mut cache);
+        assert_eq!((m.end, image_of(&m)), (p.end, image_of(&p)));
+        let mut c = Canvas::new(s.width, s.height);
+        render(&mut f, &m, &mut c);
+        assert!(c.pixels.iter().all(|&v| v == 255));
+        render(&mut f, &p, &mut c);
+        assert!(c.pixels.iter().any(|&v| v < 255));
     }
 
     #[test]

@@ -41,6 +41,23 @@ mod opens {
 }
 
 #[cfg(test)]
+mod decodes {
+    use std::cell::Cell;
+
+    thread_local! {
+        static DECODES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn bump() {
+        DECODES.with(|c| c.set(c.get() + 1));
+    }
+
+    pub(super) fn get() -> usize {
+        DECODES.with(|c| c.get())
+    }
+}
+
+#[cfg(test)]
 pub use opens::{get as open_count, reset as reset_open_count};
 
 #[cfg(test)]
@@ -111,6 +128,9 @@ const PDF_REGION_MIN_RATIO: f32 = 2.5;
 /// Decoded images are shrunk to fit this box.
 const MAX_W: u32 = 600;
 const MAX_H: u32 = 800;
+/// Most bytes of fitted pictures a book keeps, so a redraw or a turn back
+/// does not decode. Six full pages.
+const PICTURE_CACHE_BYTES: usize = 3 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -253,6 +273,18 @@ pub struct Book {
     store: Store,
     /// The table of contents, built by the first [`Book::toc`] call.
     toc: Option<Vec<TocEntry>>,
+    pictures: Pictures,
+}
+
+/// What is known of the book's pictures (not the `pdf:` pages, which have
+/// their own cache).
+#[derive(Default)]
+struct Pictures {
+    /// Fitted size of each source looked at; `None` for one that is missing
+    /// or failed to decode, which is not tried again.
+    sizes: HashMap<String, Option<(u32, u32)>>,
+    /// Fitted pictures, newest first, within [`PICTURE_CACHE_BYTES`].
+    decoded: Vec<(String, GrayImage)>,
 }
 
 /// Most contents entries a book shows. A longer TOC is cut.
@@ -1225,8 +1257,50 @@ impl ImageSource for BookImages<'_> {
             // Layout only sizes the page; the app draws it with `pdf_page_at`.
             return self.book.pdf_image(page.parse().ok()?).map(fit);
         }
-        let bytes = self.book.image_bytes(src)?;
-        decode(&bytes)
+        if self.book.pictures.sizes.get(src) == Some(&None) {
+            return None;
+        }
+        let cache = &mut self.book.pictures.decoded;
+        if let Some(at) = cache.iter().position(|(s, _)| s == src) {
+            let hit = cache.remove(at);
+            cache.insert(0, hit);
+            return Some(cache[0].1.clone());
+        }
+        #[cfg(test)]
+        decodes::bump();
+        let img = self.book.image_bytes(src).and_then(|b| decode(&b));
+        let size = img.as_ref().map(|i| (i.w, i.h));
+        self.book.pictures.sizes.insert(src.to_string(), size);
+        let img = img?;
+        let cache = &mut self.book.pictures.decoded;
+        cache.insert(0, (src.to_string(), img.clone()));
+        while cache.iter().map(|(_, i)| i.pixels.len()).sum::<usize>() > PICTURE_CACHE_BYTES {
+            cache.pop();
+        }
+        Some(img)
+    }
+
+    /// From the header alone. A picture with a good header and broken data
+    /// has a size until a `load` has failed; then it has none, so that later
+    /// layouts agree with what is drawn.
+    fn size(&mut self, src: &str) -> Option<(u32, u32)> {
+        if let Some(page) = src.strip_prefix("pdf:") {
+            // The size of the raster, from the trim box alone.
+            let p = self
+                .book
+                .pdf_render_params(page.parse().ok()?, PDF_LAYOUT_W)?;
+            let side = |v: f32| (v.round() as u32).max(1);
+            return Some(fit_size(side(p.bw), side(p.bh)));
+        }
+        if let Some(&size) = self.book.pictures.sizes.get(src) {
+            return size;
+        }
+        let size = self.book.image_bytes(src).and_then(|b| {
+            let (w, h) = dimensions(&b)?;
+            Some(fit_size(w, h))
+        });
+        self.book.pictures.sizes.insert(src.to_string(), size);
+        size
     }
 }
 
@@ -1367,6 +1441,7 @@ fn open_epub(path: &Path, rel: &str, name: &str) -> Result<Book, BookError> {
         size,
         store: Store::Epub(epub),
         toc: None,
+        pictures: Pictures::default(),
     })
 }
 
@@ -1398,6 +1473,7 @@ fn md_book(
             dir_rel,
         },
         toc: None,
+        pictures: Pictures::default(),
     })
 }
 
@@ -1428,6 +1504,7 @@ fn open_pdf(path: &Path, rel: &str, name: &str) -> Result<Book, BookError> {
             thumbs: Vec::new(),
         },
         toc: None,
+        pictures: Pictures::default(),
     })
 }
 
@@ -1443,6 +1520,7 @@ fn open_txt(path: &Path, rel: &str, name: &str) -> Result<Book, BookError> {
         size: bytes.len() as u64,
         store: Store::Txt { chapter },
         toc: None,
+        pictures: Pictures::default(),
     })
 }
 
@@ -1461,10 +1539,7 @@ fn decode(bytes: &[u8]) -> Option<GrayImage> {
 /// Decodes an image to 8-bit gray at its own size, refusing one over the
 /// decode limits (`MAX_PIXELS`, `MAX_SIDE`, `MAX_DECODE_ALLOC`).
 fn decode_luma(bytes: &[u8]) -> Option<GrayImage> {
-    let (w, h) = image_reader(bytes)?.into_dimensions().ok()?;
-    if u64::from(w) * u64::from(h) > MAX_PIXELS {
-        return None;
-    }
+    dimensions(bytes)?;
     let luma = image_reader(bytes)?.decode().ok()?.to_luma8();
     let (w, h) = luma.dimensions();
     Some(GrayImage {
@@ -1472,6 +1547,12 @@ fn decode_luma(bytes: &[u8]) -> Option<GrayImage> {
         h,
         pixels: luma.into_raw(),
     })
+}
+
+/// The size in the header, `None` past the decode limits.
+fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let (w, h) = image_reader(bytes)?.into_dimensions().ok()?;
+    (u64::from(w) * u64::from(h) <= MAX_PIXELS).then_some((w, h))
 }
 
 /// A format-guessing reader over `bytes`, with decode limits set.
@@ -1493,13 +1574,22 @@ fn fit(src: GrayImage) -> GrayImage {
     if src.w <= MAX_W && src.h <= MAX_H {
         return src;
     }
-    let scale = f64::min(
-        f64::from(MAX_W) / f64::from(src.w),
-        f64::from(MAX_H) / f64::from(src.h),
-    );
-    let nw = ((f64::from(src.w) * scale).floor() as u32).clamp(1, MAX_W);
-    let nh = ((f64::from(src.h) * scale).floor() as u32).clamp(1, MAX_H);
+    let (nw, nh) = fit_size(src.w, src.h);
     resample(&src, nw, nh)
+}
+
+/// The size [`fit`] gives a `w` x `h` image.
+fn fit_size(w: u32, h: u32) -> (u32, u32) {
+    if w <= MAX_W && h <= MAX_H {
+        return (w, h);
+    }
+    let scale = f64::min(
+        f64::from(MAX_W) / f64::from(w),
+        f64::from(MAX_H) / f64::from(h),
+    );
+    let nw = ((f64::from(w) * scale).floor() as u32).clamp(1, MAX_W);
+    let nh = ((f64::from(h) * scale).floor() as u32).clamp(1, MAX_H);
+    (nw, nh)
 }
 
 /// Scales `src` to cover a `max_w` x `max_h` box: cropped to the same
@@ -2059,6 +2149,71 @@ mod tests {
             .write_to(&mut out, image::ImageFormat::Png)
             .unwrap();
         out.into_inner()
+    }
+
+    #[test]
+    fn picture_size_is_the_loaded_size_without_a_decode() {
+        use image::ImageFormat::{Gif, Jpeg, Png};
+        let d = tempdir().unwrap();
+        let mut names = Vec::new();
+        for (ext, format) in [("png", Png), ("jpg", Jpeg), ("gif", Gif)] {
+            for (w, h) in [(40, 30), (600, 800), (1300, 700), (601, 1999), (3000, 2)] {
+                let name = format!("{w}x{h}.{ext}");
+                let img = image::DynamicImage::ImageLuma8(image::GrayImage::new(w, h));
+                let img = match format {
+                    Gif => image::DynamicImage::ImageRgba8(img.to_rgba8()),
+                    _ => img,
+                };
+                img.save_with_format(d.path().join(&name), format).unwrap();
+                names.push(name);
+            }
+        }
+        write_pdf(d.path(), "doc.pdf", "T", &["First", ""]);
+        let mut b = md_fixture(d.path(), "text");
+        for name in &names {
+            let before = decodes::get();
+            let size = b.images().size(name).expect(name);
+            assert_eq!(decodes::get(), before, "{name}: header only");
+            let img = b.images().load(name).unwrap();
+            assert_eq!(size, (img.w, img.h), "{name}");
+        }
+        assert_eq!(b.images().size("gone.png"), None);
+        let mut pdf = Book::open(d.path(), "doc.pdf").unwrap();
+        for src in ["pdf:0", "pdf:1"] {
+            let before = renders::get();
+            let size = pdf.images().size(src).unwrap();
+            assert_eq!(renders::get(), before, "no raster");
+            let img = pdf.images().load(src).unwrap();
+            assert_eq!(size, (img.w, img.h), "{src}");
+        }
+    }
+
+    #[test]
+    fn a_picture_decodes_once_and_the_cache_is_bounded() {
+        let d = tempdir().unwrap();
+        for i in 0..9 {
+            write(d.path(), &format!("{i}.png"), &png_bytes(600, 800));
+        }
+        // A good header with no data after it.
+        write(d.path(), "cut.png", &png_bytes(600, 800)[..45]);
+        let mut b = md_fixture(d.path(), "text");
+        let start = decodes::get();
+        b.images().load("0.png").unwrap();
+        b.images().load("0.png").unwrap();
+        assert_eq!(decodes::get() - start, 1);
+        for i in 0..9 {
+            b.images().load(&format!("{i}.png")).unwrap();
+        }
+        let held: usize = b.pictures.decoded.iter().map(|(_, i)| i.pixels.len()).sum();
+        assert!(held <= PICTURE_CACHE_BYTES && b.pictures.decoded.len() > 1);
+        let start = decodes::get();
+        b.images().load("7.png").unwrap();
+        assert_eq!(decodes::get(), start, "one page back");
+        assert!(b.images().size("cut.png").is_some());
+        assert!(b.images().load("cut.png").is_none());
+        assert!(b.images().load("cut.png").is_none());
+        assert_eq!(decodes::get() - start, 1, "the failure is remembered");
+        assert_eq!(b.images().size("cut.png"), None);
     }
 
     #[test]
