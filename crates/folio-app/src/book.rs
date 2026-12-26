@@ -285,6 +285,8 @@ struct Pictures {
     sizes: HashMap<String, Option<(u32, u32)>>,
     /// Fitted pictures, newest first, within [`PICTURE_CACHE_BYTES`].
     decoded: Vec<(String, GrayImage)>,
+    /// A picture with a size failed to decode, see [`Book::take_misjudged`].
+    misjudged: bool,
 }
 
 /// Most contents entries a book shows. A longer TOC is cut.
@@ -566,6 +568,13 @@ impl Book {
     /// Image loader for `render`/layout. Borrows the book mutably.
     pub fn images(&mut self) -> BookImages<'_> {
         BookImages { book: self }
+    }
+
+    /// True once after a picture that had a size (from its header) failed to
+    /// decode: page starts measured with that size do not fit the pages
+    /// drawn, so the chapter must be laid out again.
+    pub fn take_misjudged(&mut self) -> bool {
+        std::mem::take(&mut self.pictures.misjudged)
     }
 
     /// Footer text (DESIGN §7.7).
@@ -1270,7 +1279,10 @@ impl ImageSource for BookImages<'_> {
         decodes::bump();
         let img = self.book.image_bytes(src).and_then(|b| decode(&b));
         let size = img.as_ref().map(|i| (i.w, i.h));
-        self.book.pictures.sizes.insert(src.to_string(), size);
+        let known = self.book.pictures.sizes.insert(src.to_string(), size);
+        if size.is_none() && matches!(known, Some(Some(_))) {
+            self.book.pictures.misjudged = true;
+        }
         let img = img?;
         let cache = &mut self.book.pictures.decoded;
         cache.insert(0, (src.to_string(), img.clone()));

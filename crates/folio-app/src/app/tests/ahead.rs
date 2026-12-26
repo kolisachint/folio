@@ -233,3 +233,67 @@ fn laying_out_for_cached_counts_never_writes_the_library() {
     assert_eq!(r.parsed.as_ref().map(|p| p.0), Some(1));
     assert!(!app.paths.library.exists());
 }
+
+#[test]
+fn a_damaged_picture_loses_no_line_between_two_pages() {
+    for (w, h) in [(600, 2), (300, 500)] {
+        for before in [40, 260, 420] {
+            for ahead in [false, true] {
+                let (_dir, mut app) = setup();
+                let png = app.paths.books.join("bad.png");
+                image::GrayImage::from_fn(w, h, |x, y| image::Luma([(x * 7 + y * 3) as u8]))
+                    .save(&png)
+                    .unwrap();
+                let bytes = fs::read(&png).unwrap();
+                // The header is whole, the data is not.
+                fs::write(&png, &bytes[..60]).unwrap();
+                let text = format!("{}\n\n![p](bad.png)\n\n{}", words(before), words(900));
+                fs::write(app.paths.books.join("bad.md"), text).unwrap();
+                app.start().unwrap();
+                app.open_book("bad.md");
+                loop {
+                    if ahead {
+                        settle(&mut app);
+                    }
+                    let r = app.reader.as_ref().unwrap();
+                    if r.page + 1 >= r.starts.len() {
+                        break;
+                    }
+                    app.on_gesture(next());
+                }
+                let s = app.settings.clone();
+                let r = app.reader.as_mut().unwrap();
+                for (i, &start) in r.starts.iter().enumerate() {
+                    let page = folio_layout::layout::paginate_cached(
+                        &mut app.fonts,
+                        &s,
+                        &r.chapter,
+                        start,
+                        &mut r.book.images(),
+                        &mut folio_layout::layout::PageCache::new(),
+                    );
+                    match r.starts.get(i + 1) {
+                        Some(&n) => assert_eq!(page.end, n, "{w}x{h} {before} page {i}"),
+                        None => assert!(page.at_chapter_end),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_next_page_waits_for_a_rest_after_a_touch() {
+    let (_dir, mut app) = novel();
+    settle(&mut app);
+    app.ready_rest = Duration::from_secs(3600);
+    app.on_gesture(next());
+    let start = app.reader.as_ref().unwrap().ready.as_ref().unwrap().start;
+    app.on_tick();
+    let r = app.reader.as_ref().unwrap();
+    assert_eq!(r.ready.as_ref().unwrap().start, start, "not yet");
+    app.ready_rest = Duration::ZERO;
+    app.on_tick();
+    let r = app.reader.as_ref().unwrap();
+    assert_ne!(r.ready.as_ref().unwrap().start, start);
+}

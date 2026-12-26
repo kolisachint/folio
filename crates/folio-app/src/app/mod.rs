@@ -450,6 +450,9 @@ pub struct App<D: Display, P: Power, W: Wifi, U: Usb> {
     /// Time slice for page counting per tick. Tests set it to zero to
     /// force a slice to end mid-chapter deterministically.
     count_budget: Duration,
+    /// How long after the last input the next page is laid out ahead.
+    /// `reader::READY_REST`; none in the unit tests, which do not wait.
+    ready_rest: Duration,
 }
 
 /// One measured action: total wall time and its stages, in milliseconds.
@@ -692,6 +695,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             sync_count: Rc::new(Cell::new(0)),
             resumed_flag: false,
             count_budget: reader::COUNT_BUDGET,
+            ready_rest: if cfg!(test) {
+                Duration::ZERO
+            } else {
+                reader::READY_REST
+            },
         };
         app.fonts.set_contrast(contrast);
         app

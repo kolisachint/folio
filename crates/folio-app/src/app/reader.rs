@@ -49,6 +49,10 @@ const MENU_TEXT_DY: i32 = 60;
 /// across ticks, so input waits at most about this long for counting.
 pub(super) const COUNT_BUDGET: Duration = Duration::from_millis(30);
 
+/// The next page is laid out ahead only this long after the last input: it may
+/// decode a picture, which must not sit between two quick taps.
+pub(super) const READY_REST: Duration = Duration::from_millis(400);
+
 /// Work the reader does, counted on each thread so that a test can pin what a
 /// step costs. Reading them costs nothing the screen can see.
 pub(super) mod work {
@@ -541,6 +545,12 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                 &laid
             }
         };
+        if r.book.take_misjudged() {
+            // Drawn otherwise than measured: no line may be lost between two
+            // pages. Each picture can fail only once, so this ends.
+            self.layout_changed();
+            return self.draw_text_page(c);
+        }
         render_clipped(&mut self.fonts, page, c, dy, max_y);
         self.perf_render_ms = at.elapsed().as_millis() as u64;
     }
@@ -1353,6 +1363,9 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
 
     /// Lays out the next page's text and picture once, on an idle tick.
     pub(super) fn ready_next_page(&mut self) {
+        if self.last_input.elapsed() < self.ready_rest {
+            return;
+        }
         let Some((chapter, start)) = self.ready_target() else {
             return;
         };
@@ -1383,6 +1396,11 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             &mut r.ready_cache.1,
         );
         work::PAGES.with(|c| c.set(c.get() + 1));
+        if r.book.take_misjudged() {
+            // As in `draw_text_page`; the page is laid out on a later tick.
+            self.layout_changed();
+            return;
+        }
         r.ready = Some(Ready {
             chapter,
             start,
