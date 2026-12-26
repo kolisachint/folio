@@ -179,7 +179,7 @@ held for 2 s quit the shell, whatever the core does.
 Only `xochitl` puts the tablet to sleep (its own timer), and it is stopped
 while Folio runs. So Folio must always end and give it back:
 
-- Idle exit: after 30 minutes with no touch or pen contact
+- Idle exit: after 10 minutes with no touch or pen contact
   (`folio-shell --idle-minutes N`, 0 = never) the shell quits normally: STOP,
   the core saves, exit 0. A hovering pen does not count as contact.
 - Five fingers held for 2 s. This needs only the shell's GUI thread.

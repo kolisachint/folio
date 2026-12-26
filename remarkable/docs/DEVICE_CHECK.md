@@ -44,7 +44,7 @@ Stop and go back at any time: five fingers on the screen for 2 seconds, or
 
 17. [ ] `bash enable.sh`: five fingers held still for 1.5 seconds start Folio.
         Restart the tablet; it still works.
-18. [ ] Leave it alone for 30 minutes: Folio ends, the tablet's own screen is
+18. [ ] Leave it alone for 10 minutes: Folio ends, the tablet's own screen is
         back and the tablet sleeps as usual.
 19. [ ] An hour of reading: how much battery does it use?
 

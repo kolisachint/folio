@@ -8,7 +8,7 @@
 //               [--idle-minutes N] [--screen-modes] [--trace-ink]
 // Defaults: core = folio-remarkable next to this binary, root = /home/root/folio,
 // pen-down 200, pen-up 100 (raw ABS_PRESSURE), dist-down 12, dist-up 20 (raw
-// ABS_DISTANCE), idle-minutes 30 (0 = never quit when idle). The pen thresholds
+// ABS_DISTANCE), idle-minutes 10 (0 = never quit when idle). The pen thresholds
 // normally come from <root>/state/pen.conf (pen_config.h, re-read live); the
 // four --pen-* / --dist-* options, when given, win over that file. Screen modes are on
 // by default through pen.conf screen_modes = 1 (screen_modes.h); --screen-modes forces
@@ -112,7 +112,7 @@ int main(int argc, char *argv[])
     // Whether each threshold option was actually given: only then does it
     // win over pen.conf (page_view.h, setPenCliOverrides).
     bool penDownSet = false, penUpSet = false, distDownSet = false, distUpSet = false;
-    int idleMinutes = 30;
+    int idleMinutes = 10;
     bool screenModes = false;
     bool traceInk = false;
     for (int i = 1; i < argc; ++i) {

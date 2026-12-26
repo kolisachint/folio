@@ -63,7 +63,7 @@ Any one of these:
 - tap Close Folio, on Folio's Home;
 - hold five fingers on the screen for 2 seconds;
 - `bash stop.sh` on the computer;
-- wait: Folio ends after 30 minutes without a touch.
+- wait: Folio ends after 10 minutes without a touch.
 
 If the tablet's own screen is ever left down:
 

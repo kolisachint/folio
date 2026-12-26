@@ -60,7 +60,7 @@ by the Rust core; the shell only carries them through.
 (pair) through the same `contact.h` and `palm.h` on the Mac; `record
 OUT.bin [SECONDS]` records the raw pen events and the touch device
 (`pt_mt`, to `OUT.touch.bin`) while Folio runs. See `pen/README.md`.
-- `--idle-minutes` (30): quit normally after N minutes with no touch or pen
+- `--idle-minutes` (10): quit normally after N minutes with no touch or pen
   contact, 0 to 1440, 0 = never. Hover does not count. Other values are refused.
 
 - `--screen-modes`: force on at start the refresh modes of PRESENT

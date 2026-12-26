@@ -20,6 +20,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   drawn ahead, where they are not too large, so moving and stepping over them
   need no drawing. A drag waits only briefly for a place
   that is not drawn yet.
+- **reMarkable 2: battery.** Folio closes after 10 minutes without a touch or
+  the pen, not 30, so the tablet's own sleep starts sooner.
 - **Kindle: page turns.** The next page, with its picture, and the chapters
   before and after are laid out while you read, so a turn finds them ready.
 
