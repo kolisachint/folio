@@ -175,6 +175,9 @@ impl<L: Link> App<L> {
                 };
                 self.say(s, 1100)
             }
+            // The finger is already further on: drawing this place would only
+            // put the page further behind it.
+            TouchEffect::Moving if self.presenter.link.poll_ready() => Ok(()),
             TouchEffect::Moving => {
                 let c = self.draw_pdf().canvas;
                 self.present(c, None, MODE_ANIMATION)

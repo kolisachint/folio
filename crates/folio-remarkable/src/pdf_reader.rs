@@ -763,7 +763,7 @@ impl PdfReader {
         if !turns || self.is_picture_book() {
             return self.tap(x, y);
         }
-        if self.zoom <= 1.0 && (x < EDGE_TAP_W || x >= W - EDGE_TAP_W) {
+        if self.zoom <= 1.0 && !(EDGE_TAP_W..W - EDGE_TAP_W).contains(&x) {
             // A pending tap is applied first; both turns happen and the later
             // effect redraws the page as it now is.
             let first = self.flush_pending();

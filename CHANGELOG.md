@@ -11,8 +11,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 ### Changed
 
 - **reMarkable 2: PDF page turns.** A tap near either side of a whole page turns at once; the 0.3 s wait for a second tap now only applies to taps nearer the middle, and to any tap on a zoomed page.
+
 ### Fixed
 
+- **reMarkable 2: moving a zoomed PDF.** Places the finger has already left are
+  not drawn any more, so the page does not fall behind it.
 - **reMarkable: page counting.** It waits while a finger or the pen is in use
   and for 1 s after, and a book left half counted keeps its counted chapters.
 
