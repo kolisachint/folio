@@ -3566,3 +3566,5 @@ fn a_save_the_game_cannot_read_is_dropped() {
     assert_eq!(cur.level, games::four::ENTRY.levels.len() - 1);
     assert_eq!(app.play.store.record("four").save, None);
 }
+
+mod sleep;

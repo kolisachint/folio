@@ -21,6 +21,8 @@ Steps (page pixels, 1404x1872, from the top left; OUT.png is optional):
   penup [OUT.png]                 lift it
   palm X Y X1 Y1 [... Xn Yn] [OUT.png]     a stroke with a hand on the glass
                                   at X Y before the pen arrives
+  sleep [REASON] [OUT.png]        SLEEP (0 idle, 1 power button); prints ASLEEP
+  wake [SECONDS] [OUT.png]        WAKE, having slept SECONDS
   wait MS                         let time pass
   stop                            STOP: the core saves and exits
 
@@ -67,9 +69,9 @@ from PIL import Image, ImageChops, ImageDraw
 
 W, H, PPI = 1404, 1872, 226
 VERSION = 1
-HELLO, READY, PRESENT, PRESENTED, TOUCH, PEN, INK, QUIT, STOP, TOUCHAREAS, ACTIVE = range(1, 12)
+HELLO, READY, PRESENT, PRESENTED, TOUCH, PEN, INK, QUIT, STOP, TOUCHAREAS, ACTIVE, SLEEP, ASLEEP, WAKE = range(1, 15)
 NAMES = ["?", "HELLO", "READY", "PRESENT", "PRESENTED", "TOUCH", "PEN", "INK", "QUIT", "STOP",
-         "TOUCHAREAS", "ACTIVE"]
+         "TOUCHAREAS", "ACTIVE", "SLEEP", "ASLEEP", "WAKE"]
 DOWN, MOVE, UP, CANCEL = range(4)
 MODES = {0: "content", 1: "full", 2: "ui", 3: "animation"}
 STYLE_PEN, STYLE_HIGHLIGHTER, STYLE_ERASER = range(3)
@@ -159,6 +161,7 @@ class Host:
         self.ink_rects, self.ink_style, self.ink_width = [], STYLE_PEN, 0
         self.strokes = []           # drawn live, not yet in a PRESENT
         self.pen_ups = 0
+        self.asleep = None          # the last ASLEEP answer
         self.counts_ups = False
         self.pen_down = None        # the stroke in progress, or False when it has no ink
         self.pen_at = (0, 0)
@@ -268,6 +271,9 @@ class Host:
                 if on and len(self.ink_rects) < INK_RECTS_MAX and rect[2] > rect[0] \
                         and rect[3] > rect[1]:
                     self.ink_rects.append(rect)
+        elif kind == ASLEEP:
+            with self.lock:
+                self.asleep = f[0]
         elif kind == QUIT:
             with self.lock:
                 self.quit = True
@@ -468,7 +474,19 @@ class Host:
         self._pen_quiet()
         return self._step("palm %d %d" % (px, py), run)
 
+    # ---- sleep
+
+    def sleep(self, reason=0):
+        self.asleep = None
+        r = self._step("sleep %d" % reason, lambda: self._send(SLEEP, reason))
+        r.name += " (ASLEEP %s)" % self.asleep
+        return r
+
+    def wake(self, seconds=0):
+        return self._step("wake %d" % seconds, lambda: self._send(WAKE, 0, seconds))
+
     # ---- pictures and the end
+
 
     def image(self):
         """The screen now, as a Pillow image (a copy)."""
@@ -529,7 +547,8 @@ class Host:
 # verb: (fewest numbers, most, must be even)
 VERBS = {"shot": (0, 0, 0), "tap": (2, 2, 0), "hold": (2, 3, 0), "drag": (4, 4000, 1),
          "pinch": (4, 4, 0), "pen": (2, 4000, 1), "pendown": (2, 4000, 1), "penup": (0, 0, 0),
-         "palm": (4, 4000, 1), "wait": (1, 1, 0), "stop": (0, 0, 0)}
+         "palm": (4, 4000, 1), "sleep": (0, 1, 0), "wake": (0, 1, 0), "wait": (1, 1, 0),
+         "stop": (0, 0, 0)}
 
 
 def parse(line):
@@ -598,7 +617,7 @@ def main():
                     time.sleep(nums[0] / 1000)
                 elif verb != "shot":
                     r = getattr(h, verb)(*nums)
-                    silent += verb != "pendown" and not r.presents and not h.quit
+                    silent += verb not in ("pendown", "sleep") and not r.presents and not h.quit
                     print(r, flush=True)
                 if out:
                     path = os.path.join(a.outdir, out)

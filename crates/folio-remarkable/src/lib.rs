@@ -5,10 +5,12 @@
 //!
 //! This crate never opens a device file: the screen arrives as a
 //! shared frame file named by the shell and input arrives over a
-//! unix socket. It reads the battery charge from sysfs (`device`).
+//! unix socket. It reads the battery charge from sysfs (`device`,
+//! `battery`).
 
 pub mod app;
 pub mod art;
+pub mod battery;
 pub mod book;
 pub mod book_page;
 pub mod counts;

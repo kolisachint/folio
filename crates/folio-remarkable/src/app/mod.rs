@@ -188,6 +188,8 @@ pub struct App<L: Link> {
     /// When the shell was last told of work without a touch.
     told_active: Option<Instant>,
     rest: rest::Rest,
+    /// `state/battery.log`.
+    battery: crate::battery::Log,
     play: play::Play,
     read: read::Read,
     turns: turns::Turns,
@@ -257,6 +259,7 @@ impl<L: Link> App<L> {
             add: add::Add::new(now),
             told_active: None,
             rest: rest::Rest::default(),
+            battery: crate::battery::Log::new(root),
             play: play::Play::new(root, now),
             read: read::Read::new(now),
             turns: turns::Turns::default(),
