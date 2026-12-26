@@ -240,6 +240,10 @@ const AWAKE_POLL_MS: u32 = 500;
 #[cfg(any(target_os = "linux", test))]
 const COVER_POLL_MS: u32 = 300;
 
+/// Input wait while the reader has text work left (`App::text_work_pending`).
+#[cfg(any(target_os = "linux", test))]
+const WORK_POLL_MS: u32 = 50;
+
 /// Input wait while soft-asleep. A tap still ends it at once. The wait is
 /// bounded so the loop can see the USB cable (DESIGN §7.9): a plug-in wakes
 /// the device within this time. Nothing is redrawn on each wait.
@@ -247,11 +251,13 @@ const COVER_POLL_MS: u32 = 300;
 const SLEEP_POLL_MS: u32 = 2_000;
 
 /// How long the input wait may block: the sleep wait is bounded so USB is seen,
-/// and it is shorter while covers are being made.
+/// and it is shorter while covers are being made or pages laid out ahead.
 #[cfg(any(target_os = "linux", test))]
-fn poll_timeout_ms(asleep: bool, covers_busy: bool) -> u32 {
+fn poll_timeout_ms(asleep: bool, covers_busy: bool, text_work: bool) -> u32 {
     if asleep {
         SLEEP_POLL_MS
+    } else if text_work {
+        WORK_POLL_MS
     } else if covers_busy {
         COVER_POLL_MS
     } else {
@@ -287,7 +293,11 @@ fn run_loop(
                 app.on_powerd_line(&line);
             }
         }
-        let timeout = Some(poll_timeout_ms(app.is_sleeping(), app.covers_busy()));
+        let timeout = Some(poll_timeout_ms(
+            app.is_sleeping(),
+            app.covers_busy(),
+            app.text_work_pending(),
+        ));
         let timed_out = match input.next_event(timeout) {
             Ok(Some(g)) => {
                 if app.on_gesture(g) == Outcome::Exit {
@@ -958,9 +968,14 @@ mod tests {
     #[test]
     fn sleep_wait_is_bounded_so_a_usb_plug_in_is_seen() {
         // A tap still ends the wait at once; the bound only lets USB be polled.
-        assert_eq!(poll_timeout_ms(true, false), 2_000);
-        assert_eq!(poll_timeout_ms(true, true), 2_000);
-        assert_eq!(poll_timeout_ms(false, false), 500);
-        assert_eq!(poll_timeout_ms(false, true), 300, "covers poll faster");
+        assert_eq!(poll_timeout_ms(true, false, false), 2_000);
+        assert_eq!(poll_timeout_ms(true, true, true), 2_000);
+        assert_eq!(poll_timeout_ms(false, false, false), 500);
+        assert_eq!(
+            poll_timeout_ms(false, true, false),
+            300,
+            "covers poll faster"
+        );
+        assert_eq!(poll_timeout_ms(false, true, true), 50, "text work first");
     }
 }

@@ -23,9 +23,11 @@
 
 use super::*;
 
+use std::collections::HashMap;
+
 use folio_doc::Chapter;
 use folio_layout::layout::{
-    page_index_for, page_starts, paginate_cached, render_clipped, ImageSource, PageCache,
+    page_index_for, page_starts, paginate_cached, render_clipped, ImageSource, Page, PageCache,
 };
 
 use crate::book::{Format, TocEntry};
@@ -114,6 +116,24 @@ pub(super) struct ReaderState {
     /// EPUB page counting in progress, resumed across ticks in bounded
     /// slices so a tap never waits for a whole chapter layout.
     pub(super) counting: Option<Counting>,
+    /// Text: the page starts of the chapters laid out under the current
+    /// layout, so a turn into one of them lays nothing out. An empty list is a
+    /// chapter that cannot be read.
+    pub(super) kept: HashMap<usize, Vec<Pos>>,
+    /// The next chapter, parsed, once it has been laid out ahead.
+    pub(super) parsed: Option<(usize, Chapter)>,
+    /// The page a forward turn would show, laid out on an idle tick.
+    pub(super) ready: Option<Ready>,
+    /// Block lines for `ready`, and the chapter they are of.
+    ready_cache: (usize, PageCache),
+}
+
+/// A page laid out ahead at the full width.
+pub(super) struct Ready {
+    pub(super) chapter: usize,
+    pub(super) start: Pos,
+    settings: Settings,
+    page: Page,
 }
 
 /// One chapter being counted page by page (see `count_next_chapter`).
@@ -121,15 +141,26 @@ pub(super) struct Counting {
     chapter: usize,
     /// The chapter being laid out.
     text: Chapter,
-    /// Start of the next page to lay out.
-    next: Pos,
-    /// Pages laid out so far.
-    pages: u32,
+    /// Where each page found so far starts; the last is the next to lay out.
+    starts: Vec<Pos>,
     /// Line memo across the pages of this count, as `page_starts` keeps.
     cache: PageCache,
 }
 
 impl ReaderState {
+    /// The chapter to lay out next for its page starts: the one after this,
+    /// then the one before, then the first not counted. EPUB only.
+    fn counting_target(&self) -> Option<usize> {
+        let counts = self.counts.as_ref()?;
+        let after = Some(self.chapter_idx + 1).filter(|&i| i < self.book.spine_len());
+        let before = self.chapter_idx.checked_sub(1);
+        [after, before]
+            .into_iter()
+            .flatten()
+            .find(|i| !self.kept.contains_key(i))
+            .or_else(|| counts.next_unknown())
+    }
+
     /// The first word of the page shown.
     fn page_start(&self) -> Pos {
         self.starts[self.page.min(self.starts.len() - 1)]
@@ -224,10 +255,26 @@ fn narrow_settings(s: &Settings, width: u32) -> Settings {
 /// Loads chapter `idx` into `r`, laid out at `settings`, and puts the reading
 /// place at its first word. Returns false if the chapter cannot be read.
 fn load_chapter(fonts: &mut Fonts, settings: &Settings, r: &mut ReaderState, idx: usize) -> bool {
-    let Ok(ch) = r.book.chapter(idx) else {
-        return false;
+    let ch = match r.parsed.take() {
+        Some((i, ch)) if i == idx => ch,
+        other => {
+            let Ok(ch) = r.book.chapter(idx) else {
+                r.parsed = other;
+                return false;
+            };
+            // Kept only while it is still the next chapter.
+            r.parsed = other.filter(|(i, _)| *i == idx + 1);
+            ch
+        }
     };
-    r.starts = layout_chapter(fonts, settings, &ch, &mut r.book.images());
+    r.starts = match r.kept.get(&idx).filter(|s| !s.is_empty()) {
+        Some(starts) => starts.clone(),
+        None => {
+            let starts = layout_chapter(fonts, settings, &ch, &mut r.book.images());
+            r.kept.insert(idx, starts.clone());
+            starts
+        }
+    };
     r.chapter = ch;
     r.chapter_idx = idx;
     r.cache.clear();
@@ -473,16 +520,27 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             None => (&self.settings, &mut r.cache),
         };
         let at = Instant::now();
-        let page = paginate_cached(
-            &mut self.fonts,
-            settings,
-            &r.chapter,
-            start,
-            &mut r.book.images(),
-            cache,
-        );
-        work::PAGES.with(|c| c.set(c.get() + 1));
-        render_clipped(&mut self.fonts, &page, c, dy, max_y);
+        let ready = r
+            .ready
+            .as_ref()
+            .filter(|p| p.chapter == r.chapter_idx && p.start == start && p.settings == *settings);
+        let laid;
+        let page = match ready {
+            Some(p) => &p.page,
+            None => {
+                laid = paginate_cached(
+                    &mut self.fonts,
+                    settings,
+                    &r.chapter,
+                    start,
+                    &mut r.book.images(),
+                    cache,
+                );
+                work::PAGES.with(|c| c.set(c.get() + 1));
+                &laid
+            }
+        };
+        render_clipped(&mut self.fonts, page, c, dy, max_y);
         self.perf_render_ms = at.elapsed().as_millis() as u64;
     }
 
@@ -915,6 +973,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
                     c
                 })
         });
+        let kept = HashMap::from([(idx, starts.clone())]);
         let mut r = ReaderState {
             rel: rel.to_string(),
             book,
@@ -931,6 +990,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             narrow_cache: PageCache::new(),
             prefetch: None,
             counting: None,
+            kept,
+            parsed: None,
+            ready: None,
+            ready_cache: (idx, PageCache::new()),
         };
         if r.book.format == Format::Pdf {
             enter_pdf_page(&mut r, idx, false);
@@ -1154,65 +1217,54 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         self.page_turn(forward, !forward);
     }
 
-    /// Lays out EPUB chapters to count their pages (spec: Reader footer),
+    /// Lays out EPUB chapters to count their pages (spec: Reader footer) and
+    /// keep where they start (`counting_target` gives the order),
     /// resuming across ticks in slices of at most `COUNT_BUDGET`, so a tap
     /// never waits for a whole chapter layout. One chapter finishes per
     /// tick at most, as before. When the whole book is counted, the counts
-    /// are cached in `library.json`. A layout change drops the count in
+    /// are cached in `library.json`; a chapter laid out again for its starts
+    /// only never writes it. A layout change drops the count in
     /// progress (`restart_counts`), so pages laid out under the old
     /// settings are never recorded under the new key.
     pub(super) fn count_next_chapter(&mut self) {
         if !matches!(self.screen, Screen::Reader | Screen::EndOfBook) || self.finger_down {
             return;
         }
-        // Start a count for the next unknown chapter if none is running.
+        // Start on the wanted chapter, unless it is already under way.
         // An unreadable chapter counts as one page, as before.
-        let unreadable = {
-            let Some(r) = self.reader.as_mut() else {
+        let Some(r) = self.reader.as_mut() else {
+            return;
+        };
+        let Some(idx) = r.counting_target() else {
+            r.counting = None;
+            return;
+        };
+        if r.counting.as_ref().is_none_or(|c| c.chapter != idx) {
+            r.counting = None;
+            // Laid out by hand already: only its count is missing.
+            if let Some(pages) = r.kept.get(&idx).map(|s| s.len() as u32) {
+                self.record_count(idx, pages);
                 return;
-            };
-            if r.counting.is_some() {
-                None
-            } else {
-                let idx = r.counts.as_ref().and_then(|c| c.next_unknown());
-                match idx {
-                    None => return,
-                    Some(idx) => match r.book.chapter(idx) {
-                        Ok(text) => {
-                            r.counting = Some(Counting {
-                                chapter: idx,
-                                text,
-                                next: (0, 0),
-                                pages: 0,
-                                cache: PageCache::new(),
-                            });
-                            None
-                        }
-                        Err(_) => Some(idx),
-                    },
+            }
+            match r.book.chapter(idx) {
+                Ok(text) => {
+                    r.counting = Some(Counting {
+                        chapter: idx,
+                        text,
+                        starts: vec![(0, 0)],
+                        cache: PageCache::new(),
+                    });
+                }
+                Err(_) => {
+                    r.kept.insert(idx, Vec::new());
+                    let rel = r.rel.clone();
+                    self.log(&format!(
+                        "page count: chapter {idx} of {rel} cannot be read"
+                    ));
+                    self.record_count(idx, 1);
+                    return;
                 }
             }
-        };
-        if let Some(idx) = unreadable {
-            let outcome = {
-                let r = self.reader.as_mut().expect("reader checked");
-                let rel = r.rel.clone();
-                let done = r
-                    .counts
-                    .as_mut()
-                    .map(|counts| {
-                        counts.set(idx, 1);
-                        counts.to_cached()
-                    })
-                    .unwrap_or_default();
-                (done, rel)
-            };
-            self.log(&format!(
-                "page count: chapter {idx} of {} cannot be read",
-                outcome.1
-            ));
-            finish_counts(self, outcome.0, &outcome.1);
-            return;
         }
         // Take the count out so fonts, settings and the book's images can
         // be borrowed alongside it, lay pages out until the slice is
@@ -1225,41 +1277,134 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         let (fonts, settings) = (&mut self.fonts, &self.settings);
         loop {
             let r = self.reader.as_mut().expect("reader checked");
+            let next = counting.starts.last().copied().unwrap_or((0, 0));
             let page = paginate_cached(
                 fonts,
                 settings,
                 &counting.text,
-                counting.next,
+                next,
                 &mut r.book.images(),
                 &mut counting.cache,
             );
-            counting.pages += 1;
             work::PAGES.with(|c| c.set(c.get() + 1));
             if page.at_chapter_end || page.end <= page.start {
                 break;
             }
-            counting.next = page.end;
+            counting.starts.push(page.end);
             if Instant::now() >= deadline {
                 let r = self.reader.as_mut().expect("reader checked");
                 r.counting = Some(counting);
                 return;
             }
         }
-        let (pages, idx) = (counting.pages.max(1), counting.chapter);
-        let outcome = {
-            let r = self.reader.as_mut().expect("reader checked");
-            let rel = r.rel.clone();
-            let done = r
-                .counts
-                .as_mut()
-                .map(|counts| {
-                    counts.set(idx, pages);
-                    counts.to_cached()
-                })
-                .unwrap_or_default();
-            (done, rel)
+        let r = self.reader.as_mut().expect("reader checked");
+        let idx = counting.chapter;
+        let pages = counting.starts.len() as u32;
+        if idx == r.chapter_idx + 1 {
+            r.parsed = Some((idx, counting.text));
+        }
+        r.kept.insert(idx, counting.starts);
+        self.record_count(idx, pages);
+    }
+
+    /// Records a chapter's page count, if it was not known.
+    fn record_count(&mut self, idx: usize, pages: u32) {
+        let Some(r) = self.reader.as_mut() else {
+            return;
         };
-        finish_counts(self, outcome.0, &outcome.1);
+        let Some(counts) = r.counts.as_mut() else {
+            return;
+        };
+        if counts.chapter_len(idx).is_some() {
+            return;
+        }
+        counts.set(idx, pages);
+        let (done, rel) = (counts.to_cached(), r.rel.clone());
+        finish_counts(self, done, &rel);
+    }
+
+    /// The page a forward turn would show, as (chapter, start), if it should
+    /// be laid out and is not yet. Only for the full-width text page.
+    fn ready_target(&self) -> Option<(usize, Pos)> {
+        if !matches!(self.screen, Screen::Reader)
+            || self.finger_down
+            || self.text_width() != self.settings.width
+        {
+            return None;
+        }
+        let r = self.reader.as_ref()?;
+        if r.book.format == Format::Pdf {
+            return None;
+        }
+        let target = match r.starts.get(r.page + 1) {
+            Some(&start) => (r.chapter_idx, start),
+            None => {
+                let next = r.chapter_idx + 1;
+                (next, *r.kept.get(&next)?.first()?)
+            }
+        };
+        let done = r
+            .ready
+            .as_ref()
+            .is_some_and(|p| (p.chapter, p.start) == target && p.settings == self.settings);
+        (!done).then_some(target)
+    }
+
+    /// Lays out the next page's text and picture once, on an idle tick.
+    pub(super) fn ready_next_page(&mut self) {
+        let Some((chapter, start)) = self.ready_target() else {
+            return;
+        };
+        let Some(r) = self.reader.as_mut() else {
+            return;
+        };
+        r.ready = None;
+        if chapter != r.chapter_idx && r.parsed.as_ref().is_none_or(|p| p.0 != chapter) {
+            let Ok(text) = r.book.chapter(chapter) else {
+                r.kept.insert(chapter, Vec::new());
+                return;
+            };
+            r.parsed = Some((chapter, text));
+        }
+        let text = match r.parsed.as_ref() {
+            Some((i, text)) if *i == chapter => text,
+            _ => &r.chapter,
+        };
+        if r.ready_cache.0 != chapter {
+            r.ready_cache = (chapter, PageCache::new());
+        }
+        let page = paginate_cached(
+            &mut self.fonts,
+            &self.settings,
+            text,
+            start,
+            &mut r.book.images(),
+            &mut r.ready_cache.1,
+        );
+        work::PAGES.with(|c| c.set(c.get() + 1));
+        r.ready = Some(Ready {
+            chapter,
+            start,
+            settings: self.settings.clone(),
+            page,
+        });
+    }
+
+    /// True while idle ticks on the reader still have text work to do, so
+    /// the run loop waits less between them.
+    pub fn text_work_pending(&self) -> bool {
+        if self.sleeping
+            || self.usb_exported
+            || self.touch_down
+            || self.finger_down
+            || !matches!(self.screen, Screen::Reader)
+        {
+            return false;
+        }
+        self.reader
+            .as_ref()
+            .is_some_and(|r| r.counting_target().is_some())
+            || self.ready_target().is_some()
     }
 
     /// One idle-tick slice of PDF prefetch: warm one trim box of the next
@@ -1632,6 +1777,10 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             return;
         }
         r.starts = layout_chapter(fonts, settings, &r.chapter, &mut r.book.images());
+        r.kept = HashMap::from([(r.chapter_idx, r.starts.clone())]);
+        r.parsed = None;
+        r.ready = None;
+        r.ready_cache.1.clear();
         let at = r.anchor;
         r.seat(at);
     }

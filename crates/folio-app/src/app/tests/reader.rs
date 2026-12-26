@@ -372,6 +372,7 @@ fn quick_page_turns_do_no_prefetch_render_between_them() {
     // (The pages turned TO are of course rasterised by their own draws.)
     for _ in 0..2 {
         app.on_gesture(next());
+        app.set_wait_idle(false);
         app.on_tick();
     }
     assert_eq!(app.reader.as_ref().unwrap().chapter_idx, 2);
