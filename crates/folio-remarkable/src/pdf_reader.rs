@@ -18,8 +18,8 @@
 //! Touch: [`PdfReader::on_touch`] turns raw TOUCH messages into at most one
 //! effect each. A drag shows the page at most six times a second and once
 //! cleanly at the end; a pinch names the zoom and draws once. A tap that turns
-//! waits [`DOUBLE_TAP_MS`], as a second one means zoom; at a whole page, a
-//! tap within [`EDGE_TAP_W`] of either side turns at once. While writing, a hand
+//! waits [`DOUBLE_TAP_MS`], as a second one means zoom; a tap within
+//! [`EDGE_TAP_W`] of either side turns at once. While writing, a hand
 //! can only press buttons, use the page map and zoom with two fingers.
 
 use std::fs;
@@ -51,8 +51,8 @@ const OVERLAP: f32 = 220.0;
 pub const FULL_EVERY_PAGES: u64 = 6;
 /// Two taps this close in time are a double tap.
 pub const DOUBLE_TAP_MS: i64 = 300;
-/// At a whole page, a turning tap this close to either side of the glass turns
-/// at once; nearer the middle it waits [`DOUBLE_TAP_MS`].
+/// A turning tap this close to either side of the glass turns at once, on an
+/// enlarged page too; nearer the middle it waits [`DOUBLE_TAP_MS`].
 pub const EDGE_TAP_W: i32 = W / 5;
 /// A moving page is shown at most this often (message clock).
 pub const MOVING_EVERY_MS: i64 = 167;
@@ -763,7 +763,7 @@ impl PdfReader {
         if !turns || self.is_picture_book() {
             return self.tap(x, y);
         }
-        if self.zoom <= 1.0 && !(EDGE_TAP_W..W - EDGE_TAP_W).contains(&x) {
+        if !(EDGE_TAP_W..W - EDGE_TAP_W).contains(&x) {
             // A pending tap is applied first; both turns happen and the later
             // effect redraws the page as it now is.
             let first = self.flush_pending();
@@ -1639,8 +1639,10 @@ mod tests {
         touches(&mut r, &[(D, 1, 500, 500, 1000), (M, 1, 300, 400, 1100)]);
         touches(&mut r, &[(C, 1, 300, 400, 1200)]);
         assert_eq!(r.panes(), before);
-        tap(&mut r, 1200, 900, 10_000);
-        assert!(shown(r.poll(later())), "and a tap works again");
+        assert!(
+            shown(tap(&mut r, 1200, 900, 10_000)),
+            "and a tap works again"
+        );
     }
 
     #[test]
@@ -1798,12 +1800,15 @@ mod tests {
     }
 
     #[test]
-    fn zoomed_an_edge_tap_still_waits() {
+    fn zoomed_an_edge_tap_turns_at_once_and_the_middle_zooms_out() {
         let (mut r, _d) = open();
         r.set_zoom_at(2.0, (700.0, 900.0));
-        assert_eq!(tap(&mut r, 1300, 900, 0), TouchEffect::None);
-        assert!(shown(r.poll(later())));
-        assert_eq!(r.zoom(), 2.0);
+        assert!(shown(tap(&mut r, 1300, 900, 0)));
+        assert!(shown(tap(&mut r, 1300, 900, 150)));
+        assert_eq!(r.zoom(), 2.0, "two quick turns are no double tap");
+        assert_eq!(tap(&mut r, 700, 900, 10_000), TouchEffect::None);
+        assert!(shown(tap(&mut r, 700, 900, 10_150)));
+        assert_eq!(r.zoom(), 1.0);
     }
 
     #[test]

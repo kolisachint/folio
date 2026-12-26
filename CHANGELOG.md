@@ -10,7 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
-- **reMarkable 2: PDF page turns.** A tap near either side of a whole page turns at once; the 0.3 s wait for a second tap now only applies to taps nearer the middle, and to any tap on a zoomed page.
+- **reMarkable 2: PDF page turns.** A tap near either side of the
+  page turns at once, on a zoomed page too. Only a tap nearer the middle waits
+  0.3 s for a second one, which zooms.
 
 ### Fixed
 
