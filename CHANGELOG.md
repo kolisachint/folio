@@ -29,9 +29,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   drawn ahead, where they are not too large, so moving and stepping over them
   need no drawing. A drag waits only briefly for a place
   that is not drawn yet.
-- **reMarkable 2: battery.** Folio closes after 10 minutes without a touch or
-  the pen, not 30, so the tablet's own sleep starts sooner. It stays open while
-  the phone page is open or a PDF is being made.
+- **reMarkable 2: sleep.** After 5 minutes without a touch or the pen, or at a
+  short press of the power button, Folio puts the tablet to sleep. The power
+  button brings back the same page, game or drawing. It does not sleep on
+  a charger, with little battery left, or while a book is being sent. When it
+  cannot sleep, Folio closes after 10 minutes, not 30, as the tablet's own
+  sleep then takes over.
+- **reMarkable 2: Wi-Fi.** Off while Folio is open and on only to send books to
+  and from the phone. Closing Folio gives it back as you had it. In flight mode
+  nothing is turned on unless you tap "Turn on Wi-Fi".
+- **reMarkable 2: battery log.** `state/battery.log` notes the battery at each
+  start, sleep and wake; `remarkable/scripts/battery-report.py` sums it up.
 - **Kindle: page turns.** The next page, with its picture, and the chapters
   before and after are laid out while you read, so a turn finds them ready.
 

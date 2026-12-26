@@ -124,6 +124,23 @@ every guard and be covered by the real-sleep tests in RUNBOOK §7.4.
 - `CHANGELOG.md`: release notes; `scripts/release.sh` moves `[Unreleased]`
   into the new `[<version>]` section.
 
+## reMarkable: sleep and Wi-Fi
+
+These rules are for the reMarkable only; its power button works. The Kindle's
+rules above are not changed by them.
+
+- Only the shell may put the tablet to sleep, and only with `systemctl suspend`
+  from `remarkable/shell/sleeper.cpp`: after 5 idle minutes or a short press of
+  the power button. The core and the scripts never do.
+- Every guard stays: the core has saved and shown the rest picture; no charger;
+  battery at 10% or more; nothing being sent; the 24 h wake alarm is set and
+  reads back. If a guard fails, Folio stays awake and the 10 minute exit applies.
+- Wi-Fi is off while Folio runs. Never turn it on for an owner who had it off
+  without their tap, and always give it back as it was, also after a crash
+  (`remarkable/launch/wifi-restore.sh`).
+- To test: `run.sh -- --sleep-test 60 --sleep-seconds 30` sleeps on USB power
+  and wakes by itself. SSH is away while the tablet sleeps.
+
 ## reMarkable: test on the real tablet, not only on the host
 
 An agent can see and drive Folio on the reMarkable 2 over USB. Use this
