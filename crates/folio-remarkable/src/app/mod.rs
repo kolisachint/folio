@@ -189,6 +189,9 @@ pub struct App<L: Link> {
     menu: submenu::Menu,
     papers: papers::Papers,
     pdf: pdf::PdfArea,
+    /// A PDF opened from now on is drawn ahead on a thread of its own. Off
+    /// unless [`run_real`] sets it, so tests do all work where it is asked for.
+    draw_ahead: bool,
     write: write::Write,
     export: export::Export,
     /// The book server for Add books.
@@ -253,6 +256,7 @@ impl<L: Link> App<L> {
             menu: submenu::Menu::default(),
             papers: papers::Papers::default(),
             pdf: pdf::PdfArea::default(),
+            draw_ahead: false,
             write: write::Write::default(),
             export: export::Export::default(),
             receiver: crate::receiver::server(),

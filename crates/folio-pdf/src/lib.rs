@@ -17,13 +17,19 @@
 //! a panic. Nothing outside the path given to [`Pdf::open`] is opened.
 //! There is no wall-clock timeout: hayro renders synchronously, and
 //! the pixel caps are what bound the work one call can do.
+//!
+//! [`Pdf::start_helper`] adds a thread that looks at pages and draws them
+//! before they are needed. What it makes is, pixel for pixel, what the
+//! caller would have made.
 
 pub mod export;
+mod helper;
 pub mod margins;
 mod tone;
 
 pub use margins::{Frame, Margins, Placement, Survey, PAGE_UNITS, ZOOMS};
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::File;
@@ -36,6 +42,7 @@ use folio_parse::pdf::hayro_syntax::content::ops::TypedInstruction;
 use folio_parse::pdf::hayro_syntax::object::dict::keys::{SUBTYPE, WIDTH};
 use folio_parse::pdf::hayro_syntax::object::{Name, Object};
 use folio_parse::pdf::{PdfDoc, PdfError};
+use helper::{Done, Helper, Task};
 use margins::PageInk;
 
 /// Screen width in pixels (reMarkable 2).
@@ -62,6 +69,8 @@ pub const MAX_DIM: u32 = 8192;
 /// Most pixels per point a page may claim: a page side past this is
 /// not a page anyone prints, and scaling arithmetic on it is hostile.
 pub const MAX_PAGE_POINTS: f32 = 1_000_000.0;
+/// Most renderings remembered as failed by the helper.
+const MAX_FAILED: usize = 32;
 #[derive(Debug)]
 pub enum Error {
     /// The file could not be read (missing, a directory, permissions).
@@ -134,6 +143,11 @@ struct Key {
 }
 
 impl Key {
+    /// Bytes its rendering takes.
+    fn bytes(&self) -> usize {
+        self.w as usize * self.h as usize
+    }
+
     /// Where `o` lies inside this rendering, if all of it does.
     fn holds(&self, o: &Key) -> Option<(u32, u32)> {
         let (dx, dy) = (o.x - self.x, o.y - self.y);
@@ -178,6 +192,13 @@ pub struct Pdf {
     cache_cap: usize,
     /// Print is drawn a little bolder.
     darker: bool,
+    /// Draws ahead on a thread of its own, once started.
+    helper: Option<Helper>,
+    /// Renderings the helper could not make, each with its `darker`: not
+    /// asked for again. Newest last.
+    failed: Vec<(Key, bool)>,
+    /// Pages looked at or drawn on the caller's thread.
+    inline: Cell<u64>,
 }
 
 impl Pdf {
@@ -240,6 +261,9 @@ impl Pdf {
             cache: Vec::new(),
             cache_cap: cache_bytes,
             darker: false,
+            helper: None,
+            failed: Vec::new(),
+            inline: Cell::new(0),
         })
     }
 
@@ -256,7 +280,70 @@ impl Pdf {
             cache: Vec::new(),
             cache_cap: self.cache_cap,
             darker: self.darker,
+            helper: None,
+            failed: Vec::new(),
+            inline: Cell::new(0),
         })
+    }
+
+    /// Starts a thread that looks at pages and draws them ahead. It runs
+    /// `prepare` first (to lower its priority, say) and opens the file for
+    /// itself. If it cannot, everything goes on on the caller's thread.
+    pub fn start_helper(&mut self, prepare: fn()) {
+        if self.helper.is_none() {
+            let data = self.doc.syntax().data().clone();
+            self.helper = Helper::start(data, prepare);
+        }
+    }
+
+    /// Whether there is a thread to draw ahead.
+    pub fn has_helper(&self) -> bool {
+        self.helper.is_some()
+    }
+
+    /// Whether the helper has something to do still.
+    pub fn helper_busy(&self) -> bool {
+        self.helper.as_ref().is_some_and(Helper::busy)
+    }
+
+    /// Tasks given to the helper so far.
+    pub fn helper_asked(&self) -> u64 {
+        self.helper.as_ref().map_or(0, Helper::asked)
+    }
+
+    /// Pages looked at or drawn on the caller's thread so far.
+    pub fn inline_renders(&self) -> u64 {
+        self.inline.get()
+    }
+
+    /// Takes in what the helper has finished.
+    fn collect(&mut self) {
+        let Some(h) = &self.helper else {
+            return;
+        };
+        let (done, dead) = h.take();
+        for d in done {
+            match d {
+                Done::Look(page, ink) => self.note_ink(page, ink),
+                Done::Draw(key, darker, None) => {
+                    if self.failed.len() >= MAX_FAILED {
+                        self.failed.remove(0);
+                    }
+                    self.failed.push((key, darker));
+                }
+                Done::Draw(key, darker, Some(image)) => {
+                    let front = self.cache.first().map_or(0, |e| e.1.pixels.len());
+                    let held = self.cache.iter().any(|e| e.0.holds(&key).is_some());
+                    if darker == self.darker && !held && key.bytes() + front <= self.cache_cap {
+                        // Behind the one on the screen.
+                        self.keep(1, key, image);
+                    }
+                }
+            }
+        }
+        if dead {
+            self.helper = None;
+        }
     }
 
     /// Size of the file in bytes.
@@ -285,24 +372,7 @@ impl Pdf {
     }
 
     fn doc_page_size(&self, page: usize) -> Result<(f32, f32), Error> {
-        if page >= self.doc.page_count() {
-            return Err(invalid("page out of range"));
-        }
-        guard(|| {
-            let (pw, ph) = self
-                .doc
-                .page_size(page)
-                .map_err(|_| damaged("page has no usable size"))?;
-            if !(pw.is_finite() && ph.is_finite())
-                || pw <= 0.0
-                || ph <= 0.0
-                || pw > MAX_PAGE_POINTS
-                || ph > MAX_PAGE_POINTS
-            {
-                return Err(damaged("implausible page size"));
-            }
-            Ok((pw, ph))
-        })
+        page_size_of(&self.doc, page)
     }
 
     /// Looks at one more page to find the margins, and returns whether that
@@ -310,22 +380,72 @@ impl Pdf {
     /// anything, so an idle moment can carry the work. A page that does not
     /// render counts as blank.
     pub fn survey_step(&mut self) -> bool {
+        self.collect();
         if self.survey.is_some() {
             return true;
         }
-        let pages = self.doc.page_count();
-        let wanted = margins::sample(pages);
-        if let Some(&next) = wanted.iter().find(|p| !self.page_ink.contains_key(p)) {
+        if let Some(next) = self.unseen_sample() {
             self.look_at(next);
         }
-        if wanted.iter().any(|p| !self.page_ink.contains_key(p)) {
+        self.assemble_survey()
+    }
+
+    /// [`Pdf::survey_step`] with the helper looking at the pages: nothing is
+    /// rendered here, and `false` may only mean "not yet". Without a helper
+    /// it is [`Pdf::survey_step`].
+    pub fn survey_ahead(&mut self) -> bool {
+        self.collect();
+        if self.helper.is_none() {
+            return self.survey_step();
+        }
+        if self.survey.is_some() || self.assemble_survey() {
+            return true;
+        }
+        if let Some(next) = self.unseen_sample() {
+            self.look_ahead(next);
+        }
+        false
+    }
+
+    /// The next page to look at for the survey.
+    fn unseen_sample(&self) -> Option<usize> {
+        margins::sample(self.doc.page_count())
+            .into_iter()
+            .find(|p| !self.page_ink.contains_key(p))
+    }
+
+    /// Makes the survey if every page it needs has been looked at.
+    fn assemble_survey(&mut self) -> bool {
+        if self.unseen_sample().is_some() {
             return false;
         }
-        let seen = wanted
+        let pages = self.doc.page_count();
+        let seen = margins::sample(pages)
             .iter()
             .map(|p| (*p, self.page_ink[p].clone()))
             .collect();
         self.survey = Some(Survey::new(pages, self.file_bytes(), seen));
+        true
+    }
+
+    /// Whether the margins of `page` were looked for.
+    fn is_seen(&self, page: usize) -> bool {
+        self.page_ink.contains_key(&page)
+            || self.survey.as_ref().is_some_and(|s| s.seen(page).is_some())
+    }
+
+    /// Has the helper look at `page`, so that [`Pdf::frame`] need not. `true`:
+    /// that is asked for or under way. `false`: the page is known already, or
+    /// there is no helper.
+    pub fn look_ahead(&mut self, page: usize) -> bool {
+        self.collect();
+        if self.is_seen(page) {
+            return false;
+        }
+        let Some(h) = &self.helper else {
+            return false;
+        };
+        h.offer(Task::Look(page));
         true
     }
 
@@ -351,116 +471,17 @@ impl Pdf {
     }
 
     fn look_at(&mut self, page: usize) {
-        let size = self.doc_page_size(page).unwrap_or((595.0, 842.0));
-        let found = guard(|| {
-            let p = self
-                .doc
-                .render_page(page, margins::SURVEY_SIDE)
-                .map_err(|_| damaged("page did not render"))?;
-            let scan = self.is_picture(page);
-            let mut ink = margins::read_page(&p.gray, p.w, p.h, size, scan);
-            ink.few_words = self.has_few_words(page);
-            Ok(ink)
-        })
-        .unwrap_or_else(|_| margins::read_page(&[], 0, 0, size, false));
+        self.inline.set(self.inline.get() + 1);
+        let found = look(&self.doc, page);
+        self.note_ink(page, found);
+    }
+
+    fn note_ink(&mut self, page: usize, found: PageInk) {
         // Bounded: only the sample plus recent pages are kept.
         if self.page_ink.len() > 256 {
             self.page_ink.clear();
         }
         self.page_ink.insert(page, found);
-    }
-
-    /// Whether `page` holds no more text than a page of a picture book. Text
-    /// inside a form counts as much.
-    fn has_few_words(&self, page: usize) -> bool {
-        let Some(p) = self.doc.syntax().pages().get(page) else {
-            return false;
-        };
-        let mut bytes = 0;
-        let mut ops = p.typed_operations();
-        for _ in 0..100_000 {
-            let Some(op) = ops.next() else {
-                return true;
-            };
-            bytes += match op {
-                TypedInstruction::ShowText(t) => t.0.len(),
-                TypedInstruction::NextLineAndShowText(t) => t.0.len(),
-                TypedInstruction::ShowTextWithParameters(t) => t.2.len(),
-                TypedInstruction::ShowTexts(t) => {
-                    t.0.iter::<Object>()
-                        .map(|o| match o {
-                            Object::String(s) => s.len(),
-                            _ => 0,
-                        })
-                        .sum()
-                }
-                TypedInstruction::XObject(x)
-                    if p.resources().get_x_object(x.0).is_some_and(|s| {
-                        s.dict()
-                            .get::<Name>(SUBTYPE)
-                            .is_some_and(|n| n.as_ref() == b"Form")
-                    }) =>
-                {
-                    return false
-                }
-                _ => 0,
-            };
-            // One letter takes one or two bytes.
-            if bytes > 800 {
-                return false;
-            }
-        }
-        false
-    }
-
-    /// Whether `page` is one picture, as a scanned page is.
-    fn is_picture(&self, page: usize) -> bool {
-        let pages = self.doc.syntax().pages();
-        let Some(p) = pages.get(page) else {
-            return false;
-        };
-        let mul = |a: [f64; 6], b: [f64; 6]| {
-            [
-                a[0] * b[0] + a[1] * b[2],
-                a[0] * b[1] + a[1] * b[3],
-                a[2] * b[0] + a[3] * b[2],
-                a[2] * b[1] + a[3] * b[3],
-                a[4] * b[0] + a[5] * b[2] + b[4],
-                a[4] * b[1] + a[5] * b[3] + b[5],
-            ]
-        };
-        let whole = p.intersected_crop_box();
-        let mut m = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-        let mut stack = Vec::new();
-        let mut ops = p.typed_operations();
-        // A scan's page is a handful of operators; one with more is not one.
-        for _ in 0..4000 {
-            let Some(op) = ops.next() else {
-                return false;
-            };
-            match op {
-                TypedInstruction::SaveState(_) if stack.len() < 64 => stack.push(m),
-                TypedInstruction::RestoreState(_) => m = stack.pop().unwrap_or(m),
-                TypedInstruction::Transform(t) => {
-                    let t = [t.0, t.1, t.2, t.3, t.4, t.5].map(|v| v.as_f64());
-                    m = mul(t, m);
-                }
-                TypedInstruction::XObject(x) => {
-                    let image = p.resources().get_x_object(x.0).is_some_and(|s| {
-                        s.dict().contains_key(WIDTH)
-                            && s.dict()
-                                .get::<Name>(SUBTYPE)
-                                .is_some_and(|n| n.as_ref() == b"Image")
-                    });
-                    let (w, h) = (m[0].abs() + m[2].abs(), m[1].abs() + m[3].abs());
-                    if image && w >= whole.width() * 0.9 && h >= whole.height() * 0.9 {
-                        return true;
-                    }
-                }
-                _ => {}
-            }
-        }
-        false
     }
 
     /// Height of `page` in page units ([`PAGE_UNITS`] wide).
@@ -487,9 +508,15 @@ impl Pdf {
             return Ok(Frame::whole(page_h, vw, vh));
         }
         self.survey();
-        let known = self.survey.as_ref().is_some_and(|s| s.seen(page).is_some());
-        if !known && !self.page_ink.contains_key(&page) {
-            self.look_at(page);
+        if !self.is_seen(page) {
+            if let Some(h) = &self.helper {
+                let it = |t: &Task| *t == Task::Look(page);
+                h.claim(it, it);
+                self.collect();
+            }
+            if !self.page_ink.contains_key(&page) {
+                self.look_at(page);
+            }
         }
         let survey = self.survey.as_ref().expect("made above");
         let own = survey.seen(page).unwrap_or_else(|| &self.page_ink[&page]);
@@ -514,7 +541,23 @@ impl Pdf {
         w: u32,
         h: u32,
     ) -> Result<Print<'_>, Error> {
+        self.collect();
         let key = self.key(page, at, (w, h), (0, 0))?;
+        if !self.holds(&key) {
+            if let Some(h) = &self.helper {
+                let darker = self.darker;
+                // Worth waiting for: not much more than what is asked for.
+                h.claim(
+                    |t| {
+                        matches!(t, Task::Draw(k, d) if *d == darker
+                        && k.holds(&key).is_some()
+                        && k.bytes() * 4 <= key.bytes() * 5)
+                    },
+                    |t| matches!(t, Task::Draw(k, _) if k.holds(&key).is_some()),
+                );
+                self.collect();
+            }
+        }
         let i = match self.cache.iter().position(|e| e.0.holds(&key).is_some()) {
             Some(i) => i,
             None => {
@@ -530,9 +573,20 @@ impl Pdf {
         Ok(Print { image, x, y })
     }
 
+    /// Whether a view can be printed without drawing anything.
+    pub fn is_drawn(&mut self, page: usize, at: &Placement, w: u32, h: u32) -> bool {
+        self.collect();
+        self.key(page, at, (w, h), (0, 0))
+            .is_ok_and(|key| self.holds(&key))
+    }
+
     /// Draws a view, with `room` pixels more on every side, before it is
     /// needed. `false`: it was there, or it would push out what is on the
-    /// screen.
+    /// screen, or it cannot be drawn.
+    ///
+    /// With a helper nothing is rendered here: `true` means that the helper
+    /// is at work, on this view or on one asked for before (then ask again
+    /// later).
     pub fn print_ahead(
         &mut self,
         page: usize,
@@ -540,16 +594,54 @@ impl Pdf {
         (w, h): (u32, u32),
         room: (u32, u32),
     ) -> Result<bool, Error> {
+        self.collect();
         let key = self.key(page, at, (w, h), room)?;
-        let bytes = key.w as usize * key.h as usize;
-        let front = self.cache.first().map_or(0, |e| e.1.pixels.len());
-        if self.cache.iter().any(|e| e.0.holds(&key).is_some()) || bytes + front > self.cache_cap {
+        if !self.worth_drawing(&key) {
             return Ok(false);
+        }
+        if let Some(h) = &self.helper {
+            h.offer(Task::Draw(key, self.darker));
+            return Ok(true);
         }
         let image = self.draw(&key)?;
         // Behind the one on the screen, which stays the first choice.
         self.keep(1, key, image);
         Ok(true)
+    }
+
+    /// Has the helper draw a view next, in place of what was waiting. `true`:
+    /// it will come. `false`: it is there, or the helper cannot make it, or
+    /// there is none.
+    pub fn want(
+        &mut self,
+        page: usize,
+        at: &Placement,
+        (w, h): (u32, u32),
+        room: (u32, u32),
+    ) -> bool {
+        self.collect();
+        let Ok(key) = self.key(page, at, (w, h), room) else {
+            return false;
+        };
+        let worth = self.worth_drawing(&key);
+        let Some(h) = self.helper.as_ref().filter(|_| worth) else {
+            return false;
+        };
+        h.put(Task::Draw(key, self.darker));
+        true
+    }
+
+    fn holds(&self, key: &Key) -> bool {
+        self.cache.iter().any(|e| e.0.holds(key).is_some())
+    }
+
+    /// Not there, not known to fail, and room for it beside what is on the
+    /// screen.
+    fn worth_drawing(&self, key: &Key) -> bool {
+        let front = self.cache.first().map_or(0, |e| e.1.pixels.len());
+        !self.holds(key)
+            && key.bytes() + front <= self.cache_cap
+            && !self.failed.contains(&(*key, self.darker))
     }
 
     /// [`Pdf::print`] as a picture of its own.
@@ -626,42 +718,8 @@ impl Pdf {
     }
 
     fn draw(&self, key: &Key) -> Result<GrayImage, Error> {
-        let (pw, ph) = self.doc_page_size(key.page)?;
-        let scale = f32::from_bits(key.scale_bits);
-        let gray = guard(|| {
-            self.doc
-                .render_region(
-                    key.page,
-                    scale,
-                    (key.x as f32, key.y as f32),
-                    (key.w, key.h),
-                )
-                .map_err(|_| damaged("page did not render"))
-        })?;
-        let mut pixels = gray.gray;
-        if self.darker {
-            tone::bolder(&mut pixels, key.w as usize, scale * pw / PAGE_UNITS);
-        }
-        tone::tone_map(&mut pixels);
-        // Nothing outside the page belongs to it.
-        let (x0, x1) = (-key.x, (-key.x + (pw * scale).ceil() as i64));
-        let (y0, y1) = (-key.y, (-key.y + (ph * scale).ceil() as i64));
-        for (row, line) in pixels.chunks_exact_mut(key.w as usize).enumerate() {
-            let row = row as i64;
-            if row < y0 || row >= y1 {
-                line.fill(255);
-                continue;
-            }
-            let a = x0.clamp(0, i64::from(key.w)) as usize;
-            let z = x1.clamp(a as i64, i64::from(key.w)) as usize;
-            line[..a].fill(255);
-            line[z..].fill(255);
-        }
-        Ok(GrayImage {
-            w: key.w,
-            h: key.h,
-            pixels,
-        })
+        self.inline.set(self.inline.get() + 1);
+        draw_key(&self.doc, key, self.darker)
     }
 
     /// Puts a rendering at place `at` in the cache. The oldest go until the
@@ -682,6 +740,175 @@ impl Pdf {
     pub fn cache_len(&self) -> usize {
         self.cache.len()
     }
+}
+
+/// Size of `page` in points, if it is one a page can have.
+fn page_size_of(doc: &PdfDoc, page: usize) -> Result<(f32, f32), Error> {
+    if page >= doc.page_count() {
+        return Err(invalid("page out of range"));
+    }
+    guard(|| {
+        let (pw, ph) = doc
+            .page_size(page)
+            .map_err(|_| damaged("page has no usable size"))?;
+        if !(pw.is_finite() && ph.is_finite())
+            || pw <= 0.0
+            || ph <= 0.0
+            || pw > MAX_PAGE_POINTS
+            || ph > MAX_PAGE_POINTS
+        {
+            return Err(damaged("implausible page size"));
+        }
+        Ok((pw, ph))
+    })
+}
+
+/// What a small rendering of `page` says about its margins. A page that does
+/// not render counts as blank.
+fn look(doc: &PdfDoc, page: usize) -> PageInk {
+    let size = page_size_of(doc, page).unwrap_or((595.0, 842.0));
+    guard(|| {
+        let p = doc
+            .render_page(page, margins::SURVEY_SIDE)
+            .map_err(|_| damaged("page did not render"))?;
+        let scan = is_picture(doc, page);
+        let mut ink = margins::read_page(&p.gray, p.w, p.h, size, scan);
+        ink.few_words = has_few_words(doc, page);
+        Ok(ink)
+    })
+    .unwrap_or_else(|_| margins::read_page(&[], 0, 0, size, false))
+}
+
+/// Whether `page` holds no more text than a page of a picture book. Text
+/// inside a form counts as much.
+fn has_few_words(doc: &PdfDoc, page: usize) -> bool {
+    let Some(p) = doc.syntax().pages().get(page) else {
+        return false;
+    };
+    let mut bytes = 0;
+    let mut ops = p.typed_operations();
+    for _ in 0..100_000 {
+        let Some(op) = ops.next() else {
+            return true;
+        };
+        bytes += match op {
+            TypedInstruction::ShowText(t) => t.0.len(),
+            TypedInstruction::NextLineAndShowText(t) => t.0.len(),
+            TypedInstruction::ShowTextWithParameters(t) => t.2.len(),
+            TypedInstruction::ShowTexts(t) => {
+                t.0.iter::<Object>()
+                    .map(|o| match o {
+                        Object::String(s) => s.len(),
+                        _ => 0,
+                    })
+                    .sum()
+            }
+            TypedInstruction::XObject(x)
+                if p.resources().get_x_object(x.0).is_some_and(|s| {
+                    s.dict()
+                        .get::<Name>(SUBTYPE)
+                        .is_some_and(|n| n.as_ref() == b"Form")
+                }) =>
+            {
+                return false
+            }
+            _ => 0,
+        };
+        // One letter takes one or two bytes.
+        if bytes > 800 {
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether `page` is one picture, as a scanned page is.
+fn is_picture(doc: &PdfDoc, page: usize) -> bool {
+    let pages = doc.syntax().pages();
+    let Some(p) = pages.get(page) else {
+        return false;
+    };
+    let mul = |a: [f64; 6], b: [f64; 6]| {
+        [
+            a[0] * b[0] + a[1] * b[2],
+            a[0] * b[1] + a[1] * b[3],
+            a[2] * b[0] + a[3] * b[2],
+            a[2] * b[1] + a[3] * b[3],
+            a[4] * b[0] + a[5] * b[2] + b[4],
+            a[4] * b[1] + a[5] * b[3] + b[5],
+        ]
+    };
+    let whole = p.intersected_crop_box();
+    let mut m = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let mut stack = Vec::new();
+    let mut ops = p.typed_operations();
+    // A scan's page is a handful of operators; one with more is not one.
+    for _ in 0..4000 {
+        let Some(op) = ops.next() else {
+            return false;
+        };
+        match op {
+            TypedInstruction::SaveState(_) if stack.len() < 64 => stack.push(m),
+            TypedInstruction::RestoreState(_) => m = stack.pop().unwrap_or(m),
+            TypedInstruction::Transform(t) => {
+                let t = [t.0, t.1, t.2, t.3, t.4, t.5].map(|v| v.as_f64());
+                m = mul(t, m);
+            }
+            TypedInstruction::XObject(x) => {
+                let image = p.resources().get_x_object(x.0).is_some_and(|s| {
+                    s.dict().contains_key(WIDTH)
+                        && s.dict()
+                            .get::<Name>(SUBTYPE)
+                            .is_some_and(|n| n.as_ref() == b"Image")
+                });
+                let (w, h) = (m[0].abs() + m[2].abs(), m[1].abs() + m[3].abs());
+                if image && w >= whole.width() * 0.9 && h >= whole.height() * 0.9 {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// One rendering, as it goes into the cache.
+fn draw_key(doc: &PdfDoc, key: &Key, darker: bool) -> Result<GrayImage, Error> {
+    let (pw, ph) = page_size_of(doc, key.page)?;
+    let scale = f32::from_bits(key.scale_bits);
+    let gray = guard(|| {
+        doc.render_region(
+            key.page,
+            scale,
+            (key.x as f32, key.y as f32),
+            (key.w, key.h),
+        )
+        .map_err(|_| damaged("page did not render"))
+    })?;
+    let mut pixels = gray.gray;
+    if darker {
+        tone::bolder(&mut pixels, key.w as usize, scale * pw / PAGE_UNITS);
+    }
+    tone::tone_map(&mut pixels);
+    // Nothing outside the page belongs to it.
+    let (x0, x1) = (-key.x, (-key.x + (pw * scale).ceil() as i64));
+    let (y0, y1) = (-key.y, (-key.y + (ph * scale).ceil() as i64));
+    for (row, line) in pixels.chunks_exact_mut(key.w as usize).enumerate() {
+        let row = row as i64;
+        if row < y0 || row >= y1 {
+            line.fill(255);
+            continue;
+        }
+        let a = x0.clamp(0, i64::from(key.w)) as usize;
+        let z = x1.clamp(a as i64, i64::from(key.w)) as usize;
+        line[..a].fill(255);
+        line[z..].fill(255);
+    }
+    Ok(GrayImage {
+        w: key.w,
+        h: key.h,
+        pixels,
+    })
 }
 
 fn validate_dims(w: u32, h: u32) -> Result<(), Error> {

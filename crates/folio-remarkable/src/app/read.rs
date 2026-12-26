@@ -94,7 +94,10 @@ impl<L: Link> App<L> {
         self.flush_ink();
         let place = self.state.place(rel);
         let open = if book.format == Format::Pdf {
-            let r = PdfReader::open_with(book, &place, &self.root, self.unsaved_ink(rel))?;
+            let mut r = PdfReader::open_with(book, &place, &self.root, self.unsaved_ink(rel))?;
+            if self.draw_ahead {
+                r.start_helper(super::pdf::give_way);
+            }
             OpenBook::Pdf(Box::new(r))
         } else {
             let known = counts::load(&self.root, &self.books_dir(), rel);

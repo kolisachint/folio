@@ -2305,6 +2305,40 @@ fn a_stroke_lands_on_the_picture_that_was_seen() {
 }
 
 #[test]
+fn a_dragged_zoomed_pdf_is_shown_once_the_helper_has_drawn_it() {
+    let d = tempdir().unwrap();
+    put(d.path(), &[("doc.pdf", "fixture:three-page.pdf")]);
+    let mut app = home(d.path());
+    app.draw_ahead = true;
+    app.act(Act::Open("doc.pdf".into())).unwrap();
+    app.pdf_set(Some(3.0));
+    app.show(MODE_CONTENT).unwrap();
+    confirm(&mut app);
+    let drawn = app.pdf().unwrap().pdf().inline_renders();
+    let moving = |app: &Mem| {
+        let sent = app.presenter.link.sent.iter();
+        sent.filter(|m| m.ty == PRESENT && m.f[5] == MODE_ANIMATION)
+            .count()
+    };
+    let before = moving(&app);
+    app.on_touch(PHASE_DOWN, 1, 900, 900, 0).unwrap();
+    app.on_touch(PHASE_MOVE, 1, 600, 700, 200).unwrap();
+    assert_eq!(moving(&app), before, "not drawn yet, nothing is shown");
+    // The finger rests: an idle slice shows the place when it is there.
+    let end = Instant::now() + Duration::from_secs(60);
+    while moving(&app) == before {
+        assert!(Instant::now() < end, "it did not come");
+        app.idle(true).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    confirm(&mut app);
+    app.idle(true).unwrap();
+    assert_eq!(moving(&app), before + 1, "shown once");
+    assert_eq!(app.pdf().unwrap().pdf().inline_renders(), drawn);
+    app.on_touch(PHASE_UP, 1, 600, 700, 400).unwrap();
+}
+
+#[test]
 fn the_next_pdf_page_is_drawn_ahead() {
     let d = tempdir().unwrap();
     let mut app = pdf_app(d.path());

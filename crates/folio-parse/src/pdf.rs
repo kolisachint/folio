@@ -86,7 +86,13 @@ impl PdfDoc {
     /// A second, independent document over the same file bytes (which are
     /// shared, not copied), for work on another thread.
     pub fn reopen(&self) -> Result<PdfDoc, PdfError> {
-        let pdf = Pdf::new(self.pdf.data().clone()).map_err(|_| PdfError::Invalid)?;
+        PdfDoc::open_shared(self.pdf.data().clone())
+    }
+
+    /// [`PdfDoc::reopen`] from the file bytes alone
+    /// (`syntax().data()`), so that another thread can do the parsing.
+    pub fn open_shared(data: hayro_syntax::PdfData) -> Result<PdfDoc, PdfError> {
+        let pdf = Pdf::new(data).map_err(|_| PdfError::Invalid)?;
         if pdf.pages().is_empty() {
             return Err(PdfError::Invalid);
         }

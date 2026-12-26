@@ -15,6 +15,10 @@
 //! Three ways to look at a page: reading (the whole glass), writing (below the
 //! bar), and split (writing, with the question above an answer page).
 //!
+//! What may be shown next is drawn between taps ([`PdfReader::work_ahead`]):
+//! by the caller a little at a time, or all of it by a thread of its own
+//! ([`PdfReader::start_helper`]).
+//!
 //! Touch: [`PdfReader::on_touch`] turns raw TOUCH messages into at most one
 //! effect each. A drag shows the page at most six times a second and once
 //! cleanly at the end; a pinch names the zoom and draws once. A tap that turns
@@ -27,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use folio_layout::{Canvas, Fonts, GrayImage};
-use folio_pdf::{Frame, Margins, Pdf, Placement, Survey, PAGE_UNITS};
+use folio_pdf::{Frame, Margins, Pdf, Placement, Survey, MAX_DIM, PAGE_UNITS};
 
 use crate::app::zones::{move_of, zone, Move, Zone};
 use crate::book::Book;
@@ -65,6 +69,8 @@ const SURVEY_ON_OPEN: Duration = Duration::from_millis(1200);
 const SPLIT_PAD: f32 = 14.0;
 /// Print of a question longer than this is not drawn in one piece.
 const QUESTION_MAX: u32 = 3000;
+/// An enlarged page of at most this many pixels is drawn whole by the helper.
+const WHOLE_AHEAD_MAX: u64 = 12_000_000;
 
 /// What one touch wants the app to do.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -195,6 +201,10 @@ pub struct PdfReader {
     preview_shown: bool,
     last_shown_ms: Option<i64>,
     on_map: bool,
+    /// A finger moved the page to a place the helper is still drawing.
+    waiting: bool,
+    /// The margins are found and the page has not been drawn with them.
+    margins_due: bool,
 }
 
 impl PdfReader {
@@ -280,6 +290,8 @@ impl PdfReader {
             preview_shown: false,
             last_shown_ms: None,
             on_map: false,
+            waiting: false,
+            margins_due: false,
         };
         if !known {
             let begun = Instant::now();
@@ -315,6 +327,17 @@ impl PdfReader {
                 self.rel
             );
         }
+    }
+
+    /// Has a thread look at pages and draw them ahead from now on
+    /// ([`Pdf::start_helper`]).
+    pub fn start_helper(&mut self, prepare: fn()) {
+        self.pdf.start_helper(prepare);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pdf(&self) -> &Pdf {
+        &self.pdf
     }
 
     // ------------------------------------------------------------ the pages
@@ -685,6 +708,7 @@ impl PdfReader {
         self.pinch = None;
         self.preview_shown = false;
         self.on_map = false;
+        self.waiting = false;
     }
 
     /// One raw TOUCH message. `button`: a button of the app is under it.
@@ -725,6 +749,7 @@ impl PdfReader {
         }
         if !self.gesture.is_active() {
             self.on_map = false;
+            self.waiting = false;
         }
         effect
     }
@@ -738,6 +763,7 @@ impl PdfReader {
     fn cancel(&mut self) -> TouchEffect {
         self.pending_tap = None;
         self.on_map = false;
+        self.waiting = false;
         let moved = self.drag_from.take();
         self.pinch = None;
         if let Some((cx, cy)) = moved {
@@ -917,6 +943,7 @@ impl PdfReader {
                 None => self.preview_shown = false,
             }
             self.on_map = false;
+            self.waiting = false;
             self.pending_tap = None;
             self.last_shown_ms = None;
             let (_, v) = self.view();
@@ -951,6 +978,38 @@ impl PdfReader {
         TouchEffect::Show {
             mode: MODE_CONTENT,
             moved,
+        }
+    }
+
+    /// Whether the place a finger moved the page to can be shown at once: it
+    /// is drawn already, or there is no helper to draw it. If not, the helper
+    /// is asked for it and [`PdfReader::owes_move`] holds.
+    pub fn move_ready(&mut self) -> bool {
+        self.waiting = self.ask_for_move();
+        !self.waiting
+    }
+
+    /// A moved page is still to be shown, and the finger is still down.
+    pub fn owes_move(&self) -> bool {
+        self.waiting && self.gesture.is_active()
+    }
+
+    /// `true`: the helper was asked for the page where it lies now.
+    fn ask_for_move(&mut self) -> bool {
+        if !self.pdf.has_helper() {
+            return false;
+        }
+        let pane = self.panes()[0];
+        let Some(s) = self.source(pane.page) else {
+            return false;
+        };
+        let (at, _, (w, h)) = self.print_view(&pane);
+        if self.pdf.is_drawn(s, &at, w, h) {
+            return false;
+        }
+        match self.whole_of(pane.page) {
+            Some((all, size)) => self.pdf.want(s, &all, size, (0, 0)),
+            None => self.pdf.want(s, &at, (w, h), (w / 4, h / 4)),
         }
     }
 
@@ -1030,23 +1089,9 @@ impl PdfReader {
     }
 
     fn draw_print(&mut self, c: &mut Canvas, page: usize, pane: &Pane, k: Area) {
-        // The view the print is taken from: the pane's part of the glass, or
-        // for a question the whole of it, so that it moves without waiting.
-        let (mut x, mut y) = (pane.area.x, pane.area.y);
-        let (mut w, mut h) = (pane.area.w as u32, pane.area.h as u32);
-        let mut at = pane.at;
-        if self.is_split() {
-            let all = (pane.height * at.scale).ceil().max(1.0) as u32;
-            if all <= QUESTION_MAX {
-                (x, y) = (0, pane.at.y as i32);
-                (w, h) = (W as u32, all);
-            }
-        }
-        at.x -= x as f32;
-        at.y -= y as f32;
+        let (at, (x, y), (w, h)) = self.print_view(pane);
         // What is asked for lies inside the view, but the page may end first.
         let (y0, y1) = (k.y0.max(y), k.y1.min(y + h as i32));
-        (w, h) = (w.max(1), h.max(1));
         let faded = self.faded && self.writing;
         match self.pdf.print(page, &at, w, h) {
             Ok(p) => {
@@ -1063,6 +1108,26 @@ impl PdfReader {
             }
             Err(e) => eprintln!("folio-remarkable: page {} is not drawn: {e}", page + 1),
         }
+    }
+
+    /// The view the print of a pane is taken from: where the page lies in it,
+    /// its corner on the glass and its size. It is the pane's part of the
+    /// glass, or for a question the whole of it, so that it moves without
+    /// waiting.
+    fn print_view(&self, pane: &Pane) -> (Placement, (i32, i32), (u32, u32)) {
+        let (mut x, mut y) = (pane.area.x, pane.area.y);
+        let (mut w, mut h) = (pane.area.w as u32, pane.area.h as u32);
+        let mut at = pane.at;
+        if self.is_split() {
+            let all = (pane.height * at.scale).ceil().max(1.0) as u32;
+            if all <= QUESTION_MAX {
+                (x, y) = (0, pane.at.y as i32);
+                (w, h) = (W as u32, all);
+            }
+        }
+        at.x -= x as f32;
+        at.y -= y as f32;
+        (at, (x, y), (w.max(1), h.max(1)))
     }
 
     /// The page map: the whole page, small, with a frame around the view.
@@ -1198,15 +1263,29 @@ impl PdfReader {
 
     /// One slice of work while nothing else happens: the margins, then the
     /// views that may come next. `true`: the margins are known now, and the
-    /// page has to be drawn again.
+    /// page has to be drawn again. With a helper nothing is rendered here.
     pub fn work_ahead(&mut self) -> bool {
         if self.pdf.known_survey().is_none() {
-            if !self.pdf.survey_step() {
+            if !self.pdf.survey_ahead() {
                 return false;
             }
             self.keep_survey();
+            self.margins_due = true;
+        }
+        if self.margins_due {
+            // A helper looks at the page on the glass first, so that drawing
+            // it with its margins does not wait.
+            let question = self.is_split().then(|| self.sheet.question_of(self.page));
+            if self.unlooked(self.page) || question.is_some_and(|q| self.unlooked(q)) {
+                return false;
+            }
+            self.margins_due = false;
             self.frames.clear();
             return true;
+        }
+        if self.pdf.has_helper() {
+            self.ask_ahead();
+            return false;
         }
         let size = |r: Rect| (r.w as u32, r.h as u32);
         let win = size(self.window());
@@ -1237,6 +1316,98 @@ impl PdfReader {
             }
         }
         false
+    }
+
+    /// [`PdfReader::work_ahead`] with a helper: it is asked for the first
+    /// thing that is missing. With the page on the glass, what is wanted here
+    /// is well within the cache, so nothing wanted pushes out another.
+    fn ask_ahead(&mut self) {
+        if self.is_split() || self.unlooked(self.page) {
+            return;
+        }
+        let win = self.window();
+        let win = (win.w as u32, win.h as u32);
+        if self.zoom > 1.0 {
+            let (_, at) = self.view();
+            match self.whole_of(self.page) {
+                // Every drag and step over the page is then a copy.
+                Some((all, size)) => {
+                    if self.ahead(self.page, &all, size, (0, 0)) {
+                        return;
+                    }
+                }
+                None => {
+                    // The surroundings, for a drag.
+                    if self.ahead(self.page, &at, win, (win.0 / 4, win.1 / 4)) {
+                        return;
+                    }
+                    if let Some(cy) = self.step(true) {
+                        let (_, at) = self.place_at(self.page, self.zoom, (self.cx, cy));
+                        if self.ahead(self.page, &at, win, (0, 0)) {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        let after = (self.zoom <= 1.0).then_some((Some(self.page + 2), 0.0));
+        let near = [(Some(self.page + 1), 0.0), (self.page.checked_sub(1), 1.0)];
+        for (page, cy) in near.into_iter().chain(after) {
+            let Some(page) = page.filter(|p| *p < self.page_count()) else {
+                continue;
+            };
+            if self.unlooked(page) {
+                return;
+            }
+            let (_, at) = self.place_at(page, self.zoom, (self.cx, cy));
+            if self.ahead(page, &at, win, (0, 0)) {
+                return;
+            }
+        }
+    }
+
+    /// Asks the helper for a view of a page. `true`: it is at work.
+    fn ahead(&mut self, page: usize, at: &Placement, size: (u32, u32), room: (u32, u32)) -> bool {
+        let Some(s) = self.source(page) else {
+            return false;
+        };
+        self.pdf.print_ahead(s, at, size, room).unwrap_or(false)
+    }
+
+    /// The page of the file at a place in the list; none for an answer page.
+    fn source(&self, page: usize) -> Option<usize> {
+        match self.sheet.pages().get(page)?.kind {
+            Kind::Source(s) => Some(s),
+            Kind::Answer { .. } => None,
+        }
+    }
+
+    /// The margins of `page` are needed and not found yet; the helper is asked
+    /// to find them. Never true without a helper.
+    fn unlooked(&mut self, page: usize) -> bool {
+        let Some(s) = self.source(page) else {
+            return false;
+        };
+        self.margins != Margins::Printed && !self.is_picture_book() && self.pdf.look_ahead(s)
+    }
+
+    /// Everything of an enlarged page that a view at this zoom can show, as
+    /// one view and its size, if that is small enough to be drawn ahead.
+    fn whole_of(&mut self, page: usize) -> Option<(Placement, (u32, u32))> {
+        let win = self.window();
+        // The place as it is drawn: whole pixels of the glass.
+        let mut corner = |c: f32| {
+            let (_, mut at) = self.place_at(page, self.zoom, (c, c));
+            at.y += win.y as f32;
+            at = at.snapped();
+            at.y -= win.y as f32;
+            at
+        };
+        let (first, last) = (corner(0.0), corner(1.0));
+        let w = win.w as u32 + (first.x - last.x).max(0.0) as u32;
+        let h = win.h as u32 + (first.y - last.y).max(0.0) as u32;
+        let fits = w <= MAX_DIM && h <= MAX_DIM;
+        (fits && u64::from(w) * u64::from(h) <= WHOLE_AHEAD_MAX).then_some((first, (w, h)))
     }
 
     // -------------------------------------------------------------- writing
@@ -1991,5 +2162,188 @@ mod tests {
         let i = r.strip(&mut Fonts::new(), (1, 700.0), (1076, 140)).unwrap();
         assert_eq!((i.w, i.h), (1076, 140));
         assert!(i.pixels[70 * 1076 + 500] <= ink::HIGHLIGHT_GRAY);
+    }
+
+    // ---------------------------------------------------- with a helper
+
+    /// A reader of `pages` pages that draws ahead, and one that does not,
+    /// on the same file.
+    fn helped(pages: usize) -> (PdfReader, PdfReader, TempDir) {
+        let d = tempdir().unwrap();
+        fs::write(d.path().join("doc.pdf"), full_pdf(pages)).unwrap();
+        let book = || Book::open_safe(d.path(), "doc.pdf").unwrap();
+        let mut r = PdfReader::open(book(), &Place::default(), d.path()).unwrap();
+        let plain = PdfReader::open(book(), &Place::default(), d.path()).unwrap();
+        r.start_helper(|| {});
+        assert!(r.pdf.has_helper());
+        (r, plain, d)
+    }
+
+    fn until(mut what: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !what() {
+            assert!(Instant::now() < end, "it did not come");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Idle slices until no more work is asked for.
+    fn settle(r: &mut PdfReader) {
+        let mut quiet = 0;
+        until(|| {
+            let asked = r.pdf.helper_asked();
+            if r.work_ahead() {
+                picture(r);
+            }
+            let still = !r.pdf.helper_busy() && r.pdf.helper_asked() == asked;
+            quiet = if still { quiet + 1 } else { 0 };
+            quiet == 20
+        });
+    }
+
+    /// No pixel differs by more than one of the panel's grays.
+    fn alike(a: &Canvas, b: &Canvas) -> bool {
+        let mut both = a.pixels.iter().zip(&b.pixels);
+        both.all(|(a, b)| a.abs_diff(*b) <= 17)
+    }
+
+    #[test]
+    fn work_with_a_helper_settles_and_is_not_done_by_the_caller() {
+        let (mut r, _, _d) = helped(5);
+        for zoom in [1.0, 2.0, 4.0] {
+            r.set_zoom_at(zoom, (700.0, 900.0));
+            r.go_to_page(2);
+            picture(&mut r);
+            let drawn = r.pdf.inline_renders();
+            settle(&mut r);
+            assert_eq!(r.pdf.inline_renders(), drawn, "zoom {zoom}");
+            let asked = r.pdf.helper_asked();
+            for _ in 0..50 {
+                assert!(!r.work_ahead());
+            }
+            assert_eq!(r.pdf.helper_asked(), asked, "zoom {zoom}");
+            assert!(r.pdf.cache_bytes() <= folio_pdf::DEFAULT_CACHE_BYTES);
+        }
+    }
+
+    #[test]
+    fn the_pages_around_are_there_when_they_are_wanted() {
+        let (mut r, mut plain, _d) = helped(5);
+        picture(&mut r);
+        settle(&mut r);
+        let drawn = r.pdf.inline_renders();
+        for forward in [true, true, false] {
+            r.turn(forward);
+            plain.turn(forward);
+            assert_eq!(picture(&mut r).pixels, picture(&mut plain).pixels);
+            settle(&mut r);
+        }
+        assert_eq!(r.pdf.inline_renders(), drawn);
+    }
+
+    #[test]
+    fn a_drag_over_a_zoomed_page_never_draws_on_the_caller() {
+        // Small enough to be drawn whole, and too large for that.
+        for zoom in [2.0, 4.0] {
+            let (mut r, mut plain, _d) = helped(3);
+            for p in [&mut r, &mut plain] {
+                p.set_zoom_at(zoom, (700.0, 900.0));
+                picture(p);
+            }
+            let drawn = r.pdf.inline_renders();
+            r.on_touch(D, 1, 900, 900, 0, false);
+            plain.on_touch(D, 1, 900, 900, 0, false);
+            for i in 1..=3 {
+                let (x, y) = (900 - i * 100, 900 - i * 60);
+                let ms = i64::from(i) * 200;
+                assert_eq!(r.on_touch(M, 1, x, y, ms, false), TouchEffect::Moving);
+                plain.on_touch(M, 1, x, y, ms, false);
+                if i == 1 {
+                    assert!(!r.move_ready(), "not drawn yet");
+                    assert!(r.owes_move());
+                }
+                until(|| r.move_ready());
+                assert!(!r.owes_move());
+                assert!(alike(&picture(&mut r), &picture(&mut plain)), "{zoom} {i}");
+                assert_eq!(r.pdf.inline_renders(), drawn, "zoom {zoom}");
+            }
+            assert!(shown(r.on_touch(U, 1, 600, 720, 900, false)));
+            plain.on_touch(U, 1, 600, 720, 900, false);
+            assert!(alike(&picture(&mut r), &picture(&mut plain)));
+            assert_eq!(r.pdf.inline_renders(), drawn, "zoom {zoom}");
+        }
+    }
+
+    #[test]
+    fn a_move_owed_ends_with_the_finger() {
+        let (mut r, _, _d) = helped(3);
+        r.set_zoom_at(3.0, (700.0, 900.0));
+        picture(&mut r);
+        touches(&mut r, &[(D, 1, 900, 900, 0), (M, 1, 500, 600, 200)]);
+        assert!(!r.move_ready() && r.owes_move());
+        // The lift draws it here if it has to.
+        assert!(shown(r.on_touch(U, 1, 500, 600, 300, false)));
+        assert!(!r.owes_move());
+        touches(&mut r, &[(D, 1, 100, 100, 1000), (M, 1, 900, 1500, 1200)]);
+        r.move_ready();
+        r.reset_gesture();
+        assert!(!r.owes_move());
+    }
+
+    #[test]
+    fn margins_are_found_and_pages_looked_at_by_the_helper() {
+        let (mut r, mut plain, d) = helped(30);
+        // As after an opening that had no time to find the margins.
+        r.pdf = Pdf::open(&d.path().join("doc.pdf")).unwrap();
+        r.frames.clear();
+        r.start_helper(|| {});
+        picture(&mut r);
+        let drawn = r.pdf.inline_renders();
+        until(|| r.work_ahead());
+        // The page takes its size: placing it needs no look at it here.
+        let pane = r.panes()[0];
+        assert_eq!(r.pdf.inline_renders(), drawn);
+        assert_eq!(pane, plain.panes()[0]);
+        assert_eq!(r.pdf.known_survey(), plain.pdf.known_survey());
+        assert!(picture(&mut r).pixels == picture(&mut plain).pixels);
+        // A page outside the sample: its margins are found ahead.
+        let survey = r.pdf.known_survey().unwrap().clone();
+        let fresh = |p: usize| {
+            let mut one = Pdf::open(&d.path().join("doc.pdf")).unwrap();
+            one.set_survey(survey.clone());
+            let before = one.inline_renders();
+            one.frame(p, Margins::Thin, (W as u32, H as u32), &[])
+                .unwrap();
+            one.inline_renders() > before
+        };
+        let far = (1..29).find(|&p| fresh(p) && fresh(p + 1)).unwrap();
+        r.go_to_page(far);
+        picture(&mut r);
+        settle(&mut r);
+        let drawn = r.pdf.inline_renders();
+        r.turn(true);
+        picture(&mut r);
+        assert_eq!(r.pdf.inline_renders(), drawn);
+    }
+
+    #[test]
+    fn twenty_quick_turns_end_on_the_right_page() {
+        let (mut r, mut plain, _d) = helped(8);
+        for i in 0..20 {
+            let forward = i % 7 < 5;
+            r.turn(forward);
+            plain.turn(forward);
+            if i % 2 == 0 {
+                r.work_ahead();
+            }
+            if i % 3 == 0 {
+                picture(&mut r);
+            }
+        }
+        assert_eq!(r.page(), plain.page());
+        let want = picture(&mut plain).pixels;
+        assert!(picture(&mut r).pixels == want);
+        settle(&mut r);
+        assert!(picture(&mut r).pixels == want);
     }
 }

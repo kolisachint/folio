@@ -32,6 +32,17 @@ struct View {
     panes: Vec<Pane>,
 }
 
+/// Run by the thread that draws PDF pages ahead: it gives way to the pen, the
+/// screen and the taps.
+pub(super) fn give_way() {
+    // SAFETY: `setpriority` takes numbers only. On Linux, `who` 0 with
+    // `PRIO_PROCESS` is the calling thread alone.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS as _, 0, 10);
+    }
+}
+
 /// The page at a share of the scrub line, on which each page has an equal
 /// part.
 pub(super) fn page_at(share: f32, pages: usize) -> usize {
@@ -178,6 +189,8 @@ impl<L: Link> App<L> {
             // The finger is already further on: drawing this place would only
             // put the page further behind it.
             TouchEffect::Moving if self.presenter.link.poll_ready() => Ok(()),
+            // A place the helper is still drawing is shown when it is there.
+            TouchEffect::Moving if !self.pdf_parts().is_some_and(|(r, _)| r.move_ready()) => Ok(()),
             TouchEffect::Moving => {
                 let c = self.draw_pdf().canvas;
                 self.present(c, None, MODE_ANIMATION)
@@ -311,6 +324,10 @@ impl<L: Link> App<L> {
             return Ok(());
         };
         self.pdf_effect(e)?;
+        // A dragged page that was not drawn yet when the finger last moved.
+        if self.reading() && self.pdf().is_some_and(|r| r.owes_move()) {
+            return self.pdf_effect(TouchEffect::Moving);
+        }
         let still = self.pdf().is_some_and(|r| !r.is_touched());
         if still && self.reading() && !self.presenter.has_outstanding() {
             let known = self.pdf_parts().is_some_and(|(r, _)| r.work_ahead());

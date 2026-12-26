@@ -37,7 +37,8 @@ pub fn run_with_clock<L: Link>(link: L, root: &Path, clock: Clock) -> i32 {
     run(link, root, clock, false)
 }
 
-/// `lively`: with pressed buttons and the small movements.
+/// `lively`: with pressed buttons, the small movements and PDF pages drawn
+/// ahead on a thread of their own.
 fn run<L: Link>(mut link: L, root: &Path, clock: Clock, lively: bool) -> i32 {
     let (w, h) = match handshake(&mut link) {
         Ok(size) => size,
@@ -52,6 +53,7 @@ fn run<L: Link>(mut link: L, root: &Path, clock: Clock, lively: bool) -> i32 {
     let state = State::load(root);
     let mut app = App::with_clock(link, root, w, h, state, clock);
     app.motion.on = lively;
+    app.draw_ahead = lively;
     if let Err(e) = app.start_guarded() {
         eprintln!("folio-remarkable: cannot present the first screen: {e}");
         app.save_now();
