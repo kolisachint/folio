@@ -141,7 +141,8 @@ impl<L: Link> App<L> {
     /// Puts a switch of the radio in the battery log.
     pub(super) fn note_wifi(&mut self) {
         if let Some(on) = self.wifi.take_change() {
-            self.battery.note(if on { "wifi-on" } else { "wifi-off" }, "");
+            self.battery
+                .note(if on { "wifi-on" } else { "wifi-off" }, "");
         }
     }
 
