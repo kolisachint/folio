@@ -61,9 +61,11 @@ ExecStartPre=/usr/bin/mkdir -p /home/root/folio/books /home/root/folio/state
 # Before that, wait until xochitl has been up for 15 s: stopped while it
 # is still starting (seen at 4 s) it crashes, and its failure handler
 # REBOOTS the tablet. A quick close and five-finger start did that.
+# Its start is read from /proc/PID/stat, on the clock of /proc/uptime:
+# systemd's Monotonic times leave out sleep, so the wait was skipped.
 # shell is exec'd, so stopping this unit signals the shell itself,
 # which stops the core cleanly (KillMode=mixed below).
-ExecStart=/bin/sh -c '/usr/bin/systemctl is-active --quiet folio && exit 1; [ "$$(wc -c 2>/dev/null </home/root/folio/state/folio.log)" -gt 1048576 ] 2>/dev/null && mv -f /home/root/folio/state/folio.log /home/root/folio/state/folio.log.1; i=0; while [ $$i -lt 15 ]; do a=$$(/usr/bin/systemctl show -P ActiveEnterTimestampMonotonic xochitl); u=$$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 999); [ $$((u - a / 1000000)) -ge 15 ] && break; sleep 1; i=$$((i + 1)); done; /usr/bin/systemctl stop xochitl || exit 1; exec /home/root/folio/bin/folio-shell -platform epaper --core /home/root/folio/bin/folio-remarkable --root /home/root/folio >>/home/root/folio/state/folio.log 2>&1'
+ExecStart=/bin/sh -c '/usr/bin/systemctl is-active --quiet folio && exit 1; [ "$$(wc -c 2>/dev/null </home/root/folio/state/folio.log)" -gt 1048576 ] 2>/dev/null && mv -f /home/root/folio/state/folio.log /home/root/folio/state/folio.log.1; i=0; while [ $$i -lt 15 ]; do a=$$(cut -d" " -f22 "/proc/$$(/usr/bin/systemctl show -P MainPID xochitl)/stat" 2>/dev/null); u=$$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 999); [ $$((u - $${a:-0} / 100)) -ge 15 ] && break; sleep 1; i=$$((i + 1)); done; /usr/bin/systemctl stop xochitl || exit 1; exec /home/root/folio/bin/folio-shell -platform epaper --core /home/root/folio/bin/folio-remarkable --root /home/root/folio >>/home/root/folio/state/folio.log 2>&1'
 ExecStopPost=-/usr/bin/env timeout 5 /bin/sh /home/root/folio/wifi-restore.sh
 ExecStopPost=-/bin/sh -c '/usr/bin/systemctl reset-failed xochitl; /usr/bin/systemctl is-active --quiet folio || exec /usr/bin/systemctl start xochitl'
 TimeoutStopSec=20

@@ -118,7 +118,9 @@ echo "== $(date) folio-shell start: $*" >> "$LOG"
 # READY=1 must not fail the start (see launch/folio-app.service).
 # sh -c: wait until xochitl has been up for 15 s (stopped while still
 # starting, it crashes and its failure handler REBOOTS the tablet), stop
-# it, then exec the shell with its output in the log.
+# it, then exec the shell with its output in the log. Field 22 of stat is
+# the start of xochitl in 1/100 s on the clock of /proc/uptime, which counts
+# sleep; systemd's Monotonic times do not, and the wait was skipped after one.
 "$SYSTEMD_RUN" --unit="$UNIT" --collect --wait \
   --service-type=exec \
   --property=NotifyAccess=main \
@@ -133,7 +135,7 @@ echo "== $(date) folio-shell start: $*" >> "$LOG"
   --setenv=QT_QUICK_BACKEND=epaper \
   --setenv=QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS=rotate=180:invertx \
   --setenv=QT_FORCE_STDERR_LOGGING=1 \
-  /bin/sh -c 'i=0; while [ $i -lt 15 ]; do a=$(systemctl show -P ActiveEnterTimestampMonotonic xochitl); u=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 999); [ $((u - a / 1000000)) -ge 15 ] && break; sleep 1; i=$((i + 1)); done; systemctl stop xochitl || exit 1; log=$1; shift; exec "$@" >>"$log" 2>&1' \
+  /bin/sh -c 'i=0; while [ $i -lt 15 ]; do a=$(cut -d" " -f22 "/proc/$(systemctl show -P MainPID xochitl)/stat" 2>/dev/null); u=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 999); [ $((u - ${a:-0} / 100)) -ge 15 ] && break; sleep 1; i=$((i + 1)); done; systemctl stop xochitl || exit 1; log=$1; shift; exec "$@" >>"$log" 2>&1' \
   sh "$LOG" "$SHELL_BIN" -platform epaper \
      --core "$CORE_BIN" --root "$DIR" "$@"
 rc=$?

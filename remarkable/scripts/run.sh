@@ -61,8 +61,10 @@ if [ -n "$live" ]; then
     die "refusing: $(echo $live) already live on the tablet; run stop.sh first"
 fi
 
+# Not rsh: a run that ends with 255, or a connection lost while the tablet
+# sleeps, must not start Folio a second time.
 rc=0
-rsh "cd $REMOTE && sh run-on-tablet.sh$ARGS" || rc=$?
+ssh "${SSH_OPTS[@]}" "root@$SSH_HOST" "cd $REMOTE && sh run-on-tablet.sh$ARGS" || rc=$?
 
 echo
 state=$(rsh 'systemctl is-active xochitl 2>/dev/null || true') || state="unknown"
