@@ -92,9 +92,11 @@ impl Shell {
         }
     }
 
-    /// Reads until the core is quiet. Returns the last INK.
+    /// Reads until the core is quiet. Returns the last INK. Longer than the
+    /// second after input in which no pages are counted: the count then
+    /// draws the footer.
     fn settle(&mut self) -> Option<Msg> {
-        self.wait_at_most(1000);
+        self.wait_at_most(2000);
         let mut ink = None;
         let mut b = [0u8; 32];
         while self.s.read_exact(&mut b).is_ok() {
