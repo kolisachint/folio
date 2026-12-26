@@ -126,7 +126,8 @@ pub fn lines(
     let mut ls = wrap_lines(fonts, f, px, s, w, max_lines);
     // A truncated last line may end mid-word: cut it back to a word boundary.
     if let Some(last) = ls.last_mut() {
-        if last.ends_with('…') {
+        // The text's own dots are no cut.
+        if last.ends_with('…') && !s.trim_end().ends_with(last.as_str()) {
             let base = last.trim_end_matches('…').trim_end();
             let whole = s
                 .match_indices(base)
@@ -322,6 +323,13 @@ mod tests {
         assert!(ls.last().unwrap().ends_with('…'));
         assert!(lines(&mut f, Face::Serif, 36.0, "", 300.0, 3).is_empty());
         assert!(lines(&mut f, Face::Serif, 36.0, s, 300.0, 0).is_empty());
+    }
+
+    #[test]
+    fn a_text_that_ends_in_dots_is_kept_whole() {
+        let mut f = Fonts::new();
+        let s = "Turning Wi-Fi on…";
+        assert_eq!(lines(&mut f, Face::Serif, 37.0, s, 780.0, 4), [s]);
     }
 
     #[test]
