@@ -672,7 +672,8 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             perf_gesture_ms: 0,
             gesture_at: None,
             perf: PerfStats::default(),
-            last_wait_idle: false,
+            // Nothing has been touched yet: idle until the run loop says not.
+            last_wait_idle: true,
             touch_down: false,
             suspend_ctl: Box::new(NoSuspend),
             sleep_frame_real: false,
@@ -1484,19 +1485,15 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
             return;
         }
         // Idle work, in bounded slices, a tap away: prefetch the next PDF
-        // page, then count pages. Page counting only runs while awake: a
-        // sleeping device does no work. The prefetch starts only on a
+        // page, count pages, then lay out the next text page. It only runs
+        // while awake: a sleeping device does no work. It starts only on a
         // tick whose input wait timed out with no gesture: on the tick
         // right after a gesture the reader may be about to turn again,
-        // and a raster render must not sit between two quick turns.
+        // and a render must not sit between two quick turns.
         if self.last_wait_idle && !self.touch_down {
             self.prefetch_pdf_next();
-        }
-        // Counting slices are time-bounded (30 ms), so they need not wait
-        // for a fully idle tick like the prefetch; but they stay off
-        // entirely while a finger is down, mid-drag or held.
-        if !self.touch_down {
             self.count_next_chapter();
+            self.ready_next_page();
         }
         // Covers that arrived since the last poll redraw the tiles once.
         if self.covers.poll() && matches!(self.screen, Screen::Home) && self.sheet.is_none() {
