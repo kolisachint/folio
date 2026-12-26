@@ -60,7 +60,7 @@ seconds for a thousand million. The panel's own time comes on top.
 | A menu, the tools | 45 to 100 | 0.1 to 0.2 s |
 | New text size, first page | 120 | 0.1 to 0.3 s |
 | Start, Home | 100 to 200 | 0.1 to 0.4 s |
-| PDF turn to a page made ready | 5 | under 0.1 s (and 0.4 s wait for a second tap) |
+| PDF turn to a page made ready | 5 | under 0.1 s (a tap near a side turns at once; nearer the middle it waits 0.3 s for a second tap) |
 | Scan of 150 dpi, a new page | 660 | 0.6 to 1.3 s |
 | Colour scan of 300 dpi, a new page | 2350 | 2 to 5 s |
 | Colour scan of 300 dpi, opened the first time | 5600, drawn again at 11250 | 5 to 11 s, then up to 22 s |
