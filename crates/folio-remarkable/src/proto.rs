@@ -22,6 +22,14 @@ pub const TOUCHAREAS: u32 = 10;
 /// The phone page is open or a PDF is being made: the shell counts it as a
 /// touch, so its idle quit does not cut a transfer. An older shell ignores it.
 pub const ACTIVE: u32 = 11;
+/// The tablet is about to suspend; field 0 is why: 0 idle, 1 the power
+/// button. Answered with ASLEEP.
+pub const SLEEP: u32 = 12;
+/// Field 0: 1 = saved and the rest screen has been PRESENTED; 0 = busy,
+/// do not sleep.
+pub const ASLEEP: u32 = 13;
+/// Field 0: 0 slept and woke, 1 did not sleep; field 1 seconds slept.
+pub const WAKE: u32 = 14;
 
 /// Touch/pen phases.
 pub const PHASE_DOWN: i32 = 0;
@@ -148,7 +156,7 @@ impl Msg {
         Msg::new(QUIT)
     }
     pub fn is_known(&self) -> bool {
-        (1..=10).contains(&self.ty)
+        (1..=14).contains(&self.ty)
     }
 }
 
@@ -264,7 +272,7 @@ mod tests {
 
     #[test]
     fn unknown_types_decode_and_are_flagged_unknown() {
-        for ty in [0, 11, 999, u32::MAX] {
+        for ty in [0, 15, 999, u32::MAX] {
             let m = Msg {
                 ty,
                 f: [1, 2, 3, 4, 5, 6, 7],
@@ -272,7 +280,7 @@ mod tests {
             assert!(!m.is_known());
             assert_eq!(decode(&encode(&m)), m, "unknown type {ty} round-trips");
         }
-        for ty in 1..=10 {
+        for ty in 1..=14 {
             assert!(Msg::new(ty).is_known());
         }
     }

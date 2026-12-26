@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::{App, Clock, Sheet};
 use crate::link::{install_sigterm_handler, Link, Recv, SIGTERM};
-use crate::proto::{Msg, PEN, PRESENTED, READY, STOP, TOUCH, VERSION};
+use crate::proto::{Msg, PEN, PRESENTED, READY, SLEEP, STOP, TOUCH, VERSION, WAKE};
 use crate::screens::Screen;
 use crate::state::State;
 
@@ -23,6 +23,8 @@ pub(super) const RECV_SLICE: Duration = Duration::from_millis(50);
 pub(super) const HELPER_SLICE: Duration = Duration::from_millis(10);
 /// Close Folio waits this long for its last picture to be on the panel.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
+/// Asleep nothing is timed: only a message or SIGTERM matters.
+const ASLEEP_SLICE: Duration = Duration::from_secs(1);
 
 fn stopped_by_signal() -> bool {
     SIGTERM.load(std::sync::atomic::Ordering::SeqCst)
@@ -57,6 +59,7 @@ fn run<L: Link>(mut link: L, root: &Path, clock: Clock, lively: bool) -> i32 {
     let mut app = App::with_clock(link, root, w, h, state, clock);
     app.motion.on = lively;
     app.draw_ahead = lively;
+    app.battery.note("start", "");
     if let Err(e) = app.start_guarded() {
         eprintln!("folio-remarkable: cannot present the first screen: {e}");
         app.save_now();
@@ -120,6 +123,7 @@ impl<L: Link> App<L> {
         self.leave_add();
         self.leave_export();
         self.flush_ink();
+        self.battery.note("stop", "");
         if quit {
             let _ = self.presenter.link.send_msg(&Msg::quit());
         }
@@ -186,9 +190,11 @@ impl<L: Link> App<L> {
         // has to be chosen before there is a message to guard); a
         // panic there is handled here and now, as the guarded idle
         // work below handles one: the book ends on Home.
+        let asleep = self.rest.asleep();
         let wait = match self.may_count() {
-            true => Duration::from_millis(1),
-            false => match catch_unwind(AssertUnwindSafe(|| self.due_wait())) {
+            _ if asleep && !self.presenter.has_outstanding() => ASLEEP_SLICE,
+            true if !asleep => Duration::from_millis(1),
+            _ => match catch_unwind(AssertUnwindSafe(|| self.due_wait())) {
                 Ok(d) => d,
                 Err(_) => {
                     eprintln!("folio-remarkable: internal error choosing a wait; showing Home");
@@ -215,7 +221,13 @@ impl<L: Link> App<L> {
                 // while a slow handler ran is read before we get here.
                 let waiting = self.presenter.link.poll_ready();
                 if self.presenter.timed_out_after(PRESENT_TIMEOUT, waiting) {
+                    if self.rest.owes_answer() {
+                        let _ = self.answer_sleep(false);
+                    }
                     return self.fail("PRESENTED did not arrive within", "5 s");
+                }
+                if self.rest.asleep() {
+                    return None;
                 }
                 match self.guarded(|app| app.idle(!waiting)) {
                     Ok(()) => None,
@@ -225,7 +237,7 @@ impl<L: Link> App<L> {
             Ok(Recv::Msg(m)) => {
                 let end = self.message(&m);
                 let more = !self.motion.later.is_empty() || self.presenter.link.poll_ready();
-                if end.is_some() || more {
+                if end.is_some() || more || self.rest.asleep() {
                     return end;
                 }
                 // The last of some quick turns: now the page is drawn, and
@@ -239,7 +251,26 @@ impl<L: Link> App<L> {
     }
 
     fn message(&mut self, m: &Msg) -> Option<i32> {
+        if !self.rest.asleep() {
+            self.battery.tick();
+        }
         match m.ty {
+            SLEEP => match self.sleep(m.f[0]) {
+                Ok(()) => None,
+                Err(e) => self.fail("present failed", e),
+            },
+            WAKE => match self.wake_up(m.f[1]) {
+                Ok(()) => None,
+                Err(e) => self.fail("present failed", e),
+            },
+            // The rest picture is all there is to show.
+            PRESENTED if self.rest.asleep() => {
+                let done = self.presenter.on_presented(m.f[0]);
+                match done.and_then(|()| self.tell_asleep()) {
+                    Ok(()) => None,
+                    Err(e) => self.fail("present failed", e),
+                }
+            }
             // The knob catch-up and the sweep look at the clock here,
             // outside `input`'s guard; a panic in them is a book's,
             // like a touch's, and ends on Home the same way.
@@ -264,7 +295,7 @@ impl<L: Link> App<L> {
                 self.leave(0, true)
             }
             // Folio is closed: nothing can be touched any more.
-            TOUCH | PEN if self.closing.is_some() => None,
+            TOUCH | PEN if self.closing.is_some() || self.rest.asleep() => None,
             TOUCH | PEN => self.input(m),
             _ => None,
         }
@@ -373,6 +404,10 @@ impl<L: Link> App<L> {
                 Ok(Recv::Timeout) => break,
                 Err(e) => return self.fail("socket error", e),
             }
+        }
+        // Asleep there is nothing to tidy, and no live ink to bring back.
+        if self.rest.asleep() {
+            return None;
         }
         // A stroke or tap dropped half way is dropped whole.
         self.touch.reset();

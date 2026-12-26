@@ -8,12 +8,16 @@ use crate::kit::path::{stroke, At, Path, Stroke};
 use crate::kit::text::{self, text, text_centre};
 use crate::kit::{self, INK};
 
+/// Under the table on the Rest screen, which a tap leaves.
+pub const TAP: &str = "Resting. Tap to go on reading.";
+/// While the tablet is suspended, where a tap does nothing.
+pub const POWER: &str = "Resting. Press the power button to go on.";
+
 /// The table at night: the books, the open one on top, and the cat.
-pub fn rest(f: &mut Fonts, books: &[BookFace]) -> Canvas {
+pub fn rest(f: &mut Fonts, books: &[BookFace], s: &str) -> Canvas {
     let mut c = kit::page();
     let l: Vec<ArtBook> = books.iter().map(BookFace::art).collect();
     rest_scene(&mut c, f, &l);
-    let s = "Resting. Tap to go on reading.";
     text_centre(f, &mut c, Face::Sans, 32.0, 702.0, 34.0, 46.0, s, INK);
     c
 }
@@ -63,7 +67,11 @@ mod tests {
             title: "Emma".into(),
             ..Default::default()
         };
-        for c in [rest(&mut f, &[]), rest(&mut f, &[b]), closed(&mut f)] {
+        for c in [
+            rest(&mut f, &[], TAP),
+            rest(&mut f, &[b], POWER),
+            closed(&mut f),
+        ] {
             assert!(c.pixels.contains(&0));
         }
     }

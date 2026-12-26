@@ -42,7 +42,7 @@ const LANDING: Duration = Duration::from_secs(2);
 
 pub(super) struct Add {
     card: Card,
-    session: Option<Box<dyn Session>>,
+    pub(super) session: Option<Box<dyn Session>>,
     /// Newest first.
     rows: Vec<Row>,
     last_active: Instant,
