@@ -28,9 +28,10 @@ enum MsgType : uint32_t {
     kQuit = 8,       // core -> shell
     kStop = 9,       // shell -> core: save and exit; the shell waits up to 5 s
     kTouchAreas = 10, // core -> shell: TouchAreasOn, x, y, w, h (buttons inside an INK area)
+    kActive = 11,     // core -> shell: work without a touch (a phone transfer): not idle
 };
 
-// Version stays 1: type 10 is new, and an older shell ignores unknown
+// Version stays 1: types 10 and 11 are new, and an older shell ignores unknown
 // types, as this shell does (core_link.cpp). It is not a new INK field
 // value: LiveInk::set reads every value other than kInkMore as a new
 // first area, style and width included.

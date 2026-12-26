@@ -183,6 +183,8 @@ pub struct App<L: Link> {
     // One per area, each owned by its module.
     books: books::Books,
     add: add::Add,
+    /// When the shell was last told of work without a touch.
+    told_active: Option<Instant>,
     rest: rest::Rest,
     read: read::Read,
     turns: turns::Turns,
@@ -250,6 +252,7 @@ impl<L: Link> App<L> {
             closing: None,
             books: books::Books::default(),
             add: add::Add::new(now),
+            told_active: None,
             rest: rest::Rest::default(),
             read: read::Read::new(now),
             turns: turns::Turns::default(),
@@ -714,6 +717,7 @@ impl<L: Link> App<L> {
         }
         self.add_idle()?;
         self.export_idle(quiet)?;
+        self.tell_active()?;
         self.write_idle()?;
         if self.may_count() {
             self.count_idle();

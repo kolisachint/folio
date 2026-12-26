@@ -44,6 +44,7 @@ is ignored. A short read or a wrong version ends the session.
 | 8 | core | QUIT | 0 |
 | 9 | shell | STOP | 0: save and exit; the shell waits up to 5 s |
 | 10 | core | TOUCHAREAS | 0 none, 1 this rectangle only, 2 one more rectangle; x, y, w, h |
+| 11 | core | ACTIVE | 0: the phone page is open or a PDF is being made; counts as a touch for the idle exit |
 
 The version stays 1: every later field was 0 before, and 0 means what it meant.
 Type 10 is a new type, not a new INK field value: an older shell ignores

@@ -89,6 +89,13 @@ fn plain(e: &folio_pdf::Error) -> String {
     }
 }
 
+impl Export {
+    /// The phone can fetch the PDF.
+    pub(super) fn is_serving(&self) -> bool {
+        self.session.is_some()
+    }
+}
+
 impl<L: Link> App<L> {
     pub(super) fn enter_export(&mut self) {
         self.export = Export::default();

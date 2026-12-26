@@ -19,6 +19,9 @@ pub const STOP: u32 = 9;
 /// shell ignores unknown types, while LiveInk::set would read any INK
 /// value other than 2 as a new ink area with garbled style/width.
 pub const TOUCHAREAS: u32 = 10;
+/// The phone page is open or a PDF is being made: the shell counts it as a
+/// touch, so its idle quit does not cut a transfer. An older shell ignores it.
+pub const ACTIVE: u32 = 11;
 
 /// Touch/pen phases.
 pub const PHASE_DOWN: i32 = 0;

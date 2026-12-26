@@ -48,6 +48,7 @@ signals:
     void presentRequested(int seq, int x, int y, int w, int h, int mode, int penUps);
     void inkChanged(int on, int x, int y, int w, int h, int style, int width);
     void touchAreasChanged(int on, int x, int y, int w, int h);
+    void activeReceived();
     void done(int code);
 
 private:

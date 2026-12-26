@@ -2939,6 +2939,7 @@ fn export_makes_one_pdf_and_gives_only_that_to_the_phone() {
     press(&mut app, |a| *a == Act::Go(Screen::Export));
     assert_eq!(app.export.data().pages.len(), 4);
     exported(&mut app);
+    assert_eq!(last(&app, crate::proto::ACTIVE).f, [0; 7]);
     let out = script.started()[0].out.clone().expect("a file");
     assert_eq!(out.title, "Folio PDF fixture, answered");
     assert_eq!((out.pages, script.running()), (4, 1));
@@ -3096,6 +3097,32 @@ fn progress_is_drawn_in_steps_and_once_a_second() {
     let m = last(&app, PRESENT);
     assert_eq!(m.f[5], MODE_UI);
     assert!(m.f[4] < 160, "only its row: {m:?}");
+}
+
+#[test]
+fn the_shell_hears_of_an_open_server_and_of_nothing_else() {
+    let d = tempdir().unwrap();
+    let (mut app, script, ms) = add_app(d.path());
+    let told = |app: &Mem| {
+        let sent = app.presenter.link.sent.iter();
+        sent.filter(|m| m.ty == crate::proto::ACTIVE).count()
+    };
+    assert_eq!(told(&app), 1, "at once");
+    for (at, n) in [(29, 1), (30, 2), (31, 2), (60, 3), (599, 4)] {
+        ms.set(at * 1000);
+        app.idle(true).unwrap();
+        assert_eq!(told(&app), n, "at {at} s");
+    }
+    // Ten quiet minutes close the server; from then the shell may quit.
+    for at in [600, 700, 2000] {
+        ms.set(at * 1000);
+        app.idle(true).unwrap();
+        assert_eq!((script.running(), told(&app)), (0, 4), "at {at} s");
+    }
+    press(&mut app, |a| *a == Act::Go(Screen::Home));
+    ms.set(4_000_000);
+    app.idle(true).unwrap();
+    assert_eq!(told(&app), 4);
 }
 
 #[test]

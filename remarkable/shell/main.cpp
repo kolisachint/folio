@@ -23,6 +23,7 @@
 
 #include <QCoreApplication>
 #include <QDebug>
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QSocketNotifier>
@@ -31,6 +32,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -252,12 +254,18 @@ int main(int argc, char *argv[])
     // Idle exit: while Folio runs xochitl is stopped, and only xochitl puts the
     // tablet to sleep. So after a while without contact Folio quits normally: the
     // core saves, xochitl returns and can sleep. One timer, set to the time left.
+    // Work the core reports without a touch (a phone transfer) counts as contact.
+    QElapsedTimer active;
+    QObject::connect(&link, &CoreLink::activeReceived, &app, [&active] { active.start(); });
     QTimer idle;
     idle.setSingleShot(true);
     if (idleMinutes > 0) {
         const qint64 limitMs = qint64(idleMinutes) * 60000;
-        QObject::connect(&idle, &QTimer::timeout, &app, [&idle, &link, page, limitMs, idleMinutes] {
-            const qint64 left = limitMs - page->idleMs();
+        QObject::connect(&idle, &QTimer::timeout, &app, [&idle, &link, &active, page, limitMs, idleMinutes] {
+            qint64 quiet = page->idleMs();
+            if (active.isValid())
+                quiet = std::min(quiet, active.elapsed());
+            const qint64 left = limitMs - quiet;
             if (left > 0) {
                 idle.start(int(left));
                 return;

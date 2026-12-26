@@ -8,15 +8,18 @@ use std::time::{Duration, Instant};
 use super::App;
 use crate::library;
 use crate::link::Link;
-use crate::proto::{MODE_CONTENT, MODE_UI};
+use crate::proto::{Msg, ACTIVE, MODE_CONTENT, MODE_UI};
 use crate::receiver::{Config, Event, Session, StartError, PORT};
 use crate::screens::add::{self, Act, AddData, Card, Item, What};
 use crate::screens::covers::BookFace;
 use crate::screens::{Drawn, Screen};
 
 /// Without a page load or an upload byte for this long, the server stops.
-/// Shorter than the shell's own 30 minutes without a touch.
+/// The shell quits only after its own idle time from then (`tell_active`).
 pub(super) const QUIET_LIMIT: Duration = Duration::from_secs(600);
+
+/// Far less than the shell's idle time.
+const ACTIVE_EVERY: Duration = Duration::from_secs(30);
 
 fn quiet_limit() -> Duration {
     // check_states.py does not wait ten minutes.
@@ -93,6 +96,23 @@ impl<L: Link> App<L> {
     /// the panel meanwhile.
     pub(super) fn enter_add(&mut self) {
         self.add = Add::new(self.now());
+    }
+
+    /// Tells the shell, every [`ACTIVE_EVERY`], that the server runs or a PDF
+    /// is being made: the owner is at the phone and touches nothing here.
+    pub(super) fn tell_active(&mut self) -> io::Result<()> {
+        let served = self.add.session.is_some() || self.export.is_serving();
+        if !served && !self.export_busy() {
+            self.told_active = None;
+            return Ok(());
+        }
+        let now = self.now();
+        let due = |t: Instant| now.saturating_duration_since(t) >= ACTIVE_EVERY;
+        if self.told_active.is_none_or(due) {
+            self.told_active = Some(now);
+            self.presenter.link.send_msg(&Msg::new(ACTIVE))?;
+        }
+        Ok(())
     }
 
     /// Stops the server.
