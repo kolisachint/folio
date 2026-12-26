@@ -45,6 +45,12 @@ is ignored. A short read or a wrong version ends the session.
 | 9 | shell | STOP | 0: save and exit; the shell waits up to 5 s |
 | 10 | core | TOUCHAREAS | 0 none, 1 this rectangle only, 2 one more rectangle; x, y, w, h |
 | 11 | core | ACTIVE | 0: the phone page is open or a PDF is being made; counts as a touch for the idle exit |
+| 12 | shell | SLEEP | reason (0 idle, 1 power button): save and show the rest screen |
+| 13 | core | ASLEEP | 1 = saved and the rest screen has been PRESENTED; 0 = busy (phone page open, PDF being made), do not sleep |
+| 14 | shell | WAKE | 0 slept and woke, 1 did not sleep (refused or failed); seconds slept |
+
+While asleep, touches do nothing until WAKE, which brings back the screen that
+was up with a full clean PRESENT.
 
 The version stays 1: every later field was 0 before, and 0 means what it meant.
 Type 10 is a new type, not a new INK field value: an older shell ignores
@@ -196,8 +202,9 @@ held for 2 s quit the shell, whatever the core does.
 
 ## Ways out
 
-Only `xochitl` puts the tablet to sleep (its own timer), and it is stopped
-while Folio runs. So Folio must always end and give it back:
+`xochitl`, which puts the tablet to sleep by its own timer, is stopped while
+Folio runs. So the shell sleeps itself (next section), and Folio must still
+always end and give `xochitl` back:
 
 - Idle exit: after 10 minutes with no touch or pen contact
   (`folio-shell --idle-minutes N`, 0 = never) the shell quits normally: STOP,
@@ -210,6 +217,36 @@ while Folio runs. So Folio must always end and give it back:
   hangs, systemd kills the shell.
 
 In each case the unit's `ExecStopPost` starts `xochitl` again.
+
+## Sleep
+
+Only the shell suspends the tablet, and only with `systemctl suspend`
+(`shell/sleeper.h`; the decisions are in `shell/sleep_policy.h`, host-tested).
+The core and the kit scripts never do, and the Kindle suspend code is never
+linked in.
+
+- When: 5 minutes with no touch or pen contact (`--sleep-minutes N`; 0 = never,
+  the button included), or a short press of the power button (down and up within
+  1 s; the key is read, not grabbed).
+- Only if the charger/USB `online` reads 0 and the battery reads 10 % or more.
+  A failed read means no sleep. On external power nothing changes: the idle
+  exit applies.
+- Steps: SLEEP, ASLEEP 1 within 5 s, 1.5 s for the panel, the checks again, a
+  wake alarm 24 h ahead written and read back, `systemctl suspend`. A touch
+  before the last step cancels it (WAKE 1).
+- Wake: seen as `CLOCK_BOOTTIME - CLOCK_MONOTONIC` growing by 1 s or more. The
+  alarm is cleared, WAKE 0 is sent, the idle exit counts from now. Keys are
+  ignored for 3 s. With no contact since the wake, the next sleep is after
+  1 minute; after 6 such wakes in a row Folio quits instead. It also quits if
+  the 24 h alarm woke it, or the battery is under 10 % with no power.
+- Failure: no good alarm, `systemctl` fails or no sleep within 20 s: WAKE 1, and
+  no more automatic attempts this session (the button still tries). The idle
+  exit then applies.
+- Every quit clears the alarm the shell set.
+- Test on the tablet: `--sleep-test N` (10 to 600) sets the alarm N s ahead,
+  allows external power and takes that wake as an ordinary one;
+  `--sleep-seconds N`, only with it, replaces the sleep minutes. Every step is
+  logged as `sleep: ...`.
 
 ## Milestones
 

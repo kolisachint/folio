@@ -5,10 +5,15 @@
 // Usage (run-on-tablet.sh passes these):
 //   folio-shell [-platform epaper] [--core PATH] [--root DIR]
 //               [--pen-down N] [--pen-up N] [--dist-down N] [--dist-up N]
-//               [--idle-minutes N] [--screen-modes] [--trace-ink]
+//               [--idle-minutes N] [--sleep-minutes N] [--screen-modes] [--trace-ink]
+//               [--sleep-test N] [--sleep-seconds N]
 // Defaults: core = folio-remarkable next to this binary, root = /home/root/folio,
 // pen-down 200, pen-up 100 (raw ABS_PRESSURE), dist-down 12, dist-up 20 (raw
-// ABS_DISTANCE), idle-minutes 10 (0 = never quit when idle). The pen thresholds
+// ABS_DISTANCE), idle-minutes 10 (0 = never quit when idle), sleep-minutes 5
+// (0 = never suspend, not by the power button either; sleeper.h). For tests on
+// the tablet: --sleep-test N (10..600) sets the wake alarm N s ahead, allows
+// external power and takes that wake as an ordinary one; only with it,
+// --sleep-seconds N replaces the sleep minutes. The pen thresholds
 // normally come from <root>/state/pen.conf (pen_config.h, re-read live); the
 // four --pen-* / --dist-* options, when given, win over that file. Screen modes are on
 // by default through pen.conf screen_modes = 1 (screen_modes.h); --screen-modes forces
@@ -16,6 +21,7 @@
 
 #include "core_link.h"
 #include "page_view.h"
+#include "sleeper.h"
 #include "systemd_notify.h"
 #ifdef FOLIO_HOST_TEST
 #include "tests/host_driver.h"
@@ -37,6 +43,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 
 namespace {
@@ -56,8 +63,8 @@ void onSignal(int)
     (void)r;
 }
 
-// Digits only, 0..kMaxIdleMinutes. -1 for anything else.
-int parseIdleMinutes(const char *s)
+// Digits only, 0..max. -1 for anything else.
+int parseDigits(const char *s, int max)
 {
     int n = 0;
     if (!*s)
@@ -66,7 +73,7 @@ int parseIdleMinutes(const char *s)
         if (*s < '0' || *s > '9')
             return -1;
         n = n * 10 + (*s - '0');
-        if (n > kMaxIdleMinutes)
+        if (n > max)
             return -1;
     }
     return n;
@@ -91,7 +98,8 @@ void usage()
     fprintf(stderr,
             "usage: folio-shell [--core PATH] [--root DIR] [--pen-down N] [--pen-up N]\n"
             "                   [--dist-down N] [--dist-up N] [--idle-minutes N]\n"
-            "                   [--screen-modes] [--trace-ink]\n");
+            "                   [--sleep-minutes N] [--screen-modes] [--trace-ink]\n"
+            "                   [--sleep-test N [--sleep-seconds N]]\n");
 }
 
 } // namespace
@@ -115,6 +123,9 @@ int main(int argc, char *argv[])
     // win over pen.conf (page_view.h, setPenCliOverrides).
     bool penDownSet = false, penUpSet = false, distDownSet = false, distUpSet = false;
     int idleMinutes = 10;
+    int sleepMinutes = 5;
+    int sleepTest = 0;     // 0 = not given
+    int sleepSeconds = 0;  // 0 = not given
     bool screenModes = false;
     bool traceInk = false;
     for (int i = 1; i < argc; ++i) {
@@ -138,7 +149,18 @@ int main(int argc, char *argv[])
             distUpSet = true;
         }
         else if (a == "--idle-minutes")
-            idleMinutes = hasNext ? parseIdleMinutes(argv[++i]) : -1;
+            idleMinutes = hasNext ? parseDigits(argv[++i], kMaxIdleMinutes) : -1;
+        else if (a == "--sleep-minutes")
+            sleepMinutes = hasNext ? parseDigits(argv[++i], kMaxIdleMinutes) : -1;
+        else if (a == "--sleep-test") {
+            sleepTest = hasNext ? parseDigits(argv[++i], 600) : -1;
+            if (sleepTest < 10)
+                sleepTest = -1;
+        } else if (a == "--sleep-seconds") {
+            sleepSeconds = hasNext ? parseDigits(argv[++i], 86400) : -1;
+            if (sleepSeconds == 0)
+                sleepSeconds = -1;
+        }
         else if (a == "--screen-modes")
             screenModes = true;
         else if (a == "--trace-ink")
@@ -160,6 +182,14 @@ int main(int argc, char *argv[])
 
     if (idleMinutes < 0) {
         fprintf(stderr, "folio-shell: --idle-minutes needs a whole number, 0 to %d (0 = never)\n",
+                kMaxIdleMinutes);
+        return 2;
+    }
+
+    if (sleepMinutes < 0 || sleepTest < 0 || sleepSeconds < 0) {
+        fprintf(stderr,
+                "folio-shell: need --sleep-minutes 0 to %d, --sleep-test 10 to 600, "
+                "--sleep-seconds 1 to 86400\n",
                 kMaxIdleMinutes);
         return 2;
     }
@@ -251,8 +281,9 @@ int main(int argc, char *argv[])
         link.shutdown(0);
     });
 
-    // Idle exit: while Folio runs xochitl is stopped, and only xochitl puts the
-    // tablet to sleep. So after a while without contact Folio quits normally: the
+    // Idle exit: while Folio runs xochitl is stopped, and the shell's own sleep
+    // (below) does not happen on external power, on a low battery or after a
+    // failed attempt. So after a while without contact Folio quits normally: the
     // core saves, xochitl returns and can sleep. One timer, set to the time left.
     // Work the core reports without a touch (a phone transfer) counts as contact.
     QElapsedTimer active;
@@ -277,6 +308,19 @@ int main(int argc, char *argv[])
         qInfo() << "shell: idle exit after" << idleMinutes << "minutes";
     } else {
         qInfo() << "shell: idle exit off";
+    }
+
+    // Sleep (sleeper.h), after the idle exit's state so a wake can restart it.
+    std::unique_ptr<Sleeper> sleeper;
+    if (sleepSeconds > 0 && sleepTest == 0)
+        qWarning() << "sleep: --sleep-seconds counts only with --sleep-test";
+    const qint64 sleepMs = sleepTest > 0 && sleepSeconds > 0 ? qint64(sleepSeconds) * 1000
+                                                             : qint64(sleepMinutes) * 60000;
+    if (sleepMs > 0) {
+        sleeper = std::make_unique<Sleeper>(&link, page, sleepMs, sleepTest);
+        QObject::connect(sleeper.get(), &Sleeper::woke, &app, [&active] { active.start(); });
+    } else {
+        qInfo() << "sleep: off";
     }
 
     // The watchdog: pings come from the GUI thread, so a hung GUI thread stops

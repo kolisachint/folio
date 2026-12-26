@@ -33,8 +33,9 @@
 #   exec, READY=1 is only informative, and WatchdogSec still applies.
 #   NotifyAccess=main fits because sh execs the shell (same main PID).
 # - LimitCORE=0: a watchdog SIGABRT must not write a core file.
-# - No power directives anywhere: nothing here suspends, reboots or
-#   powers off the tablet.
+# - No power directives anywhere: nothing in this unit suspends, reboots
+#   or powers off the tablet. The shell it runs may suspend it, only
+#   behind its own guards (remarkable/shell/sleeper.h).
 
 [Unit]
 Description=Folio reader shell (reMarkable 2)

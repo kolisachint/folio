@@ -9,6 +9,8 @@ first run on the tablet is the test.
 
 - `main.cpp`: checks the model, reads options, starts the core, wires signals,
   quits with the core's exit code.
+- `sleeper.h/.cpp`: suspend after idle time or the power button, the wake
+  alarm, the resume; `sleep_policy.h`: its decisions, Qt-free and host-tested.
 - `protocol.h`: the 32-byte messages (explicit little-endian encode/decode).
 - `core_link.h/.cpp`: private 0700 directory (`$XDG_RUNTIME_DIR` or `/run`),
   the frame file (1404 x 1872 bytes, mapped shared), the listening socket
@@ -33,7 +35,7 @@ first run on the tablet is the test.
 
 ## Options
 
-`folio-shell [--core PATH] [--root DIR] [--pen-down N] [--pen-up N] [--idle-minutes N] [--screen-modes] [--trace-ink]`
+`folio-shell [--core PATH] [--root DIR] [--pen-down N] [--pen-up N] [--idle-minutes N] [--sleep-minutes N] [--screen-modes] [--trace-ink] [--sleep-test N [--sleep-seconds N]]`
 
 - `--core`: default `folio-remarkable` next to the shell binary.
 - `--root`: data folder, default `/home/root/folio`.
@@ -62,6 +64,11 @@ OUT.bin [SECONDS]` records the raw pen events and the touch device
 (`pt_mt`, to `OUT.touch.bin`) while Folio runs. See `pen/README.md`.
 - `--idle-minutes` (10): quit normally after N minutes with no touch or pen
   contact, 0 to 1440, 0 = never. Hover does not count. Other values are refused.
+- `--sleep-minutes` (5): suspend after N minutes with no contact, 0 to 1440,
+  0 = never suspend, the power button included (ARCHITECTURE.md, "Sleep").
+- `--sleep-test N` (10 to 600, testing): wake alarm N s ahead instead of 24 h,
+  external power allowed, the alarm wake is an ordinary wake.
+  `--sleep-seconds N` (testing, only with `--sleep-test`): sleep after N s idle.
 
 - `--screen-modes`: force on at start the refresh modes of PRESENT
   (ARCHITECTURE.md), which pen.conf `screen_modes = 1` (the default)
@@ -143,7 +150,8 @@ the transient unit `folio` (`RuntimeMaxSec=7200`). When the unit ends,
 
 If the stock UI is left down: `systemctl reset-failed xochitl && systemctl start xochitl`.
 
-Nothing is enabled at boot. Nothing here touches power management.
+Nothing is enabled at boot. The script itself does not touch power management;
+the shell may suspend the tablet (ARCHITECTURE.md, "Sleep").
 
 ## Tests on a computer
 
@@ -153,6 +161,7 @@ Nothing is enabled at boot. Nothing here touches power management.
     sh remarkable/shell/pen/tests/palm-test.sh         # palm filter + palm settings; only c++
     sh remarkable/shell/pen/tests/thin-test.sh         # pen backlog thinning; only c++
     sh remarkable/shell/tests/run-on-tablet-test.sh
+    sh remarkable/shell/tests/sleep-test.sh           # when to sleep; only c++
 
 The whole shell runs on a computer too, with no window. It needs Qt 6.5 or
 newer (the tablet has 6.10.3) and Pillow:

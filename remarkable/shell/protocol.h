@@ -29,12 +29,27 @@ enum MsgType : uint32_t {
     kStop = 9,       // shell -> core: save and exit; the shell waits up to 5 s
     kTouchAreas = 10, // core -> shell: TouchAreasOn, x, y, w, h (buttons inside an INK area)
     kActive = 11,     // core -> shell: work without a touch (a phone transfer): not idle
+    kSleep = 12,      // shell -> core: SleepReason: save and show the rest screen
+    kAsleep = 13,     // core -> shell: 1 = the rest screen is presented, 0 = busy
+    kWake = 14,       // shell -> core: WakeKind, seconds slept
 };
 
-// Version stays 1: types 10 and 11 are new, and an older shell ignores unknown
+// Version stays 1: types 10 to 14 are new, and an older shell ignores unknown
 // types, as this shell does (core_link.cpp). It is not a new INK field
 // value: LiveInk::set reads every value other than kInkMore as a new
 // first area, style and width included.
+
+// SLEEP field 1.
+enum SleepReason : int32_t {
+    kSleepIdle = 0,
+    kSleepButton = 1,
+};
+
+// WAKE field 1.
+enum WakeKind : int32_t {
+    kWakeSlept = 0,
+    kWakeNotSlept = 1,  // refused or failed
+};
 
 // Phases for TOUCH and PEN.
 enum Phase : int32_t {

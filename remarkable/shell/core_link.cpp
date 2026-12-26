@@ -236,6 +236,9 @@ void CoreLink::handle(const uint8_t *raw)
     case folio::kActive:
         emit activeReceived();
         break;
+    case folio::kAsleep:
+        emit asleepReceived(m.f[0]);
+        break;
     case folio::kQuit:
         qInfo() << "core: quit requested by core";
         shutdown(0);
@@ -258,6 +261,16 @@ void CoreLink::sendTouch(int phase, int id, int x, int y, int timeMs)
 void CoreLink::sendPen(int phase, int x, int y, int pressure, int timeMs, int fx, int fy)
 {
     send(wire(folio::makeMsg(folio::kPen, phase, x, y, pressure, timeMs, fx, fy)).data(), 32);
+}
+
+void CoreLink::sendSleep(int reason)
+{
+    send(wire(folio::makeMsg(folio::kSleep, reason)).data(), 32);
+}
+
+void CoreLink::sendWake(int kind, int seconds)
+{
+    send(wire(folio::makeMsg(folio::kWake, kind, seconds)).data(), 32);
 }
 
 void CoreLink::sendStop()

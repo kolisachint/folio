@@ -17,8 +17,10 @@ in the docs until it has been seen there.
 
 - The Kindle build and the reMarkable build are separate binaries. Neither may
   run on the other device; each checks the device before it opens any hardware.
-- The reMarkable build contains no suspend code. The Kindle's guarded
-  real-sleep path (`AGENTS.md`) must never be linked into it.
+- Only the shell may suspend the tablet, and only with `systemctl suspend`
+  behind its guards (`docs/ARCHITECTURE.md`, "Sleep"). The core and the kit
+  scripts never do. The Kindle's guarded real-sleep path (`AGENTS.md`) must
+  never be linked in.
 - Folio lives in `/home/root/folio`. The root partition has about 20 MB free;
   do not install there.
 - Stopping `xochitl` (the stock UI) always comes with a way to start it again:
@@ -71,14 +73,18 @@ If the stock UI is ever left down, on the tablet:
 
     systemctl reset-failed xochitl && systemctl start xochitl
 
-Nothing here touches power management.
+The scripts do not touch power management; the running shell may put the tablet
+to sleep (below).
 
 ## Start without a computer
 
 With the watcher enabled, a five-finger hold on the screen starts Folio:
-hold for 1.5 s to start, and hold for 2 s to quit. Folio also quits by itself
-after 10 minutes with no touch or pen contact, so the stock UI returns and the
-tablet can sleep (`folio-shell --idle-minutes N`; 0 = never). Enable it once over USB:
+hold for 1.5 s to start, and hold for 2 s to quit. On battery, Folio puts the
+tablet to sleep after 5 minutes with no touch or pen contact, or on a short press
+of the power button; the button wakes it back into Folio
+(`folio-shell --sleep-minutes N`; 0 = never) (verify). Where it cannot sleep (on
+the charger or USB, say) it quits after 10 minutes, so the stock UI returns
+(`--idle-minutes N`; 0 = never). Enable it once over USB:
 
     bash remarkable/launch/enable.sh
 

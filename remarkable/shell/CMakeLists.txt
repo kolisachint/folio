@@ -19,6 +19,9 @@ qt_add_executable(folio-shell
     core_link.cpp
     page_view.h
     page_view.cpp
+    sleep_policy.h
+    sleeper.h
+    sleeper.cpp
     pen/pen_reader.h
     pen/pen_reader.cpp
     pen/pen_thin.h

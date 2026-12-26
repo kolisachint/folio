@@ -23,13 +23,15 @@ change these; read them again after one.
 | Owner's pen | faulty: BTN_TOUCH always 1, pressure 3300-3900 in the air (see below) |
 | Refresh modes | `EPScreenModeItem::Mode`: Pen 0, Mono 1, Animation 2, UI 3, Content 4, Sleep 5, Overlay 6 |
 | Drawing | the epaper backend refuses `createImageNode` (then crashes); use `QQuickPaintedItem` |
-| Power key | `30370000.snvs:snvs-powerkey` (event0 at the time) |
+| Power key | `30370000.snvs:snvs-powerkey` (event0 at the time), `/dev/input/by-path/platform-30370000.snvs:snvs-powerkey-event`, `KEY_POWER` 116; free while Folio runs; logind `HandlePowerKey=ignore` |
+| RTC | `/sys/class/rtc/rtc0/wakealarm` (write `0` to clear, then absolute epoch seconds; reads empty when unset), `rtc0/since_epoch` |
+| Suspend | `systemctl suspend` (deep); `/usr/lib/systemd/system-sleep/sleep-wifi.sh` unbinds and binds the Wi-Fi chip |
 | Battery | `/sys/class/power_supply/max77818_battery` (`capacity`, `status`) |
 | Charger | `/sys/class/power_supply/max77818-charger` (`online`) |
 | `/sys/power/state` | `freeze standby mem` |
 | Wi-Fi | NetworkManager and wpa_supplicant |
 | Stock UI | `xochitl.service`, `WatchdogSec=60`, 4 starts in 600 s; past that `remarkable-fail.service` runs, which **reboots** the tablet. Run `systemctl reset-failed xochitl` before each start. |
-| Sleep | `xochitl` runs the sleep timer (`sleepDelayTimer`): while it is stopped nothing puts the tablet to sleep |
+| Sleep | `xochitl` runs the sleep timer (`sleepDelayTimer`): while it is stopped only `folio-shell` puts the tablet to sleep (ARCHITECTURE.md, Sleep) |
 | Stopping `xochitl` | clean, under 1 s (`TimeoutStopSec=90`, `KillMode=control-group`) |
 | USB network | tablet `10.11.99.1/29` |
 
