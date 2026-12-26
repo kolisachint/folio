@@ -2314,6 +2314,9 @@ fn a_dragged_zoomed_pdf_is_shown_once_the_helper_has_drawn_it() {
     app.pdf_set(Some(3.0));
     app.show(MODE_CONTENT).unwrap();
     confirm(&mut app);
+    // However slow this machine is.
+    let (r, _) = app.pdf_parts().unwrap();
+    r.set_move_wait(Duration::from_secs(600));
     let drawn = app.pdf().unwrap().pdf().inline_renders();
     let moving = |app: &Mem| {
         let sent = app.presenter.link.sent.iter();

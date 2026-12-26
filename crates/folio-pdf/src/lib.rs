@@ -609,26 +609,16 @@ impl Pdf {
         Ok(true)
     }
 
-    /// Has the helper draw a view next, in place of what was waiting. `true`:
-    /// it will come. `false`: it is there, or the helper cannot make it, or
-    /// there is none.
-    pub fn want(
-        &mut self,
-        page: usize,
-        at: &Placement,
-        (w, h): (u32, u32),
-        room: (u32, u32),
-    ) -> bool {
+    /// Whether the helper has on its way a rendering that holds this view.
+    pub fn is_coming(&mut self, page: usize, at: &Placement, w: u32, h: u32) -> bool {
         self.collect();
-        let Ok(key) = self.key(page, at, (w, h), room) else {
+        let Ok(key) = self.key(page, at, (w, h), (0, 0)) else {
             return false;
         };
-        let worth = self.worth_drawing(&key);
-        let Some(h) = self.helper.as_ref().filter(|_| worth) else {
-            return false;
-        };
-        h.put(Task::Draw(key, self.darker));
-        true
+        let darker = self.darker;
+        self.helper
+            .as_ref()
+            .is_some_and(|h| h.coming(|k, d| d == darker && k.holds(&key).is_some()))
     }
 
     fn holds(&self, key: &Key) -> bool {

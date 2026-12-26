@@ -3,7 +3,7 @@
 //! 650 ms, and a tap or a drag must not wait for either when it need not.
 //!
 //! The thread has its own document over the same file bytes and does one task
-//! at a time. One more can be waiting, the latest one asked for. The caller
+//! at a time, taken on only when it has nothing else to do. The caller
 //! collects what is finished when it next needs something.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -38,7 +38,7 @@ pub(crate) enum Done {
 
 #[derive(Default)]
 struct Desk {
-    /// Waiting to be done; a newer one takes its place.
+    /// Waiting to be done.
     todo: Option<Task>,
     /// Being done.
     now: Option<Task>,
@@ -48,19 +48,6 @@ struct Desk {
     stop: bool,
     /// The thread has ended.
     dead: bool,
-}
-
-impl Desk {
-    /// `t` is on its way already.
-    fn has(&self, t: Task) -> bool {
-        self.now == Some(t)
-            || self.todo == Some(t)
-            || self.done.iter().any(|d| match (d, t) {
-                (Done::Look(a, _), Task::Look(b)) => *a == b,
-                (Done::Draw(a, da, _), Task::Draw(b, db)) => (*a, *da) == (b, db),
-                _ => false,
-            })
-    }
 }
 
 #[derive(Default)]
@@ -119,16 +106,6 @@ impl Helper {
         }
     }
 
-    /// `t` is wanted next, in place of what was waiting.
-    pub(crate) fn put(&self, t: Task) {
-        let mut desk = self.shared.desk();
-        if !desk.has(t) {
-            desk.todo = Some(t);
-            desk.asked += 1;
-            self.shared.bell.notify_all();
-        }
-    }
-
     /// The caller needs something now. If the thread is making it
     /// (`making`), waits until that is finished; else, if it is only waiting
     /// to be made (`queued`), gives it up.
@@ -141,6 +118,23 @@ impl Helper {
         } else if desk.todo.as_ref().is_some_and(queued) {
             desk.todo = None;
         }
+    }
+
+    /// Whether a rendering that `fits` is on its way: waiting, being made,
+    /// or finished and not collected.
+    pub(crate) fn coming(&self, fits: impl Fn(&Key, bool) -> bool) -> bool {
+        let desk = self.shared.desk();
+        let asked = [desk.todo, desk.now].into_iter().flatten();
+        asked
+            .filter_map(|t| match t {
+                Task::Draw(k, darker) => Some((k, darker)),
+                Task::Look(_) => None,
+            })
+            .chain(desk.done.iter().filter_map(|d| match d {
+                Done::Draw(k, darker, Some(_)) => Some((*k, *darker)),
+                _ => None,
+            }))
+            .any(|(k, darker)| fits(&k, darker))
     }
 
     pub(crate) fn busy(&self) -> bool {
@@ -451,6 +445,21 @@ mod tests {
     }
 
     #[test]
+    fn only_a_rendering_that_holds_the_view_is_coming() {
+        let mut pdf = helped(2);
+        let a = at(&mut pdf, 0, 2.0);
+        assert!(!pdf.is_coming(0, &a, VIEW.0, VIEW.1));
+        assert!(pdf.print_ahead(0, &a, VIEW, VIEW).unwrap());
+        assert!(pdf.is_coming(0, &a, VIEW.0, VIEW.1));
+        assert!(!pdf.is_coming(1, &a, VIEW.0, VIEW.1));
+        // Nothing else is taken on beside it.
+        let asked = pdf.helper_asked();
+        assert!(pdf.print_ahead(1, &a, VIEW, (0, 0)).unwrap());
+        assert_eq!(pdf.helper_asked(), asked);
+        assert!(!pdf.is_coming(1, &a, VIEW.0, VIEW.1));
+    }
+
+    #[test]
     fn a_damaged_page_neither_loops_nor_kills_the_helper() {
         let mut pdf = open(3, Some(1));
         pdf.start_helper(|| {});
@@ -460,11 +469,11 @@ mod tests {
         // A draw that fails in the thread, and a panic there.
         let key = pdf.key(0, &a, VIEW, (0, 0)).unwrap();
         let gone = Key { page: 99, ..key };
-        pdf.helper.as_ref().unwrap().put(Task::Draw(gone, false));
+        pdf.helper.as_ref().unwrap().offer(Task::Draw(gone, false));
         idle(&pdf);
         pdf.collect();
         assert!(pdf.failed.contains(&(gone, false)));
-        pdf.helper.as_ref().unwrap().put(Task::Look(PANIC_PAGE));
+        pdf.helper.as_ref().unwrap().offer(Task::Look(PANIC_PAGE));
         idle(&pdf);
         pdf.collect();
         assert!(pdf.has_helper());
@@ -472,7 +481,7 @@ mod tests {
         pdf.failed.push((key, false));
         let asked = pdf.helper_asked();
         assert!(!pdf.print_ahead(0, &a, VIEW, (0, 0)).unwrap());
-        assert!(!pdf.want(0, &a, VIEW, (0, 0)));
+        assert!(!pdf.is_coming(0, &a, VIEW.0, VIEW.1));
         assert_eq!(pdf.helper_asked(), asked);
         // And the helper still draws.
         let a = at(&mut pdf, 2, 1.0);
@@ -492,7 +501,7 @@ mod tests {
         });
         assert!(view(&mut pdf, 1, 1.0) == view(&mut plain, 1, 1.0));
         let a = at(&mut pdf, 0, 1.0);
-        assert!(!pdf.want(0, &a, VIEW, (0, 0)));
+        assert!(!pdf.is_coming(0, &a, VIEW.0, VIEW.1));
         assert!(pdf.print_ahead(0, &a, VIEW, (0, 0)).unwrap());
         assert_eq!(pdf.cache_len(), 2);
     }
