@@ -81,6 +81,8 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 pub(super) const STEP: Duration = Duration::from_millis(160);
 pub(super) const SCRUB_REST: Duration = Duration::from_millis(120);
 pub(super) const FLOAT_EVERY: Duration = Duration::from_millis(180);
+/// Pages are not counted until this long after the last finger or pen.
+pub(super) const COUNT_AFTER_INPUT: Duration = Duration::from_secs(1);
 
 /// The clock the app measures its own time with. Tests give their own.
 pub type Clock = Box<dyn Fn() -> Instant>;
@@ -169,6 +171,8 @@ pub struct App<L: Link> {
     motion: motion::Motion,
     pen: PenTracker,
     pen_since: Option<u64>,
+    /// When a finger or the pen was last heard of.
+    last_input: Option<Instant>,
 
     lib: library::Library,
     dirty: bool,
@@ -236,6 +240,7 @@ impl<L: Link> App<L> {
             motion: motion::Motion::default(),
             pen: PenTracker::new(),
             pen_since: None,
+            last_input: None,
             lib: library::Library::load(root, now),
             dirty: false,
             last_save: now.checked_sub(SAVE_INTERVAL).unwrap_or(now),
@@ -706,7 +711,9 @@ impl<L: Link> App<L> {
         self.add_idle()?;
         self.export_idle(quiet)?;
         self.write_idle()?;
-        self.count_idle();
+        if self.may_count() {
+            self.count_idle();
+        }
         if quiet {
             self.pdf_idle()?;
             self.thumbs_idle()?;

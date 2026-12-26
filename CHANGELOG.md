@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **reMarkable: page counting.** It waits while a finger or the pen is in use
+  and for 1 s after, and a book left half counted keeps its counted chapters.
+
 ## [0.2.1] - 2026-12-25
 
 ### Added

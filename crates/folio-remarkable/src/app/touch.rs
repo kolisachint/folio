@@ -29,7 +29,7 @@ pub(super) struct Touch {
     /// Where and when the finger went down, until it moves or lifts.
     press: Option<(i32, i32, Instant)>,
     drag: Option<Drag>,
-    pen_down: Option<(i32, i32)>,
+    pub(super) pen_down: Option<(i32, i32)>,
 }
 
 /// What a finger that keeps moving holds.
@@ -61,6 +61,7 @@ impl<L: Link> App<L> {
 
     /// One TOUCH message.
     pub fn on_touch(&mut self, phase: i32, id: i32, x: i32, y: i32, ms: i64) -> io::Result<()> {
+        self.last_input = Some(self.now());
         // A new finger ends a sweep at once: the clean page, then the
         // finger acts on it. The rest of a gesture already under way
         // (a move, a lift, a cancel) does not cut it short.
@@ -289,6 +290,7 @@ impl<L: Link> App<L> {
         fx: i32,
         fy: i32,
     ) -> io::Result<()> {
+        self.last_input = Some(self.now());
         if phase == PHASE_DOWN {
             self.finish_sweep()?;
         }
