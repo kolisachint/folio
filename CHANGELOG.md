@@ -8,6 +8,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **reMarkable 2: games.** A Games place in the bottom bar, with fifteen quiet
+  games for the finger or the pen: Sudoku, Picture grid, Lights out, Slide,
+  Bees, Dots and boxes, Four in a row, Reversi, Pairs, Code breaker, Word
+  search, Word rocket, Maze, Double up and Number pyramid. Most have three
+  levels, a game left half way waits for you, and nothing runs while nobody
+  plays.
+
 ### Changed
 
 - **reMarkable 2: PDF page turns.** A tap near either side of the
