@@ -69,7 +69,7 @@ const [html, out, ...states] = process.argv.slice(1);
 })().catch(e => { console.error(e.message || e); process.exit(1); });
 """
 
-NAV = {"home": (235, 1810), "books": (700, 1810), "add": (1175, 1810)}
+NAV = {"home": (175, 1810), "books": (526, 1810), "add": (1228, 1810)}
 TABS = {t: (117 + 234 * i, 1792) for i, t in enumerate(
     ("home", "contents", "bookmarks", "highlights", "text", "last"))}
 MOST = dict(size=1, lines="tight", margin="thin")

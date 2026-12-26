@@ -3270,3 +3270,277 @@ fn a_book_left_half_counted_keeps_its_chapters() {
     }
     assert!(app.text().unwrap().page_numbers().is_some());
 }
+
+// ------------------------------------------------------------------- games
+
+use crate::games::{self, Game, GameButton, Input, Reply, BOARD};
+use crate::screens::games::{Act as GameAct, Card as GameCard};
+use std::cell::RefCell;
+
+/// A game that notes what it is told, and draws a mark at the last place.
+struct Trace {
+    log: Rc<RefCell<Vec<Input>>>,
+    at: (i32, i32),
+    panics: bool,
+}
+
+impl Game for Trace {
+    fn draw(&self, _: &mut Fonts, c: &mut Canvas) {
+        c.fill_rect(self.at.0, self.at.1, 40, 40, 0);
+    }
+    fn input(&mut self, i: Input) -> Reply {
+        assert!(!self.panics, "a game that breaks");
+        self.log.borrow_mut().push(i);
+        match i {
+            Input::Tap(x, y) | Input::Down(x, y) | Input::Move(x, y) | Input::Up(x, y) => {
+                self.at = (x, y);
+                Reply::All
+            }
+            Input::Cancel => Reply::Same,
+        }
+    }
+    fn buttons(&self) -> Vec<GameButton> {
+        Vec::new()
+    }
+    fn status(&self) -> String {
+        "Trace".into()
+    }
+    fn save(&self) -> serde_json::Value {
+        serde_json::json!({"at": [self.at.0, self.at.1]})
+    }
+}
+
+/// An app on the board of four, how to play closed.
+fn playing(d: &Path) -> Mem {
+    let mut app = home(d);
+    press(&mut app, |a| *a == Act::Go(Screen::Games));
+    press(&mut app, |a| *a == Act::Games(GameAct::Open("four")));
+    assert_eq!(app.screen, Screen::Play);
+    assert_eq!(app.play.card, GameCard::HowTo { first: true });
+    press(&mut app, |a| *a == Act::Games(GameAct::Close));
+    confirm(&mut app);
+    app
+}
+
+/// The same with a [`Trace`] in place of the game.
+fn traced(d: &Path, panics: bool) -> (Mem, Rc<RefCell<Vec<Input>>>) {
+    let mut app = playing(d);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    app.play.cur.as_mut().unwrap().game = Box::new(Trace {
+        log: log.clone(),
+        at: (100, 300),
+        panics,
+    });
+    app.show(MODE_CONTENT).unwrap();
+    confirm(&mut app);
+    (app, log)
+}
+
+#[test]
+fn the_bar_leads_to_the_games_and_back() {
+    let d = tempdir().unwrap();
+    let mut app = home(d.path());
+    let places: Vec<Screen> = app
+        .base_hits
+        .iter()
+        .filter_map(|h| match h.act {
+            Act::Go(s) if h.rect.y > 1700 => Some(s),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        places,
+        [Screen::Home, Screen::Books, Screen::Games, Screen::Add]
+    );
+    press(&mut app, |a| *a == Act::Go(Screen::Games));
+    assert_eq!(app.screen, Screen::Games);
+    assert_eq!(last(&app, INK).f[0], 0, "no live ink");
+    press(&mut app, |a| *a == Act::Games(GameAct::Open("four")));
+    assert_eq!(last(&app, INK).f[0], 0);
+    press(&mut app, |a| *a == Act::Go(Screen::Games));
+    assert_eq!(app.screen, Screen::Games);
+    // Not closed, so it comes again.
+    press(&mut app, |a| *a == Act::Games(GameAct::Open("four")));
+    assert_eq!(app.play.card, GameCard::HowTo { first: true });
+}
+
+#[test]
+fn a_game_waits_until_it_is_taken_up_again() {
+    let d = tempdir().unwrap();
+    let mut app = playing(d.path());
+    let file = d.path().join("state/games.json");
+    finger(&mut app, BOARD.x + 90, 900, 0);
+    confirm(&mut app);
+    let board = app.base.clone();
+    let save = app.play.cur.as_ref().unwrap().game.save();
+    // Not written at every tap.
+    assert!(!file.exists() || !fs::read_to_string(&file).unwrap().contains("cells"));
+    app.go(Screen::Games).unwrap();
+    assert!(fs::read_to_string(&file).unwrap().contains("cells"));
+    // As after the idle exit: STOP saves, the next start reads.
+    drop(app);
+    let mut app = home(d.path());
+    app.go(Screen::Games).unwrap();
+    press(&mut app, |a| *a == Act::Games(GameAct::Open("four")));
+    assert_eq!(app.play.card, GameCard::None, "seen before");
+    assert_eq!(app.play.cur.as_ref().unwrap().game.save(), save);
+    assert!(app.base == board);
+}
+
+#[test]
+fn a_finished_game_is_counted_once_and_does_not_wait() {
+    let d = tempdir().unwrap();
+    let mut app = playing(d.path());
+    let mut taps = 0;
+    while !app.play.cur.as_ref().unwrap().over {
+        finger(&mut app, BOARD.x + 90 + (taps % 7) * 177, 900, 0);
+        confirm(&mut app);
+        taps += 1;
+        assert!(taps < 100);
+    }
+    assert_eq!(last(&app, PRESENT).f[5], MODE_CONTENT, "a clean board");
+    finger(&mut app, BOARD.x + 90, 900, 0);
+    let r = app.play.store.record("four");
+    assert_eq!((r.plays, r.save), (1, None));
+    press(&mut app, |a| *a == Act::Games(GameAct::Start(0)));
+    assert!(!app.play.cur.as_ref().unwrap().over);
+    app.go(Screen::Home).unwrap();
+    let back = crate::games::store::Store::load(d.path());
+    assert_eq!(back.record("four").plays, 1);
+}
+
+#[test]
+fn the_pen_plays_like_a_finger() {
+    let (a, b) = (tempdir().unwrap(), tempdir().unwrap());
+    let (mut pen, pen_log) = traced(a.path(), false);
+    let (mut touch, touch_log) = traced(b.path(), false);
+    let way = [(200, 500), (205, 505), (400, 700), (600, 900)];
+    touch
+        .on_touch(PHASE_DOWN, 3, way[0].0, way[0].1, 0)
+        .unwrap();
+    pen.on_pen(PHASE_DOWN, way[0].0, way[0].1, 2000, 0).unwrap();
+    for (x, y) in &way[1..] {
+        touch.on_touch(PHASE_MOVE, 3, *x, *y, 10).unwrap();
+        pen.on_pen(PHASE_MOVE, *x, *y, 2000, 10).unwrap();
+    }
+    touch.on_touch(PHASE_UP, 3, 600, 900, 20).unwrap();
+    pen.on_pen(PHASE_UP, 600, 900, 0, 20).unwrap();
+    finger(&mut touch, 300, 400, 100);
+    pen.on_pen(PHASE_DOWN, 300, 400, 2000, 100).unwrap();
+    pen.on_pen(PHASE_UP, 303, 402, 0, 180).unwrap();
+    let want = [
+        Input::Down(200, 500),
+        Input::Move(400, 700),
+        Input::Move(600, 900),
+        Input::Up(600, 900),
+        Input::Down(300, 400),
+        Input::Tap(300, 400),
+    ];
+    assert_eq!(*pen_log.borrow(), want);
+    assert_eq!(*touch_log.borrow(), want);
+    assert!(pen.base == touch.base);
+    // The pen taps the buttons as well.
+    let (x, y) = pen
+        .base_hits
+        .of(&Act::Games(GameAct::New))
+        .unwrap()
+        .centre();
+    pen.on_pen(PHASE_DOWN, x, y, 2000, 300).unwrap();
+    pen.on_pen(PHASE_UP, x, y, 0, 380).unwrap();
+    assert_eq!(pen.play.card, GameCard::New);
+    // Under a card the board is dead.
+    pen.on_pen(PHASE_DOWN, 300, 400, 2000, 500).unwrap();
+    pen.on_pen(PHASE_UP, 300, 400, 0, 580).unwrap();
+    assert_eq!(pen_log.borrow().len(), want.len());
+}
+
+#[test]
+fn a_drag_is_drawn_at_most_ten_times_a_second() {
+    let d = tempdir().unwrap();
+    let (mut app, log) = traced(d.path(), false);
+    let ms = hand_clock(&mut app);
+    let presents = |app: &Mem| {
+        let sent = app.presenter.link.sent.iter();
+        sent.filter(|m| m.ty == PRESENT).count()
+    };
+    app.on_touch(PHASE_DOWN, 1, 200, 500, 0).unwrap();
+    confirm(&mut app);
+    // A finger moving for one second, a message every 10 ms.
+    let before = presents(&app);
+    for i in 1..=100 {
+        ms.set(i * 10);
+        app.on_touch(PHASE_MOVE, 1, 200 + i as i32 * 5, 500, i as i64 * 10)
+            .unwrap();
+        app.idle(false).unwrap();
+        confirm(&mut app);
+    }
+    let drawn = presents(&app) - before;
+    assert!((8..=10).contains(&drawn), "{drawn}");
+    let m = last(&app, PRESENT);
+    assert_eq!(m.f[5], crate::proto::MODE_UI);
+    assert!(m.f[3] < 200 && m.f[4] <= 40, "only what changed: {:?}", m.f);
+    assert_eq!(
+        log.borrow().len(),
+        101 - 4,
+        "every move past the first 24 px"
+    );
+    // Moves that wait for the panel are merged; the lift shows the last one.
+    let before = presents(&app);
+    for i in 0..5 {
+        ms.set(2000 + i * 200);
+        app.on_touch(PHASE_MOVE, 1, 300 + i as i32 * 50, 800, 2000)
+            .unwrap();
+    }
+    assert_eq!(presents(&app) - before, 1, "one is out, not answered");
+    app.on_touch(PHASE_UP, 1, 500, 800, 3000).unwrap();
+    confirm(&mut app);
+    assert!(app.shown.as_ref().unwrap() == &app.base);
+    assert!(app.play_due().is_none(), "nothing left to do");
+}
+
+#[test]
+fn a_second_finger_and_a_cancel_do_no_harm() {
+    let d = tempdir().unwrap();
+    let (mut app, log) = traced(d.path(), false);
+    app.on_touch(PHASE_DOWN, 1, 200, 500, 0).unwrap();
+    app.on_touch(PHASE_DOWN, 2, 700, 500, 0).unwrap();
+    app.on_touch(PHASE_UP, 2, 700, 500, 50).unwrap();
+    app.on_touch(PHASE_CANCEL, 1, 200, 500, 60).unwrap();
+    assert_eq!(*log.borrow(), [Input::Down(200, 500), Input::Cancel]);
+    // Leaving with a finger down tells the game.
+    app.on_touch(PHASE_DOWN, 1, 200, 500, 100).unwrap();
+    app.go(Screen::Home).unwrap();
+    assert_eq!(log.borrow().last(), Some(&Input::Cancel));
+}
+
+#[test]
+fn a_game_that_panics_ends_on_the_games_page_without_its_save() {
+    let d = tempdir().unwrap();
+    let (mut app, _) = traced(d.path(), true);
+    app.play.store.record_mut("four").save = Some(serde_json::json!({}));
+    let link = &mut app.presenter.link;
+    link.push(msg(TOUCH, &[PHASE_DOWN, 1, 200, 500, 0]));
+    assert_eq!(app.step(), None);
+    assert_eq!(app.screen, Screen::Games);
+    assert!(matches!(app.sheet, Some(Sheet::Trouble { .. })));
+    assert_eq!(app.play.store.record("four").save, None);
+    app.go(Screen::Games).unwrap();
+    press(&mut app, |a| *a == Act::Games(GameAct::Open("four")));
+    assert_eq!(app.screen, Screen::Play);
+}
+
+#[test]
+fn a_save_the_game_cannot_read_is_dropped() {
+    let d = tempdir().unwrap();
+    let mut s = crate::games::store::Store::default();
+    let r = s.record_mut("four");
+    (r.seen, r.level) = (true, 200);
+    r.save = Some(serde_json::json!({"cells": "what"}));
+    s.save(d.path()).unwrap();
+    let mut app = home(d.path());
+    app.go(Screen::Games).unwrap();
+    press(&mut app, |a| *a == Act::Games(GameAct::Open("four")));
+    let cur = app.play.cur.as_ref().unwrap();
+    assert_eq!(cur.level, games::four::ENTRY.levels.len() - 1);
+    assert_eq!(app.play.store.record("four").save, None);
+}

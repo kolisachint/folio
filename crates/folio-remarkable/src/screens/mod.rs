@@ -14,6 +14,7 @@ pub mod books;
 pub mod covers;
 pub mod end;
 pub mod export;
+pub mod games;
 pub mod home;
 pub mod pdf;
 pub mod read;
@@ -26,6 +27,10 @@ pub mod write;
 pub enum Screen {
     Home,
     Books,
+    /// The list of games.
+    Games,
+    /// One game.
+    Play,
     Add,
     /// The open book or PDF, also while writing on it.
     Read,
@@ -74,6 +79,7 @@ pub enum Act {
     Pdf(pdf::Act),
     Write(write::Act),
     Export(export::Act),
+    Games(games::Act),
 }
 
 /// A touch area.
@@ -135,14 +141,14 @@ pub struct Drawn {
     pub hits: Hits,
 }
 
-/// Adds the three places of the bottom bar.
+/// Adds the four places of the bottom bar.
 pub(crate) fn bottom_bar(
     f: &mut folio_layout::Fonts,
     c: &mut Canvas,
     hits: &mut Hits,
     open: Option<Screen>,
 ) {
-    let places = [Screen::Home, Screen::Books, Screen::Add];
+    let places = [Screen::Home, Screen::Books, Screen::Games, Screen::Add];
     let on = places.iter().position(|p| Some(*p) == open);
     for (r, p) in crate::kit::bottom_bar(f, c, on).into_iter().zip(places) {
         hits.add(r, Act::Go(p));

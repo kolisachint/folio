@@ -69,6 +69,10 @@ impl<L: Link> App<L> {
             self.finish_sweep()?;
         }
         let (x, y) = self.on_page(x, y);
+        // A finger on the board of a game is the game's.
+        if self.play_contact(Some(id), phase, x, y)? {
+            return Ok(());
+        }
         if self.reading() && self.pdf().is_some() {
             return self.pdf_touch(phase, id, x, y, ms);
         }
@@ -306,6 +310,11 @@ impl<L: Link> App<L> {
         let ms = ms.max(0) as u64;
         // The pen marks what is seen.
         self.settle()?;
+        // On the board of a game the pen is a finger.
+        if self.play_contact(None, phase, x, y)? {
+            self.touch.pen_down = None;
+            return Ok(());
+        }
         let on_page = self.reading() && self.pdf().is_some_and(|r| !r.is_picture_book());
         if on_page {
             // The bar, the buttons and the map are for tapping; the rest is

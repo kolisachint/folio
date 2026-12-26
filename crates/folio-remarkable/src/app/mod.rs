@@ -10,6 +10,7 @@
 //! | `books`     | All books, and the sheets about one book              |
 //! | `add`       | Add books                                             |
 //! | `rest`      | Rest, "Folio is closed", The End                      |
+//! | `play`      | the Games page and the games                          |
 //! | `read`      | a book: pages, highlights, the ribbon                 |
 //! | `turns`     | quick page turns and the Sweep, in any book           |
 //! | `submenu`   | the tools and the submenus                            |
@@ -54,6 +55,7 @@ mod library;
 mod motion;
 mod papers;
 mod pdf;
+mod play;
 mod read;
 mod rest;
 mod run;
@@ -186,6 +188,7 @@ pub struct App<L: Link> {
     /// When the shell was last told of work without a touch.
     told_active: Option<Instant>,
     rest: rest::Rest,
+    play: play::Play,
     read: read::Read,
     turns: turns::Turns,
     menu: submenu::Menu,
@@ -254,6 +257,7 @@ impl<L: Link> App<L> {
             add: add::Add::new(now),
             told_active: None,
             rest: rest::Rest::default(),
+            play: play::Play::new(root, now),
             read: read::Read::new(now),
             turns: turns::Turns::default(),
             menu: submenu::Menu::default(),
@@ -348,6 +352,7 @@ impl<L: Link> App<L> {
         self.note_place();
         self.save_marks();
         self.save_ink(true);
+        self.save_games();
         if self.dirty {
             self.save_now();
         }
@@ -362,6 +367,8 @@ impl<L: Link> App<L> {
             Screen::Home => self.draw_home(),
             Screen::Books => self.draw_books(),
             Screen::Add => self.draw_add(),
+            Screen::Games => self.draw_games(),
+            Screen::Play => self.draw_play(),
             Screen::Export => self.draw_export(),
             Screen::End => self.draw_end(),
             Screen::Rest => self.draw_rest(),
@@ -499,6 +506,7 @@ impl<L: Link> App<L> {
             self.turns.sweep_due(),
             self.motion.due_at(now),
             self.scrub_due(),
+            self.play_due(),
         ]
         .into_iter()
         .flatten()
@@ -649,6 +657,9 @@ impl<L: Link> App<L> {
         if from == Screen::Read {
             self.leave_read();
         }
+        if from == Screen::Play {
+            self.leave_play();
+        }
         self.sheet = None;
         self.float = None;
         self.bubble = None;
@@ -656,9 +667,10 @@ impl<L: Link> App<L> {
         self.pen_since = None;
         self.touch.reset();
         self.drop_motion();
-        // Read needs a book.
+        // Read needs a book, and Play a game.
         self.screen = match to {
             Screen::Read if self.open.is_none() => Screen::Home,
+            Screen::Play if self.play.cur.is_none() => Screen::Games,
             s => s,
         };
         match self.screen {
@@ -669,7 +681,7 @@ impl<L: Link> App<L> {
             Screen::End => self.enter_end(),
             Screen::Rest => self.enter_rest(from),
             Screen::Read => self.enter_read(),
-            Screen::Closed => {}
+            Screen::Games | Screen::Play | Screen::Closed => {}
         }
         self.show(MODE_FULL)
     }
@@ -692,6 +704,7 @@ impl<L: Link> App<L> {
             Act::Pdf(a) => self.pdf_act(a),
             Act::Write(a) => self.write_act(a),
             Act::Export(a) => self.export_act(a),
+            Act::Games(a) => self.games_act(a),
         }
     }
 
@@ -707,6 +720,8 @@ impl<L: Link> App<L> {
     pub(crate) fn idle(&mut self, quiet: bool) -> io::Result<()> {
         self.poll_hold()?;
         self.motion_idle()?;
+        self.play_flush()?;
+        self.save_games_sometimes();
         // A finger resting on the scrub line, and a sweep between its
         // steps, are work that waits for a pause between messages.
         self.scrub_idle()?;

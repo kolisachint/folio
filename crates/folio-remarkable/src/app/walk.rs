@@ -13,7 +13,7 @@ use super::{App, OpenBook};
 use crate::kit::{H, W};
 use crate::link::MemoryLink;
 use crate::proto::{MODE_FULL, PRESENT};
-use crate::screens::{books, Act, Hit, Screen, Tab};
+use crate::screens::{books, games, Act, Hit, Screen, Tab};
 use crate::state::State;
 
 /// Walks through the app for the first book of each kind (English, Hindi,
@@ -185,6 +185,10 @@ fn walk_screens(root: &Path, out: &Path) -> io::Result<usize> {
         }
     }
     w.act(Act::Go(Screen::Home), "home-reading")?;
+    w.act(Act::Go(Screen::Games), "games")?;
+    for e in crate::games::ready() {
+        w.act(Act::Games(games::Act::Open(e.id)), e.id)?;
+    }
     w.act(Act::Go(Screen::Books), "books")?;
     if let Some(rel) = rels.first() {
         for (a, name) in [

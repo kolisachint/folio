@@ -111,6 +111,25 @@ live ink, mode plan, settle timer, pen.conf reloading, tracing and the palm
 filter, and PageView only forwards the page image, touch points and the
 core's PRESENT/INK messages to it.
 
+## Games
+
+`crates/folio-remarkable/src/games/` holds the games: rules and drawing, no app
+types; `games/README.md` says how to add one. `screens/games.rs` draws the
+Games page (a place in the bottom bar) and the page of a game with its cards;
+`app/play.rs` runs them.
+
+- A game draws inside one rectangle, `BOARD`. A finger or the pen that comes
+  down there belongs to the game until it lifts; a second finger is ignored.
+- No INK is set on these screens, so the pen is reported and draws nothing
+  (see Live ink), and it plays like a finger.
+- No timers, animation or ACTIVE messages: nothing happens without a touch,
+  so the 10 minute idle exit works. A drag is presented in the fast UI mode,
+  at most every 100 ms.
+- `state/games.json` (its own file, written like `state.json`): level, wins,
+  plays and the waiting game for each. Written when a screen is left, on STOP
+  and otherwise at most every 5 s. A broken file is a fresh start. A panic in
+  a game drops its save and shows the Games page.
+
 ## Battery and time
 
 The core reads both itself (`folio-remarkable/src/device.rs`), only when it

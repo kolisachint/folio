@@ -12,6 +12,8 @@ pub const SIZE: f32 = 44.0;
 pub enum Icon {
     Home,
     Books,
+    /// A die.
+    Games,
     Plus,
     List,
     Pen,
@@ -44,9 +46,10 @@ pub enum Icon {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 28] = [
+    pub const ALL: [Icon; 29] = [
         Icon::Home,
         Icon::Books,
+        Icon::Games,
         Icon::Plus,
         Icon::List,
         Icon::Pen,
@@ -82,6 +85,11 @@ impl Icon {
             Icon::Books => (
                 "M3 20h18M5 20V6h4v14M9 20V9h4v11M15.5 20L13.6 6.5l3.5-.5L19.5 20",
                 2.0,
+                false,
+            ),
+            Icon::Games => (
+                "M4 4h16v16H4zM8.5 8.5h.01M15.5 8.5h.01M12 12h.01M8.5 15.5h.01M15.5 15.5h.01",
+                2.4,
                 false,
             ),
             Icon::Plus => ("M12 5v14M5 12h14", 2.4, false),

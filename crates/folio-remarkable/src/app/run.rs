@@ -298,7 +298,8 @@ impl<L: Link> App<L> {
         let slow = self.now().saturating_duration_since(started) > SLOW_HANDLER;
         // Taps behind a turn are turns too.
         let turned = !changed && self.turns.rushed();
-        if slow && !turned && (changed || self.pdf().is_none()) {
+        let in_game = self.screen == Screen::Play;
+        if slow && !turned && (changed || in_game || self.pdf().is_none()) {
             return self.drain();
         }
         None
@@ -318,11 +319,12 @@ impl<L: Link> App<L> {
         })
     }
 
-    /// Work between messages. A panic with a book open is that book's.
+    /// Work between messages. A panic with a book open is that book's, one in
+    /// a game is the game's.
     fn guarded(&mut self, work: impl FnOnce(&mut Self) -> io::Result<()>) -> io::Result<()> {
         match catch_unwind(AssertUnwindSafe(|| work(self))) {
             Ok(r) => r,
-            Err(_) if self.open.is_some() => {
+            Err(_) if self.open.is_some() || self.screen == Screen::Play => {
                 eprintln!("folio-remarkable: internal error between touches; showing Home");
                 self.after_panic()
             }
@@ -331,6 +333,9 @@ impl<L: Link> App<L> {
     }
 
     pub(super) fn after_panic(&mut self) -> io::Result<()> {
+        if let Some(done) = self.after_game_panic() {
+            return done;
+        }
         // What was written in the last second is still there.
         let _ = catch_unwind(AssertUnwindSafe(|| self.flush_ink()));
         // The book that did it is not trusted again.
@@ -372,6 +377,7 @@ impl<L: Link> App<L> {
         self.touch.reset();
         self.pen.reset();
         self.pen_since = None;
+        self.cancel_contact();
         if let Some((r, _)) = self.pdf_parts() {
             r.reset_gesture();
         }

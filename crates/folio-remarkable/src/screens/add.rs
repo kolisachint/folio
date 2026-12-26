@@ -261,7 +261,7 @@ mod tests {
         );
         assert_hits(&out.hits);
         // Two books and the bar.
-        assert_eq!(out.hits.0.len(), 5);
+        assert_eq!(out.hits.0.len(), 6);
     }
 
     #[test]

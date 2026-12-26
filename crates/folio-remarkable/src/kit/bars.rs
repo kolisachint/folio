@@ -1,4 +1,4 @@
-//! The bars and frames: the three places at the bottom of the table, the
+//! The bars and frames: the four places at the bottom of the table, the
 //! six places of the reader, sheets, and the submenu frame above the bar.
 
 use folio_layout::{Canvas, Face, Fonts};
@@ -13,16 +13,17 @@ pub const TABLE_Y: i32 = H - 136;
 /// Height of the reader's bar, its 3 px line included.
 pub const BAR_H: i32 = 159;
 
-/// Home, All books, Add books. A black mark hangs over the open one.
-pub fn bottom_bar(f: &mut Fonts, c: &mut Canvas, open: Option<usize>) -> [Rect; 3] {
+/// Home, All books, Games, Add books. A black mark hangs over the open one.
+pub fn bottom_bar(f: &mut Fonts, c: &mut Canvas, open: Option<usize>) -> [Rect; 4] {
     block(c, Rect::new(0, TABLE_Y, W, 136), PAPER);
     block(c, Rect::new(0, TABLE_Y, W, 8), INK);
     let items = [
         (Icon::Home, "Home"),
         (Icon::Books, "All books"),
+        (Icon::Games, "Games"),
         (Icon::Plus, "Add books"),
     ];
-    let w = W / 3;
+    let w = W / 4;
     std::array::from_fn(|i| {
         let r = Rect::new(i as i32 * w, TABLE_Y + 8, w, 128);
         let (kind, label) = items[i];
@@ -235,9 +236,9 @@ mod tests {
         let mut f = Fonts::new();
         let mut c = page();
         let b = bottom_bar(&mut f, &mut c, Some(1));
-        assert_eq!((b[0].x, b[2].right()), (0, W));
-        assert_eq!(c.pixels[(1746 * W + 702) as usize], 0, "the mark");
-        assert_eq!(c.pixels[(1746 * W + 234) as usize], 255);
+        assert_eq!((b[0].x, b[3].right()), (0, W));
+        assert_eq!(c.pixels[(1746 * W + 526) as usize], 0, "the mark");
+        assert_eq!(c.pixels[(1746 * W + 175) as usize], 255);
         let six = [(Icon::Home, "Home"); 6];
         let b = bar(&mut f, &mut c, &six, Some(4));
         assert_eq!((b[0].x, b[5].right(), b[0].y), (0, W, 1716));
