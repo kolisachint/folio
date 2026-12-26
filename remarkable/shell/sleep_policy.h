@@ -46,6 +46,7 @@ public:
     static constexpr int64_t kGapMs = 1000;       // BOOTTIME - MONOTONIC growth of a sleep
     static constexpr int64_t kQuietWakeMs = 60000;  // idle time after an untouched wake
     static constexpr int64_t kKeyDeadMs = 3000;   // keys ignored after a resume
+    static constexpr int64_t kKeyBeforeMs = 2000;  // a key this long before the resume notice
     static constexpr int64_t kRetryMs = 60000;    // after a "not now"
     static constexpr int kQuietWakes = 6;
     static constexpr int kMinCapacity = 10;
@@ -66,6 +67,8 @@ public:
     Phase phase() const { return phase_; }
     int alarmSeconds() const { return test_ > 0 ? test_ : kAlarmSeconds; }
     int quietWakes() const { return quietWakes_; }
+    // The power button woke the tablet from the last sleep.
+    bool ownerWoke() const { return ownerWoke_; }
 
     // Why sleeping is not allowed now, or nullptr.
     const char *refusal(const Power &p) const
@@ -111,6 +114,21 @@ public:
         return phase_ != Phase::Awake || now - wokeAt_ < kKeyDeadMs;
     }
 
+    // Any KEY_POWER event, at its own time. One from around a wake means the
+    // owner woke the tablet: a contact, so the full idle time comes next. It
+    // starts no sleep (ignoringKeys). The kernel may hand it over before the
+    // resume is noticed (kept for resumed()) or after (counted here).
+    void powerKey(int64_t t)
+    {
+        if (phase_ == Phase::Suspending) {
+            keyAt_ = t;
+        } else if (phase_ == Phase::Awake && t >= wokeAt_ - kKeyBeforeMs &&
+                   t < wokeAt_ + kKeyDeadMs) {
+            ownerWoke_ = true;
+            quietWakes_ = 0;
+        }
+    }
+
     Step press(int64_t now, const Power &p)
     {
         if (ignoringKeys(now))
@@ -151,6 +169,7 @@ public:
             if (!why) {
                 phase_ = Phase::Suspending;
                 since_ = now;
+                keyAt_ = kNever;
                 return {Act::Suspend, -1, nullptr};
             }
         }
@@ -182,7 +201,9 @@ public:
     {
         if (contact > wokeAt_)
             quietWakes_ = 0;
-        ++quietWakes_;
+        ownerWoke_ = keyAt_ >= now - kKeyBeforeMs;
+        keyAt_ = kNever;
+        quietWakes_ = ownerWoke_ ? 0 : quietWakes_ + 1;
         wokeAt_ = now;
         phase_ = Phase::Awake;
         notBefore_ = 0;
@@ -194,6 +215,8 @@ public:
     }
 
 private:
+    static constexpr int64_t kNever = INT64_MIN / 2;
+
     static Step wait(int64_t ms, const char *why = nullptr) { return {Act::Wait, ms, why}; }
 
     Step ask(int64_t now)
@@ -209,7 +232,9 @@ private:
     int64_t askedAt_ = 0;
     int64_t since_ = 0;  // start of the current phase
     int64_t notBefore_ = 0;
-    int64_t wokeAt_ = INT64_MIN / 2;  // last resume
+    int64_t wokeAt_ = kNever;  // last resume
+    int64_t keyAt_ = kNever;   // last power key event during the suspend
+    bool ownerWoke_ = false;
     int quietWakes_ = 0;              // wakes in a row with no contact
     bool failed_ = false;
 };

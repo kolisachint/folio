@@ -44,9 +44,26 @@ Stop and go back at any time: five fingers on the screen for 2 seconds, or
 
 17. [ ] `bash enable.sh`: five fingers held still for 1.5 seconds start Folio.
         Restart the tablet; it still works.
-18. [ ] Leave it alone for 10 minutes: Folio ends, the tablet's own screen is
-        back and the tablet sleeps as usual.
+18. [ ] On the charger, leave it alone for 10 minutes: Folio ends and the
+        tablet's own screen is back.
 19. [ ] An hour of reading: how much battery does it use?
+
+## Sleep
+
+`bash run.sh -- --sleep-test 30 --sleep-seconds 30` (the cable may stay in):
+sleeps after 30 s idle and wakes itself 30 s later. Read
+`/home/root/folio/state/folio.log` afterwards (lines `sleep: ...`).
+The computer may lose the connection when the tablet sleeps; Folio goes on.
+
+20. [ ] Open a book and wait: after 30 s the rest screen shows, the tablet
+        sleeps, and by itself it comes back to the same page. Touch and pen
+        work. Leave it: it sleeps again after 30 s; after six such wakes Folio
+        ends.
+21. [ ] Start again. Press the power button by hand: it sleeps at once. Press
+        again within 30 s: it wakes to the same page and stays up (the log says
+        "woken by the power button"; if not, note that).
+22. [ ] Start without the test options and unplug. Press the button: it sleeps.
+        Press: it wakes. Leave it 5 minutes: it sleeps by itself.
 
 ## How long things should take
 

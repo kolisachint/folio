@@ -35,6 +35,7 @@ private:
     void onAsleep(int ok);
     void openPowerKey();
     void onPowerKey();
+    bool readKey(bool &pressed); // one event; false when none is left
     void ask(int reason);
     void suspend();
     void resume(qint64 gap);

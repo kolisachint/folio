@@ -147,6 +147,43 @@ void quits()
     CHECK(c.resumed(now, 0, 60, Power{1, 9}).act == Act::Wait);
 }
 
+void buttonWakes()
+{
+    // The key is read before the resume is noticed, or just after it.
+    for (const int64_t offset : {-2000, -10, 0, 2999}) {
+        SleepPolicy p(5 * kMin, 0);
+        int64_t now = toSuspend(p, 5 * kMin, 0) + 10000;
+        if (offset <= 0)
+            p.powerKey(now + offset);
+        CHECK(p.resumed(now, 0, 60, kBattery).act == Act::Wait);
+        if (offset > 0)
+            p.powerKey(now + offset);
+        CHECK(p.ownerWoke() && p.quietWakes() == 0);
+        // It starts no sleep, and the next one is after the full time.
+        CHECK(p.press(now + 100, kBattery).act == Act::Wait);
+        CHECK(p.phase() == Phase::Awake);
+        const auto s = p.due(now + kMin, 0, 0, kBattery);
+        CHECK(s.act == Act::Wait && s.waitMs == 4 * kMin);
+        // The next wake with no key is a quiet one again.
+        now = toSuspend(p, now + 5 * kMin, 0);
+        p.resumed(now, 0, 60, kBattery);
+        CHECK(!p.ownerWoke() && p.quietWakes() == 1);
+    }
+    // Keys too early, too late, or with no sleep at all count for nothing.
+    SleepPolicy p(5 * kMin, 0);
+    p.powerKey(1000);
+    int64_t now = toSuspend(p, 5 * kMin, 0) + 10000;
+    p.powerKey(now - 2001);
+    p.resumed(now, 0, 60, kBattery);
+    p.powerKey(now + 3000);
+    CHECK(!p.ownerWoke() && p.quietWakes() == 1);
+    // A button wake ends a run of quiet wakes.
+    now = toSuspend(p, now + kMin, 0);
+    p.powerKey(now);
+    p.resumed(now, 0, 60, kBattery);
+    CHECK(p.quietWakes() == 0);
+}
+
 void testMode()
 {
     SleepPolicy p(5000, 30);
@@ -183,6 +220,7 @@ int main()
     failures();
     wakes();
     quits();
+    buttonWakes();
     testMode();
     key();
     printf("sleep_policy_test: ok\n");

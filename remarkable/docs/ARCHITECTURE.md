@@ -236,13 +236,16 @@ linked in.
   before the last step cancels it (WAKE 1).
 - Wake: seen as `CLOCK_BOOTTIME - CLOCK_MONOTONIC` growing by 1 s or more. The
   alarm is cleared, WAKE 0 is sent, the idle exit counts from now. Keys are
-  ignored for 3 s. With no contact since the wake, the next sleep is after
-  1 minute; after 6 such wakes in a row Folio quits instead. It also quits if
+  ignored for 3 s. A power key event around the wake means the owner woke it: a
+  contact, so the full idle time comes next. With no key and no contact since
+  the wake (charger, stray), the next sleep is after 1 minute; after 6 such wakes in a row Folio quits instead. It also quits if
   the 24 h alarm woke it, or the battery is under 10 % with no power.
 - Failure: no good alarm, `systemctl` fails or no sleep within 20 s: WAKE 1, and
   no more automatic attempts this session (the button still tries). The idle
   exit then applies.
-- Every quit clears the alarm the shell set.
+- Every quit clears the alarm the shell set, except one after `systemctl
+  suspend` started and before the resume was seen: the tablet may still sleep,
+  and the alarm only wakes it.
 - Test on the tablet: `--sleep-test N` (10 to 600) sets the alarm N s ahead,
   allows external power and takes that wake as an ordinary one;
   `--sleep-seconds N`, only with it, replaces the sleep minutes. Every step is

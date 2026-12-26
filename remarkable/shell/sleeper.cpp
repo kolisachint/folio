@@ -135,6 +135,15 @@ void Sleeper::stop()
     step_.stop();
     if (keyNote_)
         keyNote_->setEnabled(false);
+    // Quitting while `systemctl suspend` is under way: the tablet may still
+    // sleep, so the alarm stays unless the resume has happened. A set alarm only
+    // wakes the tablet; a cleared one loses the safety net.
+    if (policy_.phase() == folio::SleepPolicy::Phase::Suspending &&
+        !folio::SleepPolicy::slept(sleptGapMs() - gapBefore_)) {
+        if (alarmSet_)
+            qInfo() << "sleep: quitting during a suspend, wake alarm left set";
+        return;
+    }
     clearAlarm();
 }
 
@@ -158,25 +167,35 @@ void Sleeper::openPowerKey()
     connect(keyNote_, &QSocketNotifier::activated, this, &Sleeper::onPowerKey);
 }
 
+bool Sleeper::readKey(bool &pressed)
+{
+    input_event ev{};
+    const ssize_t n = ::read(keyFd_, &ev, sizeof ev);
+    if (n != ssize_t(sizeof ev)) {
+        if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
+            qWarning() << "sleep: power button lost";
+            keyNote_->setEnabled(false);
+        }
+        return false;
+    }
+    if (ev.type != EV_KEY || ev.code != KEY_POWER)
+        return true;
+    const qint64 t = qint64(ev.input_event_sec) * 1000 + qint64(ev.input_event_usec) / 1000;
+    const bool woke = policy_.ownerWoke();
+    policy_.powerKey(t);
+    if (!woke && policy_.ownerWoke())
+        qInfo() << "sleep: woken by the power button"; // seen after the resume
+    if (policy_.ignoringKeys(monoMs()))
+        key_.reset();
+    else if (key_.event(ev.value, t))
+        pressed = true;
+    return true;
+}
+
 void Sleeper::onPowerKey()
 {
     bool pressed = false;
-    input_event ev{};
-    ssize_t n;
-    while ((n = ::read(keyFd_, &ev, sizeof ev)) == ssize_t(sizeof ev)) {
-        if (ev.type != EV_KEY || ev.code != KEY_POWER)
-            continue;
-        if (policy_.ignoringKeys(monoMs())) {
-            key_.reset();
-            continue;
-        }
-        const qint64 t = qint64(ev.input_event_sec) * 1000 + qint64(ev.input_event_usec) / 1000;
-        if (key_.event(ev.value, t))
-            pressed = true;
-    }
-    if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
-        qWarning() << "sleep: power button lost";
-        keyNote_->setEnabled(false);
+    while (readKey(pressed)) {
     }
     if (!pressed || stopped_)
         return;
@@ -284,10 +303,12 @@ void Sleeper::resume(qint64 gap)
     const qint64 seconds = gap / 1000;
     const folio::SleepPolicy::Step s =
         policy_.resumed(now, contactMs(now), seconds, readPower());
-    // The press that woke the tablet, if it is already here.
+    if (policy_.ownerWoke())
+        qInfo() << "sleep: woken by the power button"; // seen before the resume notice
+    // The press that woke the tablet, if it is already here. It starts nothing.
     if (keyFd_ >= 0) {
-        input_event ev{};
-        while (::read(keyFd_, &ev, sizeof ev) == ssize_t(sizeof ev)) {
+        bool pressed = false;
+        while (readKey(pressed)) {
         }
     }
     key_.reset();
