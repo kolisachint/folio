@@ -315,6 +315,25 @@ for unit in folio folio-app; do
     run_restore
     expect_absent "given back when $unit ends" "$MARKER"
 done
+wifi_tablet wifi-off
+rm -f "$MARKER"
+OFF="$FAKE_ROOT/folio/state/wifi-was-off"
+echo another-boot > "$OFF"
+run_restore
+expect_rc "the other marker turns Wi-Fi off" 0
+if grep -qx 'nmcli radio wifi off' "$FAKE_LOG"; then ok "with nmcli radio wifi off"; else bad "with nmcli radio wifi off" "$(cat "$FAKE_LOG")"; fi
+expect_absent "and that marker goes" "$OFF"
+wifi_tablet wifi-off-fails
+rm -f "$MARKER"
+: > "$FAKE_ROOT/folio/state/wifi-was-off"
+FAKE_NMCLI_FAILS=99 run_restore
+expect_exists "a failed off keeps its marker" "$FAKE_ROOT/folio/state/wifi-was-off"
+wifi_tablet wifi-both
+: > "$FAKE_ROOT/folio/state/wifi-was-off"
+run_restore
+if [ "$(grep '^nmcli ' "$FAKE_LOG")" = 'nmcli radio wifi on' ]; then ok "of both markers on wins"; else bad "of both markers on wins" "$(cat "$FAKE_LOG")"; fi
+expect_absent "both go (on)" "$MARKER"
+expect_absent "both go (off)" "$FAKE_ROOT/folio/state/wifi-was-off"
 rm -f "$BIN/nmcli" "$BIN/sleep"
 
 echo "== enable"

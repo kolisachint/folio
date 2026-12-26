@@ -169,3 +169,15 @@ echo "or, on this computer: bash $(dirname "$0")/run.sh"
 echo
 echo "Restore the stock UI if it is ever left down:"
 echo "  systemctl reset-failed xochitl && systemctl start xochitl"
+
+# The five-finger start's unit is only written by enable.sh, and an older one
+# does not give Wi-Fi back.
+old=$(rsh "u=/etc/systemd/system/folio-app.service; [ -e \$u ] && ! grep -q wifi-restore.sh \$u && echo yes || echo no" || true)
+if [ "$old" = yes ]; then
+    enable="$(dirname "$0")/enable.sh"
+    [ -f "$enable" ] || enable="$(dirname "$0")/../launch/enable.sh"
+    at=""
+    [ "$HOST" = 10.11.99.1 ] || at=" --host $HOST"
+    echo
+    echo "NOW RUN: bash $enable$at   (the five-finger start on the tablet is older and would not give Wi-Fi back)"
+fi

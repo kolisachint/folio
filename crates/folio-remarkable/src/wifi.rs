@@ -2,14 +2,17 @@
 //! phone, and given back as the owner had it.
 //!
 //! The marker `state/wifi-was-on` says the owner had it on. It is written
-//! before Folio turns it off and removed once it is on again. A crash or an
-//! empty battery leaves it for `wifi-restore.sh` (remarkable/launch/).
+//! before Folio turns it off and removed once it is on again.
+//! `state/wifi-was-off` is its mirror: the owner had it off and Folio has
+//! turned it on. A crash or an empty battery leaves them for
+//! `wifi-restore.sh` (remarkable/launch/). They hold the boot they were
+//! written in: after a restart the owner may have chosen anew.
 //!
 //! `nmcli` runs on a short-lived thread, one at a time; [`Wifi::poll`] takes
 //! the answer and starts what is wanted by then, so the last wish wins.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -23,6 +26,7 @@ pub const ADDRESS_WAIT: Duration = Duration::from_secs(30);
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// An `nmcli` that takes longer is killed.
 const NMCLI_WAIT: Duration = Duration::from_secs(5);
+const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 
 /// The radio switch.
 pub trait Radio: Send + Sync {
@@ -104,7 +108,10 @@ enum Done {
 
 pub struct Wifi {
     radio: Option<Arc<dyn Radio>>,
+    /// `state/wifi-was-on`.
     marker: PathBuf,
+    /// This boot; empty: not known.
+    boot: String,
     owner: Owner,
     /// The radio as last read or set; `None`: not known.
     on: Option<bool>,
@@ -120,30 +127,72 @@ pub struct Wifi {
     change: Option<bool>,
 }
 
-fn write_marker(marker: &Path) -> io::Result<()> {
+fn write_marker(marker: &Path, boot: &str) -> io::Result<()> {
     let dir = marker.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
-    fs::File::create(marker)?.sync_all()?;
+    let mut file = fs::File::create(marker)?;
+    file.write_all(boot.as_bytes())?;
+    file.sync_all()?;
     fs::File::open(dir)?.sync_all()
 }
 
-/// The first job: notes the owner's choice and turns the radio off.
-fn take_over(radio: &dyn Radio, marker: &Path) -> Done {
-    // Left by a run that did not end well: the owner had it on.
+fn remove_marker(marker: &Path) {
+    match fs::remove_file(marker) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            eprintln!("folio-remarkable: Wi-Fi marker: {e}");
+        }
+        _ => {}
+    }
+}
+
+/// The marker of a switched-on radio the owner had off.
+fn off_marker(marker: &Path) -> PathBuf {
+    marker.with_file_name("wifi-was-off")
+}
+
+/// Whether the marker is there and to be trusted. One from another boot is
+/// removed.
+fn left_behind(marker: &Path, boot: &str) -> bool {
     if !marker.exists() {
+        return false;
+    }
+    let written = fs::read_to_string(marker).unwrap_or_default();
+    let written = written.trim();
+    let trusted = boot.is_empty() || written.is_empty() || written == boot;
+    if !trusted {
+        remove_marker(marker);
+    }
+    trusted
+}
+
+/// The first job: notes the owner's choice and turns the radio off.
+fn take_over(radio: &dyn Radio, marker: &Path, boot: &str) -> Done {
+    let off = off_marker(marker);
+    // Left by a run that did not end well.
+    let was_on = left_behind(marker, boot);
+    let was_off = left_behind(&off, boot);
+    if was_on {
+        remove_marker(&off);
+    } else if was_off {
+        let done = radio.set(false);
+        if done {
+            remove_marker(&off);
+        }
+        return Done::Start(Owner::Off, done.then_some(false));
+    } else {
         match radio.is_on() {
             None => return Done::Start(Owner::Absent, None),
             Some(false) => return Done::Start(Owner::Off, Some(false)),
             Some(true) => {
-                if let Err(e) = write_marker(marker) {
+                if let Err(e) = write_marker(marker, boot) {
                     eprintln!("folio-remarkable: Wi-Fi stays on: {e}");
                     return Done::Start(Owner::Absent, None);
                 }
             }
         }
     }
-    let off = radio.set(false);
-    Done::Start(Owner::On, off.then_some(false))
+    let done = radio.set(false);
+    Done::Start(Owner::On, done.then_some(false))
 }
 
 impl Wifi {
@@ -152,6 +201,7 @@ impl Wifi {
         Wifi {
             radio: None,
             marker: PathBuf::new(),
+            boot: String::new(),
             owner: Owner::Absent,
             on: None,
             job: None,
@@ -175,14 +225,21 @@ impl Wifi {
     }
 
     pub fn new(radio: Arc<dyn Radio>, root: &Path) -> Wifi {
+        Wifi::with_boot_id(radio, root, Path::new(BOOT_ID))
+    }
+
+    /// [`Wifi::new`] with the boot's name in another file, for tests.
+    fn with_boot_id(radio: Arc<dyn Radio>, root: &Path, boot_id: &Path) -> Wifi {
+        let boot = fs::read_to_string(boot_id).unwrap_or_default();
         let mut w = Wifi {
             radio: Some(radio),
             marker: root.join("state").join("wifi-was-on"),
+            boot: boot.trim().to_string(),
             owner: Owner::Unknown,
             ..Wifi::absent()
         };
-        let marker = w.marker.clone();
-        w.run(move |r| take_over(r, &marker));
+        let (marker, boot) = (w.marker.clone(), w.boot.clone());
+        w.run(move |r| take_over(r, &marker, &boot));
         w
     }
 
@@ -203,7 +260,22 @@ impl Wifi {
     }
 
     fn set(&mut self, on: bool) {
-        self.run(move |r| Done::Set(on, r.set(on)));
+        // The owner had it off: noted while it is on.
+        let note = (self.owner == Owner::Off).then(|| off_marker(&self.marker));
+        let boot = self.boot.clone();
+        self.run(move |r| {
+            if let Some(m) = note.as_deref().filter(|_| on) {
+                if let Err(e) = write_marker(m, &boot) {
+                    eprintln!("folio-remarkable: Wi-Fi stays off: {e}");
+                    return Done::Set(on, false);
+                }
+            }
+            let done = r.set(on);
+            if let Some(m) = note.as_deref().filter(|_| !on && done) {
+                remove_marker(m);
+            }
+            Done::Set(on, done)
+        });
     }
 
     fn take(&mut self, done: Done) {
@@ -214,7 +286,7 @@ impl Wifi {
                 self.on = on;
                 match (owner, on) {
                     (_, Some(false)) => self.change = Some(false),
-                    (Owner::On, None) => self.failed = Some(false),
+                    (Owner::On | Owner::Off, None) => self.failed = Some(false),
                     _ => {}
                 }
             }
@@ -362,9 +434,7 @@ impl Wifi {
             }
         }
         if back && self.on == Some(true) {
-            if let Err(e) = fs::remove_file(&self.marker) {
-                eprintln!("folio-remarkable: Wi-Fi marker: {e}");
-            }
+            remove_marker(&self.marker);
         }
     }
 
@@ -501,7 +571,7 @@ mod tests {
     #[test]
     fn a_marker_left_behind_means_on() {
         let d = tempdir().unwrap();
-        write_marker(&d.path().join("state/wifi-was-on")).unwrap();
+        write_marker(&d.path().join("state/wifi-was-on"), "").unwrap();
         let radio = Fake::new(Some(false));
         let mut w = Wifi::new(Arc::new(radio.clone()), d.path());
         w.settle();
@@ -628,5 +698,99 @@ mod tests {
         w.finish(LONG);
         assert_eq!((radio.on(), marked(&d)), (Some(false), false));
         assert_eq!(radio.sets(), [true, false]);
+    }
+
+    fn noted_off(d: &TempDir) -> bool {
+        d.path().join("state/wifi-was-off").exists()
+    }
+
+    /// A keeper in the boot `boot`, over the same folder.
+    fn booted(d: &TempDir, radio: &Fake, boot: &str) -> Wifi {
+        let id = d.path().join("boot_id");
+        fs::write(&id, format!("{boot}\n")).unwrap();
+        let mut w = Wifi::with_boot_id(Arc::new(radio.clone()), d.path(), &id);
+        w.settle();
+        w
+    }
+
+    #[test]
+    fn turned_on_for_an_owner_who_had_it_off_is_noted() {
+        let (mut w, radio, d) = keeper(Some(false));
+        w.ask();
+        w.reach(Instant::now(), || None);
+        w.settle();
+        assert!(noted_off(&d) && !marked(&d));
+        w.leave();
+        w.settle();
+        assert!(!noted_off(&d));
+        // A crash while it is on.
+        w.ask();
+        w.reach(Instant::now(), || None);
+        w.settle();
+        drop(w);
+        assert_eq!((radio.on(), noted_off(&d)), (Some(true), true));
+        let mut w = Wifi::new(Arc::new(radio.clone()), d.path());
+        w.settle();
+        assert_eq!((radio.on(), noted_off(&d)), (Some(false), false));
+        assert_eq!(w.reach(Instant::now(), || None), Reach::Off);
+        w.finish(LONG);
+        assert_eq!((radio.on(), marked(&d)), (Some(false), false));
+    }
+
+    #[test]
+    fn an_end_too_slow_to_turn_it_off_keeps_the_note() {
+        let (mut w, radio, d) = keeper(Some(false));
+        w.ask();
+        w.reach(Instant::now(), || None);
+        w.settle();
+        let _gate = radio.hold();
+        w.finish(Duration::from_millis(100));
+        assert!(noted_off(&d));
+    }
+
+    #[test]
+    fn of_both_notes_on_wins() {
+        let d = tempdir().unwrap();
+        for name in ["state/wifi-was-on", "state/wifi-was-off"] {
+            write_marker(&d.path().join(name), "a").unwrap();
+        }
+        let radio = Fake::new(Some(true));
+        let mut w = booted(&d, &radio, "a");
+        assert_eq!((radio.on(), noted_off(&d)), (Some(false), false));
+        w.finish(LONG);
+        assert_eq!((radio.on(), marked(&d)), (Some(true), false));
+    }
+
+    #[test]
+    fn a_note_from_another_boot_is_not_trusted() {
+        // Flight mode, set after a restart.
+        let d = tempdir().unwrap();
+        let radio = Fake::new(Some(true));
+        drop(booted(&d, &radio, "a"));
+        let written = fs::read_to_string(d.path().join("state/wifi-was-on")).unwrap();
+        assert_eq!(written, "a");
+        let mut w = booted(&d, &radio, "b");
+        assert!(!marked(&d));
+        w.finish(LONG);
+        assert_eq!(radio.on(), Some(false));
+        // The same for the other note.
+        write_marker(&d.path().join("state/wifi-was-off"), "a").unwrap();
+        let radio = Fake::new(Some(true));
+        let mut w = booted(&d, &radio, "b");
+        assert!(marked(&d) && !noted_off(&d));
+        w.finish(LONG);
+        assert_eq!(radio.on(), Some(true));
+    }
+
+    #[test]
+    fn without_a_boot_id_a_note_is_trusted() {
+        let d = tempdir().unwrap();
+        write_marker(&d.path().join("state/wifi-was-on"), "a").unwrap();
+        let radio = Fake::new(Some(false));
+        let gone = d.path().join("no-such-file");
+        let mut w = Wifi::with_boot_id(Arc::new(radio.clone()), d.path(), &gone);
+        w.settle();
+        w.finish(LONG);
+        assert_eq!((radio.on(), marked(&d)), (Some(true), false));
     }
 }
