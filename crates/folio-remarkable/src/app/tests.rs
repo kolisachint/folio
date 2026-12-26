@@ -3410,6 +3410,28 @@ fn a_finished_game_is_counted_once_and_does_not_wait() {
 }
 
 #[test]
+fn a_thumb_resting_beside_the_board_does_not_deaden_the_buttons() {
+    let d = tempdir().unwrap();
+    let (mut app, log) = traced(d.path(), false);
+    let back = app.base_hits.of(&Act::Go(Screen::Games)).expect("Back");
+    app.on_touch(PHASE_DOWN, 1, 20, 900, 0).unwrap();
+    app.on_touch(PHASE_DOWN, 2, 400, 900, 10).unwrap();
+    app.on_touch(PHASE_UP, 1, 20, 900, 20).unwrap();
+    app.on_touch(PHASE_UP, 2, 400, 900, 30).unwrap();
+    assert_eq!(*log.borrow(), [Input::Down(400, 900), Input::Tap(400, 900)]);
+    // The thumb may also lift last.
+    app.on_touch(PHASE_DOWN, 3, 20, 900, 1000).unwrap();
+    app.on_touch(PHASE_DOWN, 4, 400, 900, 1010).unwrap();
+    app.on_touch(PHASE_UP, 4, 400, 900, 1020).unwrap();
+    app.on_touch(PHASE_UP, 3, 20, 900, 1030).unwrap();
+    confirm(&mut app);
+    let (x, y) = back.centre();
+    app.on_touch(PHASE_DOWN, 5, x, y, 2000).unwrap();
+    app.on_touch(PHASE_UP, 5, x, y, 2080).unwrap();
+    assert_eq!(app.screen, Screen::Games);
+}
+
+#[test]
 fn the_pen_plays_like_a_finger() {
     let (a, b) = (tempdir().unwrap(), tempdir().unwrap());
     let (mut pen, pen_log) = traced(a.path(), false);

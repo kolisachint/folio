@@ -287,6 +287,10 @@ impl<L: Link> App<L> {
             && self.play.cur.as_ref().is_some_and(|c| !c.over);
         let (input, drag) = match (self.play.contact, phase) {
             (None, PHASE_DOWN) if playable && BOARD.contains(x, y) => {
+                // A thumb resting beside the board: its lifting will not be
+                // heard, so it must not stay down for the buttons.
+                self.touch.reset();
+                self.unpress()?;
                 self.play.contact = Some(Contact {
                     who,
                     from: (x, y),

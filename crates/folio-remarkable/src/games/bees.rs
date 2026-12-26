@@ -422,7 +422,8 @@ impl Game for Bees {
 
     fn act(&mut self, n: u8) -> Reply {
         match n {
-            0 => {
+            // There are no bees to mark before the first look.
+            0 if self.started() && !self.over() => {
                 self.flagging = !self.flagging;
                 Reply::All
             }
@@ -433,7 +434,9 @@ impl Game for Bees {
 
     fn buttons(&self) -> Vec<GameButton> {
         vec![
-            GameButton::new("Flag").on(self.flagging),
+            GameButton::new("Flag")
+                .on(self.flagging)
+                .enabled(self.started() && !self.over()),
             GameButton::new("Hint").enabled(!self.over()),
         ]
     }
@@ -547,9 +550,11 @@ mod tests {
     fn flags_guard_a_square_and_a_full_number_opens_around_it() {
         let n = 6;
         let mut g = Bees::new(0, 1);
-        g.act(0);
-        assert_eq!(tap(&mut g, 7), Reply::Same, "nothing to flag yet");
-        g.act(0);
+        assert!(!g.buttons()[0].enabled, "nothing to flag yet");
+        assert_eq!(g.act(0), Reply::Same);
+        assert_eq!(tap(&mut g, 7), Reply::All, "the first tap opens");
+        assert!(g.buttons()[0].enabled);
+        let mut g = Bees::new(0, 1);
         // Two bees in the top right.
         g.bees = 1 << 4 | 1 << 5;
         g.open = 1 << 9;

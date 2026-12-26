@@ -113,6 +113,7 @@ impl<L: Link> App<L> {
     /// Saves everything and ends the run with `code`; `quit` tells the
     /// shell so.
     fn leave(&mut self, code: i32, quit: bool) -> Option<i32> {
+        self.cancel_contact();
         self.save_before_slow();
         self.save_now();
         self.keep_counts();

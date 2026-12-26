@@ -177,6 +177,9 @@ impl Search {
             return 0;
         }
         self.nodes += 1;
+        if me | opp == mask(self.n) {
+            return (me.count_ones() as i32 - opp.count_ones() as i32) * WON;
+        }
         if depth == 0 {
             return worth(me, opp, self.n);
         }

@@ -279,7 +279,9 @@ impl<L: Link> App<L> {
             || self.pen.is_active()
             || self.write_pen_busy();
         let recent = |at| self.now().saturating_duration_since(at) < COUNT_AFTER_INPUT;
-        self.counting() && !busy && !self.last_input.is_some_and(recent)
+        // A trouble in the book behind a game must not end the game.
+        let playing = self.screen == Screen::Play;
+        self.counting() && !playing && !busy && !self.last_input.is_some_and(recent)
     }
 
     /// Writes what is counted, whole or in part, when there is news.

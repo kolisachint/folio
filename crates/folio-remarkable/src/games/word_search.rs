@@ -460,7 +460,8 @@ impl WordSearch {
                 self.first = Some(i);
                 self.missed = false;
             }
-            Some(f) if f == i => {}
+            // Tapped again, perhaps after a hint: it stays the first.
+            Some(f) if f == i => self.first = Some(i),
             Some(f) if path(self.size(), f, i).is_some() => self.try_line(f, i),
             // Not in a line: a new first letter.
             Some(_) => self.first = Some(i),
@@ -800,10 +801,15 @@ mod tests {
         tap(&mut g, 10);
         assert_eq!(g.first, Some(10));
         tap(&mut g, 10);
-        assert_eq!(g.first, None);
+        assert_eq!(g.first, Some(10), "tapped again, it stays");
         assert_eq!(g.act(0), Reply::All);
         assert_eq!(g.first, Some(g.words[0].from));
         assert_eq!(g.act(0), Reply::Same);
+        // After a hint the first letter may be tapped as How to play says.
+        let (from, to) = (g.words[0].from, g.words[0].to);
+        tap(&mut g, from);
+        tap(&mut g, to);
+        assert!(g.words[0].found);
     }
 
     #[test]
