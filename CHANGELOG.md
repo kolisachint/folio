@@ -20,9 +20,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
   drawn ahead, where they are not too large, so moving and stepping over them
   need no drawing. A drag waits only briefly for a place
   that is not drawn yet.
+- **Kindle: page turns.** The next page, with its picture, and the chapters
+  before and after are laid out while you read, so a turn finds them ready.
 
 ### Fixed
 
+- **Kindle: very slow chapters.** Pictures are no longer decoded only to find
+  where the pages of a chapter start, which could hold a page turn or a text
+  size change for many seconds. A page drawn again does not decode its picture
+  again.
 - **reMarkable 2: moving a zoomed PDF.** Places the finger has already left are
   not drawn any more, so the page does not fall behind it.
 - **reMarkable: page counting.** It waits while a finger or the pen is in use

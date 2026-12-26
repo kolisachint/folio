@@ -27,7 +27,8 @@ use std::collections::HashMap;
 
 use folio_doc::Chapter;
 use folio_layout::layout::{
-    page_index_for, page_starts, paginate_cached, render_clipped, ImageSource, Page, PageCache,
+    measure_cached, page_index_for, page_starts, paginate_cached, render_clipped, ImageSource,
+    Page, PageCache,
 };
 
 use crate::book::{Format, TocEntry};
@@ -1278,7 +1279,7 @@ impl<D: Display, P: Power, W: Wifi, U: Usb> App<D, P, W, U> {
         loop {
             let r = self.reader.as_mut().expect("reader checked");
             let next = counting.starts.last().copied().unwrap_or((0, 0));
-            let page = paginate_cached(
+            let page = measure_cached(
                 fonts,
                 settings,
                 &counting.text,
