@@ -207,8 +207,6 @@ pub struct PdfReader {
 
     /// Boxes of the pages since the page on the glass was opened.
     frames: Vec<(usize, Frame)>,
-    /// The page of the map, small.
-    map: Option<(usize, GrayImage)>,
     /// The map as last drawn, for touches.
     map_at: Option<Rect>,
 
@@ -226,6 +224,8 @@ pub struct PdfReader {
     /// helper.
     waiting: Option<Instant>,
     move_wait: Duration,
+    /// A wait ran out in this drag: its later moves do not wait.
+    gave_up: bool,
     /// The last turn, zoom or drag.
     stirred: Instant,
     /// The margins are found and the page has not been drawn with them.
@@ -306,7 +306,6 @@ impl PdfReader {
             half: 0,
             question_y: 0.0,
             frames: Vec::new(),
-            map: None,
             map_at: None,
             gesture: GestureRecognizer::new(),
             pending_tap: None,
@@ -317,6 +316,7 @@ impl PdfReader {
             on_map: false,
             waiting: None,
             move_wait: MOVE_WAIT,
+            gave_up: false,
             stirred: Instant::now(),
             margins_due: false,
         };
@@ -766,6 +766,7 @@ impl PdfReader {
         self.preview_shown = false;
         self.on_map = false;
         self.waiting = None;
+        self.gave_up = false;
     }
 
     /// One raw TOUCH message. `button`: a button of the app is under it.
@@ -807,6 +808,7 @@ impl PdfReader {
         if !self.gesture.is_active() {
             self.on_map = false;
             self.waiting = None;
+            self.gave_up = false;
         }
         effect
     }
@@ -1040,8 +1042,8 @@ impl PdfReader {
     }
 
     /// Whether the place a finger moved the page to can be shown at once: it
-    /// is drawn already, there is no helper drawing it, or it was waited for
-    /// long enough (then it is drawn by the caller). Else
+    /// is drawn already, there is no helper drawing it, or a wait for it ran
+    /// out in this drag (then it is drawn by the caller). Else
     /// [`PdfReader::owes_move`] holds.
     pub fn move_ready(&mut self) -> bool {
         self.move_ready_at(Instant::now())
@@ -1049,7 +1051,9 @@ impl PdfReader {
 
     fn move_ready_at(&mut self, now: Instant) -> bool {
         let since = self.waiting.unwrap_or(now);
-        let wait = self.ask_for_move() && now.saturating_duration_since(since) < self.move_wait;
+        let coming = self.ask_for_move() && !self.gave_up;
+        let wait = coming && now.saturating_duration_since(since) < self.move_wait;
+        self.gave_up |= coming && !wait;
         self.waiting = wait.then_some(since);
         !wait
     }
@@ -1059,8 +1063,9 @@ impl PdfReader {
         self.waiting.is_some() && self.gesture.is_active()
     }
 
-    /// `true`: the helper has the page where it lies now on its way. An idle
-    /// one is asked for it first; a busy one is left to finish.
+    /// `true`: the helper has the page where it lies now on its way. A drag
+    /// does not start a whole page, which takes seconds: that is left for a
+    /// hand at rest. Surroundings it does ask an idle helper for.
     fn ask_for_move(&mut self) -> bool {
         if !self.pdf.has_helper() {
             return false;
@@ -1074,11 +1079,10 @@ impl PdfReader {
         if self.pdf.is_drawn(s, &at, w, h) || !self.pdf.has_helper() {
             return false;
         }
-        // Taken on only by an idle helper.
-        let _ = match self.whole_of(pane.page) {
-            Some((all, size)) => self.pdf.print_ahead(s, &all, size, (0, 0)),
-            None => self.pdf.print_ahead(s, &at, (w, h), (w / 4, h / 4)),
-        };
+        if self.whole_of(pane.page).is_none() {
+            // Taken on only by an idle helper.
+            let _ = self.pdf.print_ahead(s, &at, (w, h), (w / 4, h / 4));
+        }
         self.pdf.is_coming(s, &at, w, h)
     }
 
@@ -1208,14 +1212,11 @@ impl PdfReader {
         }
         let pane = self.panes()[0];
         let r = minimap::place(pane.height);
-        if self.map.as_ref().is_none_or(|(p, _)| *p != pane.page) {
-            self.map = self.small(pane.page, r.w as u32).map(|i| (pane.page, i));
-        }
-        let small = self.map.as_ref().map(|(_, i)| i);
+        let small = self.small(pane.page, r.w as u32);
         minimap::draw(
             c,
             r,
-            small,
+            small.as_ref(),
             minimap::frame(r, &pane.at, pane.area, pane.height),
         );
         self.map_at = Some(r);
@@ -2520,34 +2521,116 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_whose_helper_is_busy_draws_on_the_caller() {
+    fn a_drag_starts_no_whole_page_and_waits_only_once() {
         let d = tempdir().unwrap();
         fs::write(d.path().join("doc.pdf"), full_pdf(3)).unwrap();
-        let book = Book::open_safe(d.path(), "doc.pdf").unwrap();
-        let mut r = PdfReader::open(book, &Place::default(), d.path()).unwrap();
-        r.start_helper(held);
-        r.set_zoom_at(2.0, (700.0, 900.0));
-        picture(&mut r);
-        let drawn = r.pdf.inline_renders();
-        // The whole page is on its way, but not in time.
-        touches(&mut r, &[(D, 1, 900, 900, 0), (M, 1, 800, 850, 200)]);
+        let open = |zoom| {
+            let book = Book::open_safe(d.path(), "doc.pdf").unwrap();
+            let mut r = PdfReader::open(book, &Place::default(), d.path()).unwrap();
+            r.start_helper(held);
+            r.set_zoom_at(zoom, (700.0, 900.0));
+            picture(&mut r);
+            r
+        };
+        let drag = |r: &mut PdfReader, t| {
+            touches(r, &[(D, 1, 900, 900, t), (M, 1, 800, 850, t + 200)]);
+        };
+        let lift = |r: &mut PdfReader, t| {
+            r.on_touch(U, 1, 800, 850, t, false);
+        };
         let began = Instant::now();
-        assert!(!r.move_ready_at(began));
-        assert!(!r.move_ready_at(began + MOVE_WAIT - Duration::from_millis(1)));
-        assert!(r.owes_move());
-        assert!(r.move_ready_at(began + MOVE_WAIT));
-        assert!(!r.owes_move());
-        // The next wait is counted anew.
-        assert!(!r.move_ready_at(began + 2 * MOVE_WAIT));
-        assert!(r.move_ready_at(began + 3 * MOVE_WAIT));
-        // What is on its way does not hold this place: no wait at all.
-        let asked = r.pdf.helper_asked();
-        r.go_to_page(1);
+        let late = began + MOVE_WAIT;
+
+        // Nothing on its way: drawn here at once, and nothing is started.
+        let mut r = open(2.0);
+        let drawn = r.pdf.inline_renders();
+        drag(&mut r, 0);
         assert!(r.move_ready_at(began));
-        assert_eq!(r.pdf.helper_asked(), asked, "nothing beside it");
+        assert_eq!(r.pdf.helper_asked(), 0);
         picture(&mut r);
         assert!(r.pdf.inline_renders() > drawn);
+        lift(&mut r, 300);
+
+        // The whole page begun earlier is waited for, once.
+        r.go_to_page(1);
+        let (all, size) = r.whole_of(1).unwrap();
+        assert!(r.ahead(1, &all, size, (0, 0)));
+        drag(&mut r, 1000);
+        assert!(!r.move_ready_at(began));
+        assert!(!r.move_ready_at(late - Duration::from_millis(1)));
+        assert!(r.owes_move());
+        assert!(r.move_ready_at(late));
+        assert!(!r.owes_move());
+        r.on_touch(M, 1, 700, 800, 1400, false);
+        assert!(r.move_ready_at(late), "no second wait");
+        assert_eq!(r.pdf.helper_asked(), 1);
+        // The next drag may wait again.
+        lift(&mut r, 1500);
+        drag(&mut r, 2000);
+        assert!(!r.move_ready_at(late));
+
+        // Too large to be whole: the surroundings are asked for, and waited
+        // for once too.
+        let mut r = open(4.0);
+        drag(&mut r, 0);
+        assert!(!r.move_ready_at(began));
+        assert_eq!(r.pdf.helper_asked(), 1);
+        assert!(r.move_ready_at(late));
+        r.on_touch(M, 1, 780, 840, 400, false);
+        assert!(r.move_ready_at(late), "no second wait");
+        assert!(!r.owes_move());
         HELD.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The pixels of the page map on a picture of `r`.
+    fn map_of(r: &mut PdfReader) -> Vec<u8> {
+        let c = picture(r);
+        let m = r.map_area().expect("a map");
+        (m.y..m.bottom())
+            .flat_map(|y| {
+                let from = (y * W + m.x) as usize;
+                c.pixels[from..from + m.w as usize].to_vec()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_map_is_of_the_page_now_at_a_place() {
+        let run = |looked: bool| {
+            let (mut r, d) = open();
+            r.set_writing(true);
+            r.go_to_page(2);
+            r.set_zoom_at(2.0, (700.0, 900.0));
+            let mut old = Vec::new();
+            if looked {
+                old = map_of(&mut r);
+            }
+            r.go_to_page(0);
+            let (p, w) = (worksheet::Paper::Lined, worksheet::Place::AfterThis);
+            assert!(r.add_answers(p, 1, w, &mut Vec::new()));
+            // The page that was second is now where the third was.
+            r.go_to_page(2);
+            r.set_zoom_at(2.0, (700.0, 900.0));
+            (old, map_of(&mut r), d)
+        };
+        let ((old, now, _d), (_, fresh, _e)) = (run(true), run(false));
+        assert_ne!(old, fresh, "another page");
+        assert!(now == fresh);
+    }
+
+    #[test]
+    fn the_map_follows_a_darker_print() {
+        let (mut r, _d) = open();
+        let (mut fresh, _e) = open();
+        for p in [&mut r, &mut fresh] {
+            p.set_zoom_at(2.0, (700.0, 900.0));
+        }
+        let light = map_of(&mut r);
+        r.set_look(Margins::Thin, true, false);
+        fresh.set_look(Margins::Thin, true, false);
+        let want = map_of(&mut fresh);
+        assert_ne!(light, want);
+        assert!(map_of(&mut r) == want);
     }
 
     #[test]
@@ -2560,6 +2643,14 @@ mod tests {
                 picture(p);
             }
             let drawn = r.pdf.inline_renders();
+            // Where the page can be drawn whole, that was begun before.
+            if r.whole_of(0).is_some() {
+                until(|| {
+                    r.work_ahead_at(r.stirred + REST);
+                    let (_, far) = r.place_at(0, zoom, (1.0, 1.0));
+                    r.pdf.is_coming(0, &far, W as u32, H as u32)
+                });
+            }
             r.on_touch(D, 1, 900, 900, 0, false);
             plain.on_touch(D, 1, 900, 900, 0, false);
             for i in 1..=3 {
@@ -2570,7 +2661,7 @@ mod tests {
                 // Asked at one time over and over, the wait never ends:
                 // only the drawing does.
                 let now = Instant::now();
-                if i == 1 {
+                if i == 1 && zoom == 4.0 {
                     assert!(!r.move_ready_at(now), "not drawn yet");
                     assert!(r.owes_move());
                 }
