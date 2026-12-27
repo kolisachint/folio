@@ -534,7 +534,7 @@ mod tests {
 
     #[test]
     fn every_wheel_has_enough_words() {
-        for level in 0..3 {
+        for level in [0, 1, 2] {
             let all: Vec<&str> = WHEELS[level].split_whitespace().collect();
             assert!(all.len() >= 80);
             for w in all {
@@ -549,7 +549,7 @@ mod tests {
 
     #[test]
     fn finding_the_words_wins_and_mistakes_are_told_kindly() {
-        for level in 0..3 {
+        for level in [0, 1, 2] {
             let mut g = Wheel::new(level, 5);
             let all = answers(g.word, g.letters[0], LEAST[level]);
             assert!(all.contains(&g.word));

@@ -93,6 +93,25 @@ fn way(a: &str, b: &str) -> Option<Vec<String>> {
     None
 }
 
+/// The common words that can be reached from `a`, each with the fewest steps.
+fn steps_from(a: &'static str) -> Vec<(&'static str, usize)> {
+    let mut words: Vec<&str> = lexicon::common(a.len()).filter(|w| *w != a).collect();
+    let mut seen = vec![(a, 0)];
+    let mut at = 0;
+    while at < seen.len() {
+        let (w, n) = seen[at];
+        words.retain(|o| {
+            let hit = near(w, o);
+            if hit {
+                seen.push((o, n + 1));
+            }
+            !hit
+        });
+        at += 1;
+    }
+    seen
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum Said {
     Nothing,
@@ -144,13 +163,9 @@ impl Ladder {
         for _ in 0..6 {
             rng.shuffle(&mut ends);
             let a = ends[0];
+            let steps = steps_from(a);
             let good = ends[1..].iter().find_map(|b| {
-                let differ = a.bytes().zip(b.bytes()).filter(|(x, y)| x != y).count();
-                // Two words that share a letter have a dull or no way.
-                if differ < least.min(len(level)) {
-                    return None;
-                }
-                let n = way(a, b)?.len() - 1;
+                let n = steps.iter().find(|s| s.0 == *b)?.1;
                 (least..=most).contains(&n).then_some((a, *b, n))
             });
             if good.is_some() {
@@ -483,7 +498,7 @@ mod tests {
 
     #[test]
     fn every_game_has_a_way_and_walking_it_wins() {
-        for level in 0..3 {
+        for level in [0, 1, 2] {
             for seed in 0..40 {
                 let mut g = Ladder::new(level, seed);
                 let w = way(g.now(), &g.end).unwrap();

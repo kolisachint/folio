@@ -270,7 +270,7 @@ impl Checkers {
         let s: Saved = serde_json::from_value(v).ok()?;
         let c: [u8; 64] = s.c.try_into().ok()?;
         let n = |side| c.iter().filter(|&&v| side_of(v) == Some(side)).count();
-        let light = |i: usize| (i % 8 + i / 8) % 2 == 0;
+        let light = |i: usize| (i % 8 + i / 8).is_multiple_of(2);
         let odd = c
             .iter()
             .enumerate()

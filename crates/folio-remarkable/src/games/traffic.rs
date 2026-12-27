@@ -194,7 +194,8 @@ fn solve(cars: &[Car], from: &[u8]) -> Option<((usize, u8), usize)> {
     let pack = |at: &[u8]| at.iter().fold(0u64, |v, p| v << 3 | u64::from(*p));
     // Each board, and the first move that led there.
     let mut seen: HashSet<u64> = HashSet::new();
-    let mut now: Vec<(Vec<u8>, Option<(usize, u8)>)> = vec![(from.to_vec(), None)];
+    type Board = (Vec<u8>, Option<(usize, u8)>);
+    let mut now: Vec<Board> = vec![(from.to_vec(), None)];
     seen.insert(pack(from));
     let mut n = 0;
     while !now.is_empty() && seen.len() < 60_000 {

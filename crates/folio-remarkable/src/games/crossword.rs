@@ -592,7 +592,7 @@ mod tests {
 
     #[test]
     fn words_are_laid_well_and_big_enough_to_tap() {
-        for level in 0..3 {
+        for level in [0, 1, 2] {
             for seed in 0..60 {
                 let g = Cross::new(level, seed);
                 // Long words may leave no room for the last one.
@@ -619,7 +619,7 @@ mod tests {
 
     #[test]
     fn writing_every_word_wins() {
-        for level in 0..3 {
+        for level in [0, 1, 2] {
             let mut g = Cross::new(level, 11);
             for i in 0..g.words.len() {
                 if g.outcome().is_some() {

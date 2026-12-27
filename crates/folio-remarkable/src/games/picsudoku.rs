@@ -220,10 +220,10 @@ impl Game for Pictures {
         g.lines(c, 3, 10);
         let all = g.rect();
         for k in 1..n as i32 {
-            if k as usize % wide == 0 {
+            if (k as usize).is_multiple_of(wide) {
                 block(c, Rect::new(all.x + k * g.cell - 5, all.y, 11, all.h), INK);
             }
-            if k as usize % high == 0 {
+            if (k as usize).is_multiple_of(high) {
                 block(c, Rect::new(all.x, all.y + k * g.cell - 5, all.w, 11), INK);
             }
         }
@@ -422,7 +422,7 @@ mod tests {
 
     #[test]
     fn every_field_is_right_and_can_be_filled_step_by_step() {
-        for level in 0..3 {
+        for level in [0, 1, 2] {
             let (n, wide, empty) = LEVEL[level];
             for seed in 0..80 {
                 let g = Pictures::new(level, seed);

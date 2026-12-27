@@ -122,7 +122,11 @@ core's PRESENT/INK messages to it.
 `crates/folio-remarkable/src/games/` holds the games: rules and drawing, no app
 types; `games/README.md` says how to add one. `screens/games.rs` draws the
 Games page (a place in the bottom bar) and the page of a game with its cards;
-`app/play.rs` runs them.
+`app/play.rs` runs them. There are 41, in four groups on the Games page: Words,
+Puzzles, Together (for two or more, most of them against the tablet too) and
+Little ones (no reading needed); a game may stand in two. Parts of some games
+come from other projects: `games/THIRD_PARTY.md`, in the kit as
+`licenses/GAMES.md`.
 
 - A game draws inside one rectangle, `BOARD`. A finger or the pen that comes
   down there belongs to the game until it lifts; a second finger is ignored.
@@ -131,8 +135,8 @@ Games page (a place in the bottom bar) and the page of a game with its cards;
 - No timers, animation or ACTIVE messages: nothing happens without a touch,
   so the 10 minute idle exit works. A drag is presented in the fast UI mode,
   at most every 100 ms.
-- `state/games.json` (its own file, written like `state.json`): level, wins,
-  plays and the waiting game for each. Written when a screen is left, on STOP
+- `state/games.json` (its own file, written like `state.json`): the group
+  shown, and level, wins, plays and the waiting game for each. Written when a screen is left, on STOP
   and otherwise at most every 5 s. A broken file is a fresh start. A panic in
   a game drops its save and shows the Games page.
 

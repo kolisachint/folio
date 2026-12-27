@@ -367,7 +367,7 @@ impl Game for Dots {
             return format!("{}!", self.shape().name);
         }
         match (self.done, self.wrong) {
-            (0, _) => "Start at 1.".into(),
+            (0, false) => "Start at 1.".into(),
             (n, true) => format!("Look for {}.", n + 1),
             (n, false) => format!("{n}! Now {}.", n + 1),
         }
@@ -462,14 +462,13 @@ mod tests {
                     s.name
                 );
                 assert!(r.y >= BOARD.y && r.bottom() <= BOARD.bottom());
-                for k in 0..n {
+                for (k, q) in at.iter().enumerate() {
                     let (x, y) = g.dot(k);
                     let (a, b) = g.dot(i);
                     let far = (a - x).pow(2) + (b - y).pow(2);
                     assert!(i == k || far >= 66 * 66, "{}: {i} {k}", s.name);
                     let clear = !r.grow(12).contains(x, y);
                     assert!(clear, "{}: the number of {i} on dot {k}", s.name);
-                    let q = at[k];
                     let apart = r.right() <= q.x
                         || q.right() <= r.x
                         || r.bottom() <= q.y
@@ -501,7 +500,7 @@ mod tests {
             }
             if k % 2 == 1 {
                 assert_eq!(g.done, 0, "not from the middle");
-                assert_eq!(g.status(), "Start at 1.");
+                assert_eq!(g.status(), "Look for 1.");
                 for i in 0..n {
                     let (x, y) = g.dot(i);
                     g.input(Input::Down(x, y));

@@ -653,7 +653,7 @@ mod tests {
 
     #[test]
     fn every_game_has_one_answer() {
-        for level in 0..3 {
+        for level in [0, 1, 2] {
             for seed in 0..150 {
                 let g = Groups::new(level, seed);
                 let list = sets(level);
@@ -669,7 +669,7 @@ mod tests {
 
     #[test]
     fn finding_the_groups_wins() {
-        for level in 0..3 {
+        for level in [0, 1, 2] {
             let mut g = Groups::new(level, 6);
             for i in [0, 1, 2, 4] {
                 assert_eq!(choose(&mut g, i), Reply::All);

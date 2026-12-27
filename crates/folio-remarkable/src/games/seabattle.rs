@@ -672,7 +672,7 @@ mod tests {
     #[test]
     fn a_better_tablet_needs_fewer_looks() {
         let mut looks = [0; 3];
-        for level in 0..3 {
+        for level in [0, 1, 2] {
             for seed in 0..60 {
                 let mut g = Sea::new(level, seed);
                 g.turn = 1;

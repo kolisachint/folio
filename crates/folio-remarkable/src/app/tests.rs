@@ -2112,6 +2112,7 @@ fn any_button_anywhere_answers_and_leaves_no_trace() {
                     // stay as it is.
                     let choice = match &h.act {
                         Act::Menus(menus::Act::Set(_) | menus::Act::TextTab(_)) => true,
+                        Act::Games(GameAct::Tab(_)) => true,
                         Act::Books(books_screen::Act::Sort(_)) | Act::Export(_) => true,
                         Act::Write(a) => !matches!(
                             a,

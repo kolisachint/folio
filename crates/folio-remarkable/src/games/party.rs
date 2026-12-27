@@ -77,7 +77,7 @@ pub fn token(c: &mut Canvas, x: i32, y: i32, r: i32, who: usize) {
     let p = body(who, x, y, r - thick);
     stroke(c, &p, Stroke::round(thick * 2.0), PAPER);
     stroke(c, &p, Stroke::round(thick), INK);
-    fill(c, &p, if who % 2 == 0 { INK } else { PAPER });
+    fill(c, &p, if who.is_multiple_of(2) { INK } else { PAPER });
 }
 
 /// A die showing `n` (1 to 6; 0 is an empty one).

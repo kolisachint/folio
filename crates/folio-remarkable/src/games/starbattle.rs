@@ -453,7 +453,7 @@ mod tests {
 
     #[test]
     fn every_puzzle_has_one_answer() {
-        for level in 0..3 {
+        for level in [0, 1, 2] {
             let size = SIZE[level];
             for n in 0..EASY.len() {
                 for turn in 0..8 {
@@ -469,7 +469,7 @@ mod tests {
 
     #[test]
     fn the_stars_win_and_a_clash_is_struck_out() {
-        for level in 0..3 {
+        for level in [0, 1, 2] {
             let mut g = Battle::new(level, 5);
             let n = g.size();
             let tap = |g: &mut Battle, i: usize| {

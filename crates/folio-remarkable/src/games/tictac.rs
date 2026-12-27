@@ -302,7 +302,7 @@ mod tests {
     #[test]
     fn the_tablet_never_loses_on_hard_and_can_be_beaten_on_easy() {
         let mut lost = [0; 3];
-        for level in 0..3 {
+        for level in [0, 1, 2] {
             for seed in 0..60 {
                 let mut g = TicTac::new(level, seed);
                 let mut rng = Rng::new(seed + 7);
