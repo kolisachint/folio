@@ -38,7 +38,7 @@ const YARD: i32 = -1;
 fn grid() -> Grid {
     Grid {
         x: BOARD.x + 20,
-        y: BOARD.y,
+        y: BOARD.y + 1,
         cell: 80,
         cols: 15,
         rows: 15,

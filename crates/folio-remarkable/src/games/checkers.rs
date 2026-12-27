@@ -200,6 +200,7 @@ struct Saved {
     quiet: u16,
     /// The last whole move: where it began and ended.
     last: Option<(usize, usize)>,
+    held: Option<usize>,
     level: usize,
     two: bool,
     rng: u64,
@@ -298,8 +299,9 @@ impl Checkers {
         if !s.two && b.turn == 1 && !b.over() {
             return None;
         }
+        let held = s.held.filter(|&i| b.moves().iter().any(|m| m.0 == i));
         Some(Checkers {
-            held: b.chain,
+            held: b.chain.or(held),
             b,
             last: s.last,
             level: s.level,
@@ -504,13 +506,12 @@ impl Game for Checkers {
             chain: self.b.chain,
             quiet: self.b.quiet,
             last: self.last,
+            held: self.held,
             level: self.level,
             two: self.two,
             rng: self.rng.state(),
         };
-        let mut v = serde_json::to_value(s).unwrap_or_default();
-        v["held"] = self.held.into();
-        v
+        serde_json::to_value(s).unwrap_or_default()
     }
 }
 

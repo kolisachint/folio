@@ -162,6 +162,21 @@ pub fn versus(
     }
 }
 
+/// Everybody at the tablet in one row, two to four, with a line under the
+/// one to move.
+pub fn lineup(f: &mut Fonts, c: &mut Canvas, y: i32, names: &[&str], turn: Option<usize>) {
+    let w = 1240 / names.len().max(1) as i32;
+    for (p, s) in names.iter().enumerate() {
+        let x = 82 + p as i32 * w + (w - 230) / 2;
+        token(c, x + 30, y, 30, p);
+        let (tx, ty) = ((x + 72) as f32, y as f32);
+        let wide = text_mid(f, c, Face::SerifBold, 44.0, tx, ty, s, INK);
+        if turn == Some(p) {
+            block(c, Rect::new(x + 72, y + 34, wide as i32, 7), INK);
+        }
+    }
+}
+
 /// The dark squares of a chess board: slanting lines, not a gray.
 pub fn hatch(c: &mut Canvas, r: Rect) {
     let step = 15;

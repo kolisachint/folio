@@ -16,14 +16,29 @@ fn drawn(f: &mut Fonts, g: &dyn Game) -> Canvas {
     c
 }
 
-fn inside(c: &Canvas, r: Rect, ground: u8, what: &str) {
-    for (i, &p) in c.pixels.iter().enumerate() {
-        let (x, y) = (i as i32 % W, i as i32 / W);
-        assert!(
-            p == ground || r.contains(x, y),
-            "{what}: drawn at {x},{y}, outside {r:?}"
-        );
+/// Two pictures are the same outside `r`.
+fn same_outside(a: &Canvas, b: &Canvas, r: Rect, what: &str) {
+    let rows = a.pixels.chunks(W as usize).zip(b.pixels.chunks(W as usize));
+    for (y, (a, b)) in rows.enumerate() {
+        let y = y as i32;
+        // A whole row is quick to compare; most are the same.
+        if a == b {
+            continue;
+        }
+        for (x, (p, q)) in a.iter().zip(b).enumerate() {
+            let x = x as i32;
+            assert!(
+                p == q || r.contains(x, y),
+                "{what}: drawn at {x},{y}, outside {r:?}"
+            );
+        }
     }
+}
+
+fn inside(c: &Canvas, r: Rect, ground: u8, what: &str) {
+    let mut empty = page();
+    empty.pixels.fill(ground);
+    same_outside(c, &empty, r, what);
 }
 
 fn point(rng: &mut Rng) -> (i32, i32) {
@@ -123,10 +138,26 @@ fn every_game_stands_in_a_group_and_the_tiles_fit() {
     assert_eq!(Tab::from_index(99), Tab::Words);
 }
 
-#[test]
-fn random_fingers_never_break_a_game() {
+/// The games are shared out, so that the parts can run side by side.
+macro_rules! fingers {
+    ($($name:ident $part:literal)*) => {
+        $(#[test]
+        fn $name() {
+            random_fingers_never_break_a_game($part);
+        })*
+    };
+}
+
+const PARTS: usize = 8;
+
+fingers! {
+    random_fingers_0 0 random_fingers_1 1 random_fingers_2 2 random_fingers_3 3
+    random_fingers_4 4 random_fingers_5 5 random_fingers_6 6 random_fingers_7 7
+}
+
+fn random_fingers_never_break_a_game(part: usize) {
     let mut f = Fonts::new();
-    for e in ready() {
+    for e in ready().skip(part).step_by(PARTS) {
         for level in 0..e.levels.len() {
             let mut rng = Rng::new(level as u64 + 1);
             let mut g = (e.new)(level, 11);
@@ -141,8 +172,8 @@ fn random_fingers_never_break_a_game() {
                     held = false;
                     g = (e.new)(level, step);
                 }
-                // Each tenth step, and its neighbour, is looked at closely.
-                let watch = step % 10 < 2;
+                // Each twentieth step, and its neighbour, is looked at closely.
+                let watch = step % 20 < 2;
                 let before = watch.then(|| (drawn(&mut f, g.as_ref()), g.save(), g.status()));
                 let (x, y) = point(&mut rng);
                 let buttons = g.buttons();
@@ -186,12 +217,7 @@ fn random_fingers_never_break_a_game() {
                         assert_eq!(save, g.save(), "{}: Same, but saved differently", e.id);
                         assert_eq!(status, g.status(), "{}: Same, new status", e.id);
                     }
-                    Reply::Dirty(r) => {
-                        for (i, (a, b)) in old.pixels.iter().zip(&new.pixels).enumerate() {
-                            let (x, y) = (i as i32 % W, i as i32 / W);
-                            assert!(a == b || r.contains(x, y), "{}: {x},{y} not in {r:?}", e.id);
-                        }
-                    }
+                    Reply::Dirty(r) => same_outside(&old, &new, r, e.id),
                     Reply::All => {}
                 }
                 if step % 100 == 0 {

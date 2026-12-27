@@ -30,11 +30,11 @@ pub struct Record {
 #[derive(Serialize, Deserialize)]
 struct File {
     v: u32,
+    #[serde(default)]
+    games: BTreeMap<String, Record>,
     /// The group shown on the Games page.
     #[serde(default)]
     tab: u8,
-    #[serde(default)]
-    games: BTreeMap<String, Record>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
