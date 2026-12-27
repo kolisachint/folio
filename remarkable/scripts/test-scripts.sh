@@ -534,7 +534,7 @@ expect_rc "stage-kit does not write over a kit" 1
 UNPACKED="$WORK/My Downloads/folio-remarkable-kit-1.2.3"
 mkdir -p "$WORK/My Downloads"
 tar -xzf "$REL/folio-remarkable-kit-1.2.3.tar.gz" -C "$WORK/My Downloads"
-want="BUILD.txt README.md add-books.sh bin/folio-launch bin/folio-remarkable bin/folio-shell disable.sh enable.sh folio-app.service folio-launch.service install.sh lib-ssh.sh licenses/LICENSE licenses/OFL.txt licenses/THIRD_PARTY_LICENSES run-on-tablet.sh run.sh stop.sh wifi-restore.sh"
+want="BUILD.txt README.md add-books.sh bin/folio-launch bin/folio-remarkable bin/folio-shell disable.sh enable.sh folio-app.service folio-launch.service install.sh lib-ssh.sh licenses/GAMES.md licenses/LICENSE licenses/OFL.txt licenses/THIRD_PARTY_LICENSES run-on-tablet.sh run.sh stop.sh wifi-restore.sh"
 got=$(cd "$UNPACKED" && find . -type f | sed 's#^\./##' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')
 [ "$got" = "$want" ] && ok "the kit holds exactly its files" || bad "the kit holds exactly its files" "$got"
 grep -q '^acrate .*MIT' "$UNPACKED/licenses/THIRD_PARTY_LICENSES" && ok "the kit has the licence list" || bad "the kit has the licence list"

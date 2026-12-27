@@ -10,12 +10,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
-- **reMarkable 2: games.** A Games place in the bottom bar, with fifteen quiet
-  games for the finger or the pen: Sudoku, Picture grid, Lights out, Slide,
-  Bees, Dots and boxes, Four in a row, Reversi, Pairs, Code breaker, Word
-  search, Word rocket, Maze, Double up and Number pyramid. Most have three
-  levels, a game left half way waits for you, and nothing runs while nobody
-  plays.
+- **reMarkable 2: games.** A Games place in the bottom bar, with 41 quiet
+  games for the finger or the pen, in four groups. Most have three levels, a
+  game left half way waits for you, and nothing runs while nobody plays.
+  - **Words:** Word wheel, Word ladder, Crossword, Word groups, Unscramble, Word
+    search and Word rocket.
+  - **Puzzles:** Double up, Sudoku, Traffic jam, Pipes, Star battle, Picture grid,
+    Lights out, Slide, Bees, Code breaker, Maze and Number pyramid.
+  - **Together,** for two to four at one tablet or against it: Tic tac toe, Big
+    tic tac toe, Four in a row, Snakes and ladders, Ludo, Rich market, Chess,
+    Checkers, Reversi, Mancala, Sea battle, Dots and boxes, SOS, Paper soccer,
+    Race track, Draw and guess, Build a beetle and Pairs. In Word rocket and
+    Code breaker a friend can hide the word or the code.
+  - **Little ones,** with no reading needed: Join the dots, Odd one out, Spot the
+    difference, Picture sudoku and the easiest of the others.
 
 ### Changed
 

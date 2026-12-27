@@ -17,7 +17,7 @@
 #                          that goes to the tablet; install.sh checks it
 #   install.sh add-books.sh run.sh stop.sh lib-ssh.sh    for the computer
 #   enable.sh disable.sh folio-app.service folio-launch.service
-#   licenses/              LICENSE, OFL.txt, THIRD_PARTY_LICENSES
+#   licenses/              LICENSE, OFL.txt, THIRD_PARTY_LICENSES, GAMES.md
 #
 # Refuses if a file is missing, a binary is not 32-bit ARM, SHA256SUMS of the
 # shell artifact does not match, or the folder in OUT already exists.
@@ -90,6 +90,7 @@ for s in scripts/install.sh scripts/add-books.sh scripts/run.sh scripts/stop.sh 
 done
 cp "$ROOT/remarkable/launch/folio-app.service" "$ROOT/remarkable/launch/folio-launch.service" "$KIT/"
 cp "$ROOT/LICENSE" "$ROOT/assets/fonts/OFL.txt" "$KIT/licenses/"
+cp "$ROOT/crates/folio-remarkable/src/games/THIRD_PARTY.md" "$KIT/licenses/GAMES.md"
 "$ROOT/scripts/third-party-licenses.sh" > "$KIT/licenses/THIRD_PARTY_LICENSES"
 # Artifacts lose the executable bit on the way.
 chmod 755 "$KIT/bin"/* "$KIT"/*.sh

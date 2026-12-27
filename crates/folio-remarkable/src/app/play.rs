@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use super::{diff_rect, App, Sheet, SAVE_INTERVAL};
 use crate::games::store::Store;
-use crate::games::{self, End, Entry, Game, Input, Reply, BOARD};
+use crate::games::{self, End, Entry, Game, Input, Reply, Tab, BOARD};
 use crate::kit::{self, Rect};
 use crate::link::{rect_union, Link};
 use crate::proto::{MODE_CONTENT, MODE_UI, PHASE_CANCEL, PHASE_DOWN, PHASE_MOVE, PHASE_UP};
@@ -75,7 +75,9 @@ impl Play {
 impl<L: Link> App<L> {
     pub(super) fn draw_games(&mut self) -> Drawn {
         let store = &self.play.store;
-        let tiles: Vec<TileData> = games::ready()
+        let tab = Tab::from_index(store.tab);
+        let tiles: Vec<TileData> = tab
+            .ready()
             .map(|entry| {
                 let r = store.record(entry.id);
                 TileData {
@@ -87,7 +89,7 @@ impl<L: Link> App<L> {
                 }
             })
             .collect();
-        screen::page(&mut self.fonts, &tiles)
+        screen::page(&mut self.fonts, tab, &tiles)
     }
 
     pub(super) fn draw_play(&mut self) -> Drawn {
@@ -137,6 +139,17 @@ impl<L: Link> App<L> {
         Ok(())
     }
 
+    /// Another group on the Games page; it is shown again next time.
+    fn show_tab(&mut self, t: Tab) -> io::Result<()> {
+        if self.play.store.tab == t.index() {
+            return Ok(());
+        }
+        self.play.store.tab = t.index();
+        self.play.dirty = true;
+        self.save_games_sometimes();
+        self.present_play(Some(MODE_CONTENT), None)
+    }
+
     /// The page of a game is left: it waits in the store.
     pub(super) fn leave_play(&mut self) {
         self.cancel_contact();
@@ -149,6 +162,7 @@ impl<L: Link> App<L> {
     pub(super) fn games_act(&mut self, a: Act) -> io::Result<()> {
         match a {
             Act::Open(id) => self.open_game(id),
+            Act::Tab(t) => self.show_tab(t),
             Act::HowTo => self.put_card(Card::HowTo { first: false }),
             Act::New => self.put_card(Card::New),
             Act::Close => {

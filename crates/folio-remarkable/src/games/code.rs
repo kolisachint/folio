@@ -18,9 +18,9 @@ pub const ENTRY: Entry = Entry {
     name: "Code breaker",
     rule: "Find the hidden row of shapes.",
     how_to: "Tap shapes to fill a row, then tap Check. \
-             A black dot means one shape is in the right place. \
-             A ring means one shape is right but in the wrong place. \
-             On Easy no shape comes twice in the code.",
+             A black dot means one shape is in the right place, a ring means one is right but in the wrong place. \
+             On Easy no shape comes twice in the code. \
+             With A friend’s code one of you hides the row for the other.",
     levels: &["Easy", "Medium", "Hard"],
     ready: true,
     icon,
@@ -95,6 +95,10 @@ struct Saved {
     secret: Vec<u8>,
     guesses: Vec<Vec<u8>>,
     row: Vec<u8>,
+    #[serde(default)]
+    friend: bool,
+    #[serde(default)]
+    hiding: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -107,6 +111,9 @@ pub struct Code {
     row: Vec<u8>,
     /// Where the touch in hand came down.
     from: Option<(i32, i32)>,
+    /// A friend hides the code, or has hidden it.
+    friend: bool,
+    hiding: bool,
 }
 
 impl Code {
@@ -127,6 +134,8 @@ impl Code {
             guesses: Vec::new(),
             row: vec![0; PLACES[level]],
             from: None,
+            friend: false,
+            hiding: false,
         }
     }
 
@@ -143,13 +152,16 @@ impl Code {
             // Nothing is guessed after the code is found.
             || s.guesses.iter().rev().skip(1).any(|g| *g == s.secret)
             || s.row.len() != places
-            || s.row.iter().any(|&v| v > max);
+            || s.row.iter().any(|&v| v > max)
+            || (s.hiding && (!s.friend || !s.guesses.is_empty()));
         (!odd).then_some(Code {
             level: s.level,
             secret: s.secret,
             guesses: s.guesses,
             row: s.row,
             from: None,
+            friend: s.friend,
+            hiding: s.hiding,
         })
     }
 
@@ -163,6 +175,13 @@ impl Code {
 
     fn over(&self) -> bool {
         self.found() || self.guesses.len() >= ROWS[self.level]
+    }
+
+    /// The row in hand can be the code.
+    fn can_hide(&self) -> bool {
+        let row = &self.row;
+        let twice = (1..row.len()).any(|i| row[..i].contains(&row[i]));
+        !row.contains(&0) && (self.level > 0 || !twice)
     }
 
     fn row_height(&self) -> i32 {
@@ -344,19 +363,52 @@ impl Game for Code {
     }
 
     fn act(&mut self, n: u8) -> Reply {
-        if n != 0 || self.over() || self.row.contains(&0) {
+        if self.over() {
             return Reply::Same;
         }
-        let guess = std::mem::replace(&mut self.row, vec![0; PLACES[self.level]]);
-        self.guesses.push(guess);
+        let empty = vec![0; PLACES[self.level]];
+        match n {
+            0 if self.hiding => {
+                if !self.can_hide() {
+                    return Reply::Same;
+                }
+                self.secret = std::mem::replace(&mut self.row, empty);
+                self.hiding = false;
+            }
+            0 if !self.row.contains(&0) => {
+                let guess = std::mem::replace(&mut self.row, empty);
+                self.guesses.push(guess);
+            }
+            1 if self.guesses.is_empty() && !self.friend => {
+                (self.friend, self.hiding) = (true, true);
+                self.row = empty;
+            }
+            _ => return Reply::Same,
+        }
         Reply::All
     }
 
     fn buttons(&self) -> Vec<GameButton> {
-        vec![GameButton::new("Check").enabled(!self.over() && !self.row.contains(&0))]
+        if self.hiding {
+            return vec![GameButton::new("Hide it").enabled(self.can_hide())];
+        }
+        let check = GameButton::new("Check").enabled(!self.over() && !self.row.contains(&0));
+        if self.guesses.is_empty() && !self.friend {
+            return vec![check, GameButton::new("A friend’s code")];
+        }
+        vec![check]
     }
 
     fn status(&self) -> String {
+        if self.hiding {
+            return if self.row.contains(&0) {
+                "Lay a secret row. The one who guesses looks away!".into()
+            } else if self.can_hide() {
+                "Now tap Hide it.".into()
+            } else {
+                "On Easy no shape comes twice.".into()
+            };
+        }
         if self.found() {
             return "You cracked the code!".into();
         }
@@ -386,10 +438,17 @@ impl Game for Code {
                 1 => "First guess! Amazing!".to_string(),
                 _ => format!("You cracked it in {n} guesses. Clever!"),
             };
-            return Some(Outcome::won(text));
+            let o = Outcome::won(text);
+            return Some(if self.friend { o.uncounted() } else { o });
         }
-        self.over()
-            .then(|| Outcome::lost("That was a tricky one. The code is shown above."))
+        self.over().then(|| {
+            let o = Outcome::lost("That was a tricky one. The code is shown above.");
+            if self.friend {
+                o.uncounted()
+            } else {
+                o
+            }
+        })
     }
 
     fn save(&self) -> Value {
@@ -398,6 +457,8 @@ impl Game for Code {
             secret: self.secret.clone(),
             guesses: self.guesses.clone(),
             row: self.row.clone(),
+            friend: self.friend,
+            hiding: self.hiding,
         };
         serde_json::to_value(s).unwrap_or_default()
     }
@@ -541,5 +602,25 @@ mod tests {
             assert!(Code::load(v).is_none(), "{key}");
         }
         assert!(Code::load(Value::Null).is_none());
+    }
+
+    #[test]
+    fn a_friend_hides_a_code() {
+        let mut g = Code::new(0, 1);
+        g.act(1);
+        assert!(g.hiding && !g.buttons()[0].enabled);
+        g.row = vec![2, 2, 1];
+        assert_eq!(g.act(0), Reply::Same, "no shape twice on Easy");
+        g.row = vec![2, 3, 1];
+        assert!(Code::load(g.save()).is_some());
+        assert_eq!(g.act(0), Reply::All);
+        assert_eq!(
+            (g.secret.as_slice(), g.hiding),
+            ([2, 3, 1].as_slice(), false)
+        );
+        assert_eq!(g.row, [0, 0, 0]);
+        g.row = vec![2, 3, 1];
+        g.act(0);
+        assert!(!g.outcome().unwrap().counted);
     }
 }

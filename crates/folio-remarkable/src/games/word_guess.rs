@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::board::{centred, disc, line, ring};
 use super::rng::Rng;
-use super::{Entry, Game, Input, Outcome, Reply, BOARD};
+use super::{Entry, Game, GameButton, Input, Outcome, Reply, BOARD};
 use crate::kit::path::{fill, stroke, Path, Stroke};
 use crate::kit::shapes::outline;
 use crate::kit::text::{self, text_centre};
@@ -18,9 +18,9 @@ pub const ENTRY: Entry = Entry {
     name: "Word rocket",
     rule: "Guess the word before the fuel runs out.",
     how_to: "Read the clue and tap letters to guess the word. \
-             A wrong letter uses some of the rocket’s fuel. \
+             A wrong letter uses some of the rocket’s fuel, and after 8 it stays on the ground. \
              Find the word and the rocket flies. \
-             After 8 wrong letters it has to stay on the ground.",
+             With A friend’s word one of you hides a word for the other.",
     levels: &["Easy", "Medium", "Hard"],
     ready: true,
     icon,
@@ -30,8 +30,12 @@ pub const ENTRY: Entry = Entry {
 
 const FUEL: usize = 8;
 
+/// The letters in a friend's word.
+const SHORTEST: usize = 3;
+const LONGEST: usize = 10;
+
 /// Words and clues by level: short common ones first.
-const WORDS: [&[(&str, &str)]; 3] = [
+pub(super) const WORDS: [&[(&str, &str)]; 3] = [
     &[
         ("CAT", "A pet that purrs"),
         ("DOG", "A pet that barks"),
@@ -268,6 +272,10 @@ struct Saved {
     level: usize,
     word: String,
     guessed: String,
+    #[serde(default)]
+    friend: Option<String>,
+    #[serde(default)]
+    hiding: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -277,6 +285,10 @@ pub struct Rocket {
     clue: &'static str,
     /// Letters tried, in order.
     guessed: String,
+    /// The word a friend hides, in place of `word`.
+    friend: Option<String>,
+    /// The friend still writes it.
+    hiding: bool,
 }
 
 impl Rocket {
@@ -289,6 +301,8 @@ impl Rocket {
             word,
             clue,
             guessed: String::new(),
+            friend: None,
+            hiding: false,
         }
     }
 
@@ -302,32 +316,55 @@ impl Rocket {
                 return None;
             }
         }
+        let friend_fits = match &s.friend {
+            Some(w) => {
+                let least = if s.hiding { 0 } else { SHORTEST };
+                (least..=LONGEST).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_uppercase())
+            }
+            None => !s.hiding,
+        };
+        if !friend_fits || (s.hiding && !s.guessed.is_empty()) {
+            return None;
+        }
         let g = Rocket {
             level: s.level,
             word,
             clue,
             guessed: s.guessed,
+            friend: s.friend,
+            hiding: s.hiding,
         };
         (g.wrong() <= FUEL).then_some(g)
+    }
+
+    fn word(&self) -> &str {
+        self.friend.as_deref().unwrap_or(self.word)
     }
 
     fn wrong(&self) -> usize {
         self.guessed
             .chars()
-            .filter(|&c| !self.word.contains(c))
+            .filter(|&c| !self.word().contains(c))
             .count()
     }
 
     fn found(&self) -> bool {
-        self.word.chars().all(|c| self.guessed.contains(c))
+        self.word().chars().all(|c| self.guessed.contains(c))
     }
 
     fn over(&self) -> bool {
-        self.found() || self.wrong() >= FUEL
+        !self.hiding && (self.found() || self.wrong() >= FUEL)
     }
 
     fn guess(&mut self, letter: u8) -> Reply {
         let c = char::from(letter);
+        if let Some(w) = self.friend.as_mut().filter(|_| self.hiding) {
+            if w.len() >= LONGEST {
+                return Reply::Same;
+            }
+            w.push(c);
+            return Reply::All;
+        }
         if self.over() || self.guessed.contains(c) {
             return Reply::Same;
         }
@@ -339,7 +376,7 @@ impl Rocket {
         let ground = 740;
         block(c, Rect::new(BOARD.x, ground, BOARD.w, 8), INK);
         let x = 560;
-        if self.found() {
+        if self.found() && !self.hiding {
             rocket(c, x, ground - 190, 300, true);
             for (sx, sy, r) in [
                 (200, 320, 26),
@@ -478,34 +515,48 @@ fn rocket(c: &mut Canvas, x: i32, bottom: i32, h: i32, flying: bool) {
 impl Game for Rocket {
     fn draw(&self, f: &mut Fonts, c: &mut Canvas) {
         self.draw_sky(f, c);
-        let clue = text::lines(f, Face::Serif, 42.0, self.clue, 1200.0, 2);
+        let clue = match (&self.friend, self.hiding) {
+            (None, _) => self.clue,
+            (_, true) => "Write a secret word. The one who guesses looks away!",
+            _ => "A word that a friend hid for you",
+        };
+        let clue = text::lines(f, Face::Serif, 42.0, clue, 1200.0, 2);
         let top = if clue.len() > 1 { 764.0 } else { 794.0 };
         for (i, l) in clue.iter().enumerate() {
             let y = top + i as f32 * 58.0;
             text_centre(f, c, Face::Serif, 42.0, 702.0, y, 58.0, l, INK);
         }
         // One place to a letter; the missing ones show when the game is lost.
-        let n = self.word.len() as i32;
+        let places = if self.hiding {
+            LONGEST
+        } else {
+            self.word().len()
+        };
+        let n = places as i32;
         let w = (1220 / n).min(130);
         let mut x = 702 - n * w / 2;
-        let lost = self.wrong() >= FUEL;
-        for l in self.word.chars() {
+        let lost = self.over() && !self.found();
+        let written = self.word().chars().map(Some);
+        for l in written.chain(std::iter::repeat(None)).take(places) {
             let r = Rect::new(x + 6, 900, w - 12, 130);
             block(c, Rect::new(r.x, r.bottom(), r.w, 8), INK);
-            if self.guessed.contains(l) {
+            x += w;
+            let Some(l) = l else {
+                continue;
+            };
+            if self.hiding || self.guessed.contains(l) {
                 centred(f, c, r, Face::SansBold, 88.0, &l.to_string(), INK);
             } else if lost {
                 centred(f, c, r, Face::Serif, 80.0, &l.to_string(), INK);
                 outline(c, r.grow(-2), 3, INK);
             }
-            x += w;
         }
         for i in 0..26 {
             let l = char::from(b'A' + i as u8);
             let r = key(i);
             let tried = self.guessed.contains(l);
             let s = l.to_string();
-            if tried && self.word.contains(l) {
+            if tried && self.word().contains(l) {
                 block(c, r, INK);
                 centred(f, c, r, Face::SansBold, 64.0, &s, PAPER);
             } else if tried {
@@ -530,19 +581,58 @@ impl Game for Rocket {
         }
     }
 
+    fn act(&mut self, n: u8) -> Reply {
+        if !self.guessed.is_empty() {
+            return Reply::Same;
+        }
+        match (n, &mut self.friend) {
+            (0, None) => (self.friend, self.hiding) = (Some(String::new()), true),
+            // Back to a word of Folio's.
+            (0, _) => (self.friend, self.hiding) = (None, false),
+            (1, Some(w)) if self.hiding && !w.is_empty() => {
+                w.pop();
+            }
+            (2, Some(w)) if self.hiding && w.len() >= SHORTEST => self.hiding = false,
+            _ => return Reply::Same,
+        }
+        Reply::All
+    }
+
+    fn buttons(&self) -> Vec<GameButton> {
+        if !self.guessed.is_empty() {
+            return Vec::new();
+        }
+        let friend = GameButton::new("A friend’s word").on(self.friend.is_some());
+        if !self.hiding {
+            return vec![friend];
+        }
+        let n = self.word().len();
+        vec![
+            friend,
+            GameButton::new("Undo").enabled(n > 0),
+            GameButton::new("Hide it").enabled(n >= SHORTEST),
+        ]
+    }
+
     fn status(&self) -> String {
+        if self.hiding {
+            return "Write the word, then tap Hide it.".into();
+        }
         let left = FUEL - self.wrong();
         if self.found() {
             "Lift off! You found the word.".into()
         } else if left == 0 {
-            format!("The rocket needs more fuel. The word was {}.", self.word)
+            format!("The rocket needs more fuel. The word was {}.", self.word())
         } else if self.guessed.is_empty() {
-            "Read the clue and tap a letter.".into()
+            match self.friend {
+                None => "Read the clue and tap a letter.".into(),
+                Some(_) => "Which letters are in it? Tap one.".into(),
+            }
         } else if self
             .guessed
             .chars()
             .next_back()
-            .is_some_and(|c| self.word.contains(c))
+            .is_some_and(|c| self.word().contains(c))
         {
             "Yes! That letter is in the word.".into()
         } else {
@@ -551,19 +641,21 @@ impl Game for Rocket {
     }
 
     fn outcome(&self) -> Option<Outcome> {
-        if self.found() {
-            Some(Outcome::won(format!(
-                "The rocket flies! The word was {}.",
-                self.word
-            )))
-        } else if self.wrong() >= FUEL {
-            Some(Outcome::lost(format!(
-                "The rocket needs more fuel. The word was {}.",
-                self.word
-            )))
-        } else {
-            None
+        if !self.over() {
+            return None;
         }
+        let word = self.word();
+        let o = if self.found() {
+            Outcome::won(format!("The rocket flies! The word was {word}."))
+        } else {
+            Outcome::lost(format!("The rocket needs more fuel. The word was {word}."))
+        };
+        // A friend's word is not one of the level.
+        Some(if self.friend.is_some() {
+            o.uncounted()
+        } else {
+            o
+        })
     }
 
     fn save(&self) -> Value {
@@ -571,6 +663,8 @@ impl Game for Rocket {
             level: self.level,
             word: self.word.into(),
             guessed: self.guessed.clone(),
+            friend: self.friend.clone(),
+            hiding: self.hiding,
         };
         serde_json::to_value(s).unwrap_or_default()
     }
@@ -674,5 +768,30 @@ mod tests {
             assert!(Rocket::load(v).is_none(), "{key}");
         }
         assert!(Rocket::load(Value::Null).is_none());
+    }
+
+    #[test]
+    fn a_friend_hides_a_word() {
+        let mut g = Rocket::new(0, 1);
+        assert_eq!(g.act(0), Reply::All);
+        for l in "PIZZAS".chars() {
+            assert_eq!(tap(&mut g, l), Reply::All);
+            assert!(g.outcome().is_none() && Rocket::load(g.save()).is_some());
+        }
+        g.act(1);
+        assert_eq!(g.act(2), Reply::All);
+        assert!(!g.status().contains("PIZZA") && g.word() == "PIZZA");
+        assert_eq!(g.buttons().len(), 1);
+        for l in ['P', 'I', 'Z', 'A'] {
+            tap(&mut g, l);
+        }
+        let o = g.outcome().unwrap();
+        assert!(o.end == End::Won && !o.counted && o.text.contains("PIZZA"));
+        let mut g = Rocket::new(0, 1);
+        g.act(0);
+        tap(&mut g, 'A');
+        assert_eq!(g.act(2), Reply::Same, "too short");
+        g.act(0);
+        assert!(g.friend.is_none() && !g.hiding);
     }
 }
