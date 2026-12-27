@@ -4,11 +4,11 @@
 use folio_layout::{Canvas, Face, Fonts};
 
 use super::rng::Rng;
-use super::{ready, Entry, Game, Input, Reply, ALL, BOARD, BUTTONS_MAX};
+use super::{ready, Entry, Game, Input, Reply, Tab, ALL, BOARD, BUTTONS_MAX, TILES_MAX};
 use crate::kit::text::measure;
 use crate::kit::{page, Rect, H, W};
-use crate::screens::assert_hits;
 use crate::screens::games::{self as screen, Card, PlayData, TileData};
+use crate::screens::{assert_hits, Act};
 
 fn drawn(f: &mut Fonts, g: &dyn Game) -> Canvas {
     let mut c = page();
@@ -89,16 +89,38 @@ fn every_entry_says_what_it_is_and_fits() {
         assert!(c.pixels.contains(&0), "{}: no icon", e.id);
         inside(&c, r, 255, e.id);
     }
-    let tiles: Vec<TileData> = ready()
-        .map(|entry| TileData {
-            entry,
-            level: 0,
-            wins: 999,
-            plays: 999,
-            waiting: true,
-        })
-        .collect();
-    assert_hits(&screen::page(&mut f, &tiles).hits);
+}
+
+#[test]
+fn every_game_stands_in_a_group_and_the_tiles_fit() {
+    let mut f = Fonts::new();
+    for e in ready() {
+        let n = Tab::ALL
+            .into_iter()
+            .filter(|t| t.ready().any(|g| g.id == e.id))
+            .count();
+        assert!((1..=2).contains(&n), "{} is in {n} groups", e.id);
+    }
+    for t in Tab::ALL {
+        assert_eq!(Tab::from_index(t.index()), t);
+        let tiles: Vec<TileData> = t
+            .ready()
+            .map(|entry| TileData {
+                entry,
+                level: 0,
+                wins: 999,
+                plays: 999,
+                waiting: true,
+            })
+            .collect();
+        assert!(tiles.len() <= TILES_MAX);
+        let out = screen::page(&mut f, t, &tiles);
+        assert_hits(&out.hits);
+        for e in t.ready() {
+            assert!(out.hits.of(&Act::Games(screen::Act::Open(e.id))).is_some());
+        }
+    }
+    assert_eq!(Tab::from_index(99), Tab::Words);
 }
 
 #[test]

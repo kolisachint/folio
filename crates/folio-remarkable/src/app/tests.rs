@@ -3379,6 +3379,13 @@ fn a_book_left_half_counted_keeps_its_chapters() {
 
 use crate::games::{self, Game, GameButton, Input, Reply, BOARD};
 use crate::screens::games::{Act as GameAct, Card as GameCard};
+
+/// Four in a row, in the group "Together" of the Games page.
+fn open_four(app: &mut Mem) {
+    let tab = GameAct::Tab(games::Tab::Together);
+    press(app, |a| *a == Act::Games(tab));
+    press(app, |a| *a == Act::Games(GameAct::Open("four")));
+}
 use std::cell::RefCell;
 
 /// A game that notes what it is told, and draws a mark at the last place.
@@ -3418,7 +3425,7 @@ impl Game for Trace {
 fn playing(d: &Path) -> Mem {
     let mut app = home(d);
     press(&mut app, |a| *a == Act::Go(Screen::Games));
-    press(&mut app, |a| *a == Act::Games(GameAct::Open("four")));
+    open_four(&mut app);
     assert_eq!(app.screen, Screen::Play);
     assert_eq!(app.play.card, GameCard::HowTo { first: true });
     press(&mut app, |a| *a == Act::Games(GameAct::Close));
@@ -3459,12 +3466,12 @@ fn the_bar_leads_to_the_games_and_back() {
     press(&mut app, |a| *a == Act::Go(Screen::Games));
     assert_eq!(app.screen, Screen::Games);
     assert_eq!(last(&app, INK).f[0], 0, "no live ink");
-    press(&mut app, |a| *a == Act::Games(GameAct::Open("four")));
+    open_four(&mut app);
     assert_eq!(last(&app, INK).f[0], 0);
     press(&mut app, |a| *a == Act::Go(Screen::Games));
     assert_eq!(app.screen, Screen::Games);
     // Not closed, so it comes again.
-    press(&mut app, |a| *a == Act::Games(GameAct::Open("four")));
+    open_four(&mut app);
     assert_eq!(app.play.card, GameCard::HowTo { first: true });
 }
 
@@ -3485,7 +3492,7 @@ fn a_game_waits_until_it_is_taken_up_again() {
     drop(app);
     let mut app = home(d.path());
     app.go(Screen::Games).unwrap();
-    press(&mut app, |a| *a == Act::Games(GameAct::Open("four")));
+    open_four(&mut app);
     assert_eq!(app.play.card, GameCard::None, "seen before");
     assert_eq!(app.play.cur.as_ref().unwrap().game.save(), save);
     assert!(app.base == board);
@@ -3651,7 +3658,7 @@ fn a_game_that_panics_ends_on_the_games_page_without_its_save() {
     assert!(matches!(app.sheet, Some(Sheet::Trouble { .. })));
     assert_eq!(app.play.store.record("four").save, None);
     app.go(Screen::Games).unwrap();
-    press(&mut app, |a| *a == Act::Games(GameAct::Open("four")));
+    open_four(&mut app);
     assert_eq!(app.screen, Screen::Play);
 }
 
@@ -3665,7 +3672,7 @@ fn a_save_the_game_cannot_read_is_dropped() {
     s.save(d.path()).unwrap();
     let mut app = home(d.path());
     app.go(Screen::Games).unwrap();
-    press(&mut app, |a| *a == Act::Games(GameAct::Open("four")));
+    open_four(&mut app);
     let cur = app.play.cur.as_ref().unwrap();
     assert_eq!(cur.level, games::four::ENTRY.levels.len() - 1);
     assert_eq!(app.play.store.record("four").save, None);

@@ -16,21 +16,51 @@ pub mod board;
 pub mod rng;
 pub mod store;
 
+pub mod duel;
+pub mod party;
+pub mod pics;
+
 pub mod bees;
+pub mod beetle;
+pub mod bigtic;
+pub mod checkers;
+pub mod chess;
 pub mod code;
+pub mod crossword;
+pub mod differences;
+pub mod dotjoin;
 pub mod dots;
+pub mod drawguess;
 pub mod four;
 pub mod lights;
+pub mod ludo;
+pub mod mancala;
+pub mod market;
 pub mod maze;
 pub mod merge;
+pub mod oddone;
 pub mod pairs;
+pub mod picsudoku;
 pub mod picture_grid;
+pub mod pipes;
 pub mod pyramid;
+pub mod racetrack;
 pub mod reversi;
+pub mod seabattle;
 pub mod slide;
+pub mod snakes;
+pub mod soccer;
+pub mod sos;
+pub mod starbattle;
 pub mod sudoku;
+pub mod tictac;
+pub mod traffic;
+pub mod unscramble;
 pub mod word_guess;
 pub mod word_search;
+pub mod wordgroups;
+pub mod wordladder;
+pub mod wordwheel;
 
 #[cfg(test)]
 mod generic_tests;
@@ -232,8 +262,8 @@ impl Game for Stub {
     }
 }
 
-/// All fifteen, in the order of the tiles.
-pub static ALL: [&Entry; 15] = [
+/// Every game.
+pub static ALL: [&Entry; 41] = [
     &four::ENTRY,
     &sudoku::ENTRY,
     &picture_grid::ENTRY,
@@ -249,6 +279,144 @@ pub static ALL: [&Entry; 15] = [
     &maze::ENTRY,
     &merge::ENTRY,
     &pyramid::ENTRY,
+    &tictac::ENTRY,
+    &bigtic::ENTRY,
+    &sos::ENTRY,
+    &seabattle::ENTRY,
+    &snakes::ENTRY,
+    &ludo::ENTRY,
+    &checkers::ENTRY,
+    &mancala::ENTRY,
+    &soccer::ENTRY,
+    &racetrack::ENTRY,
+    &beetle::ENTRY,
+    &drawguess::ENTRY,
+    &chess::ENTRY,
+    &market::ENTRY,
+    &wordwheel::ENTRY,
+    &wordladder::ENTRY,
+    &crossword::ENTRY,
+    &wordgroups::ENTRY,
+    &unscramble::ENTRY,
+    &traffic::ENTRY,
+    &pipes::ENTRY,
+    &starbattle::ENTRY,
+    &picsudoku::ENTRY,
+    &dotjoin::ENTRY,
+    &differences::ENTRY,
+    &oddone::ENTRY,
+];
+
+/// The groups of the Games page. A game may stand in two of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    #[default]
+    Words,
+    Puzzles,
+    /// For two or more people at one tablet; most play against it too.
+    Together,
+    /// Games that need no reading.
+    Little,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 4] = [Tab::Words, Tab::Puzzles, Tab::Together, Tab::Little];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Tab::Words => "Words",
+            Tab::Puzzles => "Puzzles",
+            Tab::Together => "Together",
+            Tab::Little => "Little ones",
+        }
+    }
+
+    /// Its games, in the order of the tiles: at most [`TILES_MAX`].
+    fn games(self) -> &'static [&'static Entry] {
+        match self {
+            Tab::Words => &WORDS,
+            Tab::Puzzles => &PUZZLES,
+            Tab::Together => &TOGETHER,
+            Tab::Little => &LITTLE,
+        }
+    }
+
+    /// Those that are shown.
+    pub fn ready(self) -> impl Iterator<Item = &'static Entry> {
+        self.games().iter().copied().filter(|e| e.ready)
+    }
+
+    /// The number kept in `state/games.json`.
+    pub fn from_index(n: u8) -> Tab {
+        Tab::ALL.get(usize::from(n)).copied().unwrap_or_default()
+    }
+    pub fn index(self) -> u8 {
+        self as u8
+    }
+}
+
+/// The most tiles on the Games page.
+pub const TILES_MAX: usize = 18;
+
+static WORDS: [&Entry; 7] = [
+    &wordwheel::ENTRY,
+    &wordladder::ENTRY,
+    &crossword::ENTRY,
+    &wordgroups::ENTRY,
+    &unscramble::ENTRY,
+    &word_search::ENTRY,
+    &word_guess::ENTRY,
+];
+
+static PUZZLES: [&Entry; 12] = [
+    &merge::ENTRY,
+    &sudoku::ENTRY,
+    &traffic::ENTRY,
+    &pipes::ENTRY,
+    &starbattle::ENTRY,
+    &picture_grid::ENTRY,
+    &lights::ENTRY,
+    &slide::ENTRY,
+    &bees::ENTRY,
+    &code::ENTRY,
+    &maze::ENTRY,
+    &pyramid::ENTRY,
+];
+
+static TOGETHER: [&Entry; 18] = [
+    &tictac::ENTRY,
+    &bigtic::ENTRY,
+    &four::ENTRY,
+    &snakes::ENTRY,
+    &ludo::ENTRY,
+    &market::ENTRY,
+    &chess::ENTRY,
+    &checkers::ENTRY,
+    &reversi::ENTRY,
+    &mancala::ENTRY,
+    &seabattle::ENTRY,
+    &dots::ENTRY,
+    &sos::ENTRY,
+    &soccer::ENTRY,
+    &racetrack::ENTRY,
+    &drawguess::ENTRY,
+    &beetle::ENTRY,
+    &pairs::ENTRY,
+];
+
+static LITTLE: [&Entry; 12] = [
+    &dotjoin::ENTRY,
+    &oddone::ENTRY,
+    &differences::ENTRY,
+    &picsudoku::ENTRY,
+    &tictac::ENTRY,
+    &snakes::ENTRY,
+    &beetle::ENTRY,
+    &pairs::ENTRY,
+    &maze::ENTRY,
+    &unscramble::ENTRY,
+    &drawguess::ENTRY,
+    &ludo::ENTRY,
 ];
 
 /// The games shown.

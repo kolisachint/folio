@@ -3,7 +3,7 @@
 use folio_layout::{Canvas, Face, Fonts};
 
 use super::{bottom_bar, Act as All, Drawn, Hits, Rect, Screen};
-use crate::games::{End, Entry, Game, Outcome, BOARD};
+use crate::games::{End, Entry, Game, Outcome, Tab, BOARD, TILES_MAX};
 use crate::kit::shapes::outline;
 use crate::kit::text::{self, text, text_centre, text_right};
 use crate::kit::{self, block, Button, Icon, INK, PAPER, SECOND, W};
@@ -12,6 +12,8 @@ use crate::kit::{self, block, Button, Icon, INK, PAPER, SECOND, W};
 pub enum Act {
     /// A tile.
     Open(&'static str),
+    /// A group of games.
+    Tab(Tab),
     /// One of the game's own buttons.
     Button(u8),
     /// "New game": ask which.
@@ -95,25 +97,52 @@ fn row<'a>(
     out
 }
 
-pub fn page(f: &mut Fonts, tiles: &[TileData]) -> Drawn {
+/// The groups, right of the heading.
+fn tabs(f: &mut Fonts, c: &mut Canvas, hits: &mut Hits, on: Tab) {
+    const X: i32 = 316;
+    const W1: i32 = 260;
+    for (i, t) in Tab::ALL.into_iter().enumerate() {
+        let r = Rect::new(X + i as i32 * W1, 40, W1, 112);
+        if t == on {
+            block(c, r, INK);
+        }
+        outline(c, Rect::new(r.x, r.y, r.w, r.h), 4, INK);
+        let ink = if t == on { PAPER } else { INK };
+        let cx = r.x as f32 + r.w as f32 / 2.0;
+        let (y, h) = (r.y as f32, r.h as f32);
+        text_centre(f, c, Face::SansBold, 36.0, cx, y, h, t.name(), ink);
+        hits.add(r, All::Games(Act::Tab(t)));
+    }
+}
+
+/// The games of one group.
+pub fn page(f: &mut Fonts, on: Tab, tiles: &[TileData]) -> Drawn {
     let mut canvas = kit::page();
     let c = &mut canvas;
     let mut hits = Hits::new();
     text(f, c, Face::SerifBold, 74.0, 48.0, 48.0, 100.0, "Games", INK);
-    let s = "Pick one and play.";
-    text_right(f, c, Face::SerifItalic, 36.0, 1356.0, 72.0, 60.0, s, INK);
-    for (i, t) in tiles.iter().take(15).enumerate() {
+    tabs(f, c, &mut hits, on);
+    // Six rows of lower tiles when five are not enough.
+    let many = tiles.len() > 15;
+    let (tile_h, gap, pic) = if many {
+        (240, 14, 126)
+    } else {
+        (TILE_H, TILE_GAP, 160)
+    };
+    for (i, t) in tiles.iter().take(TILES_MAX).enumerate() {
         let (col, row) = ((i % 3) as i32, (i / 3) as i32);
         let r = Rect::new(
             48 + col * (TILE_W + 24),
-            176 + row * (TILE_H + TILE_GAP),
+            176 + row * (tile_h + gap),
             TILE_W,
-            TILE_H,
+            tile_h,
         );
         outline(c, r, 5, INK);
         let cx = r.x as f32 + r.w as f32 / 2.0;
-        (t.entry.icon)(f, c, Rect::new(r.x + (r.w - 160) / 2, r.y + 24, 160, 160));
-        let y = r.y as f32 + 190.0;
+        let top = if many { 14 } else { 24 };
+        let icon = Rect::new(r.x + (r.w - pic) / 2, r.y + top, pic, pic);
+        (t.entry.icon)(f, c, icon);
+        let y = icon.bottom() as f32 + 6.0;
         text_centre(f, c, Face::SerifBold, 40.0, cx, y, 48.0, t.entry.name, INK);
         let mut info = Vec::new();
         if t.entry.levels.len() > 1 {
@@ -123,22 +152,13 @@ pub fn page(f: &mut Fonts, tiles: &[TileData]) -> Drawn {
             info.push(format!("{} won", t.wins));
         }
         let info = info.join(" · ");
-        text_centre(f, c, Face::Sans, 29.0, cx, y + 46.0, 40.0, &info, SECOND);
+        text_centre(f, c, Face::Sans, 29.0, cx, y + 44.0, 38.0, &info, SECOND);
         if t.waiting {
             let p = Rect::new(r.right() - 120, r.y + 5, 115, 56);
             block(c, p, INK);
             let cx = p.x as f32 + p.w as f32 / 2.0;
-            text_centre(
-                f,
-                c,
-                Face::SansBold,
-                28.0,
-                cx,
-                p.y as f32,
-                p.h as f32,
-                "Go on",
-                PAPER,
-            );
+            let (y, h) = (p.y as f32, p.h as f32);
+            text_centre(f, c, Face::SansBold, 28.0, cx, y, h, "Go on", PAPER);
         }
         hits.add(r, All::Games(Act::Open(t.entry.id)));
     }

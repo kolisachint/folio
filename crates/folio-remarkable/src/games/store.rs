@@ -30,12 +30,17 @@ pub struct Record {
 #[derive(Serialize, Deserialize)]
 struct File {
     v: u32,
+    /// The group shown on the Games page.
+    #[serde(default)]
+    tab: u8,
     #[serde(default)]
     games: BTreeMap<String, Record>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Store {
+    /// The group shown on the Games page: `games::Tab::index`.
+    pub tab: u8,
     games: BTreeMap<String, Record>,
 }
 
@@ -50,7 +55,10 @@ impl Store {
             return Store::default();
         };
         match serde_json::from_slice::<File>(&bytes) {
-            Ok(f) if f.v == 1 => Store { games: f.games },
+            Ok(f) if f.v == 1 => Store {
+                tab: f.tab,
+                games: f.games,
+            },
             _ => {
                 set_aside(&path);
                 Store::default()
@@ -63,6 +71,7 @@ impl Store {
         fs::create_dir_all(&dir)?;
         let file = File {
             v: 1,
+            tab: self.tab,
             games: self.games.clone(),
         };
         let data =
@@ -98,6 +107,7 @@ mod tests {
         let r = s.record_mut("four");
         (r.level, r.wins, r.plays, r.seen) = (2, 3, 5, true);
         r.save = Some(serde_json::json!({"cells": [0, 1]}));
+        s.tab = 2;
         s.save(d.path()).unwrap();
         assert_eq!(Store::load(d.path()), s);
         assert_eq!(fs::read_dir(d.path().join("state")).unwrap().count(), 1);
