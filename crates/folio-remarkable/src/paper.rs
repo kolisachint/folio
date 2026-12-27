@@ -297,10 +297,9 @@ impl Run<'_> {
             IpAddr::V4(ip) => Some(ip),
             IpAddr::V6(_) => None,
         };
-        write!(
-            s,
-            "GET /{token}{ask} HTTP/1.0\r\nIf-None-Match: {tag}\r\n\r\n"
-        )?;
+        // In one piece: `write!` on the socket would send it in many.
+        let request = format!("GET /{token}{ask} HTTP/1.0\r\nIf-None-Match: {tag}\r\n\r\n");
+        s.write_all(request.as_bytes())?;
 
         let mut head = Vec::new();
         let mut b = vec![0; 64 * 1024];
