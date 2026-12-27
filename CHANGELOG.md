@@ -62,6 +62,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 - **reMarkable: page counting.** It waits while a finger or the pen is in use
   and for 1 s after, and a book left half counted keeps its counted chapters.
 
+### Known issues
+
+- **reMarkable 2: the 26 new games** were played to the end on a computer, not
+  yet on a tablet. How the pen feels in them and how fast they answer there is
+  still to be seen.
+
 ## [0.2.1] - 2026-12-25
 
 ### Added
