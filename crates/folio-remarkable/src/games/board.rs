@@ -82,6 +82,12 @@ pub fn disc(c: &mut Canvas, x: i32, y: i32, r: i32, ink: u8) {
     fill(c, &Path::circle(x as f32, y as f32, r as f32), ink);
 }
 
+/// A circle that leaves what is inside it.
+pub fn hoop(c: &mut Canvas, x: i32, y: i32, r: i32, thick: i32, ink: u8) {
+    let p = Path::circle(x as f32, y as f32, (r - thick / 2) as f32);
+    stroke(c, &p, Stroke::round(thick as f32), ink);
+}
+
 /// A ring `thick` px wide, `r` to its outer edge, white inside.
 pub fn ring(c: &mut Canvas, x: i32, y: i32, r: i32, thick: i32, ink: u8) {
     disc(c, x, y, r, ink);

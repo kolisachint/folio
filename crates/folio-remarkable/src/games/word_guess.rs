@@ -31,7 +31,7 @@ pub const ENTRY: Entry = Entry {
 const FUEL: usize = 8;
 
 /// Words and clues by level: short common ones first.
-const WORDS: [&[(&str, &str)]; 3] = [
+pub(super) const WORDS: [&[(&str, &str)]; 3] = [
     &[
         ("CAT", "A pet that purrs"),
         ("DOG", "A pet that barks"),

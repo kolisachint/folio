@@ -32,6 +32,7 @@ pub mod dotjoin;
 pub mod dots;
 pub mod drawguess;
 pub mod four;
+pub mod lexicon;
 pub mod lights;
 pub mod ludo;
 pub mod mancala;
