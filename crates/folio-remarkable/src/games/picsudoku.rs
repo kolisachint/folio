@@ -74,6 +74,7 @@ struct Saved {
     cells: Vec<u8>,
     chosen: u8,
     hints: u32,
+    drag: Option<(u8, i32, i32)>,
 }
 
 pub struct Pictures {
@@ -165,6 +166,7 @@ impl Pictures {
             || !fits(&s.cells, 0)
             || s.given.len() != all
             || !(1..=n as u8).contains(&s.chosen)
+            || s.drag.is_some_and(|d| !(1..=n as u8).contains(&d.0))
             || (0..all).any(|i| s.given[i] && s.cells[i] != s.right[i])
             || (0..all).any(|i| (0..i).any(|k| sees(n, wide, i, k) && s.right[i] == s.right[k]))
         {
@@ -178,9 +180,9 @@ impl Pictures {
             cells: s.cells,
             chosen: s.chosen,
             hints: s.hints,
-            drag: None,
+            drag: s.drag,
         };
-        (!g.over()).then_some(g)
+        Some(g)
     }
 
     fn n(&self) -> usize {
@@ -395,6 +397,7 @@ impl Game for Pictures {
             cells: self.cells.clone(),
             chosen: self.chosen,
             hints: self.hints,
+            drag: self.drag,
         };
         serde_json::to_value(s).unwrap_or_default()
     }

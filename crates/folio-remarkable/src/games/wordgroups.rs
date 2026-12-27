@@ -371,7 +371,7 @@ impl Groups {
         };
         let left = 4 * (n - s.found.len().min(n));
         let odd = !all_new(&s.found, n)
-            || s.found.len() >= n
+            || s.found.len() > n
             || !all_new(&s.order, 4 * n)
             || s.order.len() != left
             || s.order.iter().any(|i| s.found.contains(&(i / 4)))

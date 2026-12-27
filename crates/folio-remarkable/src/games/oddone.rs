@@ -81,7 +81,7 @@ impl Odd {
         let odd = s.tiles.len() != w * h
             || s.odd >= s.tiles.len()
             || s.tiles.iter().any(|t| usize::from(t.pic) >= COUNT)
-            || s.first.len() >= ROUNDS
+            || s.first.len() > ROUNDS
             || s.tried.len() >= s.tiles.len()
             || s.tried
                 .iter()

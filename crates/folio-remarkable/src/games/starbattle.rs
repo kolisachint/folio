@@ -222,7 +222,7 @@ impl Battle {
             return None;
         }
         (g.cells, g.hints, g.told) = (s.cells, s.hints, s.told);
-        (!g.over()).then_some(g)
+        Some(g)
     }
 
     fn size(&self) -> usize {

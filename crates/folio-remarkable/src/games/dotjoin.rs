@@ -196,7 +196,7 @@ impl Dots {
     pub fn load(v: Value) -> Option<Dots> {
         let s: Saved = serde_json::from_value(v).ok()?;
         let n = SHAPES.get(s.level)?.get(s.shape)?.dots.len();
-        (s.done < n).then_some(Dots {
+        (s.done <= n).then_some(Dots {
             level: s.level,
             shape: s.shape,
             done: s.done,

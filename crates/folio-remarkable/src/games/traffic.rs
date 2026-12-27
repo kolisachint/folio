@@ -292,7 +292,7 @@ impl Jam {
             all.count_ones() as usize == squares
         };
         let inside = |at: &[u8]| g.cars.iter().zip(at).all(|(c, p)| fits(c, *p));
-        if s.at.len() != n || !inside(&s.at) || !apart(&s.at) || out(&s.at) {
+        if s.at.len() != n || !inside(&s.at) || !apart(&s.at) {
             return None;
         }
         let mut at = s.at.clone();
@@ -336,19 +336,43 @@ impl Jam {
         a.union(b)
     }
     fn went(&mut self, i: usize, from: u8) {
+        if self.at[i] != from {
+            self.moves = self.with(i, from);
+            self.hint = None;
+        }
+    }
+    /// The moves with one more: car `i` came from `from`.
+    fn with(&self, i: usize, from: u8) -> Vec<(u8, u8)> {
+        let mut moves = self.moves.clone();
         if self.at[i] == from {
-            return;
+            return moves;
         }
         // One car slid twice is one move.
-        match self.moves.last() {
+        match moves.last() {
             Some(&(k, first)) if usize::from(k) == i => {
                 if first == self.at[i] {
-                    self.moves.pop();
+                    moves.pop();
                 }
             }
-            _ => self.moves.push((i as u8, from)),
+            _ => moves.push((i as u8, from)),
         }
-        self.hint = None;
+        moves
+    }
+    /// The car in the hand, or else the chosen one.
+    fn held(&self) -> Option<usize> {
+        self.drag.map(|d| d.0).or(self.chosen)
+    }
+    /// A hint is gone as soon as a car moves.
+    fn shown_hint(&self) -> Option<(usize, u8)> {
+        let still = self.drag.is_none_or(|(i, from, _)| self.at[i] == from);
+        self.hint.filter(|_| still)
+    }
+    /// The moves, with the one under the finger.
+    fn all_moves(&self) -> Vec<(u8, u8)> {
+        match self.drag {
+            Some((i, from, _)) => self.with(i, from),
+            None => self.moves.clone(),
+        }
     }
 }
 
@@ -402,12 +426,12 @@ impl Game for Jam {
             let q = self.rect(i, self.at[i]);
             let black = i == 0;
             car(c, q, self.cars[i].across, black, self.cars[i].len > 2);
-            let held = self.chosen == Some(i) || self.drag.is_some_and(|d| d.0 == i);
+            let held = self.held() == Some(i);
             if held && !self.over() {
                 outline(c, q.grow(-2), 9, INK);
             }
         }
-        if let Some((i, p)) = self.hint {
+        if let Some((i, p)) = self.shown_hint() {
             let c0 = self.cars[i];
             let front = if p > self.at[i] {
                 usize::from(p) + c0.len - 1
@@ -432,16 +456,16 @@ impl Game for Jam {
         let along = |c: Car, x: i32, y: i32| if c.across { x - STREET.x } else { y - STREET.y };
         match i {
             Input::Down(x, y) => {
+                let old = self.held();
                 let hit = STREET.hit(x, y).and_then(|(a, b)| self.car_at(a, b));
                 self.drag = hit.map(|i| {
                     let front = i32::from(self.at[i]) * STREET.cell;
                     (i, self.at[i], along(self.cars[i], x, y) - front)
                 });
-                match self.drag {
-                    Some((i, _, _)) if self.chosen != Some(i) => {
-                        Reply::Dirty(self.rect(i, self.at[i]))
-                    }
-                    _ => Reply::Same,
+                if self.held() == old {
+                    Reply::Same
+                } else {
+                    Reply::All
                 }
             }
             Input::Move(x, y) | Input::Up(x, y) => {
@@ -462,6 +486,9 @@ impl Game for Jam {
                 }
                 if p == old {
                     return Reply::Same;
+                }
+                if self.hint.is_some() {
+                    return Reply::All;
                 }
                 Reply::Dirty(self.rect(k, old).union(self.rect(k, p)))
             }
@@ -512,7 +539,11 @@ impl Game for Jam {
         if self.over() {
             return Reply::Same;
         }
-        self.drag = None;
+        // A car in the hand is let go where it is.
+        if let Some((i, from, _)) = self.drag.take() {
+            self.chosen = Some(i);
+            self.went(i, from);
+        }
         match n {
             0 => {
                 let Some((i, p)) = self.moves.pop() else {
@@ -546,7 +577,7 @@ impl Game for Jam {
     }
 
     fn buttons(&self) -> Vec<GameButton> {
-        let some = !self.moves.is_empty() && !self.over();
+        let some = !self.all_moves().is_empty() && !self.over();
         vec![
             GameButton::new("Undo").enabled(some),
             GameButton::new("Start again").enabled(some),
@@ -555,11 +586,11 @@ impl Game for Jam {
     }
 
     fn status(&self) -> String {
-        let n = self.moves.len();
+        let n = self.all_moves().len();
         if self.over() {
             return "Off it goes!".into();
         }
-        if self.hint.is_some() {
+        if self.shown_hint().is_some() {
             return "Slide this car to the ring.".into();
         }
         match n {
@@ -581,18 +612,13 @@ impl Game for Jam {
     }
 
     fn save(&self) -> Value {
-        let mut at = self.at.clone();
-        // A car in the hand is saved where it stood.
-        if let Some((i, from, _)) = self.drag {
-            at[i] = from;
-        }
         let s = Saved {
             level: self.level,
             puzzle: self.puzzle,
-            moves: self.moves.clone(),
-            at,
-            chosen: self.chosen,
-            hint: self.hint,
+            moves: self.all_moves(),
+            at: self.at.clone(),
+            chosen: self.held(),
+            hint: self.shown_hint(),
             hints: self.hints,
         };
         serde_json::to_value(s).unwrap_or_default()

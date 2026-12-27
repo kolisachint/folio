@@ -153,7 +153,7 @@ impl Pair {
         f.dedup();
         let odd = g.differences().count() != n
             || f.len() != g.found.len()
-            || f.len() >= n
+            || f.len() > n
             || f.iter()
                 .any(|&i| !g.differences().any(|d| d == usize::from(i)));
         (!odd).then_some(g)

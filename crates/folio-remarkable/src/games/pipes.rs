@@ -158,8 +158,7 @@ impl Pipes {
         let odd = s.right.iter().any(|p| *p == 0 || *p > 15)
             || !wet(n, &s.right, s.pump).iter().all(|w| *w)
             || s.right.iter().zip(&s.now).any(|(a, b)| !same(*a, *b))
-            || (0..all).any(|i| s.fixed[i] && s.now[i] != s.right[i])
-            || wet(n, &s.now, s.pump).iter().all(|w| *w);
+            || (0..all).any(|i| s.fixed[i] && s.now[i] != s.right[i]);
         (!odd).then_some(Pipes {
             level: s.level,
             pump: s.pump,

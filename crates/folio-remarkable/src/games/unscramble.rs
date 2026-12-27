@@ -127,7 +127,7 @@ impl Mixed {
 
     pub fn load(v: Value) -> Option<Mixed> {
         let s: Saved = serde_json::from_value(v).ok()?;
-        if s.level > 2 || s.words.len() != ROUNDS || s.stars.len() >= ROUNDS {
+        if s.level > 2 || s.words.len() != ROUNDS || s.stars.len() > ROUNDS {
             return None;
         }
         let list = all(s.level);
@@ -137,7 +137,7 @@ impl Mixed {
             .map(|w| list.iter().copied().find(|x| x == w))
             .collect();
         let words = words?;
-        let word = words[s.stars.len()].to_ascii_uppercase();
+        let word = words[s.stars.len().min(ROUNDS - 1)].to_ascii_uppercase();
         let sorted = |w: &str| {
             let mut l: Vec<char> = w.chars().collect();
             l.sort_unstable();
