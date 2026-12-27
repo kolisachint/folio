@@ -2,7 +2,8 @@
 //!
 //! A small watcher (see remarkable/launch/): it finds the `pt_mt`
 //! multitouch device by name, reads it WITHOUT grabbing (evdev
-//! delivers to every reader, so xochitl/Folio keep working), and
+//! delivers to every reader, so xochitl/Folio keep working; the one
+//! exception is the few seconds of a launch, see hold.rs), and
 //! blocks in poll with no timeout while idle -- no periodic wakeups,
 //! no wake locks, nothing that disturbs tablet sleep. A poll timeout
 //! is used only while a five-finger hold is pending, because a still
@@ -17,10 +18,12 @@
 
 mod gate;
 mod gesture;
+mod hold;
 mod mt;
 
 use gate::{Gate, States};
 use gesture::{Action, Config, Gesture, RateLimiter};
+use hold::{Hold, Step};
 use mt::{Batch, Batcher};
 use std::ffi::{CStr, CString};
 use std::io;
@@ -113,6 +116,37 @@ fn abs_info(fd: RawFd, code: u16) -> Option<(i32, i32)> {
         return None;
     }
     Some((info.minimum, info.maximum))
+}
+
+/// `_IOW('E', 0x90, int)`: this reader alone gets the events, or (off)
+/// everyone again. Closing the device lets go too.
+fn grab(fd: RawFd, on: bool) -> bool {
+    let req: u32 = (1 << 30) | (4 << 16) | (b'E' as u32) << 8 | 0x90;
+    unsafe { libc::ioctl(fd, req as _, on as libc::c_int) == 0 }
+}
+
+/// Whether no finger is on the glass now, from the kernel's own slots
+/// (EVIOCGMTSLOTS). Unreadable counts as clear.
+fn glass_clear(fd: RawFd, slots: usize) -> bool {
+    let mut ids = vec![-1i32; slots + 1];
+    ids[0] = mt::ABS_MT_TRACKING_ID as i32;
+    let req = ioc_read(0x0a, std::mem::size_of_val(&ids[..]) as u32);
+    let rc = unsafe { libc::ioctl(fd, req as _, ids.as_mut_ptr()) };
+    rc < 0 || ids[1..].iter().all(|id| *id < 0)
+}
+
+/// Whether Folio's shell has the touch device open.
+fn shell_reads(device: &str) -> bool {
+    let Ok(all) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    all.flatten().map(|p| p.path()).any(|p| {
+        std::fs::read_to_string(p.join("comm")).is_ok_and(|c| c.trim() == "folio-shell")
+            && std::fs::read_dir(p.join("fd")).is_ok_and(|fds| {
+                fds.flatten()
+                    .any(|f| std::fs::read_link(f.path()).is_ok_and(|to| to == Path::new(device)))
+            })
+    })
 }
 
 fn device_name(fd: RawFd) -> Option<String> {
@@ -250,15 +284,15 @@ struct Launcher {
 }
 
 impl Launcher {
-    fn on_action(&mut self, action: Action, t_ms: i64) {
+    fn on_action(&mut self, action: Action, t_ms: i64, dev: &Opened) {
         match action {
             Action::None => {}
             Action::Armed => self.gate.armed(t_ms, &mut read_states, &now_ms),
-            Action::Launch => self.try_launch(t_ms),
+            Action::Launch => self.try_launch(t_ms, dev),
         }
     }
 
-    fn try_launch(&mut self, t_ms: i64) {
+    fn try_launch(&mut self, t_ms: i64, dev: &Opened) {
         if let Err(why) = self.gate.trigger(t_ms, &mut read_states, &now_ms) {
             log(&format!("gesture seen but not launching: {why}"));
             return;
@@ -268,9 +302,38 @@ impl Launcher {
             return;
         }
         log(&format!("five-finger hold: starting {APP_UNIT}"));
-        match Command::new(systemctl()).args(["start", APP_UNIT]).status() {
-            Ok(status) => log(&format!("systemctl start {APP_UNIT}: {status}")),
-            Err(e) => log(&format!("systemctl start {APP_UNIT} failed: {e}")),
+        let held = grab(dev.fd, true);
+        if !held {
+            log("could not hold the touch device; lift the fingers before Folio opens");
+        }
+        let ok = match Command::new(systemctl()).args(["start", APP_UNIT]).status() {
+            Ok(status) => {
+                log(&format!("systemctl start {APP_UNIT}: {status}"));
+                status.success()
+            }
+            Err(e) => {
+                log(&format!("systemctl start {APP_UNIT} failed: {e}"));
+                false
+            }
+        };
+        if held {
+            if ok {
+                hold_until_safe(dev);
+            }
+            grab(dev.fd, false);
+        }
+    }
+}
+
+/// Waits, with the device held, until Folio can be given the touches.
+fn hold_until_safe(dev: &Opened) {
+    let mut hold = Hold::new(now_ms());
+    loop {
+        let clear = glass_clear(dev.fd, dev.slot_count);
+        match hold.look(now_ms(), clear, || shell_reads(&dev.path)) {
+            Step::Wait => std::thread::sleep(Duration::from_millis(hold::LOOK_MS)),
+            Step::Free => return log("fingers are off; Folio has the touch device"),
+            Step::GiveUp => return log("held the touch device long enough; letting go"),
         }
     }
 }
@@ -319,7 +382,7 @@ fn run_session(opened: Opened, gesture: &mut Gesture, launcher: &mut Launcher) -
         if rc == 0 {
             // Hold deadline reached with no new events.
             let t = now_ms();
-            launcher.on_action(gesture.tick(t), t);
+            launcher.on_action(gesture.tick(t), t, &opened);
             continue;
         }
         if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
@@ -362,7 +425,7 @@ fn run_session(opened: Opened, gesture: &mut Gesture, launcher: &mut Launcher) -
                 match batcher.feed(ev.ty, ev.code, ev.value, t) {
                     Batch::Frame { events, t_ms } => {
                         if !events.is_empty() {
-                            launcher.on_action(gesture.feed(&events, t_ms), t_ms);
+                            launcher.on_action(gesture.feed(&events, t_ms), t_ms, &opened);
                         }
                     }
                     Batch::Dropped => {
