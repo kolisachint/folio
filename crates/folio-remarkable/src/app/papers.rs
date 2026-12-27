@@ -43,9 +43,10 @@ impl<L: Link> App<L> {
         let Some(r) = self.pdf() else {
             return List::default();
         };
-        let (all, here) = (r.page_count(), r.page());
+        let (part, here) = (r.part(), r.page());
+        let all = part.len();
         let mut rows = Vec::new();
-        for p in (0..all).skip(page * per).take(per) {
+        for p in part.skip(page * per).take(per) {
             rows.push(Thumb {
                 page: p,
                 name: self.paper_name(p),

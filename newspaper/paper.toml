@@ -1,0 +1,126 @@
+# Everything you can choose about the paper is in this file.
+# Change it by hand or by prompt ("add a cricket section", "less politics"),
+# then run ./newspaper/refresh. A source that fails is skipped, never fatal.
+
+[paper]
+name = "The Weekly Folio"
+motto = "One paper, one week, no scrolling"
+file = "The Weekly Folio.pdf"      # always this file; a refresh replaces it
+days = 7                           # how far back "this week" reaches
+timezone = "Asia/Kolkata"
+
+[weather]                          # remove this block for no weather
+city = "Pune"
+latitude = 18.52
+longitude = 73.86
+
+[taste]
+# Words in a headline that push a story up, or keep it out completely.
+more = []
+never = ["horoscope", "live updates", "live score", "how to watch", "wordle", "quiz:", "in pictures", "photos:", "sponsored", "watch:", "deals", "coupon", "box office", "rashifal", "live:", "राशिफल", "राशीभविष्य", "राशिभविष्य", "podcast", "episode", "newsletter"]
+
+[extras]                           # true or false
+week_in_brief = true               # day by day, from Wikipedia's current events
+comic = true                       # the newest xkcd
+sudoku = true                      # one a week, to solve with the pen
+
+[style]
+sizes = [10.5, 12.5, 16]             # points; the reader changes between them on the page
+words_per_story = 450              # a longer story is shortened at a paragraph
+
+[mix]
+# How much of the paper is in each language: the share of the full stories.
+stories = 20
+english = 50
+hindi = 30
+marathi = 20
+
+# Sections print in this order; the first ones weigh more for the front page.
+# Each needs a name, a language and one or both of:
+#   feeds  = RSS or Atom addresses
+#   search = any subject at all, in plain words
+# about = only items with one of these words, for feeds that wander.
+# The stories of a language are shared equally by its sections; weight = 2
+# gives a section twice as many. Short items fill the rest of each page.
+
+[[section]]
+name = "World"
+language = "english"
+weight = 2
+feeds = [
+  "https://feeds.bbci.co.uk/news/world/rss.xml",
+  "https://www.aljazeera.com/xml/rss/all.xml",
+  "https://feeds.npr.org/1004/rss.xml",
+]
+
+[[section]]
+name = "भारत"
+language = "hindi"
+weight = 2
+feeds = [
+  "https://feeds.bbci.co.uk/hindi/india/rss.xml",
+  "https://www.bhaskar.com/rss-v1--category-1061.xml",
+  "https://www.amarujala.com/rss/india-news.xml",
+  "https://api.livehindustan.com/feeds/rss/national/rssfeed.xml",
+]
+
+[[section]]
+name = "पुणे"
+language = "marathi"
+about = ["पुण", "पिंपरी", "चिंचवड", "हडपसर", "कोथरूड", "हिंजवडी", "बारामती", "शिरूर", "मावळ", "लोणावळ"]
+search = ["पुणे बातम्या"]
+feeds = [
+  "https://www.esakal.com/api/v1/collections/pune.rss",
+  "https://marathi.abplive.com/news/pune/feed",
+  "https://www.tv9marathi.com/maharashtra/pune/feed",
+]
+
+[[section]]
+name = "कोल्हापूर"
+language = "marathi"
+about = ["कोल्हाप", "इचलकरंजी", "करवीर", "कागल", "गडहिंग्लज", "शिरोळ", "पंचगंग", "जयसिंगप", "राधानगरी", "पन्हाळ", "हातकणंगले", "अंबाबाई"]
+feeds = [
+  "https://www.esakal.com/api/v1/collections/kolhapur.rss",
+  "https://marathi.abplive.com/news/kolhapur/feed",
+  "https://www.tv9marathi.com/maharashtra/kolhapur/feed",
+]
+search = ["कोल्हापूर बातम्या"]
+
+[[section]]
+name = "Business"
+language = "english"
+feeds = [
+  "https://feeds.bbci.co.uk/news/business/rss.xml",
+  "https://feeds.npr.org/1006/rss.xml",
+]
+
+[[section]]
+name = "Technology"
+language = "english"
+feeds = [
+  "https://feeds.arstechnica.com/arstechnica/index",
+  "https://feeds.bbci.co.uk/news/technology/rss.xml",
+  "https://www.theverge.com/rss/index.xml",
+]
+
+[[section]]
+name = "Science"
+language = "english"
+feeds = [
+  "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml",
+  "https://www.quantamagazine.org/feed/",
+]
+
+[[section]]
+name = "खेल"
+language = "hindi"
+feeds = [
+  "https://www.bhaskar.com/rss-v1--category-1053.xml",
+  "https://api.livehindustan.com/feeds/rss/cricket/rssfeed.xml",
+]
+
+# An example of a section on any subject. Remove the # signs to print it.
+# [[section]]
+# name = "E-ink"
+# language = "english"
+# search = ["reMarkable tablet", "e-ink display"]

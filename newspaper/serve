@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Give the newspaper to the tablet over Wi-Fi when it asks. --install keeps it
+# running from every login; --uninstall ends that.
+set -euo pipefail
+command -v uv >/dev/null || { echo "serve: needs uv (brew install uv)" >&2; exit 1; }
+exec uv run --quiet --no-project --python '>=3.11' python "$(cd "$(dirname "$0")" && pwd)/serve.py" "$@"

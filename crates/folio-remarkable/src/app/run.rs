@@ -65,6 +65,7 @@ fn run<L: Link>(mut link: L, root: &Path, clock: Clock, lively: bool) -> i32 {
     if lively {
         app.wifi = crate::wifi::Wifi::tablet(root);
     }
+    app.start_paper();
     if let Err(e) = app.start_guarded() {
         eprintln!("folio-remarkable: cannot present the first screen: {e}");
         app.save_now();
@@ -126,6 +127,7 @@ impl<L: Link> App<L> {
         self.save_before_slow();
         self.save_now();
         self.keep_counts();
+        self.stop_paper();
         self.leave_add();
         self.leave_export();
         self.flush_ink();

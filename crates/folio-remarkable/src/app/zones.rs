@@ -16,6 +16,17 @@ const SIDE: i32 = 110;
 const UPDOWN: i32 = 160;
 const REACH: i32 = 400;
 
+/// The short bar at the bottom, with room around it: always the tools.
+pub fn on_handle(x: i32, y: i32) -> bool {
+    y >= H - TOOLS && (x - W / 2).abs() <= 130
+}
+
+/// The strip at the very bottom, where the pen too comes to call the tools
+/// and hardly ever to write.
+pub fn at_foot(x: i32, y: i32) -> bool {
+    y >= H - 90 || on_handle(x, y)
+}
+
 /// What a tap on a page does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Zone {

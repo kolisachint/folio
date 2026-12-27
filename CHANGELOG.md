@@ -8,6 +8,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **A newspaper** (`newspaper/`): the week's news in English, Hindi and Marathi
+  as one PDF for the reMarkable 2. `./newspaper/refresh` replaces it. A tap on
+  Refresh in the paper, and once a day by itself, fetches a new one from the Mac
+  with Wi-Fi on only for that.
+  Three letters at the top of every page change the size of the text at once;
+  Folio opens the next paper in the size that was read last.
+- **Links in a PDF** (reMarkable): a tap on a link to another page goes there.
+
+### Fixed
+
+- **reMarkable: fingers did nothing after a five-finger start** when the hand was
+  still on the glass as Folio opened. Only the pen worked, and one processor core
+  ran all the while. The launcher now keeps the touches back until the hand is off.
+- **reMarkable: the pen opens the tools at the foot of a PDF page** also when it
+  slips a little or comes right after writing; it used to leave a small mark.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added

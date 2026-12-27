@@ -280,7 +280,7 @@ impl<L: Link> App<L> {
                 .book_page_of(spine, pos)
                 .map(|p| p.to_string())
                 .unwrap_or_default(),
-            Some(OpenBook::Pdf(_)) => (spine + 1).to_string(),
+            Some(OpenBook::Pdf(r)) => r.number(spine).to_string(),
             None => String::new(),
         }
     }
@@ -324,10 +324,11 @@ impl<L: Link> App<L> {
                 (where_, number.unwrap_or_default(), scrub)
             }
             Some(OpenBook::Pdf(r)) => {
-                let all = r.page_count().max(1);
+                let part = r.part();
+                let (from, all) = (part.start, part.len().max(1));
                 // Each page has its part of the line; a knob is in the middle.
                 let share = |p: usize| p as f32 / all as f32;
-                let mid = |p: usize| (p as f32 + 0.5) / all as f32;
+                let mid = |p: usize| (p.saturating_sub(from) as f32 + 0.5) / all as f32;
                 let scrub = Scrub {
                     at: at.unwrap_or_else(|| mid(r.page())),
                     ticks: if all > MOST_TICKS {
@@ -336,16 +337,25 @@ impl<L: Link> App<L> {
                         (0..all).map(share).collect()
                     },
                     pages: true,
-                    bookmarks: marks.iter().map(|m| mid(m.spine as usize)).collect(),
-                    back: back.as_ref().map(|&(_, s, _)| mid(s)),
+                    bookmarks: marks
+                        .iter()
+                        .map(|m| m.spine as usize)
+                        .filter(|p| part.contains(p))
+                        .map(mid)
+                        .collect(),
+                    back: back
+                        .as_ref()
+                        .map(|&(_, s, _)| s)
+                        .filter(|p| part.contains(p))
+                        .map(mid),
                 };
                 // Under a finger on the line, the page it is at.
-                let page = at.map_or(r.page(), |a| page_at(a, all));
+                let page = at.map_or(r.page(), |a| from + page_at(a, all));
                 let mut where_ = r.title.clone();
                 if r.is_answer(page) {
                     where_ += &format!(", {}", r.page_name(page).to_lowercase());
                 }
-                (where_, format!("{} of {all}", page + 1), scrub)
+                (where_, format!("{} of {all}", r.number(page)), scrub)
             }
             None => return ToolsData::default(),
         };
@@ -398,9 +408,10 @@ impl<L: Link> App<L> {
                 )
             }
             Some(OpenBook::Pdf(r)) => {
-                let all = r.page_count().max(1);
+                let part = r.part();
+                let (from, all) = (part.start, part.len().max(1));
                 let share_of = |p: usize| p as f32 / all as f32;
-                let mid = |p: usize| (p as f32 + 0.5) / all as f32;
+                let mid = |p: usize| (p.saturating_sub(from) as f32 + 0.5) / all as f32;
                 (
                     format!("{} of {all}", page_at(share, all) + 1),
                     Scrub {
@@ -411,8 +422,13 @@ impl<L: Link> App<L> {
                             (0..all).map(share_of).collect()
                         },
                         pages: true,
-                        bookmarks: marks.iter().map(|m| mid(m.spine as usize)).collect(),
-                        back: back.map(|(s, _)| mid(s)),
+                        bookmarks: marks
+                            .iter()
+                            .map(|m| m.spine as usize)
+                            .filter(|p| part.contains(p))
+                            .map(mid)
+                            .collect(),
+                        back: back.map(|(s, _)| s).filter(|p| part.contains(p)).map(mid),
                     },
                 )
             }
@@ -428,7 +444,9 @@ impl<L: Link> App<L> {
                 .page_numbers()
                 .map(|(p, all)| format!("{p} of {all}"))
                 .unwrap_or_default(),
-            Some(OpenBook::Pdf(r)) => format!("{} of {}", r.page() + 1, r.page_count().max(1)),
+            Some(OpenBook::Pdf(r)) => {
+                format!("{} of {}", r.number(r.page()), r.part().len().max(1))
+            }
             None => String::new(),
         }
     }
@@ -480,7 +498,7 @@ impl<L: Link> App<L> {
                 let n = r.stops().0.len();
                 r.current_stop() / submenu::chapters_per_page(n)
             }
-            Some(OpenBook::Pdf(r)) => r.page() / submenu::THUMBS,
+            Some(OpenBook::Pdf(r)) => (r.page() - r.part().start) / submenu::THUMBS,
             None => 0,
         }
     }

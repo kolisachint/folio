@@ -6,3 +6,4 @@
 .hoocode/
 .agents/
 __pycache__/
+/newspaper/out/

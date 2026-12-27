@@ -40,7 +40,8 @@ use std::path::Path;
 use folio_layout::GrayImage;
 use folio_parse::pdf::hayro_syntax::content::ops::TypedInstruction;
 use folio_parse::pdf::hayro_syntax::object::dict::keys::{SUBTYPE, WIDTH};
-use folio_parse::pdf::hayro_syntax::object::{Name, Object};
+use folio_parse::pdf::hayro_syntax::object::{Array, Dict, Name, Object, Rect};
+use folio_parse::pdf::hayro_syntax::page::Rotation;
 use folio_parse::pdf::{PdfDoc, PdfError};
 use helper::{Done, Helper, Task};
 use margins::PageInk;
@@ -71,6 +72,8 @@ pub const MAX_DIM: u32 = 8192;
 pub const MAX_PAGE_POINTS: f32 = 1_000_000.0;
 /// Most renderings remembered as failed by the helper.
 const MAX_FAILED: usize = 32;
+/// Most notes of a page looked at for a link.
+const MAX_LINKS: usize = 5000;
 /// Most small pictures kept for [`Pdf::small_kept`].
 const MAX_SMALLS: usize = 4;
 #[derive(Debug)]
@@ -181,6 +184,14 @@ impl Print<'_> {
         let at = ((self.y + row) * self.image.w + self.x) as usize;
         &self.image.pixels[at..at + n as usize]
     }
+}
+
+/// Where a link in a PDF leads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkTo {
+    Page(usize),
+    /// A `folio:` address, without that: something for the app to do.
+    Folio(String),
 }
 
 /// An open PDF. Owns the file bytes (inside `PdfDoc`) and the raster
@@ -394,6 +405,38 @@ impl Pdf {
 
     fn doc_page_size(&self, page: usize) -> Result<(f32, f32), Error> {
         page_size_of(&self.doc, page)
+    }
+
+    /// Where a link at `(x, y)` on `page` leads, in page units
+    /// ([`PAGE_UNITS`] wide, y down); `slack` widens every link, for fingers.
+    /// The smallest link there wins. Only links to a page of this file that
+    /// say so directly are followed, and `folio:` ones: not the web, not a
+    /// destination by name, and none on a turned page.
+    pub fn link_at(&self, page: usize, (x, y): (f32, f32), slack: f32) -> Option<LinkTo> {
+        guard(|| Ok(link_at(&self.doc, page, (x, y), slack)))
+            .ok()
+            .flatten()
+    }
+
+    /// The pages with a link to `folio:word`; none unless the first page has
+    /// one, so that other files are not searched.
+    pub fn pages_with(&self, word: &str) -> Vec<usize> {
+        let has = |page: usize| {
+            let pages = self.doc.syntax().pages();
+            let notes = pages.get(page).and_then(|p| p.raw().get::<Array>("Annots"));
+            notes.is_some_and(|n| {
+                n.iter::<Dict>()
+                    .take(MAX_LINKS)
+                    .any(|a| folio_word(&a).as_deref() == Some(word))
+            })
+        };
+        guard(|| {
+            Ok(match has(0) {
+                true => (0..self.doc.page_count()).filter(|p| has(*p)).collect(),
+                false => Vec::new(),
+            })
+        })
+        .unwrap_or_default()
     }
 
     /// Looks at one more page to find the margins, and returns whether that
@@ -826,6 +869,66 @@ impl Pdf {
 }
 
 /// Size of `page` in points, if it is one a page can have.
+fn link_at(doc: &PdfDoc, page: usize, (x, y): (f32, f32), slack: f32) -> Option<LinkTo> {
+    let pages = doc.syntax().pages();
+    let p = pages.get(page)?;
+    if !matches!(p.rotation(), Rotation::None) {
+        return None;
+    }
+    let shown = export::shown_box(p);
+    let k = shown.width() / f64::from(PAGE_UNITS);
+    let (x, y) = (shown.x0 + f64::from(x) * k, shown.y1 - f64::from(y) * k);
+    let slack = f64::from(slack) * k;
+    let mut best: Option<(f64, LinkTo)> = None;
+    let notes = p.raw().get::<Array>("Annots")?;
+    for a in notes.iter::<Dict>().take(MAX_LINKS) {
+        if a.get::<Name>("Subtype")
+            .is_none_or(|n| n.as_ref() != b"Link")
+        {
+            continue;
+        }
+        let Some(r) = a.get::<Rect>("Rect") else {
+            continue;
+        };
+        let (dx, dy) = (
+            (r.x0 - x).max(x - r.x1).max(0.0),
+            (r.y0 - y).max(y - r.y1).max(0.0),
+        );
+        let size = r.width() * r.height();
+        if dx > slack || dy > slack || best.as_ref().is_some_and(|(b, _)| *b <= size) {
+            continue;
+        }
+        if let Some(word) = folio_word(&a) {
+            best = Some((size, LinkTo::Folio(word)));
+            continue;
+        }
+        let to = a.get::<Array>("Dest").or_else(|| {
+            let go = a.get::<Dict>("A")?;
+            let kind = go.get::<Name>("S")?;
+            (kind.as_ref() == b"GoTo").then(|| go.get::<Array>("D"))?
+        });
+        let id = to.and_then(|d| d.flex_iter().next::<Dict>()?.obj_id());
+        let Some(id) = id else {
+            continue;
+        };
+        if let Some(n) = pages.iter().position(|p| p.raw().obj_id() == Some(id)) {
+            best = Some((size, LinkTo::Page(n)));
+        }
+    }
+    best.map(|(_, n)| n)
+}
+
+/// `word` of a link to `folio:word`.
+fn folio_word(a: &Dict) -> Option<String> {
+    match a.get::<Dict>("A")?.get::<Object>("URI")? {
+        Object::String(s) => std::str::from_utf8(s.as_bytes())
+            .ok()?
+            .strip_prefix("folio:")
+            .map(str::to_string),
+        _ => None,
+    }
+}
+
 fn page_size_of(doc: &PdfDoc, page: usize) -> Result<(f32, f32), Error> {
     if page >= doc.page_count() {
         return Err(invalid("page out of range"));

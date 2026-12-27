@@ -95,6 +95,9 @@ impl<L: Link> App<L> {
         let place = self.state.place(rel);
         let open = if book.format == Format::Pdf {
             let mut r = PdfReader::open_with(book, &place, &self.root, self.unsaved_ink(rel))?;
+            if let Some(n) = self.paper_size(rel, r.sizes()) {
+                r.go_to_size(n);
+            }
             if self.draw_ahead {
                 r.start_helper(super::pdf::give_way);
             }
@@ -122,6 +125,7 @@ impl<L: Link> App<L> {
 
     /// Opens a book, at its first page when `again`.
     pub(super) fn open_book(&mut self, rel: &str, again: bool) -> io::Result<()> {
+        self.drop_old_paper(rel);
         let mut lifting = match self.rel().as_deref() == Some(rel) {
             // It is there already: nothing to wait for.
             true => None,
@@ -154,7 +158,7 @@ impl<L: Link> App<L> {
                 }
             }
             if let Some((r, _)) = self.pdf_parts() {
-                r.go_to_page(0);
+                r.go_to_page(r.part().start);
             }
         }
         // The first book ever: where to tap.

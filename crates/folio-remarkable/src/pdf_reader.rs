@@ -31,9 +31,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use folio_layout::{Canvas, Fonts, GrayImage};
-use folio_pdf::{Frame, Margins, Pdf, Placement, Survey, MAX_DIM, PAGE_UNITS};
+use folio_pdf::{Frame, LinkTo, Margins, Pdf, Placement, Survey, MAX_DIM, PAGE_UNITS};
 
-use crate::app::zones::{move_of, zone, Move, Zone};
+use crate::app::zones::{move_of, on_handle, zone, Move, Zone};
 use crate::book::Book;
 use crate::gesture::{Gesture, GestureRecognizer, PhaseKind};
 use crate::highlights::safe_file_name;
@@ -65,6 +65,8 @@ pub const NAMED_EVERY_MS: i64 = 250;
 /// Longest look for the margins while a file opens. The rest is done between
 /// messages.
 const SURVEY_ON_OPEN: Duration = Duration::from_millis(1200);
+/// How far beside a link a finger may land, in pixels.
+const LINK_SLACK: f32 = 14.0;
 /// White around the question in the split.
 const SPLIT_PAD: f32 = 14.0;
 /// Print of a question longer than this is not drawn in one piece.
@@ -107,10 +109,20 @@ pub enum TouchEffect {
     Tools,
     /// The ribbon was tapped.
     Mark,
+    /// The Refresh of a newspaper was tapped.
+    Refresh,
     /// A finger drawn down from the top.
     GoHome,
     /// There is no page further on (`true`) or back.
     AtEnd(bool),
+}
+
+/// What a link under a finger does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Link {
+    /// Place in the page list.
+    Page(usize),
+    Refresh,
 }
 
 #[derive(Clone, Copy)]
@@ -181,6 +193,9 @@ pub struct PdfReader {
     pub rel: String,
     pub title: String,
     sheet: Worksheet,
+    /// The front pages, in the file, of a newspaper; none in any other file.
+    /// It may be there in several sizes of text; each size is read as a paper of its own.
+    fronts: Vec<usize>,
     /// Counts changes of pages and ink, for pictures kept elsewhere.
     revision: u64,
     ink_file: PathBuf,
@@ -283,8 +298,10 @@ impl PdfReader {
         };
         let centre = place.pdf_centre;
         let share = |v: u32| v as f32 / 10_000.0;
+        let fronts = pdf.pages_with("refresh");
         let mut r = PdfReader {
             pdf,
+            fronts,
             rel,
             title,
             sheet,
@@ -409,7 +426,64 @@ impl PdfReader {
 
     /// "1", or "Question 1" and "Answer 2" once there are answer pages.
     pub fn page_name(&self, page: usize) -> String {
-        self.sheet.name(page)
+        match self.sizes() > 1 && self.sheet.len() == self.pdf.page_count() {
+            true => self.number(page).to_string(),
+            false => self.sheet.name(page),
+        }
+    }
+
+    /// In how many sizes of text the file has its pages.
+    pub fn sizes(&self) -> usize {
+        self.fronts.len().max(1)
+    }
+
+    /// The size that is read.
+    pub fn size(&self) -> usize {
+        self.size_of(self.page)
+    }
+
+    fn size_of(&self, page: usize) -> usize {
+        // An answer page belongs to the page before it.
+        let at = (0..=page).rev().find_map(|p| self.source(p)).unwrap_or(0);
+        self.fronts
+            .iter()
+            .rposition(|f| *f <= at)
+            .unwrap_or_default()
+    }
+
+    /// The pages of the size that is read: all, for any other file.
+    pub fn part(&self) -> std::ops::Range<usize> {
+        self.part_of(self.page)
+    }
+
+    fn part_of(&self, page: usize) -> std::ops::Range<usize> {
+        let size = self.size_of(page);
+        let front = |n: usize| {
+            let f = *self.fronts.get(n)?;
+            (0..self.page_count()).find(|p| self.source(*p) == Some(f))
+        };
+        let from = if size == 0 {
+            0
+        } else {
+            front(size).unwrap_or(0)
+        };
+        from..front(size + 1).unwrap_or(self.page_count())
+    }
+
+    /// The number of a page in its own size, from 1.
+    pub fn number(&self, page: usize) -> usize {
+        page + 1 - self.part_of(page).start.min(page)
+    }
+
+    /// Goes to the front page of another size; nothing if it is read already.
+    pub fn go_to_size(&mut self, size: usize) {
+        if size != self.size() && size < self.sizes() {
+            let to = self.fronts[size];
+            if let Some(p) = (0..self.page_count()).find(|p| self.source(*p) == Some(to)) {
+                self.goto(p, 0.0);
+                self.zoom = 1.0;
+            }
+        }
     }
 
     /// A book of pictures drawn to the edges: nothing stands on its pages and
@@ -453,11 +527,11 @@ impl PdfReader {
     }
 
     pub fn place_label(&self) -> String {
-        format!("page {} / {}", self.page + 1, self.page_count())
+        format!("page {} / {}", self.number(self.page), self.part().len())
     }
 
     pub fn progress(&self) -> f32 {
-        ((self.page + 1) as f32 / self.page_count().max(1) as f32).clamp(0.0, 1.0)
+        (self.number(self.page) as f32 / self.part().len().max(1) as f32).clamp(0.0, 1.0)
     }
 
     /// Mode for showing a page after a turn: a full clean every
@@ -556,7 +630,10 @@ impl PdfReader {
             Some(Kind::Source(s)) => {
                 // Until the margins are known the page is whole: finding them
                 // here would hold up the page.
-                let known = self.pdf.known_survey().is_some() && !self.is_picture_book();
+                // A newspaper is made for this very glass.
+                let known = self.pdf.known_survey().is_some()
+                    && !self.is_picture_book()
+                    && self.fronts.is_empty();
                 let m = if known {
                     self.margins
                 } else {
@@ -678,10 +755,12 @@ impl PdfReader {
 
     /// One page on or back, whatever the zoom.
     pub fn next_page(&mut self, forward: bool) -> TouchEffect {
+        let part = self.part();
         let to = match forward {
-            true => Some(self.page + 1).filter(|p| *p < self.page_count()),
+            true => Some(self.page + 1),
             false => self.page.checked_sub(1),
-        };
+        }
+        .filter(|p| part.contains(p));
         let Some(to) = to else {
             return TouchEffect::AtEnd(forward);
         };
@@ -848,6 +927,10 @@ impl PdfReader {
         if !turns || self.is_picture_book() {
             return self.tap(x, y);
         }
+        if self.link_at(x, y).is_some() {
+            self.pending_tap = None;
+            return self.tap(x, y);
+        }
         if !(EDGE_TAP_W..W - EDGE_TAP_W).contains(&x) {
             // A pending tap is applied first; both turns happen and the later
             // effect redraws the page as it now is.
@@ -901,10 +984,57 @@ impl PdfReader {
         if self.writing {
             return TouchEffect::None;
         }
+        // In the bands of the tools, but not on their handle, a link that is
+        // printed there goes first.
         match self.zone(x, y) {
-            Zone::Tools => TouchEffect::Tools,
             Zone::Mark => TouchEffect::Mark,
-            z => self.turn(z == Zone::Next),
+            Zone::Tools if on_handle(x, y) || self.link_near(x, y, 4.0).is_none() => {
+                TouchEffect::Tools
+            }
+            z => match self.link_at(x, y) {
+                Some(Link::Page(to)) => self.follow(to),
+                Some(Link::Refresh) => TouchEffect::Refresh,
+                None => self.turn(z == Zone::Next),
+            },
+        }
+    }
+
+    /// The place in the page list that a link under a finger leads to; none
+    /// for a link to the page that is up.
+    fn link_at(&mut self, x: i32, y: i32) -> Option<Link> {
+        self.link_near(x, y, LINK_SLACK)
+    }
+
+    /// Whether a touch here is for something to tap, not for the paper.
+    pub fn is_for_taps(&mut self, x: i32, y: i32) -> bool {
+        matches!(self.zone(x, y), Zone::Tools | Zone::Mark) || self.link_near(x, y, 0.0).is_some()
+    }
+
+    fn link_near(&mut self, x: i32, y: i32, slack: f32) -> Option<Link> {
+        if self.is_split() {
+            return None;
+        }
+        let pane = self.pane_at(x, y)?;
+        let from = self.source(pane.page)?;
+        let at = pane.at.to_page((x as f32, y as f32));
+        let to = self.pdf.link_at(from, at, slack / pane.at.scale)?;
+        let to = match to {
+            LinkTo::Page(p) => p,
+            LinkTo::Folio(word) => return (word == "refresh").then_some(Link::Refresh),
+        };
+        (0..self.page_count())
+            .find(|p| self.source(*p) == Some(to))
+            .filter(|p| *p != self.page)
+            .map(Link::Page)
+    }
+
+    /// Goes where a link leads.
+    fn follow(&mut self, to: usize) -> TouchEffect {
+        let forward = to > self.page;
+        self.goto(to, 0.0);
+        TouchEffect::Turned {
+            forward,
+            clean: self.turn_mode() == MODE_FULL,
         }
     }
 
@@ -1725,6 +1855,12 @@ pub fn on_a_page(image: &GrayImage) -> Canvas {
 /// A Letter PDF whose pages are full of lines, for tests.
 #[cfg(test)]
 pub(crate) fn full_pdf(pages: usize) -> Vec<u8> {
+    full_pdf_with(pages, &[])
+}
+
+/// [`full_pdf`] with annotations on its pages.
+#[cfg(test)]
+pub(crate) fn full_pdf_with(pages: usize, notes: &[String]) -> Vec<u8> {
     let mut objects = vec![
         "<</Type/Catalog/Pages 2 0 R>>".to_string(),
         format!(
@@ -1745,8 +1881,9 @@ pub(crate) fn full_pdf(pages: usize) -> Vec<u8> {
             })
             .collect();
         objects.push(format!(
-            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents {} 0 R>>",
-            4 + 2 * i
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents {} 0 R/Annots[{}]>>",
+            4 + 2 * i,
+            notes.get(i).map_or("", |n| n)
         ));
         objects.push(format!(
             "<</Length {}>>stream\n{bars}\nendstream",
@@ -1832,6 +1969,105 @@ mod tests {
         assert_eq!(r.turn(true), TouchEffect::AtEnd(true));
         r.go_to_page(99);
         assert_eq!(r.page(), 2);
+    }
+
+    #[test]
+    fn a_tapped_link_goes_to_its_page() {
+        // On page 1 a link in the middle leads to page 3, one on the left
+        // edge to page 2; on page 3 one leads back.
+        let link = |rect: &str, to: &str| format!("<</Type/Annot/Subtype/Link/Rect[{rect}]{to}>>");
+        let on = [
+            link("200 300 412 400", "/Dest[7 0 R/XYZ 0 700 0]")
+                + &link("0 300 100 400", "/A<</S/GoTo/D[5 0 R/Fit]>>")
+                + &link("200 500 412 600", "/A<</S/URI/URI(http://x.y)>>")
+                + &link("200 620 412 700", "/Dest(by name)")
+                + &link("120 10 180 50", "/Dest[5 0 R/Fit]")
+                + &link("200 750 412 790", "/Dest[5 0 R/Fit]")
+                + &link("200 100 412 200", "/A<</S/URI/URI(folio:refresh)>>"),
+            String::new(),
+            link("200 300 412 400", "/Dest[3 0 R/Fit]"),
+        ];
+        let d = tempdir().unwrap();
+        fs::write(d.path().join("doc.pdf"), full_pdf_with(3, &on)).unwrap();
+        let book = Book::open_safe(d.path(), "doc.pdf").unwrap();
+        let mut r = PdfReader::open(book, &Place::default(), d.path()).unwrap();
+        // A point of the page, in points from the bottom left, on the glass.
+        let at = |r: &mut PdfReader, x: f32, y: f32| {
+            let k = PAGE_UNITS / 612.0;
+            let (x, y) = r.panes()[0].at.to_view((x * k, (792.0 - y) * k));
+            (x as i32, y as i32)
+        };
+        let (x, y) = at(&mut r, 306.0, 350.0);
+        let e = tap(&mut r, x, y, 0);
+        assert!(matches!(e, TouchEffect::Turned { forward: true, .. }));
+        assert_eq!(r.page(), 2, "at once, without the wait for a double tap");
+        let (x, y) = at(&mut r, 306.0, 350.0);
+        let e = tap(&mut r, x, y, 1000);
+        assert!(matches!(e, TouchEffect::Turned { forward: false, .. }));
+        assert_eq!(r.page(), 0);
+        let (x, y) = at(&mut r, 80.0, 350.0);
+        tap(&mut r, x, y, 2000);
+        assert_eq!(r.page(), 1);
+        r.go_to_page(0);
+        // The web and names lead nowhere: the page turns as always.
+        for y in [550.0, 660.0] {
+            let (x, y) = at(&mut r, 306.0, y);
+            assert_eq!(r.link_at(x, y), None);
+        }
+        let (x, y) = at(&mut r, 306.0, 150.0);
+        assert_eq!(tap(&mut r, x, y, 2500), TouchEffect::Refresh);
+        assert_eq!(r.page(), 0);
+        // In the bands of the tools: a link goes first, at the top too.
+        let (x, y) = at(&mut r, 150.0, 30.0);
+        assert!((H - 130..H).contains(&y), "{y}");
+        assert!(matches!(
+            tap(&mut r, x, y, 2600),
+            TouchEffect::Turned { .. }
+        ));
+        assert_eq!(r.page(), 1);
+        r.go_to_page(0);
+        assert_eq!(tap(&mut r, W / 2, y, 2700), TouchEffect::Tools);
+        let (x, y) = at(&mut r, 306.0, 770.0);
+        assert!((0..130).contains(&y), "{y}");
+        assert!(matches!(
+            tap(&mut r, x, y, 2800),
+            TouchEffect::Turned { .. }
+        ));
+        r.go_to_page(0);
+        assert_eq!(tap(&mut r, x - 330, y, 2900), TouchEffect::Tools);
+        // No link works for a hand on the paper while writing.
+        r.set_writing(true);
+        let (x, y) = at(&mut r, 306.0, 350.0);
+        assert_eq!(tap(&mut r, x, y, 3000), TouchEffect::None);
+        assert_eq!(r.page(), 0);
+    }
+
+    #[test]
+    fn each_size_of_a_newspaper_is_read_as_a_paper_of_its_own() {
+        let front =
+            "<</Type/Annot/Subtype/Link/Rect[200 300 412 400]/A<</S/URI/URI(folio:refresh)>>>>";
+        let on = [front, "", front, "", "", front].map(str::to_string);
+        let d = tempdir().unwrap();
+        fs::write(d.path().join("doc.pdf"), full_pdf_with(7, &on)).unwrap();
+        let book = Book::open_safe(d.path(), "doc.pdf").unwrap();
+        let mut r = PdfReader::open(book, &Place::default(), d.path()).unwrap();
+        assert_eq!((r.sizes(), r.size(), r.part()), (3, 0, 0..2));
+        r.go_to_size(1);
+        assert_eq!((r.page(), r.size(), r.part()), (2, 1, 2..5));
+        assert_eq!(r.place_label(), "page 1 / 3");
+        assert_eq!(r.next_page(false), TouchEffect::AtEnd(false));
+        r.go_to_page(4);
+        assert_eq!(
+            (r.place_label(), r.page_name(4)),
+            ("page 3 / 3".into(), "3".into())
+        );
+        assert_eq!(r.place().read, Some(1000));
+        assert_eq!(r.next_page(true), TouchEffect::AtEnd(true));
+        // It stays where it is in the size that is read.
+        r.go_to_size(1);
+        assert_eq!(r.page(), 4);
+        r.go_to_size(2);
+        assert_eq!((r.page(), r.part()), (5, 5..7));
     }
 
     #[test]

@@ -664,7 +664,7 @@ fn page_matrix(p: &Page, k: f64) -> [f64; 6] {
 }
 
 /// The part of the page that is shown, in the page's own space.
-fn shown_box(p: &Page) -> Rect {
+pub(crate) fn shown_box(p: &Page) -> Rect {
     let b = p.intersected_crop_box();
     let (w, h) = p.base_dimensions();
     Rect::new(b.x0, b.y0, b.x0 + f64::from(w), b.y0 + f64::from(h))

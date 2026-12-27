@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use folio_layout::Canvas;
 
+use super::zones::at_foot;
 use super::{App, LiveInk, OpenBook, Sheet};
 use crate::ink::{self, InkView, LiveStroke};
 use crate::kit::{Rect, H, W};
@@ -44,6 +45,12 @@ const NEAR: Duration = Duration::from_millis(1500);
 const DOTS: Duration = Duration::from_secs(4);
 /// The pen counts as still within this distance.
 const STILL: i32 = 8;
+/// On what is there to be tapped (the tools, the ribbon, a link) it may slip
+/// this far.
+const SLIP: i32 = 24;
+/// At the foot of the page, where the tools are called, this far; and there it
+/// is no dot either, however soon after a stroke.
+const SLIP_FOOT: i32 = 60;
 /// What the eraser took off is shown at most this often.
 const RUB_EVERY: Duration = Duration::from_millis(90);
 
@@ -795,7 +802,16 @@ impl<L: Link> App<L> {
             }
         };
         let soon = |t: Instant| now.saturating_duration_since(t) < DOTS;
-        if !self.write.on && s.far <= STILL && !self.write.inked.is_some_and(soon) {
+        let (x, y) = s.from;
+        let tap = if at_foot(x, y) {
+            s.far <= SLIP_FOOT
+        } else if self.write.inked.is_some_and(soon) {
+            false
+        } else {
+            s.far <= STILL
+                || s.far <= SLIP && self.pdf_parts().is_some_and(|(r, _)| r.is_for_taps(x, y))
+        };
+        if !self.write.on && tap {
             self.clear_ink()?;
             let tapped = self.pdf_tap(s.from.0, s.from.1);
             self.pens_changed(was)?;

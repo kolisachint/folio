@@ -138,6 +138,9 @@ rules above are not changed by them.
 - Wi-Fi is off while Folio runs. Never turn it on for an owner who had it off
   without their tap, and always give it back as it was, also after a crash
   (`remarkable/launch/wifi-restore.sh`).
+- The newspaper (`newspaper/`, `app/paper.rs`) uses Wi-Fi for one download: on a
+  tap on Refresh, or once a day for an owner who has Wi-Fi on. Sleep, Add books,
+  Export and the end of Folio stop it. It never holds off or ends a sleep.
 - To test: `run.sh -- --sleep-test 60 --sleep-seconds 30` sleeps on USB power
   and wakes by itself. SSH is away while the tablet sleeps.
 

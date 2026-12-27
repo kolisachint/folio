@@ -2917,6 +2917,35 @@ fn the_pen_taps_on_a_page_that_is_read_and_dots_after_a_stroke() {
     assert!(!has(&app, &tools), "gone with the page");
 }
 
+#[test]
+fn the_pen_calls_the_tools_at_the_foot_even_with_a_slip_and_after_a_stroke() {
+    // Pen taps as they came from the tablet: down and up, 20 to 55 px apart.
+    for l in [
+        [(531, 1830), (512, 1811)],
+        [(618, 1833), (605, 1792)],
+        [(647, 1851), (633, 1824)],
+        [(603, 1846), (601, 1796)],
+    ] {
+        let d = tempdir().unwrap();
+        let mut app = pdf_app(d.path());
+        hand_clock(&mut app);
+        // A stroke a moment ago does not make it a dot.
+        draw(&mut app, &[(600, 900), (700, 960)], 0);
+        assert_eq!(strokes(&app, 0), 1);
+        draw(&mut app, &l, 100);
+        assert_eq!(
+            (app.sheet.clone(), strokes(&app, 0)),
+            (Some(Sheet::Tools), 1),
+            "{l:?}"
+        );
+    }
+    // A line drawn there is still a line.
+    let d = tempdir().unwrap();
+    let mut app = pdf_app(d.path());
+    draw(&mut app, &[(300, 1800), (600, 1800)], 0);
+    assert_eq!((app.sheet.clone(), strokes(&app, 0)), (None, 1));
+}
+
 // ------------------------------------------------------------------ Export
 
 /// Idle work until the PDF is made and given out.
@@ -3680,3 +3709,253 @@ fn a_save_the_game_cannot_read_is_dropped() {
 }
 
 mod sleep;
+
+// ------------------------------------------------------------- newspaper
+
+/// Folio with a newspaper of two pages, a computer that gives `reply`, and a
+/// radio in the given state. Page 1 has Refresh in the middle.
+fn paper_app(d: &Path, on: bool, reply: Vec<u8>) -> (Mem, Script, Rc<Cell<u64>>, Fake) {
+    use crate::paper::tests::computer;
+    computer(d, reply, Duration::ZERO);
+    std::fs::write(d.join("books/News.pdf"), old_paper()).unwrap();
+    let mut app = home(d);
+    let script = Script::default();
+    app.receiver = Box::new(script.clone());
+    let radio = Fake::new(Some(on));
+    app.wifi = Wifi::new(Arc::new(radio.clone()), d);
+    app.wifi.settle();
+    let ms = hand_clock(&mut app);
+    app.start_paper();
+    (app, script, ms, radio)
+}
+
+fn old_paper() -> Vec<u8> {
+    let link = "<</Type/Annot/Subtype/Link/Rect[200 300 412 400]/A<</S/URI/URI(folio:refresh)>>>>";
+    crate::pdf_reader::full_pdf_with(2, &[link.to_string()])
+}
+
+fn new_paper() -> Vec<u8> {
+    crate::paper::tests::ok(&crate::pdf_reader::full_pdf(3))
+}
+
+/// Seconds pass until the errand is over.
+fn errand(app: &mut Mem, ms: &Cell<u64>) {
+    for _ in 0..400 {
+        if !app.paper.is_going() {
+            app.wifi.settle();
+            return;
+        }
+        app.wifi.settle();
+        ms.set(ms.get() + 100);
+        app.idle(true).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the errand does not end");
+}
+
+fn pages(app: &Mem) -> usize {
+    app.pdf().unwrap().page_count()
+}
+
+#[test]
+fn refresh_has_wifi_only_for_the_errand_and_opens_the_new_paper() {
+    // Also for an owner who has Wi-Fi off: the tap is the leave.
+    for on in [true, false] {
+        let d = tempdir().unwrap();
+        let (mut app, _, ms, radio) = paper_app(d.path(), on, new_paper());
+        app.open_book("News.pdf", false).unwrap();
+        assert_eq!((pages(&app), radio.on()), (2, Some(false)));
+        app.pdf_effect(crate::pdf_reader::TouchEffect::Refresh)
+            .unwrap();
+        errand(&mut app, &ms);
+        assert!(radio.sets().contains(&true));
+        assert_eq!((pages(&app), radio.on()), (3, Some(false)));
+        assert_eq!((app.screen, app.pdf().unwrap().page()), (Screen::Read, 0));
+        // Once a day is enough.
+        let sets = radio.sets().len();
+        for _ in 0..5 {
+            ms.set(ms.get() + 60_000);
+            app.idle(true).unwrap();
+            app.wifi.settle();
+        }
+        assert_eq!(radio.sets().len(), sets);
+        app.presenter.link.push(Msg::new(STOP));
+        assert_eq!(app.step(), Some(0));
+        assert_eq!(radio.on(), Some(on), "as the owner had it");
+    }
+}
+
+#[test]
+fn the_daily_paper_comes_by_itself_only_if_the_owner_has_wifi_on() {
+    let d = tempdir().unwrap();
+    let (mut app, _, ms, radio) = paper_app(d.path(), true, new_paper());
+    app.idle(true).unwrap();
+    assert!(app.paper.is_going());
+    errand(&mut app, &ms);
+    assert_eq!(radio.on(), Some(false));
+    app.open_book("News.pdf", false).unwrap();
+    assert_eq!(pages(&app), 3);
+    // A new start on the same day fetches nothing.
+    app.start_paper();
+    app.go(Screen::Home).unwrap();
+    ms.set(ms.get() + 60_000);
+    app.idle(true).unwrap();
+    assert!(!app.paper.is_going());
+
+    let d = tempdir().unwrap();
+    let (mut app, _, _, radio) = paper_app(d.path(), false, new_paper());
+    app.idle(true).unwrap();
+    app.wifi.settle();
+    assert!(!app.paper.is_going() && radio.sets().is_empty());
+}
+
+#[test]
+fn no_wifi_leaves_the_old_paper_and_is_not_tried_again_at_once() {
+    let d = tempdir().unwrap();
+    let (mut app, script, ms, radio) = paper_app(d.path(), true, new_paper());
+    script.set_wifi(false);
+    app.idle(true).unwrap();
+    errand(&mut app, &ms);
+    assert_eq!(radio.on(), Some(false));
+    let sets = radio.sets().len();
+    // Nor after a restart.
+    app.start_paper();
+    for _ in 0..10 {
+        ms.set(ms.get() + 60_000);
+        app.idle(true).unwrap();
+        app.wifi.settle();
+    }
+    assert_eq!(radio.sets().len(), sets);
+    app.open_book("News.pdf", false).unwrap();
+    assert_eq!(pages(&app), 2);
+    // A tap tries, and says how it went.
+    app.pdf_effect(crate::pdf_reader::TouchEffect::Refresh)
+        .unwrap();
+    errand(&mut app, &ms);
+    assert!(app.bubble.as_ref().unwrap().text.starts_with("No Wi"));
+    assert_eq!((pages(&app), radio.on()), (2, Some(false)));
+}
+
+#[test]
+fn sleep_ends_an_errand_and_the_radio_is_off_first() {
+    // While Wi-Fi comes up, and with the errand under way.
+    for slices in [0, 3] {
+        let d = tempdir().unwrap();
+        let (mut app, _, ms, radio) = paper_app(d.path(), true, Vec::new());
+        crate::paper::tests::computer(d.path(), new_paper(), Duration::from_secs(1));
+        app.start_paper();
+        app.idle(true).unwrap();
+        for _ in 0..slices {
+            second(&mut app, &ms);
+        }
+        assert!(app.paper.is_going());
+        app.sleep(1).unwrap();
+        assert!(app.rest.asleep(), "it does not hold off the sleep");
+        assert!(!app.paper.is_going());
+        assert_eq!(radio.on(), Some(false));
+        app.wake_up(3600).unwrap();
+        // Awake again, nothing is left behind and Folio goes on.
+        ms.set(ms.get() + 60_000);
+        app.idle(true).unwrap();
+        app.wifi.settle();
+        assert_eq!((app.screen, radio.on()), (Screen::Home, Some(false)));
+        app.open_book("News.pdf", false).unwrap();
+        assert_eq!(pages(&app), 2);
+    }
+}
+
+#[test]
+fn add_books_takes_wifi_over_from_an_errand() {
+    let d = tempdir().unwrap();
+    let (mut app, script, ms, radio) = paper_app(d.path(), true, new_paper());
+    app.idle(true).unwrap();
+    assert!(app.paper.is_going());
+    app.go(Screen::Add).unwrap();
+    app.idle(true).unwrap();
+    assert!(!app.paper.is_going());
+    second(&mut app, &ms);
+    second(&mut app, &ms);
+    assert_eq!((radio.on(), script.running()), (Some(true), 1));
+    app.go(Screen::Home).unwrap();
+    app.wifi.settle();
+    assert_eq!((radio.on(), script.running()), (Some(false), 0));
+}
+
+#[test]
+fn a_tap_on_refresh_does_not_open_add_books_for_an_owner_with_wifi_off() {
+    let d = tempdir().unwrap();
+    let (mut app, script, ms, radio) = paper_app(d.path(), false, new_paper());
+    app.open_book("News.pdf", false).unwrap();
+    app.pdf_effect(crate::pdf_reader::TouchEffect::Refresh)
+        .unwrap();
+    app.go(Screen::Add).unwrap();
+    app.idle(true).unwrap();
+    second(&mut app, &ms);
+    assert_eq!(app.add.card(), &Card::WifiOff);
+    assert_eq!((script.running(), radio.on()), (0, Some(false)));
+}
+
+#[test]
+fn a_paper_that_comes_while_an_old_page_is_read_waits() {
+    let d = tempdir().unwrap();
+    let (mut app, _, ms, _) = paper_app(d.path(), true, new_paper());
+    app.open_book("News.pdf", false).unwrap();
+    app.pdf_go(1, true).unwrap();
+    app.idle(true).unwrap();
+    assert!(app.paper.is_going());
+    errand(&mut app, &ms);
+    assert_eq!((pages(&app), app.pdf().unwrap().page()), (2, 1));
+    // Refresh, or opening it again, shows the new one.
+    app.go(Screen::Home).unwrap();
+    app.open_book("News.pdf", false).unwrap();
+    assert_eq!((pages(&app), app.pdf().unwrap().page()), (3, 0));
+}
+
+#[test]
+fn the_newspaper_keeps_the_size_it_is_read_in() {
+    let front = "<</Type/Annot/Subtype/Link/Rect[200 300 412 400]/A<</S/URI/URI(folio:refresh)>>>>";
+    let paper = |pages: usize, fronts: &[usize]| {
+        let on: Vec<String> = (0..pages)
+            .map(|p| {
+                if fronts.contains(&p) {
+                    front.into()
+                } else {
+                    String::new()
+                }
+            })
+            .collect();
+        crate::pdf_reader::full_pdf_with(pages, &on)
+    };
+    let d = tempdir().unwrap();
+    let next = crate::paper::tests::ok(&paper(9, &[0, 3, 6]));
+    let (mut app, _, ms, _) = paper_app(d.path(), true, next);
+    std::fs::write(d.path().join("books/News.pdf"), paper(6, &[0, 2, 4])).unwrap();
+    app.open_book("News.pdf", false).unwrap();
+    let at = |app: &Mem| (app.pdf().unwrap().page(), app.scrub_current_number());
+    assert_eq!(at(&app), (2, "1 of 2".into()), "the middle one at first");
+    // A tap on the large A, and a page on.
+    app.pdf_go(4, true).unwrap();
+    app.pdf_turn(true).unwrap();
+    assert_eq!(at(&app), (5, "2 of 2".into()));
+    app.pdf_effect(crate::pdf_reader::TouchEffect::Refresh)
+        .unwrap();
+    errand(&mut app, &ms);
+    assert_eq!(at(&app), (6, "1 of 3".into()), "the new one in that size");
+    // Also after Folio was away.
+    let kept = crate::paper::Kept::load(d.path());
+    assert_eq!(kept.size, Some(2));
+}
+
+#[test]
+fn refresh_in_another_book_or_without_a_computer_does_nothing() {
+    let d = tempdir().unwrap();
+    let (mut app, _, _, radio) = paper_app(d.path(), true, new_paper());
+    std::fs::remove_file(d.path().join("paper.json")).unwrap();
+    app.start_paper();
+    app.open_book("News.pdf", false).unwrap();
+    app.pdf_effect(crate::pdf_reader::TouchEffect::Refresh)
+        .unwrap();
+    app.idle(true).unwrap();
+    app.wifi.settle();
+    assert!(!app.paper.is_going() && !radio.sets().contains(&true));
+}

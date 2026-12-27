@@ -53,6 +53,7 @@ mod export;
 mod home;
 mod library;
 mod motion;
+mod paper;
 mod papers;
 mod pdf;
 mod play;
@@ -194,6 +195,8 @@ pub struct App<L: Link> {
     read: read::Read,
     turns: turns::Turns,
     menu: submenu::Menu,
+    /// The newspaper.
+    paper: paper::Paper,
     papers: papers::Papers,
     pdf: pdf::PdfArea,
     /// A PDF opened from now on is drawn ahead on a thread of its own. Off
@@ -266,6 +269,7 @@ impl<L: Link> App<L> {
             read: read::Read::new(now),
             turns: turns::Turns::default(),
             menu: submenu::Menu::default(),
+            paper: paper::Paper::default(),
             papers: papers::Papers::default(),
             pdf: pdf::PdfArea::default(),
             draw_ahead: false,
@@ -343,6 +347,7 @@ impl<L: Link> App<L> {
             self.state.set_place(b.rel(), b.place());
             self.dirty = true;
         }
+        self.note_paper_size();
     }
 
     fn save_sometimes(&mut self) {
@@ -738,6 +743,8 @@ impl<L: Link> App<L> {
         }
         self.wifi.poll();
         self.note_wifi();
+        // Before those that have Wi-Fi for themselves.
+        self.paper_idle()?;
         self.add_idle()?;
         self.export_idle(quiet)?;
         self.tell_active()?;

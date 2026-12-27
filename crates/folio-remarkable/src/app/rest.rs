@@ -76,6 +76,7 @@ impl<L: Link> App<L> {
         if phone || self.closing.is_some() {
             return self.answer_sleep(false);
         }
+        self.paper_sleeps();
         match catch_unwind(AssertUnwindSafe(|| self.fall_asleep(reason))) {
             Ok(Ok(())) => self.tell_asleep(),
             Ok(Err(e)) => {

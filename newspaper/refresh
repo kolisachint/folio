@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Refresh the newspaper: this week's news, set again into the same file, and
+# copied to the reMarkable over USB. Options: --no-send, --open, --layout-only.
+set -euo pipefail
+command -v uv >/dev/null || { echo "refresh: needs uv (brew install uv)" >&2; exit 1; }
+exec uv run --quiet "$(cd "$(dirname "$0")" && pwd)/paper.py" "$@"

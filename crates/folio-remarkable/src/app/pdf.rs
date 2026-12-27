@@ -169,6 +169,7 @@ impl<L: Link> App<L> {
             TouchEffect::Button(x, y) => self.on_tap(x, y),
             TouchEffect::Tools => self.open_tools(),
             TouchEffect::Mark => self.toggle_mark(),
+            TouchEffect::Refresh => self.paper_refresh(),
             TouchEffect::GoHome => self.go(Screen::Home),
             TouchEffect::AtEnd(last) => {
                 if last {
@@ -296,7 +297,8 @@ impl<L: Link> App<L> {
     }
 
     fn page_at(&self, share: f32) -> usize {
-        page_at(share, self.pdf().map_or(1, |r| r.page_count()))
+        let part = self.pdf().map_or(0..1, |r| r.part());
+        part.start + page_at(share, part.len())
     }
 
     /// The page at a share of the document, for the scrub line.

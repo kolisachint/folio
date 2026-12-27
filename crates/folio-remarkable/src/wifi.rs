@@ -413,6 +413,20 @@ impl Wifi {
         true
     }
 
+    /// The owner has Wi-Fi on, but for Folio.
+    pub fn owner_has_it_on(&self) -> bool {
+        self.owner == Owner::On
+    }
+
+    /// Waits, at most `limit`, until the radio nobody wants any more is off.
+    pub fn off_within(&mut self, limit: Duration) {
+        let until = Instant::now() + limit;
+        self.poll();
+        while self.job.is_some() && self.wait(until) {
+            self.poll();
+        }
+    }
+
     /// Folio ends: gives the radio back, waiting at most `limit`. What does
     /// not get done in time is left to `wifi-restore.sh`.
     pub fn finish(&mut self, limit: Duration) {
